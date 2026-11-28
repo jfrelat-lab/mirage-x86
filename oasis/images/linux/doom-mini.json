@@ -1,6 +1,7 @@
 {
   "oasis": 1,
   "title": "Linux DOOM 1.8 on busybox — no distribution",
+  "tags": ["game", "SVGAlib", "BusyBox"],
   "year": 1994,
   "author": "id Software, port by Dave Taylor; busybox 1.35",
   "thumb": "oasis/thumbs/linux-doom-1994.png",

@@ -135,9 +135,12 @@ async function examples() {
  */
 const isScene = (x) => { const t = (x.tags || []).join(' '); return /intro|demo|bytes/i.test(t) && !/\b(game|program)\b/i.test(t); };
 const isTest = (x) => (x.tags || []).includes('test');                 // MIRAGE's own (plasma13, the VESA and EGA probes)
-function sections(items, first) {
-  const groups = [[first, items.filter((x) => !isScene(x) && !isTest(x))], ['Demoscene intros', items.filter(isScene)], ["MIRAGE's own tests", items.filter(isTest)]]
-    .filter(([, l]) => l.length);
+const isGame = (x) => (x.tags || []).some((t) => /^game$/i.test(t));
+// `first`: the heading of what is neither an intro nor a test; with `games`, the games apart from the programs (Linux's).
+function sections(items, first, { games = false } = {}) {
+  const rest = items.filter((x) => !isScene(x) && !isTest(x));
+  const groups = [...(games ? [['Games', rest.filter(isGame)], ['Programs', rest.filter((x) => !isGame(x))]] : [[first, rest]]),
+    ['Demoscene intros', items.filter(isScene)], ["MIRAGE's own tests", items.filter(isTest)]].filter(([, l]) => l.length);
   return groups.length < 2 ? items : groups.flatMap(([head, l]) => [{ head }, ...l]);
 }
 
@@ -569,7 +572,7 @@ async function linux(world = 'linux') {
       try { img = { ...(await (await fetch(`oasis/images/${m.name}.json`)).json()), name: m.name }; } catch { return needs(m, 'Its manifest could not be read.'); }
       await runImage(m, img, () => runHere(m), (why) => needs(m, why));
     };
-    const items = sections([...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runHere(m) })), ...introItems], isLinux ? 'Programs' : 'Games');
+    const items = sections([...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runHere(m) })), ...introItems], 'Games', { games: isLinux });
     shelf(shelfTitle, items, params.get('prog') || params.get('run'));
     const wanted = listed.find((m) => m.name === params.get('run'));
     if (wantedIntro) runIntro(wantedIntro);
@@ -585,7 +588,7 @@ async function linux(world = 'linux') {
     const img = await (await fetch(`/oasis-image.json?img=${encodeURIComponent(m.name)}`)).json();
     await start(m, img, oasisHost(m.name), () => run(m));
   };
-  const items = sections([...images.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => run(m) })), ...introItems], isLinux ? 'Programs' : 'Games');
+  const items = sections([...images.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => run(m) })), ...introItems], 'Games', { games: isLinux });
   shelf(shelfTitle, items, params.get('prog') || params.get('run') || 'linux/mirage');
   // The machine boots into a real shell: bash on tty1 of the image that has one (linux/mirage),
   // typed at as a console is; the shelf starts any image instead.

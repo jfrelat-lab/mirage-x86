@@ -1,6 +1,7 @@
 {
   "oasis": 1,
   "title": "XBill 2.0 \u2014 X11 of 1997, on XFree86 3.3",
+  "tags": ["game", "X11", "Cirrus GD5446"],
   "year": 1997,
   "author": "Brian Wellington and Matias Duarte, the XFree86 Project, the Debian project, busybox",
   "world": "linux",

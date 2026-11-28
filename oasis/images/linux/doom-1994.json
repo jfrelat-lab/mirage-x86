@@ -1,6 +1,7 @@
 {
   "oasis": 1,
   "title": "Linux DOOM 1.8 for SVGAlib (id Software, December 1994)",
+  "tags": ["game", "SVGAlib"],
   "year": 1994,
   "author": "id Software, port by Dave Taylor",
   "thumb": "oasis/thumbs/linux-doom-1994.png",

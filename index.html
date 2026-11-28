@@ -293,7 +293,9 @@
     document.getElementById('dosgrid').innerHTML = sub('Games and programs') + dos.filter((e) => !scene(e)).sort(newest).map(exampleCard).join('')
       + sub('Demoscene demos and intros') + dos.filter(scene).sort(newest).map(exampleCard).join('');
     const lx = imgs.filter((m) => m.world === 'linux');
-    document.getElementById('linuxgrid').innerHTML = sub('Programs') + lx.filter((m) => !intro(m)).sort(newest).map(imageCard).join('')
+    const game = (m) => (m.tags || []).some((t) => /^game$/i.test(t));
+    document.getElementById('linuxgrid').innerHTML = sub('Games') + lx.filter((m) => !intro(m) && game(m)).sort(newest).map(imageCard).join('')
+      + sub('Programs') + lx.filter((m) => !intro(m) && !game(m)).sort(newest).map(imageCard).join('')
       + sub('Demoscene intros') + [...lx.filter(intro), ...ex.filter((e) => e.kind === 'linux')].sort(newest).map((x) => (x.world ? imageCard(x) : exampleCard(x))).join('');
     const win = imgs.filter((m) => m.world === 'win32');
     document.getElementById('wingrid').innerHTML = sub('Games') + win.filter((m) => !intro(m)).sort(newest).map(imageCard).join('')

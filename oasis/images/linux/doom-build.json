@@ -1,6 +1,7 @@
 {
   "oasis": 1,
   "title": "Building DOOM in MIRAGE-LINUX \u2014 id's 1997 source and Debian 1.3's gcc 2.7.2",
+  "tags": ["game", "X11", "gcc 2.7.2"],
   "year": 1997,
   "author": "id Software (source), the Debian project (toolchain), busybox",
   "world": "linux",
