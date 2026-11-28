@@ -81,6 +81,10 @@
     "author": "id Software, port by Dave Taylor",
     "thumb": "oasis/thumbs/linux-doom-1994.png",
     "output": "window",
+    "tags": [
+      "game",
+      "SVGAlib"
+    ],
     "shelf": false
   },
   {
@@ -89,7 +93,12 @@
     "world": "linux",
     "year": 1997,
     "author": "id Software (source), the Debian project (toolchain), busybox",
-    "output": "window"
+    "output": "window",
+    "tags": [
+      "game",
+      "X11",
+      "gcc 2.7.2"
+    ]
   },
   {
     "name": "linux/doom-mini",
@@ -99,6 +108,11 @@
     "author": "id Software, port by Dave Taylor; busybox 1.35",
     "thumb": "oasis/thumbs/linux-doom-1994.png",
     "output": "window",
+    "tags": [
+      "game",
+      "SVGAlib",
+      "BusyBox"
+    ],
     "shelf": false
   },
   {
@@ -201,8 +215,8 @@
     "thumb": "oasis/thumbs/linux-mirage.png",
     "output": "window",
     "tags": [
-      "game",
       "Debian 12",
+      "bash",
       "SVGAlib"
     ]
   },
@@ -418,6 +432,11 @@
     "author": "Brian Wellington and Matias Duarte, the XFree86 Project, the Debian project, busybox",
     "thumb": "oasis/thumbs/linux-xbill-1997.png",
     "output": "window",
+    "tags": [
+      "game",
+      "X11",
+      "Cirrus GD5446"
+    ],
     "shelf": false
   },
   {
@@ -444,6 +463,11 @@
     "author": "David Cooper, the XFree86 Project, the Debian project, busybox",
     "thumb": "oasis/thumbs/linux-xjewel-1997.png",
     "output": "window",
+    "tags": [
+      "game",
+      "X11",
+      "Cirrus GD5446"
+    ],
     "shelf": false
   },
   {
