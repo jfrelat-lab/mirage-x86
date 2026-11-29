@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { translateCom, Refused } from './x86c.mjs';
-import { mirageMachine, beamOf, oracleSnapshot } from './oracle.mjs';
+import { mirageMachine, beamOf, oracleSnapshot, oracleValues } from './oracle.mjs';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(HERE, '..', '..');
@@ -41,6 +41,25 @@ const volFile = (name) => join(OUT, `${name}.volatile.json`);
 export const loadVolatile = (name) => new Set(existsSync(volFile(name)) ? JSON.parse(readFileSync(volFile(name), 'utf8')) : []);
 export const saveVolatile = (name, set) => writeFileSync(volFile(name), JSON.stringify([...set].sort((a, b) => a - b)));
 
+/**
+ * The VALUES the program's rewritten code bytes take, as MIRAGE runs it (its timer on, as a program
+ * that patches itself from its timer handler needs): for a byte the C cannot read as data -- a jump's
+ * displacement, whose every value is a different target -- the translation branches to each target
+ * seen here, and a value not seen stops the C (exit 4), never runs stale code. Sampled every thousand
+ * instructions: a patch stays until the next one, so a value it holds is not missed.
+ */
+const valFile = (name) => join(OUT, `${name}.volvalues.json`);
+export function volatileValues(name, path, addrs) {
+  if (existsSync(valFile(name))) {
+    const v = JSON.parse(readFileSync(valFile(name), 'utf8'));
+    if (addrs.every((a) => v[a])) return v;
+  }
+  const out = oracleValues(path, addrs);
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(valFile(name), JSON.stringify(out));
+  return out;
+}
+
 /** Translate and write the C (and rc.h) to tools/recomp/out (git-ignored: it embeds the intro). */
 export function translate(name, prep, { count = true, structured = true, volatile = loadVolatile(name), tag = '' } = {}) {
   const t0 = performance.now();
@@ -58,12 +77,30 @@ export function translate(name, prep, { count = true, structured = true, volatil
   if (!tr) {
     const sn = prep.snapshot;
     const state = { reg: sn.reg, regHi: sn.regHi, seg: sn.seg, eip: sn.eip, flags: sn.flags, ftop: sn.fpu.ftop };
-    // A handler the program installed before the snapshot (INT 8, 9, 1Ch): the recompiled program
-    // gets no interrupt, so it would wait for ever on what the handler counts.
-    for (const v of [0x08, 0x09, 0x1c]) for (let k = 0; k < 4; k++) if (sn.mem[v * 4 + k] !== prep.entry.ivt[v * 4 + k]) throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h): interrupts are not delivered to recompiled code`);
+    // A handler the program installed before the snapshot. The timer's (INT 8) in its own code
+    // segment is translated with it and its ticks delivered (x86c.mjs `irq`); the keyboard's (9) and
+    // the BIOS's hook (1Ch) are not modelled yet.
+    const vec = (v, mem) => ({ off: mem[v * 4] | (mem[v * 4 + 1] << 8), seg: mem[v * 4 + 2] | (mem[v * 4 + 3] << 8) });
+    let irq = null;
+    for (const v of [0x08, 0x09, 0x1c]) {
+      const now = vec(v, sn.mem), was = vec(v, prep.entry.ivt);
+      if (now.off === was.off && now.seg === was.seg) continue;
+      if (v === 0x08 && now.seg === sn.seg[1]) { irq = { off: now.off }; continue; }
+      throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v === 0x08 ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ''}): not delivered to recompiled code`);
+    }
     if (sn.mode !== 0x13 || sn.planar) throw new Refused(`snapshot in video mode ${sn.mode.toString(16)}h${sn.planar ? ' (planar)' : ''}: only mode 13h is modelled`);
-    tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, snapshot: sn });
+    let volValues = existsSync(valFile(name)) ? JSON.parse(readFileSync(valFile(name), 'utf8')) : null;
+    for (;;) {
+      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, snapshot: sn, irq, volValues }); break; } catch (e) {
+        const need = e instanceof Refused && /displacement is rewritten at ([0-9a-f]{4})/.exec(e.message);
+        if (!need || (volValues && volValues[parseInt(need[1], 16)])) throw e;
+        const want = [...new Set([...Object.keys(volValues ?? {}).map(Number), ...[...volatile].filter((a) => a === parseInt(need[1], 16))])];
+        volValues = volatileValues(name, prep.path, want);
+      }
+    }
     tr.snapshot = sn.count; tr.entryRefused = prep.entryRefused;
+    // What the oracle needs to deliver the ticks where the C takes them.
+    if (tr.irqPoints) tr.irq = { cs: sn.seg[1], points: tr.irqPoints, from: sn.count };
   }
   const ms = performance.now() - t0;
   mkdirSync(OUT, { recursive: true });

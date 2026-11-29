@@ -87,10 +87,15 @@ static int rc_beam(void) {
 
 /* PIT channel 0 as MIRAGE counts it headless with its timer off (src/machine.js, ports 40h/43h): the
    count runs from the reload written, at RC_PITBASE instructions per 65536 clocks, by two a clock in
-   mode 3; read low byte then high byte. Programs read it for randomness (kaneda) and timing. No
-   interrupt is delivered: that is MIRAGE's oracle configuration too. */
+   mode 3; read low byte then high byte. Programs read it for randomness (kaneda) and timing.
+   The interrupt it raises (a program with a timer handler, x86c.mjs `irq`) comes on MIRAGE's
+   schedule (src/machine.js setPitReload, serviceTimer): every rc_reload instructions from the write,
+   the reload in instructions floored at RC_PITBASE/64; rc_tnext is when the next is due. The PIC is
+   IRQ0's two bits: in service (rc_isr0, cleared by an EOI on port 20h) and masked (rc_imr, port 21h). */
 static int rc_pitMode = 3, rc_pitAccess = 3, rc_pitReadHi, rc_pitHiNext, rc_pitLo;
 static double rc_pitTicks = 65536, rc_pitLoad;
+static double rc_tnext = 1e300, rc_reload = 65536;
+static int rc_isr0, rc_imr;
 static void rc_pitw(int port, int v) {
   v &= 0xff;
   if (port == 0x43) {
@@ -108,6 +113,8 @@ static void rc_pitw(int port, int v) {
     else if (rc_pitAccess == 2) reload = v << 8;
     else { if (!rc_pitHiNext) { rc_pitLo = v; rc_pitHiNext = 1; return; } reload = (v << 8) | rc_pitLo; rc_pitHiNext = 0; }
     rc_pitTicks = reload == 0 ? 65536 : reload; rc_pitLoad = RC_T;
+    { double r = floor(rc_pitTicks * RC_PITBASE / 65536.0 + 0.5);   /* Math.round */
+      rc_reload = r < (RC_PITBASE >> 6) ? (RC_PITBASE >> 6) : r; rc_tnext = RC_T + rc_reload; }
   }
 }
 static int rc_pitr(void) {
@@ -129,7 +136,12 @@ static int rc_pitr(void) {
 #else
 #define rc_inp(p) ((p) == 0x3da ? rc_beam() : (p) == 0x40 ? rc_pitr() : rc_in(p))
 #endif
-static void rc_outp(int p, int v) { if (p == 0x40 || p == 0x43) rc_pitw(p, v); rc_out(p, v); }
+static void rc_outp(int p, int v) {
+  if (p == 0x40 || p == 0x43) rc_pitw(p, v);
+  else if (p == 0x20) { if (v & 0x10) rc_isr0 = rc_imr = 0; else if (!(v & 0x08) && (((v >> 5) & 7) == 1 || (v & 0xe7) == 0x60)) rc_isr0 = 0; }   /* ICW1; a non-specific EOI, or the specific one of IRQ0 */
+  else if (p == 0x21) rc_imr = v & 0xff;
+  rc_out(p, v);
+}
 #endif
 
 /* A frame point of a program that does not poll the keyboard: the platform's port 60h read is the
@@ -176,6 +188,8 @@ static int rc_bios(int n, rc_regs *r) {
     return 0x1600 | ah;
   }
   if (n == 0x21 && ah == 0x0c && al == 0) return 0;   /* flush the keyboard buffer, call nothing */
+  if (n == 0x21 && ah == 0x25) { RW(al * 4) = r->dx; RW(al * 4 + 2) = r->ds; return 0; }   /* set a vector: DS:DX */
+  if (n == 0x21 && ah == 0x35) { r->bx = RW(al * 4); r->es = RW(al * 4 + 2); return 0; }    /* get a vector: ES:BX */
   return n << 8;
 }
 #endif

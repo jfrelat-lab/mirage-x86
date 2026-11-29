@@ -25,6 +25,11 @@
 //   * a label makes the whole function PRISM's goto state machine (a switch dispatch per jump), which
 //     is why x86c emits structured loops (tube 1.7x slower as gotos).
 //   * (history) libm calls were `M.rt.cos(...)` until 6391e47 (lattice 61 -> 42 ms a frame).
+//   * a function too big for TurboFan: V8 declines to optimise it ("Function is too big to be
+//     optimized", node --trace-opt) and it runs in Maglev. qblove's rc_main is 70 KB of C, 189 KB of
+//     JavaScript (128 KB without its timer checks): PRISM emits some 430 bytes of JavaScript an
+//     instruction, a `var` for every temporary. 9 M instructions a second under PRISM, 65 M in MIRAGE,
+//     2.3 G natively from the same C.
 import { writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
@@ -119,7 +124,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       + `${program.src.length} bytes of JavaScript; translate ${ms.translate.toFixed(1)} ms, PRISM ${ms.prism.toFixed(0)} ms`);
     const got = [];
     const r = runPrism(program, { frames: FRAMES * EVERY, every: EVERY, argv0: name, onFrame: (i, fb, dac, ic) => got.push({ i, ic, hash: frameHash(fb, dac) }) });
-    const want = got.length ? oracleHashes(prep.path, got.map((g) => g.ic)) : [];
+    const want = got.length ? oracleHashes(prep.path, got.map((g) => g.ic), { irq: tr.irq }) : [];
     let same = 0, first = null;
     got.forEach((g, k) => { if (want[k]?.hash === g.hash) same++; else if (!first) first = g; });
     console.log(`${got.length} frames (last at instruction ${got.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count; exit code ${r.code}`

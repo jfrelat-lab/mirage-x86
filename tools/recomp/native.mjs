@@ -94,7 +94,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const { tr } = r;
     console.log(`${name}: ${tr.snapshot ? `SNAPSHOT at ${tr.snapshot} (entry: ${tr.entryRefused}); ` : ""}${tr.nInsns} instructions, ${tr.nNodes} nodes, ${tr.nBlocks} blocks, ${tr.mode}${tr.structureRefused ? ` (${tr.structureRefused})` : ''}; `
       + `frame point ${tr.syncAt !== null ? `loop head ${tr.syncAt.toString(16)}` : tr.frameIns.map((x) => x.toString(16)).join(' ')}; guard ${tr.guardBytes} bytes; volatile ${[...loadVolatile(name)].map((x) => x.toString(16)).join(' ') || 'none'}`);
-    const want = r.rows.length ? oracleHashes(prep.path, r.rows.map((x) => x.ic)) : [];
+    const want = r.rows.length ? oracleHashes(prep.path, r.rows.map((x) => x.ic), { irq: tr.irq }) : [];
     let same = 0, first = null;
     for (const [i, row] of r.rows.entries()) {
       const raw = readFileSync(join(dump, `f${String(row.frame).padStart(4, '0')}.bin`));
@@ -103,7 +103,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
     let diff = '';
     if (first) {
-      const k = oracleHashes(prep.path, [first.ic], { keep: [first.ic] })[0];
+      const k = oracleHashes(prep.path, [first.ic], { keep: [first.ic], irq: tr.irq })[0];
       const raw = readFileSync(join(dump, `f${String(first.frame).padStart(4, '0')}.bin`));
       if (k?.fb) {
         const fb = Buffer.from(k.fb, 'base64'), dac = Buffer.from(k.dac, 'base64');

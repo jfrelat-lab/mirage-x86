@@ -25,9 +25,9 @@ const SELF = fileURLToPath(import.meta.url);
 export const frameHash = (fb, dac) => createHash('sha1').update(fb).update(dac).digest('hex');
 
 /** Hashes of MIRAGE's frame at each count (ascending), from an exact-mode child process. */
-export function oracleHashes(path, counts, { keep = [] } = {}) {
+export function oracleHashes(path, counts, { keep = [], irq = null } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, counts.join(','), keep.join(',')], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, MIRAGE_MAXOPS: '1', MIRAGE_NOREALCHAIN: '1' } });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, MIRAGE_MAXOPS: '1', MIRAGE_NOREALCHAIN: '1', ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}) } });
   if (r.status !== 0) throw new Error(`oracle: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
@@ -85,6 +85,29 @@ export function oracleSnapshot(path, { at = null, limit = 2e8 } = {}) {
   return s;
 }
 
+/**
+ * The values code bytes take (`addrs`, offsets in the program's code segment) as MIRAGE runs the program
+ * with its timer on -- a program that patches itself from its timer handler -- sampled every thousand
+ * instructions up to `limit`: tools/recomp/common.mjs volatileValues.
+ */
+export function oracleValues(path, addrs, { limit = 1.5e9 } = {}) {
+  const r = spawnSync(process.execPath, [SELF, path, '--values', addrs.join(','), String(limit)], { encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new Error(`oracle values: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+async function valuesMain(path, addrs, limit) {
+  const m = await mirageMachine(path);
+  m.mc.timerAuto = true;
+  const seen = addrs.map(() => new Set());
+  while (!m.fault() && !m.dos.programDone && m.cpu.cycles < limit) {
+    const cs = m.cpu.seg[1] * 16;
+    addrs.forEach((a, k) => seen[k].add(m.mc.mem.u8[cs + a]));
+    m.mc.runSlice(1000);
+  }
+  return Object.fromEntries(addrs.map((a, k) => [a, [...seen[k]].sort((x, y) => x - y)]));
+}
+
 async function snapshotMain(path, at, limit) {
   let S = at;
   if (S === null) {
@@ -110,13 +133,18 @@ async function snapshotMain(path, at, limit) {
     reg: Array.from(cpu.reg.slice(0, 8), (v) => v & 0xffff), regHi: Array.from(cpu.reg.slice(0, 8), (v) => (v >>> 16) & 0xffff),
     seg: Array.from(cpu.seg.slice(0, 6)), flags: cpu.flags,
     fpu: { st: Array.from(cpu.fst), ftop: cpu.ftop & 7, fsw: cpu.fsw, fcw: cpu.fcw },
-    pit: { mode: mc._pitMode, access: mc._pitAccess, ticks: mc._pitTicks, load: mc._pitLoad, readHi: mc._pitReadHi ? 1 : 0, hiNext: mc._pitHiNext ? 1 : 0, lo: mc._pitLo },
+    pit: { mode: mc._pitMode, access: mc._pitAccess, ticks: mc._pitTicks, load: mc._pitLoad, readHi: mc._pitReadHi ? 1 : 0, hiNext: mc._pitHiNext ? 1 : 0, lo: mc._pitLo,
+      next: mc.nextTimerCycle, reload: mc.pitReload },
+    pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
     dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar,
     mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--snapshot') {
+if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--values') {
+  const [path, , list, limit] = process.argv.slice(2);
+  process.stdout.write(JSON.stringify(await valuesMain(resolve(path), list.split(',').map(Number), +limit)));
+} else if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--snapshot') {
   const [path, , at, limit] = process.argv.slice(2);
   process.stdout.write(JSON.stringify(await snapshotMain(resolve(path), at ? +at : null, +limit)));
 } else if (process.argv[1] && resolve(process.argv[1]) === SELF) {
@@ -124,6 +152,28 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === 
   const counts = list ? list.split(',').filter(Boolean).map(Number) : [];
   const keep = new Set((keepList || '').split(',').filter(Boolean).map(Number));
   const m = await mirageMachine(resolve(path));
+  // RC_IRQ ({ cs, points, from }): the timer delivered as the recompiled program takes it -- from the
+  // snapshot's count on, at the addresses where its C checks (x86c.mjs irqPoints), with IF set: MIRAGE's
+  // serviceTimer and tickTimer themselves (its PIC, the handler's frame), only at those places.
+  const irq = process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null;
+  if (irq) {
+    const pts = new Set(irq.points), { mc, cpu, dos } = m, IF = 0x200;
+    const due = () => (cpu.flags & IF) && cpu.cycles >= mc.nextTimerCycle && cpu.cycles >= irq.from && cpu.seg[1] === irq.cs && pts.has(cpu.eip & 0xffff);
+    m.runTo = (n) => {
+      while (!m.fault() && !dos.programDone && cpu.cycles < n) {
+        if (due()) {
+          if (cpu.cycles - mc.nextTimerCycle > 8 * mc.pitReload) mc.nextTimerCycle = cpu.cycles;
+          mc.nextTimerCycle += mc.pitReload;
+          mc.tickTimer();
+          continue;
+        }
+        // Up to the tick in one go; from there one instruction at a time, to the next place it may come.
+        const ahead = Math.max(irq.from, mc.nextTimerCycle) - cpu.cycles;
+        mc.runSlice(ahead > 1 ? Math.min(n - cpu.cycles, ahead, 1 << 20) : 1);
+      }
+      return cpu.cycles;
+    };
+  }
   const rows = [];
   for (const n of counts) {
     const at = m.runTo(n);
