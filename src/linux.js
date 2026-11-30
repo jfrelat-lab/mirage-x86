@@ -2047,20 +2047,38 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // connections waiting for accept }; a connection is two of them, each the other's peer, built on
   // connect and handed to the listener's queue. A read with nothing waits (another process runs) while
   // the peer is open somewhere and has not shut down; then it is the end. Bound names live in the file
-  // system (a node { sock }) or, abstract, in lx.abstract. No AF_INET yet: EAFNOSUPPORT.
+  // system (a node { sock }) or, abstract, in lx.abstract.
+  // AF_INET streams on the LOOPBACK, the same machinery: a name { inet, port, any } in lx.ports, the
+  // machine's one table of ports (x86, WASI and node's servers meet there, and so will the bridges to
+  // the outside: tools/linux/tcpsock.asm, Docker: 15). 127.0.0.0/8 and 0.0.0.0 only: anything else is
+  // a network the machine does not have (ENETUNREACH). An unbound socket gets an ephemeral port.
   lx.abstract = new Map();
+  lx.ports = new Map(); lx.portNext = 32768;
   lx.shm = new Map(); lx.shmNext = 1;
   // Open while a descriptor holds it — or while it waits in a listener's queue: a client may write
   // before the server accepts, and the bytes wait for it.
   const sockOpen = (sk) => sk.pending || [fds, ...lx.procs.map((q) => q.fds)].some((t) => t.some((f) => f && f.sk === sk));
-  const sockAddr = (addr, len) => {                         // sockaddr_un -> { abstract, name }
+  const sockAddr = (addr, len) => {                         // sockaddr_un -> { abstract, name }; sockaddr_in -> { inet, port, any }
     if (!addr || len < 3) return null;
-    if ((rd8(addr) | (rd8(addr + 1) << 8)) !== 1) return -97;   // EAFNOSUPPORT: not AF_UNIX
+    const fam = rd8(addr) | (rd8(addr + 1) << 8);
+    if (fam === 2) {
+      if (len < 8) return -E.EINVAL;
+      const ip = [4, 5, 6, 7].map((k) => rd8(addr + k));
+      if (ip[0] !== 127 && ip.some((x) => x)) return -101;   // ENETUNREACH: only the loopback
+      return { inet: true, port: (rd8(addr + 2) << 8) | rd8(addr + 3), any: !ip.some((x) => x) };
+    }
+    if (fam !== 1) return -97;                                // EAFNOSUPPORT
     if (rd8(addr + 2) === 0) return { abstract: true, name: new TextDecoder('latin1').decode(rdBytes(addr + 3, Math.max(0, len - 3))) };
     return { abstract: false, name: rdStr(addr + 2) };
   };
   const putAddr = (sk, addr, lenp) => {
     if (!addr || !lenp) return 0;
+    if (sk.inet) {                                            // sockaddr_in: AF_INET, the port, 127.0.0.1 (0.0.0.0 bound to any)
+      const n = sk.name || { port: 0, any: true }, b = new Uint8Array(16);
+      b[0] = 2; b[2] = n.port >> 8; b[3] = n.port & 255; if (!n.any) b[4] = 127, b[7] = 1;
+      const room = rd32(lenp); wrBytes(addr, b.subarray(0, Math.min(room, 16))); wr32(lenp, 16);
+      return 0;
+    }
     const n = sk.name ? new TextEncoder().encode(sk.name.name) : new Uint8Array(0);
     const b = new Uint8Array(2 + (sk.name && sk.name.abstract ? 1 : 0) + n.length + 1); b[0] = 1;
     b.set(n, sk.name && sk.name.abstract ? 3 : 2);
@@ -2068,12 +2086,16 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return 0;
   };
   const sockFd = (fd) => { const f = fdOf(fd); if (!f.sk) throw 88; return f; };   // ENOTSOCK
-  const newSock = () => ({ st: 'new', rx: [], peer: null, q: [], name: null, shutRd: false, shutWr: false });
+  const newSock = (inet = false) => ({ st: 'new', rx: [], peer: null, q: [], name: null, shutRd: false, shutWr: false, inet });
+  // A port free: none in the table, or its socket closed since (a server started again binds at once).
+  const portFree = (p) => { const o = lx.ports.get(p); return !o || !sockOpen(o); };
+  const ephemeral = () => { for (let i = 0; i < 28232; i++) { const p = lx.portNext; lx.portNext = p >= 60999 ? 32768 : p + 1; if (portFree(p)) return p; } return 0; };
+  const inetBind = (sk, port, any) => { if (!port) port = ephemeral(); if (!port || !portFree(port)) return -98; lx.ports.set(port, sk); sk.name = { inet: true, port, any }; return 0; };
   const NET = {
     socket: (dom, type) => {
-      if (dom !== 1) return -97;                             // EAFNOSUPPORT
+      if (dom !== 1 && dom !== 2) return -97;                // EAFNOSUPPORT: Unix and IPv4
       if ((type & 0xf) !== 1) return -94;                    // ESOCKTNOSUPPORT: streams only
-      return newFd({ sk: newSock(), flags: 2 | (type & 0x800) }, 0, (type & 0x80000) !== 0);
+      return newFd({ sk: newSock(dom === 2), flags: 2 | (type & 0x800) }, 0, (type & 0x80000) !== 0);
     },
     socketpair: (dom, type, proto, sv) => {
       if (dom !== 1) return -97;
@@ -2084,6 +2106,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     },
     bind: (fd, addr, len) => {
       const f = sockFd(fd), a = sockAddr(addr, len); if (typeof a === 'number') return a; if (!a) return -E.EINVAL;
+      if (!!a.inet !== f.sk.inet) return -97;
+      if (a.inet) return f.sk.name ? -E.EINVAL : inetBind(f.sk, a.port, a.any);
       if (a.abstract) { if (lx.abstract.has(a.name)) return -98; lx.abstract.set(a.name, f.sk); }   // EADDRINUSE
       else {
         const pth = resolve(a.name); if (pth === null) return -E.ENOENT;
@@ -2093,14 +2117,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       }
       f.sk.name = a; return 0;
     },
-    listen: (fd) => { const f = sockFd(fd); f.sk.st = 'listening'; return 0; },
+    listen: (fd) => { const f = sockFd(fd); if (f.sk.inet && !f.sk.name) { const r = inetBind(f.sk, 0, true); if (r) return r; } f.sk.st = 'listening'; return 0; },
     connect: (fd, addr, len) => {
       const f = sockFd(fd), a = sockAddr(addr, len); if (typeof a === 'number') return a; if (!a) return -E.EINVAL;
       let target;
-      if (a.abstract) target = lx.abstract.get(a.name);
+      if (!!a.inet !== f.sk.inet) return -97;
+      if (a.inet) {
+        target = lx.ports.get(a.port);
+        if (!target || target.st !== 'listening' || !sockOpen(target)) return -111;   // ECONNREFUSED
+        if (!f.sk.name) { const r = inetBind(f.sk, 0, false); if (r) return r; }    // the client's own port
+      } else if (a.abstract) target = lx.abstract.get(a.name);
       else { const pth = resolve(a.name), n = pth && getNode(pth); if (!n) return -E.ENOENT; target = n.sock; if (!target) return -111; }
       if (!target || target.st !== 'listening' || !sockOpen(target)) return -111;   // ECONNREFUSED
-      const srv = newSock(); srv.pending = true; srv.st = f.sk.st = 'connected'; srv.peer = f.sk; f.sk.peer = srv; srv.name = target.name;
+      const srv = newSock(f.sk.inet); srv.pending = true; srv.st = f.sk.st = 'connected'; srv.peer = f.sk; f.sk.peer = srv; srv.name = target.name;
       target.q.push(srv);
       return 0;
     },
@@ -2109,7 +2138,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (f.sk.st !== 'listening') return -E.EINVAL;
       if (!f.sk.q.length) return (f.flags & 0x800) ? -E.EAGAIN : BLOCK;
       const sk = f.sk.q.shift(); sk.pending = false;
-      if (addr && lenp) wr32(lenp, 2), wrBytes(addr, Uint8Array.of(1, 0));   // the client is unnamed
+      if (sk.inet) putAddr(sk.peer, addr, lenp);                             // the client's address and port
+      else if (addr && lenp) wr32(lenp, 2), wrBytes(addr, Uint8Array.of(1, 0));   // the client is unnamed
       return newFd({ sk, flags: 2 | (flags & 0x800) }, 0, (flags & 0x80000) !== 0);
     },
     getsockname: (fd, addr, lenp) => putAddr(sockFd(fd).sk, addr, lenp),

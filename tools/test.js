@@ -3736,6 +3736,27 @@ await (async () => { const hex = (                                         // na
     '00cd800100006d69726167652d786869');
   let got; try { got = runLinux(hex, ['/w/UNIXSOCK']).status; } catch (e) { got = e.message.slice(0, 60); }
   eq('linux: a Unix socket between two processes (bind, listen, connect, accept, the end)', got, 3); })();
+// tools/linux/tcpsock.asm: TCP on the loopback between two processes -- bind 127.0.0.1:8080, listen, a second
+// bind refused (EADDRINUSE), fork; the child connects and writes "hi"; the parent accepts (AF_INET, 127.x),
+// reads it, then the end. Docker i386/debian: 15. MIRAGE had AF_UNIX only.
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/tcpsock.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '000000000100000000000000008004080080040876020000ae020000070000000010000031ffc7057e82040802000000' +
+    'c7058282040801000000c7058682040800000000b866000000bb01000000b97e820408cd80a376820408a37e820408c7' +
+    '058282040864820408c7058682040810000000b866000000bb02000000b97e820408cd80c7058282040801000000b866' +
+    '000000bb04000000b97e820408cd80c7057e82040802000000c7058282040801000000c7058682040800000000b86600' +
+    '0000bb01000000b97e820408cd80a37e820408c7058282040864820408c7058682040810000000b866000000bb020000' +
+    '00b97e820408cd8083f89e750383cf08b802000000cd8085c07577c7057e82040802000000c7058282040801000000c7' +
+    '058682040800000000b866000000bb01000000b97e820408cd8089c6a37e820408c7058282040864820408c705868204' +
+    '0810000000b866000000bb03000000b97e820408cd80b80400000089f3b974820408ba02000000cd80b80100000031db' +
+    'cd80a176820408a37e820408c705828204089e820408c7059a82040810000000c705868204089a820408b866000000bb' +
+    '05000000b97e820408cd80a37a82040866833d9e82040802750c803da28204087f750383cf04b8030000008b1d7a8204' +
+    '08b996820408ba02000000cd8066813d968204086869750383cf01b8030000008b1d7a820408b996820408ba02000000' +
+    'cd8085c0750383cf02b872000000bbffffffff31c931d231f6cd8089fbb801000000cd8002001f907f00000100000000' +
+    '000000006869000000000000000000000000000000000000000000000000000000000000000000000000000000000000' +
+    '0000000000000000000000000000');
+  let got; try { got = runLinux(hex, ['/w/TCPSOCK']).status; } catch (e) { got = e.message.slice(0, 60); }
+  eq('linux: TCP on the loopback between two processes (bind, EADDRINUSE, connect, accept and its address, the end)', got, 15); })();
 // tools/linux/xcalls.asm: what XFree86 3.3 and Xlib asked beyond sockets — link (X's lock file), and on a
 // socket ioctl FIONBIO and FIONREAD. Docker: 7. MIRAGE had no link and answered ENOTTY ("Not a typewriter").
 await (async () => { const hex = (                                         // nasm -f bin tools/linux/xcalls.asm (its file part)
