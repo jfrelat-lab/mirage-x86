@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-11-30
+
+- Node.js programs can run TCP and HTTP servers, reached from the machine's other programs.
+
 ## 2026-11-28
 
 - The home page and the machines' shelves show games apart from the demoscene's intros, and on Linux the programs apart from the games; the systems gallery, newest first, adds Windows NT 3.51 and Windows 2000.

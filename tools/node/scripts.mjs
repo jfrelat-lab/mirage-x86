@@ -453,5 +453,32 @@ try { tc.traceSync(() => { throw new Error('boom'); }); } catch (e) { ev.push('c
 tc.tracePromise(async () => 'p', {}).then((v) => console.log(v, ev));
 console.log(Module._nodeModulePaths('/a/node_modules/b/c'), typeof Module._load, typeof Module._findPath, Array.isArray(Module.globalPaths), module.paths[0] === require('path').join(__dirname, 'node_modules'), module.paths.at(-1));
 ` } },
+  netserver: { files: { 'main.js': `
+const net = require('net'), http = require('http');
+const srv = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => body += d).on('end', () => {
+    console.log('server:', req.method, req.url, req.httpVersion, req.headers['x-k'], JSON.stringify(body), req.complete);
+    if (req.url === '/chunked') { res.setHeader('X-A', '1'); res.write('ab'); res.end('cde'); }
+    else res.writeHead(201, { 'Content-Type': 'text/plain' }).end('got ' + body.length);
+  });
+});
+srv.listen(0, '127.0.0.1', () => {
+  const { port, family, address } = srv.address();
+  console.log('listening', family, address, port > 0);
+  const c = net.connect(port, '127.0.0.1', () => console.log('connected', c.remotePort === port, c.remoteAddress));
+  let out = '';
+  c.on('data', (d) => out += d).on('end', () => {
+    console.log(out.replace(/Date: .*\\r\\n/g, '').split('\\r\\n'));
+    const s2 = net.createServer().listen(port, '127.0.0.1').on('error', (e) => {
+      console.log(e.code, e.syscall, e.message.replace(String(port), 'PORT'));
+      net.connect(1, '127.0.0.1').on('error', (e) => { console.log(e.code, e.message); srv.close(() => console.log('closed', srv.listening)); });
+    });
+  });
+  c.write('POST /a?b=1 HTTP/1.1\\r\\nHost: x\\r\\nX-K: v\\r\\nContent-Length: 5\\r\\n\\r\\nhello');
+  c.write('POST /chunked HTTP/1.1\\r\\nHost: x\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n3\\r\\nabc\\r\\n2\\r\\nde\\r\\n0\\r\\n\\r\\n');
+  c.end('GET /last HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');
+});
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };

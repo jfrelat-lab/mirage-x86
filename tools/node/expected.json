@@ -275,5 +275,12 @@
   "files": {
    "main.js": ""
   }
+ },
+ "netserver": {
+  "out": "listening IPv4 127.0.0.1 true\nconnected true 127.0.0.1\nserver: POST /a?b=1 1.1 v \"hello\" true\nserver: POST /chunked 1.1 undefined \"abcde\" true\nserver: GET /last 1.1 undefined \"\" true\n[\n  'HTTP/1.1 201 Created',\n  'Content-Type: text/plain',\n  'Connection: keep-alive',\n  'Keep-Alive: timeout=5',\n  'Transfer-Encoding: chunked',\n  '',\n  '5',\n  'got 5',\n  '0',\n  '',\n  'HTTP/1.1 200 OK',\n  'X-A: 1',\n  'Connection: keep-alive',\n  'Keep-Alive: timeout=5',\n  'Transfer-Encoding: chunked',\n  '',\n  '5',\n  'abcde',\n  '0',\n  '',\n  'HTTP/1.1 201 Created',\n  'Content-Type: text/plain',\n  'Connection: close',\n  'Transfer-Encoding: chunked',\n  '',\n  '5',\n  'got 0',\n  '0',\n  '',\n  ''\n]\nEADDRINUSE listen listen EADDRINUSE: address already in use 127.0.0.1:PORT\nECONNREFUSED connect ECONNREFUSED 127.0.0.1:1\nclosed false\n",
+  "status": 0,
+  "files": {
+   "main.js": "\nconst net = require('net'), http = require('http');\nconst srv = http.createServer((req, res) => {\n  let body = '';\n  req.on('data', (d) => body += d).on('end', () => {\n    console.log('server:', req.method, req.url, req.httpVersion, req.headers['x-k'], JSON.stringify(body), req.complete);\n    if (req.url === '/chunked') { res.setHeader('X-A', '1'); res.write('ab'); res.end('cde'); }\n    else res.writeHead(201, { 'Content-Type': 'text/plain' }).end('got ' + body.length);\n  });\n});\nsrv.listen(0, '127.0.0.1', () => {\n  const { port, family, address } = srv.address();\n  console.log('listening', family, address, port > 0);\n  const c = net.connect(port, '127.0.0.1', () => console.log('connected', c.remotePort === port, c.remoteAddress));\n  let out = '';\n  c.on('data', (d) => out += d).on('end', () => {\n    console.log(out.replace(/Date: .*\\r\\n/g, '').split('\\r\\n'));\n    const s2 = net.createServer().listen(port, '127.0.0.1').on('error', (e) => {\n      console.log(e.code, e.syscall, e.message.replace(String(port), 'PORT'));\n      net.connect(1, '127.0.0.1').on('error', (e) => { console.log(e.code, e.message); srv.close(() => console.log('closed', srv.listening)); });\n    });\n  });\n  c.write('POST /a?b=1 HTTP/1.1\\r\\nHost: x\\r\\nX-K: v\\r\\nContent-Length: 5\\r\\n\\r\\nhello');\n  c.write('POST /chunked HTTP/1.1\\r\\nHost: x\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n3\\r\\nabc\\r\\n2\\r\\nde\\r\\n0\\r\\n\\r\\n');\n  c.end('GET /last HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');\n});\n"
+  }
  }
 }
