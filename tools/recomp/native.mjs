@@ -56,7 +56,7 @@ export function buildAndRun(name, prep, { frames, key, dump, extra = [], opts = 
       console.log(`  ${why}: translating from a snapshot`);
       continue;
     }
-    if (r.status === 4 && hits.length && round < 8) {
+    if (r.status === 4 && hits.length && round < 40) {
       const vol = loadVolatile(name);
       for (const a of hits) vol.add(a);
       saveVolatile(name, vol);

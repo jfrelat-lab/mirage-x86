@@ -150,6 +150,10 @@ static void rc_outp(int p, int v) {
 
 /* Mode 13h's DAC as MIRAGE's BIOS loads it (src/bios.js loadModeDAC), emitted by the translator. */
 extern const unsigned char RC_DAC13[768];
+/* The ROM fonts at the offsets in F000 where MIRAGE's BIOS stages them (INT 10h AX=1130h), emitted by
+   the translator; an offset of -1: not known. */
+extern const unsigned char RC_FONT8[], RC_FONT14[], RC_FONT16[];
+extern const int RC_FONT8_OFF, RC_FONT14_OFF, RC_FONT16_OFF;
 
 #ifdef RC_PITBASE
 /* Returns 0, or the interrupt it does not model (the program then stops: never a silent no-op). */
@@ -164,6 +168,17 @@ static int rc_bios(int n, rc_regs *r) {
         for (i = 0; i < 768; i++) rc_out(0x3c9, RC_DAC13[i]);
       }
       MEM[0x449] = al & 0x7f;
+      return 0;
+    }
+    if (ah == 0x11 && al == 0x30) {          /* font information: ES:BP the font BH names (src/bios.js), CX and DL the screen's */
+      int bh = (r->bx >> 8) & 0xff, pts = 8, half = 0, off = RC_FONT8_OFF; const unsigned char *src = RC_FONT8;
+      if (bh == 2 || bh == 5) { pts = 14; src = RC_FONT14; off = RC_FONT14_OFF; }
+      else if (bh == 6 || bh == 7) { pts = 16; src = RC_FONT16; off = RC_FONT16_OFF; }
+      else if (bh == 0 || bh == 4) half = 128 * 8;
+      if (off < 0) return 0x1000 | r->ax;
+      memcpy(MEM + 0xf0000 + off, src, 256 * pts);
+      r->es = 0xf000; r->bp = (off + half) & 0xffff;
+      r->cx = RW(0x485) ? RW(0x485) : pts; r->dx = (r->dx & 0xff00) | (MEM[0x484] ? MEM[0x484] : 24);
       return 0;
     }
     if (ah == 0x10 && al == 0x10) {          /* set one DAC register: BX, DH red, CH green, CL blue */
@@ -188,6 +203,11 @@ static int rc_bios(int n, rc_regs *r) {
     return 0x1600 | ah;
   }
   if (n == 0x21 && ah == 0x0c && al == 0) return 0;   /* flush the keyboard buffer, call nothing */
+  if (n == 0x21 && ah == 0x09) {           /* print a $-terminated string at DS:DX, on the platform's console */
+    int a = r->ds * 16 + r->dx, k;
+    for (k = 0; k < 4096 && MEM[a + k] != '$'; k++) putchar(MEM[a + k]);
+    return 0;
+  }
   if (n == 0x21 && ah == 0x25) { RW(al * 4) = r->dx; RW(al * 4 + 2) = r->ds; return 0; }   /* set a vector: DS:DX */
   if (n == 0x21 && ah == 0x35) { r->bx = RW(al * 4); r->es = RW(al * 4 + 2); return 0; }    /* get a vector: ES:BX */
   return n << 8;

@@ -100,9 +100,10 @@ async function valuesMain(path, addrs, limit) {
   const m = await mirageMachine(path);
   m.mc.timerAuto = true;
   const seen = addrs.map(() => new Set());
+  const cs = m.cpu.seg[1] * 16;          // the program's code segment, not whatever CS is (the BIOS's in a handler's chain)
   while (!m.fault() && !m.dos.programDone && m.cpu.cycles < limit) {
-    const cs = m.cpu.seg[1] * 16;
-    addrs.forEach((a, k) => seen[k].add(m.mc.mem.u8[cs + a]));
+    // An address, or a run "a+n": its n bytes' joint value (little-endian).
+    addrs.forEach((a, k) => { const [at, n = 1] = String(a).split('+').map(Number); let v = 0; for (let i = n - 1; i >= 0; i--) v = v * 256 + m.mc.mem.u8[cs + at + i]; seen[k].add(v); });
     m.mc.runSlice(1000);
   }
   return Object.fromEntries(addrs.map((a, k) => [a, [...seen[k]].sort((x, y) => x - y)]));
@@ -143,7 +144,7 @@ async function snapshotMain(path, at, limit) {
 
 if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--values') {
   const [path, , list, limit] = process.argv.slice(2);
-  process.stdout.write(JSON.stringify(await valuesMain(resolve(path), list.split(',').map(Number), +limit)));
+  process.stdout.write(JSON.stringify(await valuesMain(resolve(path), list.split(','), +limit)));
 } else if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--snapshot') {
   const [path, , at, limit] = process.argv.slice(2);
   process.stdout.write(JSON.stringify(await snapshotMain(resolve(path), at ? +at : null, +limit)));

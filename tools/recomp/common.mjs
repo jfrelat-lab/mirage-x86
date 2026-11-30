@@ -32,6 +32,15 @@ export async function prepare(name) {
   p.cpu.ax = 0x13;
   p.mc.intHandlers[0x10](p.cpu, p.mc);
   const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)) };
+  // The ROM fonts INT 10h AX=1130h hands out, where MIRAGE's BIOS stages them (src/bios.js stageFont):
+  // the C copies the same bytes to the same F000 offsets when a program asks (rc.h rc_bios).
+  platform.fonts = {};
+  for (const [bh, pts] of [[3, 8], [2, 14], [6, 16]]) {
+    p.cpu.ax = 0x1130; p.cpu.bx = bh << 8;
+    p.mc.intHandlers[0x10](p.cpu, p.mc);
+    const off = p.cpu.bp & 0xffff, lin = p.cpu.seg[0] * 16 + off;
+    platform.fonts[pts] = { off, bytes: Array.from(p.mc.mem.u8.subarray(lin, lin + 256 * pts)) };
+  }
   return { path, com: new Uint8Array(readFileSync(path)), entry: m.entry, platform };
 }
 
@@ -73,6 +82,14 @@ export function translate(name, prep, { count = true, structured = true, volatil
       prep.entryRefused = e.message;
       prep.snapshot = oracleSnapshot(prep.path);
     }
+    // A program that calls DOS may install an interrupt handler before its first frame (INT 21h AH=25h):
+    // then it is translated from MIRAGE's snapshot there, where the handler is in place and found
+    // (below) -- from its entry, the C would set the vector and no tick would ever come to it.
+    if (tr && !process.env.RC_NOSNAP && [...tr.decoded.values()].some((R) => R.text === 'int 0x21')) {
+      const sn = oracleSnapshot(prep.path);
+      const moved = [0x08, 0x09, 0x1c].some((v) => [0, 1, 2, 3].some((k) => sn.mem[v * 4 + k] !== prep.entry.ivt[v * 4 + k]));
+      if (moved) { tr = null; prep.snapshot = sn; prep.entryRefused = 'installs an interrupt handler before its first frame'; }
+    }
   }
   if (!tr) {
     const sn = prep.snapshot;
@@ -92,10 +109,10 @@ export function translate(name, prep, { count = true, structured = true, volatil
     let volValues = existsSync(valFile(name)) ? JSON.parse(readFileSync(valFile(name), 'utf8')) : null;
     for (;;) {
       try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, snapshot: sn, irq, volValues }); break; } catch (e) {
-        const need = e instanceof Refused && /displacement is rewritten at ([0-9a-f]{4})/.exec(e.message);
-        if (!need || (volValues && volValues[parseInt(need[1], 16)])) throw e;
-        const want = [...new Set([...Object.keys(volValues ?? {}).map(Number), ...[...volatile].filter((a) => a === parseInt(need[1], 16))])];
-        volValues = volatileValues(name, prep.path, want);
+        const need = e instanceof Refused && /the values of the code at ([0-9a-f]{4})(\+\d)? are needed/.exec(e.message);
+        const key = need ? `${parseInt(need[1], 16)}${need[2] ?? ''}` : null;
+        if (!need || (volValues && volValues[key])) throw e;
+        volValues = volatileValues(name, prep.path, [...new Set([...Object.keys(volValues ?? {}), key])]);
       }
     }
     tr.snapshot = sn.count; tr.entryRefused = prep.entryRefused;
