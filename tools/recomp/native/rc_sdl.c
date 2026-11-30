@@ -8,7 +8,7 @@
    program that never polls into the same read) -- so that is where a frame is taken: written raw (64,000 pixels + 768 DAC bytes) for the harness to hash, written as
    a PPM for a person to look at, or shown in an SDL window.
 
-     rc_<name> [--frames=N] [--key=156] [--dump=dir] [--ppm=dir --shots=1,84] [--window] [--quiet]
+     rc_<name> [--frames=N] [--key=156] [--dump=dir] [--ppm=dir --shots=1,84] [--window] [--quiet] [--memdump=N,file]
 
    Prints one line per frame: index, guest instruction count at the poll, host milliseconds since the
    previous poll. After N frames the poll answers ESC (1), so the intro leaves by its own exit path. */
@@ -19,10 +19,14 @@
 #include "../rc.h"
 
 unsigned char rc_mem[0x110000];
+#ifdef RC_TRACE_ON
+double rc_trFrom, rc_trTo;          /* RC_TRACE=from,to in the environment */
+#endif
 static unsigned char dac[768];
 static int dacW, dacR, latchW, latchR, mode = 3;
 static int frames = 30, key = 0x9c, frame, quiet, every = 1, window, shotList[64], nShots;
-static const char *dumpDir, *ppmDir;
+static const char *dumpDir, *ppmDir, *memPath;
+static int memFrame = -1;                 /* --memdump=N,file: the low megabyte at frame N, to diff against MIRAGE's */
 static SDL_Window *win;
 static SDL_Renderer *ren;
 static SDL_Texture *tex;
@@ -94,6 +98,7 @@ int rc_in(int port) {
     frame++;
     if (frame % every && frame < frames) return key;   /* --every=K: only each K-th poll is a frame */
     if (dumpDir) writeFrame(dumpDir, frame, 0);
+    if (frame == memFrame) { FILE *f = fopen(memPath, "wb"); if (f) { fwrite(rc_mem, 1, 0x100000, f); fclose(f); } }
     for (i = 0; i < nShots; i++) if (shotList[i] == frame && ppmDir) writeFrame(ppmDir, frame, 1);
     if (window) present();
     if (!quiet) printf("%d %.0f %.3f\n", frame, rc_ic, ms);
@@ -106,6 +111,9 @@ void rc_setmode(int ax) { mode = ax & 0x7f; }
 
 int main(int argc, char **argv) {
   int i, code;
+#ifdef RC_TRACE_ON
+  { const char *t = getenv("RC_TRACE"); if (t) { rc_trFrom = atof(t); rc_trTo = strchr(t, ',') ? atof(strchr(t, ',') + 1) : 1e300; } }
+#endif
   rc_play = argc == 1 || (argc == 2 && !strncmp(argv[1], "--fps=", 6));
   if (argc == 2 && !strncmp(argv[1], "--fps=", 6)) { fps = atoi(argv[1] + 6); if (fps < 1) fps = 60; argc = 1; }
   if (rc_play) window = 1;
@@ -119,6 +127,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--window")) window = 1;
     else if (!strncmp(a, "--every=", 8)) every = atoi(a + 8);
     else if (!strcmp(a, "--quiet")) quiet = 1;
+    else if (!strncmp(a, "--memdump=", 10)) { memFrame = atoi(a + 10); memPath = strchr(a + 10, ',') ? strchr(a + 10, ',') + 1 : "mem.bin"; }
     else { fprintf(stderr, "unknown option %s\n", a); return 2; }
   }
   if (window) {

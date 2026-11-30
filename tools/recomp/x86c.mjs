@@ -1032,6 +1032,13 @@ const trig = (x) => `fsw=(fsw&~0x600)|((${x})>=9223372036854775808.0||(${x})<=-9
 
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * A call to a function of its own. The block counted its instructions at its head, those after the call
+ * too: the function starts from the count as it is at the call (`rest` fewer), or a tick due inside it
+ * came that many instructions early (HELIUM ran ahead of MIRAGE), and they are counted again after it.
+ */
+const fcallCode = (entry, rest) => `RC_SPILL_ALL ${rest ? `rc_S.ic-=${rest};` : ''}t0=f_${hex(entry)}();if(t0)return t0;RC_FILL_ALL ${rest ? `ic+=${rest};` : ''}`;
+
 const PREFIXES = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
 
 /**
@@ -1068,7 +1075,9 @@ function variants(m, ip, vol, flags, opts) {
   const code = (f, live) => {
     const lives = []; let l = live;
     for (let k = f.seq.length - 1; k >= 0; k--) { lives[k] = l; l = f.seq[k].use | f.seq[k].maybe | (l & ~f.seq[k].def); }
-    return f.seq.map((R, k) => R.gen ? R.gen(lives[k], 0, undefined).c : '').join('');
+    // The node counts one instruction; a form of several (two NOPs where an ADD was) counts the rest,
+    // as MIRAGE retires each of them.
+    return (f.seq.length > 1 ? `ic+=${f.seq.length - 1};` : '') + f.seq.map((R, k) => R.gen ? R.gen(lives[k], 0, undefined).c : '').join('');
   };
   return {
     ip, len: n, kind: 'op', fpu: null, text: `[${forms.map((f) => f.seq.map((R) => R.text).join('; ')).join(' | ')}] (its code rewritten)`,
@@ -1138,6 +1147,7 @@ export function translateCom(com, state, opts = {}) {
   // writes on every path, and the ones its callers read after it returns -- each found by translating the
   // function or its callers, and every translation starts again until they settle.
   const funcs = opts.funcs, func = opts.func ?? null, indirect = opts.indirect, funcInfo = opts.funcInfo;
+  const blockIps = opts.blockIps ?? (opts.blockIps = []);   // every translation's block heads, for tools/recomp/trace.mjs
   const fi = (t) => funcInfo.get(t) ?? {};
   const pendingCalls = [];   // CALLs through a register not resolved yet (see the constants below)
   // `isr`: this translation is an interrupt handler's (its entry state.eip, its exits IRET or a jump
@@ -1448,6 +1458,7 @@ export function translateCom(com, state, opts = {}) {
     // A tick due, IF set: MIRAGE's serviceTimer (a long gap with IF clear is one tick), then its PIC
     // (not in service, not masked) and the handler, with this block's address on the stack.
     if (checkIps && checkIps.has(b.ip)) lines.push(`if(ic>=rc_tnext&&fI)RC_TICK(${b.ip},${dfAt.get(L) === -1 ? 'fD' : dfAt.get(L) === 1 ? 1 : 0});`);
+    lines.push(`RC_TRACE(${b.ip});`);
     if (needIc) lines.push(`ic+=${b.n};`);
     let term = null;
     b.nodes.forEach((N, k) => {
@@ -1467,9 +1478,9 @@ export function translateCom(com, state, opts = {}) {
       }
       else if (R.kind === 'calli') {
         const chk = `if(${R16[R.reg]}!=${N.calli}){printf("${hex(N.ip)}: ${R.text} to %04x, translated to ${hex(N.calli)}\\n",${R16[R.reg]});return 3;}`;
-        c = chk + push16(N.ret) + (N.fcall !== undefined ? `RC_SPILL_ALL t0=f_${hex(N.fcall)}();if(t0)return t0;RC_FILL_ALL` : '');
+        c = chk + push16(N.ret) + (N.fcall !== undefined ? fcallCode(N.fcall, b.n - k - 1) : '');
         term = { kind: 'go', to: N.succ[0] };
-      } else if (R.kind === 'call' && N.fcall !== undefined) { c = `${push16(N.ret)}RC_SPILL_ALL t0=f_${hex(N.fcall)}();if(t0)return t0;RC_FILL_ALL`; term = { kind: 'go', to: N.succ[0] }; }
+      } else if (R.kind === 'call' && N.fcall !== undefined) { c = `${push16(N.ret)}${fcallCode(N.fcall, b.n - k - 1)}`; term = { kind: 'go', to: N.succ[0] }; }
       else if (R.kind === 'call') { c = push16(N.ret); term = { kind: 'go', to: N.succ[0] }; }
       else if (func && R.kind === 'ret' && !N.ctx.length) term = { kind: 'exit', c: `t0=RW(ssb+sp);sp=(sp+${2 + R.imm})&0xffff;if(t0!=rc_ret){printf("${hex(N.ip)}: ret to %04x, not to its caller's %04x\\n",t0,rc_ret);return 3;}RC_PUT return 0;` };
       else if (R.kind === 'ret' && N.ctx.length) {
@@ -1533,6 +1544,7 @@ export function translateCom(com, state, opts = {}) {
   // No FLDCW anywhere: the rounding control is the reset's (nearest) for the whole run, so FIST and
   // FRNDINT round without consulting it (tube's two FISTPs a pixel: 3.7 -> 3.0 ms a frame in PRISM).
   if (![...decoded.values()].some((R) => /^fldcw/.test(R.text))) body = body.map((l) => l.replace(/fi16\(([^;]*?),fcw\)/g, 'fi16n($1)').replace(/fround\(([^;]*?),fcw\)/g, 'frnear($1)'));
+  blockIps.push(...[...blocks.values()].filter((b) => !b.synthetic).map((b) => b.ip));
   if (isr || func) {
     // A function's own flags: what it reads (liveness with nothing live at its RET) and what it writes
     // on every path from its entry to its RET (forward, the meet an AND).
@@ -1573,7 +1585,7 @@ export function translateCom(com, state, opts = {}) {
   const c = cSource({ name, state, image: snap ? Array.from(m) : Array.from(com), base: imageStart, body, guard: [...guardSet].sort((a, b) => a - b), platform, needIc, snap, handler, functions });
   return { c, nodes, decoded, fpuRot: rot.size, fpuDyn: !!opts.fpuDyn, optimisticShift: !!opts.optimisticShift, nInsns: decoded.size, nNodes: nodes.length, nBlocks: blocks.size, mode, structureRefused, frameIns, syncAt: syncAt === null ? null : nodes[syncAt].ip, guardBytes: guardSet.size,
     irqPoints: checkIps ? [...checkIps].sort((a, b) => a - b) : null, handler: handler ? { nInsns: handler.nInsns, nBlocks: handler.nBlocks, mode: handler.mode } : null,
-    functions: functions.map((f) => ({ entry: f.off, nInsns: f.nInsns, nBlocks: f.nBlocks, mode: f.mode })) };
+    functions: functions.map((f) => ({ entry: f.off, nInsns: f.nInsns, nBlocks: f.nBlocks, mode: f.mode })), blockIps: [...new Set(blockIps)].sort((a, b) => a - b) };
 }
 
 function blockSucc(b) {
@@ -1998,7 +2010,45 @@ ${handler ? handlerSource(handler, state) : ''}${functions.map(fn).join('\n')}
 `;
 }
 
-function cSource({ name, state, image, base, body, guard, platform, needIc, snap, handler, functions = [] }) {
+/**
+ * The hand-over macros (RC_TICK, RC_SPILL, RC_FILL, RC_IRET...) expanded here, in the text, and their
+ * #defines taken out: PRISM's preprocessor bounds what expansion may add to a file (to its size plus
+ * 200,000 tokens), and HELIUM's 404 tick checks of a thousand tokens each went past it.
+ */
+const EXPANDED = ['RC_TICK', 'RC_SPILL', 'RC_FILL', 'RC_SPILL_ALL', 'RC_FILL_ALL', 'RC_PUT', 'RC_IRET'];
+function expandMacros(text) {
+  const defs = new Map();
+  text = text.replace(/^#define (RC_[A-Z_]+)(\(([^)]*)\))? ((?:[^\n]*\\\n)*[^\n]*)\n/gm, (all, nm, _p, params, bodyText) => {
+    if (!EXPANDED.includes(nm)) return all;
+    defs.set(nm, { params: params ? params.split(',').map((x) => x.trim()) : null, body: bodyText.replace(/\\\n/g, ' ') });
+    return '';
+  });
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = false;
+    for (const [nm, d] of defs) {
+      const re = new RegExp(`\\b${nm}\\b`, 'g');
+      let out = '', at = 0, mt;
+      while ((mt = re.exec(text))) {
+        let end = mt.index + nm.length, body = d.body;
+        if (d.params) {
+          if (text[end] !== '(') continue;
+          let depth = 0, i = end, args = [], from = end + 1;
+          for (; i < text.length; i++) { const c = text[i]; if (c === '(') depth++; else if (c === ')') { if (--depth === 0) break; } else if (c === ',' && depth === 1) { args.push(text.slice(from, i)); from = i + 1; } }
+          args.push(text.slice(from, i));
+          d.params.forEach((pn, k) => { body = body.replace(new RegExp(`\\b${pn}\\b`, 'g'), args[k].trim()); });
+          end = i + 1;
+        }
+        out += text.slice(at, mt.index) + body; at = end; re.lastIndex = end; changed = true;
+      }
+      text = out + text.slice(at);
+    }
+    if (!changed) break;
+  }
+  return text;
+}
+
+function cSource(o) { return expandMacros(cSourceRaw(o)); }
+function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handler, functions = [] }) {
   const r = state.reg, hi = state.regHi ?? [0, 0, 0, 0, 0, 0, 0, 0];
   const par = Array.from({ length: 256 }, (_, v) => { let p = 1; for (let x = v; x; x >>= 1) p ^= x & 1; return p; });
   // The guard as runs [offset, length] over the image.

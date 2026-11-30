@@ -168,9 +168,12 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === 
           mc.tickTimer();
           continue;
         }
-        // Up to the tick in one go; from there one instruction at a time, to the next place it may come.
-        const ahead = Math.max(irq.from, mc.nextTimerCycle) - cpu.cycles;
-        mc.runSlice(ahead > 1 ? Math.min(n - cpu.cycles, ahead, 1 << 20) : 1);
+        // To the snapshot's count in one go; then to the tick in steps of at most a thousand (a write to
+        // the PIT moves it), and from there one instruction at a time, to the next place it may come.
+        // Running straight to the tick passed it whenever the program reprogrammed the PIT on the way:
+        // no tick was ever delivered (HELIUM's oracle sat in its first scene).
+        const ahead = cpu.cycles < irq.from ? irq.from - cpu.cycles : Math.min(1000, mc.nextTimerCycle - cpu.cycles);
+        mc.runSlice(ahead > 1 ? Math.min(n - cpu.cycles, ahead) : 1);
       }
       return cpu.cycles;
     };
@@ -180,7 +183,9 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === 
     const at = m.runTo(n);
     const { fb, dac } = m.frame();
     rows.push({ at, hash: at === n ? frameHash(fb, dac) : null, fault: m.fault() ? String(m.fault().message) : null, done: !!m.dos.programDone,
-      ...(keep.has(n) ? { fb: Buffer.from(fb).toString('base64'), dac: Buffer.from(dac).toString('base64') } : {}) });
+      ...(keep.has(n) ? { fb: Buffer.from(fb).toString('base64'), dac: Buffer.from(dac).toString('base64') } : {}),
+      // RC_KEEPMEM=1: the low megabyte too, to diff a recompiled program's memory against MIRAGE's.
+      ...(keep.has(n) && process.env.RC_KEEPMEM ? { mem: Buffer.from(m.mc.mem.u8.subarray(0, 0x100000)).toString('base64') } : {}) });
     if (at !== n) break;
   }
   process.stdout.write(JSON.stringify(rows));

@@ -22,6 +22,14 @@
 #include <math.h>
 
 typedef struct { int ax, bx, cx, dx, si, di, bp, es, ds, flags; } rc_regs;
+/* RC_TRACE: built with -DRC_TRACE_ON, each block head between the counts rc_trFrom and rc_trTo prints
+   its count, address and registers (tools/recomp/trace.mjs holds them to MIRAGE's). */
+#ifdef RC_TRACE_ON
+extern double rc_trFrom, rc_trTo;
+#define RC_TRACE(IP) if (ic >= rc_trFrom && ic < rc_trTo) printf("T %.0f %x %x %x %x %x %x %x %x %x %x\n", ic, IP, ax, cx, dx, bx, sp, bp, si, di, (fC|fP<<2|fA<<4|fZ<<6|fS<<7|fO<<11));
+#else
+#define RC_TRACE(IP)
+#endif
 int rc_main(void);
 extern double rc_ic;           /* the instruction count at the last port read or frame point */
 

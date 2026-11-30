@@ -25,12 +25,12 @@ import { oracleHashes, frameHash } from './oracle.mjs';
 const CLANG = process.env.CC ?? '/usr/bin/clang';
 const SDL2_CONFIG = process.env.SDL2_CONFIG ?? '/opt/homebrew/bin/sdl2-config';
 
-export function buildNative(name, prep, opts = {}) {
+export function buildNative(name, prep, opts = {}, { defines = [], suffix = '' } = {}) {
   const { tr, file } = translate(name, prep, opts);
   const sdl = execFileSync(SDL2_CONFIG, ['--cflags', '--libs'], { encoding: 'utf8' }).trim().split(/\s+/);
-  const exe = join(OUT, `rc_${file.replace(/\.c$/, '')}`);
+  const exe = join(OUT, `rc_${file.replace(/\.c$/, '')}${suffix}`);
   const t0 = performance.now();
-  execFileSync(CLANG, ['-O2', '-ffp-contract=off', '-fwrapv', '-fno-strict-aliasing', '-Wall', '-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-const-variable', '-Wno-unused-function', '-o', exe,
+  execFileSync(CLANG, ['-O2', '-ffp-contract=off', '-fwrapv', '-fno-strict-aliasing', '-Wall', '-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-const-variable', '-Wno-unused-function', ...defines.map((d) => `-D${d}`), '-o', exe,
     join(OUT, file), join(HERE, 'native', 'rc_sdl.c'), ...sdl], { stdio: ['ignore', 'inherit', 'inherit'] });
   return { exe, tr, ms: performance.now() - t0 };
 }
