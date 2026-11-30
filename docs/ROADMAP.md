@@ -168,6 +168,35 @@ resumes a program at the instant it was taken. The name: what a mirage promises,
 | **OASIS in the pages, for every world**: the page's OASIS panel speaks of Linux alone, while images are `dos` too (C-Dogs, DOOM) and will be `win16`/`win32`. One OASIS source for the pages, each image started on the machine its `world` names; the hosted examples (`examples/manifest.json`: a file, its licence, a picture) stay beside it, simpler for what is kept here — a 4 KB demo needs no recipe of layers | M |
 | **One showcase**: the home page has three kinds of cards (the DOS examples, the OASIS Linux images, "Booted by MIRAGE"), each from its own list and drawn its own way; the machines page another. One list — the examples' manifest and the OASIS index merged, each entry with its world, picture and provenance (kept here, or fetched from its source) — filtered by world wherever it is shown. The Linux intros of pouët and scene.org enter it as any entry | M |
 
+## Node in a web page — for developers
+
+What would make MIRAGE's node worth using in someone else's page. The field: StackBlitz's WebContainers
+(Node built for the browser, the most compatible, its dev servers previewed in the page; proprietary, a
+commercial licence in production), CodeSandbox's Nodebox and Sandpack (a Node layer in JavaScript, light,
+partial), and the x86 emulators that run the real `node` under a kernel (compatible, heavy and slow).
+MIRAGE's node is MIT and self-hostable, runs the guest's JavaScript in the browser's own engine (no
+emulation), is deterministic (the guest's clock and randomness: reproducible tests, tutorials, graded
+exercises), keeps a machine as a moment, and shares one machine with BusyBox, x86 programs and CPython
+(WASI) through child_process. The aim is not WebContainers' breadth but the places where only MIRAGE is:
+an open, embeddable Node for documentation and courses; reproducible sandboxes; Node, Python and native
+programs in one page.
+
+Measured 2026-11-30: no server at all. `net.createServer` and `http.createServer` throw (src/node/http.js);
+the HTTP client goes through the host's fetch (the FETCH call), not sockets; the kernel has AF_UNIX stream
+sockets only, AF_INET answers EAFNOSUPPORT (src/linux.js). In the order they matter:
+
+| Item | Effort |
+|---|---|
+| **TCP on loopback in the kernel**: AF_INET stream sockets on 127.0.0.1 -- socket, bind, listen, accept, connect, getsockname, a port table -- on the AF_UNIX machinery (a connection is two buffers, each the other's peer). x86 servers gain it too (BusyBox httpd, a CPython `http.server` under WASI) | M |
+| **net and http servers in node**: net.Server and net.Socket over those sockets in the event loop (a poll the kernel wakes, as for a child's end); http.Server -- the request parser, ServerResponse, keep-alive and chunked bodies, `upgrade` -- enough for Express, Fastify and Koa, checked against Node 26 by tools/node/check.mjs (a server and a client in one script) | M–L |
+| **A server previewed in the page**: a service worker relays requests for a reserved path (`/__mirage/<port>/...`) to the page, which hands them to the machine as connections to that port and streams the answer back; an iframe on it shows the app. Then WebSocket through the same relay, for Vite's hot reload | M, then M |
+| **An embedding API, published on npm**: `const m = await Mirage.node({ files, image })`, `m.spawn(cmd, args)` with its output as streams, `m.fs` (read, write, watch), a terminal to attach, `m.preview(port)`, `m.keep()` and starting from a kept moment; the cross-origin isolation it needs (COOP and COEP, as WebContainers) said in one place | M |
+| **npm that feels instant**: packages kept in Cache Storage across visits and pages, a machine kept after `npm install`, a start under a second from a kept moment; how long each step takes, measured | M |
+| **A playground page**: an editor, a terminal and the preview side by side, with templates (Express, TypeScript, a Python script called from Node, a CLI from npm); a link carries the files | M |
+| **Developer documentation**: the API, the headers, examples to copy, the download size and start time as measured, the limits said plainly | S–M |
+| **A compatibility table, generated**: Node's modules and a list of npm tools run by our own tests (Vite's build, esbuild-wasm, Express, Vitest, Prettier, ESLint), so that it stays true | S, then each tool S–M |
+| **The gaps those tools will show**: the REPL (S), fork and IPC (M), worker_threads (L), Brotli and zstd (M), `npm audit` (a POST through FETCH, S), time spent in the script charged to the guest's clock (S) | S–L |
+
 ## The project
 
 | Item | Effort |
