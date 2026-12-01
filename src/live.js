@@ -33,6 +33,22 @@ server.listen(4000, () => {
   c.on('data', (d) => { console.log('echoed:', String(d)); c.end(); server.close(); });
 });
 ` } },
+  'node/express': { image: 'linux/oasis-node', run: 'npm start', files: {
+    'server.js': `// Express from npm: Run installs it (npm install) the first time, then starts the server.
+const express = require('express');
+const app = express();
+app.use(express.json());
+app.get('/', (req, res) => res.send('<h1>Express in OASIS Live</h1><p><a href="/api/hello?name=you">/api/hello</a></p>'));
+app.get('/api/hello', (req, res) => res.json({ hello: req.query.name || 'world', at: new Date().toISOString() }));
+app.listen(3000, () => console.log('Express on http://localhost:3000'));
+`,
+    'package.json': `{
+  "name": "express-demo",
+  "private": true,
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^5.1.0" }
+}
+` } },
 };
 
 const STORE = 'oasis-live:files';
@@ -67,7 +83,8 @@ async function tree(name) {
 
 function stop() {
   if (!running) return;
-  running.stop(); running = null; status('stopped'); showPorts();
+  if (running.keepInto) { keep(running, running.keepInto); running.done(); }
+  running.stop(); running = null; status('stopped'); showPorts(); $('run').textContent = 'Run';
   $('run').disabled = false; $('stop').disabled = true;
 }
 
@@ -78,19 +95,26 @@ async function run() {
   out(`$ ${files.run}\n`);
   try {
     const { img, tree: t } = await tree(imageFor(files.run));
-    // The files at /w, afresh: what the last run left there goes.
-    if (t.nodes.has('/w')) t.remove('/w');
-    t.mkdir('/w');
+    // The files at /w, afresh -- but what npm made there (node_modules, package-lock.json) stays.
+    if (!t.nodes.has('/w')) t.mkdir('/w');
+    for (const k of [...(t.kids.get('/w') || [])]) if (!KEEP('/w/' + k)) t.remove('/w/' + k);
+    // Dependencies not installed yet, or changed since: npm install first, said in the command shown.
+    const deps = depsKey(), install = deps && t.installedFor !== deps;
+    const cmd = install ? `npm install && ${files.run}` : files.run;
+    if (install) $('out').textContent = `$ ${cmd}\n`;
     const enc = new TextEncoder();
     for (const [n, src] of Object.entries(files.files)) {
       const parts = n.split('/'); for (let i = 1; i < parts.length; i++) { const d = '/w/' + parts.slice(0, i).join('/'); if (!t.nodes.has(d)) t.mkdir(d); }
       t.file('/w/' + n, enc.encode(src));
     }
     const e = img.entry || {};
-    const run = { ...img, entry: { ...e, run: '/bin/sh', args: ['-c', files.run], cwd: '/w', console: undefined, env: { ...(e.env || {}), NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_FUND: 'false' } } };
+    const run = { ...img, entry: { ...e, run: '/bin/sh', args: ['-c', cmd], cwd: '/w', console: undefined, env: { ...(e.env || {}), NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_FUND: 'false' } } };
     status(`running ${files.run}`);
+    const done = () => { if (install && t.nodes.has('/w/node_modules')) t.installedFor = deps; };
     running = await startLinux({ canvas: $('screen'), img: run, host: t.host(), onOutput: out,
-      onStatus: (s) => { if (/^exited|^\S*Error/.test(s)) { status(s); $('run').disabled = false; $('stop').disabled = true; } } });
+      onStatus: (st) => { if (/^exited|^\S*Error/.test(st)) { status(st); keep(running, t); done(); $('run').disabled = false; $('run').textContent = 'Run'; $('stop').disabled = true; } } });
+    running.keepInto = t; running.done = done;
+    $('run').disabled = false; $('run').textContent = 'Restart';                 // a server runs on: Run starts it afresh
     $('stop').disabled = false;
     watchPorts(running);
   } catch (err) { status(String(err.message || err)); $('run').disabled = false; }
@@ -122,6 +146,25 @@ function watchPorts(s) {
 }
 
 /*
+ * WHAT NPM MAKES in /w is kept from one run to the next, in the image's tree: node_modules and the lock
+ * file, taken from what the run changed (lx.changes) when it ends or is stopped. The dependencies they
+ * were installed for are remembered; Run installs again only when package.json's have changed.
+ */
+const KEEP = (p) => p === '/w/node_modules' || p.startsWith('/w/node_modules/') || p === '/w/package-lock.json';
+function keep(s, t) {
+  if (!s || !s.lx || s.kept) return;
+  s.kept = true;
+  const c = s.lx.changes();
+  for (const p of c.removed) if (KEEP(p)) t.remove(p);
+  for (const d of c.dirs.filter((x) => KEEP(x.path)).sort((a, b) => a.path.length - b.path.length)) if (!t.nodes.has(d.path)) t.mkdir(d.path, d.mode ?? 0o755);
+  for (const f of c.files) if (KEEP(f.path)) t.file(f.path, f.bytes.slice(), f.mode ?? 0o644);
+  for (const l of c.links) if (KEEP(l.path)) t.symlink(l.path, l.target);
+}
+function depsKey() {
+  try { const p = JSON.parse(files.files['package.json'] || 'null'); const d = { ...(p && p.dependencies), ...(p && p.devDependencies) }; return Object.keys(d).length ? JSON.stringify(d) : ''; } catch { return ''; }
+}
+
+/*
  * WHAT RUNS is the command, as in a terminal or package.json's scripts -- not a file marked "main": it
  * says `node server.js`, `python app.py` or `npm start` alike. Until it is typed, it follows the files:
  * a package.json with a start script is `npm start`, else the first runnable file.
@@ -132,8 +175,8 @@ function defaultCommand() {
   const f = Object.keys(files.files).find((n) => RUNNER(n));
   return f ? `${RUNNER(f)} ${f}` : '';
 }
-/** The image a command needs: npm's for npm and npx (MIRAGE's node, npm beside it), else the example's. */
-const imageFor = (cmd) => (/^(npm|npx)\b/.test(cmd) ? 'linux/oasis-npm-11.20' : files.image);
+/** The image a command needs: npm's for npm, npx or a package.json (MIRAGE's node, npm beside it), else the example's. */
+const imageFor = (cmd) => (/^(npm|npx)\b/.test(cmd) || 'package.json' in files.files ? 'linux/oasis-npm-11.20' : files.image);
 const follow = () => { if (files.auto) { files.run = defaultCommand(); $('cmd').value = files.run; } };
 
 function fileActions() {
