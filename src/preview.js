@@ -63,7 +63,15 @@ export async function exchange(conn, { method = 'GET', path = '/', headers = [],
  * The page's side: the service worker registered, its requests answered from the machine `getLx()` gives
  * (null: none runs). The preview of port P is at previewUrl(P).
  */
-export async function installPreview(getLx) {
+/*
+ * Between reads, the machine is woken and the page yields through a MessageChannel, not a timer: the
+ * preview's tab is in front, so this page is hidden, and a hidden page's timers wait up to a second each
+ * -- the machine's own when it waits, and this one's. After a while of nothing, a timer again.
+ */
+const yieldNow = () => new Promise((res) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); res(); }; c.port2.postMessage(0); });
+export const waker = (wake) => { let n = 0; return () => { if (wake) wake(); return ++n < 2000 ? yieldNow() : new Promise((res) => setTimeout(res, 4)); }; };
+
+export async function installPreview(getLx, wake = null) {
   if (!('serviceWorker' in navigator)) return false;
   navigator.serviceWorker.addEventListener('message', async (ev) => {
     const q = ev.data, reply = ev.ports[0];
@@ -71,7 +79,7 @@ export async function installPreview(getLx) {
     const lx = getLx(), conn = lx && lx.connectPort(q.port);
     if (!conn) { reply.postMessage({ status: 502, statusText: 'Bad Gateway', headers: [['content-type', 'text/plain']], body: enc.encode(`nothing listens on port ${q.port} in the machine\n`) }); return; }
     try {
-      const r = await exchange(conn, q, () => new Promise((res) => setTimeout(res, 4)));
+      const r = await exchange(conn, q, waker(wake));
       reply.postMessage(r, [r.body.buffer]);
     } catch (e) { reply.postMessage({ status: 502, statusText: 'Bad Gateway', headers: [['content-type', 'text/plain']], body: enc.encode(String(e.message || e) + '\n') }); }
   });

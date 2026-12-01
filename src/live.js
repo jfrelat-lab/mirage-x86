@@ -107,7 +107,7 @@ function showPorts(ports = []) {
     const b = document.createElement('button'); b.className = 'preview'; b.textContent = `Open :${p} ↗`; b.title = `What the server on port ${p} answers, in a tab of its own`;
     b.onclick = async () => {
       const w = window.open('about:blank', `oasis-live-${p}`);              // opened in the click, as a browser wants a pop-up
-      if (!previewing) previewing = installPreview(() => (running && running.lx) || null);
+      if (!previewing) previewing = installPreview(() => (running && running.lx) || null, () => running && running.wake());
       if (!(await previewing)) { status('this browser has no service workers: no preview'); if (w) w.close(); return; }
       if (w) w.location.href = previewUrl(p);
     };

@@ -546,7 +546,7 @@ async function linux(world = 'linux') {
         bar.replaceChildren(...ports.map((p) => {
           const b = document.createElement('button'); b.textContent = `Preview :${p}`; b.title = `What the server on port ${p} of the machine answers`;
           b.onclick = async () => {
-            if (!previewing) previewing = installPreview(() => (window.mirage && window.mirage.lx) || null);
+            if (!previewing) previewing = installPreview(() => (window.mirage && window.mirage.lx) || null, () => window.mirage && window.mirage.wake && window.mirage.wake());
             if (!(await previewing)) { log('preview: this browser has no service workers'); return; }
             frame.hidden = false; frame.src = previewUrl(p);
             const a = $('previewOpen'); a.href = previewUrl(p); a.hidden = false;

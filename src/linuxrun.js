@@ -301,6 +301,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, onOut
     /** A Windows program's icon once it has ended, for the desktop the page shows then (src/machines.js). */
     programIcon: () => (w32wm && w32loaded ? w32wm.icon(w32loaded.x) : null),
     pause(on) { paused = on; },
+    /** Run now rather than at the next timer: a hidden tab's timers wait up to a second (src/preview.js). */
+    wake() { if (!stopped) tick.port2.postMessage(0); },
     stop() {
       stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; keyboard.detach(window); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
       window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
