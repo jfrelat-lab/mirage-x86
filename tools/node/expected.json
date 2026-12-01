@@ -296,5 +296,12 @@
   "files": {
    "main.js": "\nconst http = require('http');\nconst srv = http.createServer((req, res) => res.end('plain')).on('upgrade', (req, sock, head) => {\n  console.log('server upgrade', req.method, req.url, req.headers.upgrade, req.upgrade, head.toString());\n  sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: echo\\r\\nConnection: Upgrade\\r\\n\\r\\nwelcome;');\n  sock.on('data', (d) => sock.write(d.toString().toUpperCase())).on('end', () => { console.log('server end'); sock.end(); });\n}).listen(0, '127.0.0.1', () => {\n  const port = srv.address().port;\n  http.get({ host: '127.0.0.1', port, path: '/' }, (r) => { r.on('data', (d) => console.log('plain', String(d))).on('end', () => {\n    const q = http.request({ host: '127.0.0.1', port, path: '/ws?x=1', headers: { Connection: 'Upgrade', Upgrade: 'echo' } });\n    q.on('upgrade', (res, sock, head) => {\n      console.log('client upgrade', res.statusCode, res.statusMessage, res.headers.upgrade, res.headers.connection);\n      let got = head.toString();\n      sock.on('data', (d) => { got += d; if (got.endsWith('HELLO')) { console.log(got); sock.end(); srv.close(() => console.log('closed')); } });\n      sock.write('hello');\n    });\n    q.end('early');\n  }); });\n});\n"
   }
+ },
+ "bufferstatics": {
+  "out": "[\n  'poolSize',        'from',\n  'copyBytesFrom',   'of',\n  'alloc',           'allocUnsafe',\n  'allocUnsafeSlow', 'isBuffer',\n  'compare',         'isEncoding',\n  'concat',          'byteLength',\n  'stringLength'\n] true <Buffer 01 02 61>\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// safer-buffer's way (under iconv-lite, under Express): Buffer's statics copied by for..in.\nconst copy = {}; for (const k in Buffer) copy[k] = Buffer[k];\nconsole.log(Object.keys(Buffer), copy.isBuffer(Buffer.from('x')), copy.concat([Buffer.of(1, 2), copy.from('a')]));\n"
+  }
  }
 }

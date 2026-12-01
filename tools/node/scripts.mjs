@@ -523,5 +523,10 @@ const srv = http.createServer((req, res) => res.end('plain')).on('upgrade', (req
   }); });
 });
 ` } },
+  bufferstatics: { files: { 'main.js': `
+// safer-buffer's way (under iconv-lite, under Express): Buffer's statics copied by for..in.
+const copy = {}; for (const k in Buffer) copy[k] = Buffer[k];
+console.log(Object.keys(Buffer), copy.isBuffer(Buffer.from('x')), copy.concat([Buffer.of(1, 2), copy.from('a')]));
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };

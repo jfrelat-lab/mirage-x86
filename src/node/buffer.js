@@ -223,6 +223,12 @@ export function buffer(N) {
 
   const kMaxLength = 2 ** 32, constants = { MAX_LENGTH: kMaxLength, MAX_STRING_LENGTH: 2 ** 29 - 24 };
   Buffer.poolSize = 8192;
+  if (!Buffer.of) Buffer.of = function of(...items) { return Buffer.from(items); };
+  Buffer.stringLength = Buffer.byteLength;                                     // an old alias Node still has
+  // Enumerable, in Node's order, as copies by for..in see them (safer-buffer, under iconv-lite, under Express).
+  for (const k of ['poolSize', 'from', 'copyBytesFrom', 'of', 'alloc', 'allocUnsafe', 'allocUnsafeSlow', 'isBuffer', 'compare', 'isEncoding', 'concat', 'byteLength', 'stringLength']) {
+    const v = Buffer[k]; delete Buffer[k]; Buffer[k] = v;
+  }
   N.Buffer = Buffer;
   N.encodeBuffer = encode; N.decodeBuffer = decode; N.normEncoding = norm;
   N.bufferModule = { Buffer, SlowBuffer: Buffer, kMaxLength, kStringMaxLength: constants.MAX_STRING_LENGTH, constants, INSPECT_MAX_BYTES: 50,
