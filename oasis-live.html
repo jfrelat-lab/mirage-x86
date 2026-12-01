@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OASIS Live</title>
+<meta name="description" content="Write a Node.js program and run it in the page, in an OASIS image on MIRAGE-LINUX.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="site.css">
+<!--
+  OASIS Live: write a program's files, run them in an OASIS image, see what they print -- the way PRISM's
+  Live C runs typed C. An example names its image and its command (src/live.js); the machine has no
+  screen here, only its output.
+-->
+<style>
+  body { margin: 0; background: #0b0f14; color: #d6e2dc; font: 14px/1.45 system-ui, sans-serif; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid #1d2a33; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; } header a { color: #7fc8a9; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 16px; height: calc(100vh - 70px); box-sizing: border-box; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; height: auto; } }
+  .pane { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
+  #tabs { display: flex; gap: 4px; flex-wrap: wrap; } button, select, input { background: #131c24; color: inherit; border: 1px solid #24343f; border-radius: 5px; padding: 4px 9px; font: inherit; }
+  button[aria-pressed="true"] { background: #1f3b31; border-color: #3f7a63; } button:disabled { opacity: .45; }
+  textarea, #out { flex: 1; min-height: 300px; margin: 0; background: #070a0e; color: #d6e2dc; border: 1px solid #1d2a33; border-radius: 6px; padding: 10px; font: 13px/1.5 ui-monospace, monospace; resize: none; tab-size: 2; overflow: auto; white-space: pre-wrap; }
+  .row { display: flex; gap: 6px; align-items: center; } #cmd { flex: 1; font-family: ui-monospace, monospace; }
+  #status { color: #8aa59a; font-size: 13px; } #screen { display: none; }
+</style>
+</head>
+<body>
+<header><h1>OASIS Live</h1><span>Node.js in the page, on MIRAGE-LINUX</span><a href="machines.html">Machines</a><a href="oasis.html">OASIS</a>
+  <label>Example <select id="example"><option value="">(yours)</option></select></label></header>
+<main>
+  <section class="pane"><div class="row"><div id="tabs"></div><button id="newFile" title="Another file in /w">+</button></div>
+    <textarea id="src" spellcheck="false" aria-label="The file's source"></textarea></section>
+  <section class="pane"><div class="row"><input id="cmd" aria-label="The command run in /w"><button id="run">Run</button><button id="stop" disabled>Stop</button></div>
+    <pre id="out" aria-live="polite"></pre><div id="status">loading…</div><canvas id="screen" width="640" height="400"></canvas></section>
+</main>
+<script type="module">
+import { startLive } from './src/live.js';
+startLive();
+</script>
+</body>
+</html>

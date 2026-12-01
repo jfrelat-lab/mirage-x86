@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - A web server running in the Linux machine, such as a Node.js app, can be previewed in the page.
 - Express runs on Node.js.
+- OASIS Live: write a Node.js program in the page and run it.
 
 ## 2026-11-30
 
