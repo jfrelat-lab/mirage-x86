@@ -480,5 +480,28 @@ srv.listen(0, '127.0.0.1', () => {
   c.end('GET /last HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');
 });
 ` } },
+  httpclient: { files: { 'main.js': `
+const http = require('http');
+const srv = http.createServer((req, res) => {
+  let b = ''; req.on('data', (d) => b += d).on('end', () => {
+    if (req.url === '/len') res.end('fixed:' + req.method + ':' + b);
+    else { res.setHeader('Set-Cookie', ['a=1', 'b=2']); res.write('one,'); setTimeout(() => res.end('two'), 5); }
+  });
+}).listen(0, '127.0.0.1', () => {
+  const port = srv.address().port, seen = (r) => [r.statusCode, r.statusMessage, r.headers['content-length'], r.headers['transfer-encoding'], r.headers['set-cookie']];
+  http.get('http://127.0.0.1:' + port + '/chunks', (r) => {
+    let t = ''; r.setEncoding('utf8'); r.on('data', (d) => t += d).on('end', () => {
+      console.log(seen(r), t, r.complete);
+      const q = http.request({ host: '127.0.0.1', port, path: '/len', method: 'POST', headers: { 'X-Y': 'z' } }, (r) => {
+        let t = ''; r.on('data', (d) => t += d).on('end', () => {
+          console.log(seen(r), t);
+          http.get({ port: 1, host: '127.0.0.1' }).on('error', (e) => { console.log(e.code, e.message); srv.close(() => console.log('closed')); });
+        });
+      });
+      q.write('ab'); q.end('cd');
+    });
+  });
+});
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };

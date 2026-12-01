@@ -278,4 +278,52 @@ export function net(N) {
     closeIdleConnections() {}
   }
   Object.assign(httpMod, { Server: HttpServer, createServer: (o, h) => new HttpServer(o, h), ServerResponse, IncomingMessage: httpMod.IncomingMessage });
+  // ---- http.request to the loopback: over a Socket, the response parsed here ---------------------------
+  const CR = httpMod.ClientRequest, viaFetch = CR.prototype._send;
+  CR.prototype._send = function () {
+    if (this.protocol !== 'http:' || !loopback(this.host)) return viaFetch.call(this);
+    const s = this.socket = new Socket().connect(+this.port, '127.0.0.1');
+    const body = this._body.length ? Buffer.concat(this._body) : null, h = this.getHeaders();
+    const lines = [`${this.method} ${this.path} HTTP/1.1`];
+    if (!('host' in h)) lines.push(`Host: ${this.host}${+this.port === 80 ? '' : ':' + this.port}`);
+    for (const k of Object.keys(h)) for (const v of [].concat(h[k])) lines.push(`${this._names[k] || k}: ${v}`);
+    if (body && !('content-length' in h) && !('transfer-encoding' in h)) lines.push(`Content-Length: ${body.length}`);
+    if (!('connection' in h)) lines.push('Connection: close');
+    s.on('error', (e) => this.emit('error', e));
+    s.write(lines.join('\r\n') + '\r\n\r\n'); if (body) s.write(body);
+    let buf = Buffer.alloc(0), m = null, left = -1, chunked = false;
+    const done = () => { if (!m.complete) { m.complete = true; m.push(null); s.end(); } };
+    const pump = () => {
+      if (!m) {
+        const e = buf.indexOf('\r\n\r\n'); if (e < 0) return;
+        const head = buf.subarray(0, e).toString('latin1').split('\r\n'); buf = buf.subarray(e + 4);
+        const [, code, ...msg] = head[0].split(' ');
+        m = this.res = new httpMod.IncomingMessage(s);
+        m.statusCode = +code; m.statusMessage = msg.join(' ');
+        for (const l of head.slice(1)) {
+          const k = l.indexOf(':'); if (k < 0) continue;
+          const n = l.slice(0, k), v = l.slice(k + 1).trim(), lc = n.toLowerCase();
+          m.rawHeaders.push(n, v);
+          m.headers[lc] = lc in m.headers ? (lc === 'set-cookie' ? [].concat(m.headers[lc], v) : `${m.headers[lc]}, ${v}`) : (lc === 'set-cookie' ? [v] : v);
+        }
+        chunked = /chunked/i.test(m.headers['transfer-encoding'] || '');
+        left = this.method === 'HEAD' || m.statusCode === 204 || m.statusCode === 304 ? 0 : 'content-length' in m.headers ? +m.headers['content-length'] : -1;
+        this.emit('response', m);
+      }
+      if (chunked) {
+        for (;;) {
+          const e = buf.indexOf('\r\n'); if (e < 0) return;
+          const n = parseInt(buf.subarray(0, e).toString('latin1'), 16);
+          if (n === 0) { done(); return; }
+          if (buf.length < e + 2 + n + 2) return;
+          m.push(Buffer.from(buf.subarray(e + 2, e + 2 + n))); buf = buf.subarray(e + 4 + n);
+        }
+      }
+      if (left < 0) { if (buf.length) m.push(Buffer.from(buf)); buf = Buffer.alloc(0); return; }   // to the end of the connection
+      const n = Math.min(left, buf.length); if (n) { m.push(Buffer.from(buf.subarray(0, n))); buf = buf.subarray(n); left -= n; }
+      if (!left) done();
+    };
+    s.on('data', (d) => { buf = Buffer.concat([buf, d]); pump(); });
+    s.on('end', () => { if (m) done(); else this.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })); });
+  };
 }
