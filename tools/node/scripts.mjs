@@ -503,5 +503,25 @@ const srv = http.createServer((req, res) => {
   });
 });
 ` } },
+  httpupgrade: { files: { 'main.js': `
+const http = require('http');
+const srv = http.createServer((req, res) => res.end('plain')).on('upgrade', (req, sock, head) => {
+  console.log('server upgrade', req.method, req.url, req.headers.upgrade, req.upgrade, head.toString());
+  sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: echo\\r\\nConnection: Upgrade\\r\\n\\r\\nwelcome;');
+  sock.on('data', (d) => sock.write(d.toString().toUpperCase())).on('end', () => { console.log('server end'); sock.end(); });
+}).listen(0, '127.0.0.1', () => {
+  const port = srv.address().port;
+  http.get({ host: '127.0.0.1', port, path: '/' }, (r) => { r.on('data', (d) => console.log('plain', String(d))).on('end', () => {
+    const q = http.request({ host: '127.0.0.1', port, path: '/ws?x=1', headers: { Connection: 'Upgrade', Upgrade: 'echo' } });
+    q.on('upgrade', (res, sock, head) => {
+      console.log('client upgrade', res.statusCode, res.statusMessage, res.headers.upgrade, res.headers.connection);
+      let got = head.toString();
+      sock.on('data', (d) => { got += d; if (got.endsWith('HELLO')) { console.log(got); sock.end(); srv.close(() => console.log('closed')); } });
+      sock.write('hello');
+    });
+    q.end('early');
+  }); });
+});
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };

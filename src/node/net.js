@@ -219,7 +219,7 @@ export function net(N) {
   }
   // One connection: requests read one after the other (keep-alive), each answered before the next is parsed.
   const serve = (server, socket) => {
-    let buf = Buffer.alloc(0), cur = null, busy = false;
+    let buf = Buffer.alloc(0), cur = null, busy = false, ended = false;
     const next = () => {
       if (busy) return;
       const end = buf.indexOf('\r\n\r\n');
@@ -238,9 +238,16 @@ export function net(N) {
       const conn = (req.headers.connection || '').toLowerCase();
       const keep = req.httpVersion === '1.1' ? conn !== 'close' : conn === 'keep-alive';
       const res = new ServerResponse(req, socket, keep);
+      // An upgrade the server listens for: the socket is the listener's from here, with what followed the head.
+      if (req.headers.upgrade && /upgrade/.test(conn) && server.listenerCount('upgrade')) {
+        socket.removeListener('data', onData); socket.removeListener('end', onEnd); req.upgrade = true; req.complete = true; req.push(null);
+        const head = Buffer.from(buf); buf = Buffer.alloc(0);
+        server.emit('upgrade', req, socket, head);
+        return;
+      }
       busy = true;
       cur = { req, left: +(req.headers['content-length'] || 0), chunked: /chunked/i.test(req.headers['transfer-encoding'] || '') };
-      res.once('_done', () => { busy = false; cur = null; if (!keep) socket.end(); else next(); });
+      res.once('_done', () => { busy = false; cur = null; if (!keep) socket.end(); else { next(); if (!busy && ended) socket.end(); } });
       server.emit('request', req, res);
       body();
     };
@@ -261,13 +268,16 @@ export function net(N) {
       }
       if (!req.complete) { req.complete = true; req.push(null); }
     };
-    socket.on('data', (d) => { buf = Buffer.concat([buf, d]); if (cur && !cur.req.complete) body(); else next(); });
+    const onData = (d) => { buf = Buffer.concat([buf, d]); if (cur && !cur.req.complete) body(); else next(); };
+    socket.on('data', onData);
+    const onEnd = () => { ended = true; if (!busy) socket.end(); };
+    socket.on('end', onEnd);       // half open, as Node's: the answers first, then the end
     socket.on('error', (e) => server.emit('clientError', e, socket));
   };
   class HttpServer extends Server {
     constructor(opts, handler) {
       if (typeof opts === 'function') { handler = opts; opts = {}; }
-      super(opts || {});
+      super({ allowHalfOpen: true, ...opts });
       this.timeout = 0; this.keepAliveTimeout = 5000; this.headersTimeout = 60000; this.requestTimeout = 300000; this.maxHeadersCount = null;
       if (handler) this.on('request', handler);
       this.on('connection', (s) => serve(this, s));
@@ -308,6 +318,13 @@ export function net(N) {
         }
         chunked = /chunked/i.test(m.headers['transfer-encoding'] || '');
         left = this.method === 'HEAD' || m.statusCode === 204 || m.statusCode === 304 ? 0 : 'content-length' in m.headers ? +m.headers['content-length'] : -1;
+        if (m.statusCode === 101) {                                     // switched: the socket and what followed are the caller's
+          s.removeListener('data', onData); s.removeListener('end', onEnd);
+          m.upgrade = true; m.complete = true; m.push(null);
+          const head = Buffer.from(buf); buf = Buffer.alloc(0);
+          if (this.listenerCount('upgrade')) this.emit('upgrade', m, s, head); else s.destroy();
+          return;
+        }
         this.emit('response', m);
       }
       if (chunked) {
@@ -323,7 +340,8 @@ export function net(N) {
       const n = Math.min(left, buf.length); if (n) { m.push(Buffer.from(buf.subarray(0, n))); buf = buf.subarray(n); left -= n; }
       if (!left) done();
     };
-    s.on('data', (d) => { buf = Buffer.concat([buf, d]); pump(); });
-    s.on('end', () => { if (m) done(); else this.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })); });
+    const onData = (d) => { buf = Buffer.concat([buf, d]); pump(); };
+    const onEnd = () => { if (m) done(); else this.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })); };
+    s.on('data', onData); s.on('end', onEnd);
   };
 }
