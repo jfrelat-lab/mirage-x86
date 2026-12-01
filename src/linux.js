@@ -2057,7 +2057,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   lx.shm = new Map(); lx.shmNext = 1;
   // Open while a descriptor holds it — or while it waits in a listener's queue: a client may write
   // before the server accepts, and the bytes wait for it.
-  const sockOpen = (sk) => sk.pending || [fds, ...lx.procs.map((q) => q.fds)].some((t) => t.some((f) => f && f.sk === sk));
+  const sockOpen = (sk) => sk.pending || sk.hostOpen || [fds, ...lx.procs.map((q) => q.fds)].some((t) => t.some((f) => f && f.sk === sk));
   const sockAddr = (addr, len) => {                         // sockaddr_un -> { abstract, name }; sockaddr_in -> { inet, port, any }
     if (!addr || len < 3) return null;
     const fam = rd8(addr) | (rd8(addr + 1) << 8);
@@ -2152,6 +2152,29 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (val) wr32(val, opt === 3 ? 1 : 0); if (lenp) wr32(lenp, 4); return 0;   // SO_TYPE: stream; SO_ERROR: none
     },
   };
+  /*
+   * A connection made from outside the machine to a port of its loopback -- the page's preview of a
+   * server (src/preview.js) -- as connect() makes one: the listener accepts a socket like any other, its
+   * peer held by the host, open until close(). null when nothing listens there.
+   */
+  lx.connectPort = (port) => {
+    const target = lx.ports.get(port);
+    if (!target || target.st !== 'listening' || !sockOpen(target)) return null;
+    const cl = newSock(true); cl.hostOpen = true;
+    if (inetBind(cl, 0, false)) return null;
+    const srv = newSock(true); srv.pending = true; srv.st = cl.st = 'connected'; srv.peer = cl; cl.peer = srv; srv.name = target.name;
+    target.q.push(srv);
+    return {
+      write: (bytes) => { if (!cl.shutWr) for (const b of bytes) srv.rx.push(b); },
+      read: () => Uint8Array.from(cl.rx.splice(0)),
+      /** The server has said all: nothing left to read and its side written to the end or closed. */
+      ended: () => !cl.rx.length && (srv.shutWr || (!srv.pending && !sockOpen(srv))),
+      end: () => { cl.shutWr = true; },
+      close: () => { cl.hostOpen = false; cl.shutWr = true; },
+    };
+  };
+  /** The ports something listens on, for the page to offer their preview. */
+  lx.listeningPorts = () => [...lx.ports].filter(([, sk]) => sk.st === 'listening' && sockOpen(sk)).map(([p]) => p).sort((a, b) => a - b);
   const sockRead = (f, n) => {
     const sk = f.sk;
     if (sk.st !== 'connected') return -107;

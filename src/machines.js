@@ -23,6 +23,7 @@ import { AudioOut } from './audio-out.js';
 import { installFullscreen } from './fullscreen.js';
 import { canRecord, startRecording, saveRecording } from './recorder.js';
 import { startLinux, oasisHost } from './linuxrun.js';
+import { installPreview, previewUrl } from './preview.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen'), over = $('over'), status = $('status'), hint = $('hint');
@@ -526,8 +527,37 @@ async function linux(world = 'linux') {
       window.mirage = s;
       setState('running');
       canvas.focus();
+      if (isLinux) watchPorts(s);
       preparing(s.resumed ? null : img.prepare);                     // a kept moment has computed it already
     } catch (e) { status.textContent = String(e.message || e); setState('failed', 'err'); }
+  };
+  /*
+   * A server in the machine (node's http.Server, BusyBox's httpd): while a port listens, a button for
+   * its preview -- an iframe on /__mirage/<port>/, the service worker relaying it (src/preview.js).
+   */
+  let previewing = null;
+  const watchPorts = (s) => {
+    const bar = $('ports'), frame = $('preview');
+    const tick = () => {
+      if (window.mirage !== s) { bar.replaceChildren(); frame.hidden = true; frame.src = 'about:blank'; return; }
+      const ports = s.lx.listeningPorts().filter((p) => p >= 1024);
+      if (bar.dataset.ports !== ports.join()) {
+        bar.dataset.ports = ports.join();
+        bar.replaceChildren(...ports.map((p) => {
+          const b = document.createElement('button'); b.textContent = `Preview :${p}`; b.title = `What the server on port ${p} of the machine answers`;
+          b.onclick = async () => {
+            if (!previewing) previewing = installPreview(() => (window.mirage && window.mirage.lx) || null);
+            if (!(await previewing)) { log('preview: this browser has no service workers'); return; }
+            frame.hidden = false; frame.src = previewUrl(p);
+            const a = $('previewOpen'); a.href = previewUrl(p); a.hidden = false;
+          };
+          return b;
+        }));
+        if (!ports.length) { frame.hidden = true; $('previewOpen').hidden = true; }
+      }
+      setTimeout(tick, 1000);
+    };
+    tick();
   };
   // "prepare": { "seconds", "note" } in a manifest: what the program computes before its first frame,
   // shown over the black screen with a bar on the page's clock, then taken away.

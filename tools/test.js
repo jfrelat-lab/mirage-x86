@@ -8549,6 +8549,30 @@ await (async () => {
     eq(`node: ${n}${async ? ' (as in a page)' : ''}`, got, JSON.stringify(want[n]));
   }
 })();
+// A server previewed in the page (src/preview.js): a connection from outside the machine to a port of its
+// loopback (lx.connectPort, src/linux.js), node's http.Server answering it as any client -- a POST with
+// its body, a chunked answer undone, the hop-by-hop headers left out -- and nothing on another port.
+await (async () => {
+  let got;
+  try {
+    const { NODE_MAGIC } = await import('../src/node/host.js');
+    const { exchange } = await import('../src/preview.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc), enc = new TextEncoder();
+    for (const d of ['/usr', '/usr/bin', '/w']) lx.mkdir(d);
+    lx.addFile('/usr/bin/node', enc.encode(NODE_MAGIC));
+    lx.addFile('/w/s.js', enc.encode(`const srv = require('http').createServer((q, r) => { let b = ''; q.on('data', (d) => b += d).on('end', () => {
+      r.setHeader('X-Seen', q.method + ' ' + q.url + ' ' + q.headers['x-a'] + ' ' + b); r.write('part one, '); r.end('part two'); srv.close(); }); }).listen(8080, '127.0.0.1');`));
+    lx.load(enc.encode(NODE_MAGIC), ['/usr/bin/node', '/w/s.js'], ['PATH=/usr/bin']);
+    const step = async () => { mc.runSlice(200000); if (mc.pending) await lx.settle(); };
+    for (let i = 0; i < 2000 && !lx.listeningPorts().length; i++) await step();
+    const none = lx.connectPort(8081);
+    const r = await exchange(lx.connectPort(8080), { method: 'POST', path: '/p?x=1', headers: [['X-A', 'b'], ['Connection', 'keep-alive']], body: enc.encode('hello') }, step);
+    for (let i = 0; i < 2000 && !lx.done; i++) await step();
+    got = [lx.listeningPorts().length, none, r.status, r.statusText, r.headers.filter(([k]) => k !== 'Date'), new TextDecoder().decode(r.body), lx.done, lx.status];
+  } catch (e) { got = String(e.stack || e).slice(0, 300); }
+  eq('preview: a request from the page to node\'s http.Server in the machine, by its port', JSON.stringify(got),
+    JSON.stringify([0, null, 200, 'OK', [['X-Seen', 'POST /p?x=1 b hello']], 'part one, part two', true, 0]));
+})();
 // A program's own fetch (FETCH, src/node/host.js; https.get in src/node/http.js): carried by the host's
 // fetch to registry.npmjs.org only; the response read as it comes, in pieces, its gzip already undone (so
 // no Content-Encoding is passed on); the guest's clock still while the host takes its time (a 1-second
