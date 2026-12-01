@@ -4,6 +4,8 @@
 // archives kept by the browser), the files written under /w at each run, and the command run there by
 // the image's shell on MIRAGE-LINUX (src/linuxrun.js), its screen not shown: what it writes is the output.
 import { startLinux } from './linuxrun.js';
+import { makeEditor, langOf } from './live-editor.js';
+import { installPreview, previewUrl } from './preview.js';
 
 const $ = (id) => document.getElementById(id);
 export const EXAMPLES = {
@@ -17,7 +19,9 @@ const http = require('http');
 const server = http.createServer((req, res) => {
   console.log(req.method, req.url);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.end('<h1>Hello from node in OASIS Live</h1><p>You asked for ' + req.url + '</p>');
+  res.end('<h1>Hello from node in OASIS Live</h1><p>You asked for ' + req.url + '</p>'
+    + '<p><a href="/">home</a> · <a href="/about">about</a> · <a href="/time">time</a></p>'
+    + (req.url === '/time' ? '<p>' + new Date().toISOString() + '</p>' : ''));
 });
 server.listen(3000, () => console.log('listening on http://localhost:3000'));
 ` } },
@@ -32,7 +36,7 @@ server.listen(4000, () => {
 };
 
 const STORE = 'oasis-live:files';
-let files, active, running = null;
+let files, active, running = null, editor = null, previewing = null;
 const trees = new Map();                                             // image name -> its built tree (a promise)
 
 const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) return s; } catch {} return { example: 'node/hello', ...structuredClone(EXAMPLES['node/hello']) }; };
@@ -44,7 +48,7 @@ function showTabs() {
     const b = document.createElement('button'); b.textContent = n; b.setAttribute('aria-pressed', String(n === active));
     b.onclick = () => { active = n; showTabs(); }; return b;
   }));
-  $('src').value = files.files[active] ?? '';
+  editor.lang = langOf(active); editor.value = files.files[active] ?? '';
   $('cmd').value = files.run;
 }
 const out = (t) => { const o = $('out'); o.textContent = (o.textContent + t.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '')).slice(-200000); o.scrollTop = o.scrollHeight; };
@@ -62,7 +66,7 @@ async function tree(name) {
 
 function stop() {
   if (!running) return;
-  running.stop(); running = null; status('stopped');
+  running.stop(); running = null; status('stopped'); showPorts();
   $('run').disabled = false; $('stop').disabled = true;
 }
 
@@ -86,7 +90,33 @@ async function run() {
     running = await startLinux({ canvas: $('screen'), img: run, host: t.host(), onOutput: out,
       onStatus: (s) => { if (/^exited|^\S*Error/.test(s)) { status(s); $('run').disabled = false; $('stop').disabled = true; } } });
     $('stop').disabled = false;
+    watchPorts(running);
   } catch (err) { status(String(err.message || err)); $('run').disabled = false; }
+}
+
+/*
+ * A server the program starts: while its port listens, a button opens its preview in a tab of its own
+ * (one tab per port, named, so a second click or a run again shows it afresh there) -- the service worker
+ * relaying the tab's requests to this page's machine (src/preview.js, mirage-sw.js).
+ */
+function showPorts(ports = []) {
+  const bar = $('ports');
+  if (bar.dataset.ports === ports.join()) return;
+  bar.dataset.ports = ports.join();
+  bar.replaceChildren(...ports.map((p) => {
+    const b = document.createElement('button'); b.className = 'preview'; b.textContent = `Open :${p} ↗`; b.title = `What the server on port ${p} answers, in a tab of its own`;
+    b.onclick = async () => {
+      const w = window.open('about:blank', `oasis-live-${p}`);              // opened in the click, as a browser wants a pop-up
+      if (!previewing) previewing = installPreview(() => (running && running.lx) || null);
+      if (!(await previewing)) { status('this browser has no service workers: no preview'); if (w) w.close(); return; }
+      if (w) w.location.href = previewUrl(p);
+    };
+    return b;
+  }));
+}
+function watchPorts(s) {
+  const tick = () => { if (running !== s) return; showPorts(s.lx.done ? [] : s.lx.listeningPorts().filter((p) => p >= 1024)); setTimeout(tick, 500); };
+  tick();
 }
 
 export function startLive() {
@@ -95,7 +125,7 @@ export function startLive() {
   for (const k of Object.keys(EXAMPLES)) pick.add(new Option(k, k));
   pick.value = files.example || '';
   pick.onchange = () => { if (!EXAMPLES[pick.value]) return; files = { example: pick.value, ...structuredClone(EXAMPLES[pick.value]) }; active = Object.keys(files.files)[0]; save(); showTabs(); };
-  $('src').oninput = () => { files.files[active] = $('src').value; files.example = ''; pick.value = ''; save(); };
+  editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } save(); } });
   $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; save(); showTabs(); };
   $('run').onclick = run; $('stop').onclick = stop;
   document.addEventListener('keydown', (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); } });

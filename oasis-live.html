@@ -20,8 +20,20 @@
   .pane { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
   #tabs { display: flex; gap: 4px; flex-wrap: wrap; } button, select, input { background: #131c24; color: inherit; border: 1px solid #24343f; border-radius: 5px; padding: 4px 9px; font: inherit; }
   button[aria-pressed="true"] { background: #1f3b31; border-color: #3f7a63; } button:disabled { opacity: .45; }
-  textarea, #out { flex: 1; min-height: 300px; margin: 0; background: #070a0e; color: #d6e2dc; border: 1px solid #1d2a33; border-radius: 6px; padding: 10px; font: 13px/1.5 ui-monospace, monospace; resize: none; tab-size: 2; overflow: auto; white-space: pre-wrap; }
+  #out { flex: 1; min-height: 300px; margin: 0; background: #070a0e; color: #d6e2dc; border: 1px solid #1d2a33; border-radius: 6px; padding: 10px; font: 13px/1.5 ui-monospace, monospace; resize: none; tab-size: 2; overflow: auto; white-space: pre-wrap; }
   .row { display: flex; gap: 6px; align-items: center; } #cmd { flex: 1; font-family: ui-monospace, monospace; }
+  /* The editor (src/live-editor.js): a textarea over its colours, a gutter of line numbers beside it. */
+  .ed { flex: 1; min-height: 300px; display: flex; background: #070a0e; border: 1px solid #1d2a33; border-radius: 6px; overflow: hidden; }
+  .ed:focus-within { border-color: #3f7a63; }
+  .ed-gutter, .ed-hl, .ed-text { margin: 0; padding: 10px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; white-space: pre; }
+  .ed-gutter { padding-right: 8px; min-width: 2.5em; text-align: right; color: #3e5560; background: #0a1016; border-right: 1px solid #16222a; overflow: hidden; user-select: none; }
+  .ed-body { position: relative; flex: 1; min-width: 0; }
+  .ed-hl, .ed-text { position: absolute; inset: 0; overflow: auto; }
+  .ed-hl { color: #d6e2dc; pointer-events: none; overflow: hidden; }
+  .ed-text { width: 100%; height: 100%; box-sizing: border-box; border: none; resize: none; background: transparent; color: transparent; caret-color: #e8f2ec; outline: none; }
+  .ed-text::selection { background: rgba(108, 182, 255, .3); color: transparent; }
+  .ed-hl .k { color: #c792ea; } .ed-hl .s { color: #a5d6a7; } .ed-hl .n { color: #f78c6c; } .ed-hl .m { color: #6f7f88; font-style: italic; }
+  button.preview { background: #1f3b31; border-color: #3f7a63; } #ports:empty { display: none; }
   #status { color: #8aa59a; font-size: 13px; } #screen { display: none; }
 </style>
 </head>
@@ -30,8 +42,8 @@
   <label>Example <select id="example"><option value="">(yours)</option></select></label></header>
 <main>
   <section class="pane"><div class="row"><div id="tabs"></div><button id="newFile" title="Another file in /w">+</button></div>
-    <textarea id="src" spellcheck="false" aria-label="The file's source"></textarea></section>
-  <section class="pane"><div class="row"><input id="cmd" aria-label="The command run in /w"><button id="run">Run</button><button id="stop" disabled>Stop</button></div>
+    <div id="src"></div></section>
+  <section class="pane"><div class="row"><input id="cmd" aria-label="The command run in /w"><button id="run">Run</button><button id="stop" disabled>Stop</button></div><div id="ports" class="row"></div>
     <pre id="out" aria-live="polite"></pre><div id="status">loading…</div><canvas id="screen" width="640" height="400"></canvas></section>
 </main>
 <script type="module">

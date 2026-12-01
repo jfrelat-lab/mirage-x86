@@ -75,8 +75,10 @@ export async function installPreview(getLx) {
       reply.postMessage(r, [r.body.buffer]);
     } catch (e) { reply.postMessage({ status: 502, statusText: 'Bad Gateway', headers: [['content-type', 'text/plain']], body: enc.encode(String(e.message || e) + '\n') }); }
   });
-  await navigator.serviceWorker.register('mirage-sw.js', { scope: './' });
+  const reg = await navigator.serviceWorker.register('mirage-sw.js', { scope: './' });
   await navigator.serviceWorker.ready;
+  // This page runs the machine: the worker asks it first (another page of the site may be open too).
+  (navigator.serviceWorker.controller || reg.active).postMessage({ type: 'mirage-owner' });
   return true;
 }
 export const previewUrl = (port) => new URL(`__mirage/${port}/`, location.href).href;
