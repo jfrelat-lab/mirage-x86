@@ -39,7 +39,7 @@ const STORE = 'oasis-live:files';
 let files, active, running = null, editor = null, previewing = null;
 const trees = new Map();                                             // image name -> its built tree (a promise)
 
-const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) return s; } catch {} return { example: 'node/hello', ...structuredClone(EXAMPLES['node/hello']) }; };
+const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) return s; } catch {} return { example: 'node/hello', auto: true, ...structuredClone(EXAMPLES['node/hello']) }; };
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); } catch {} };
 
 function showTabs() {
@@ -50,6 +50,7 @@ function showTabs() {
   }));
   editor.lang = langOf(active); editor.value = files.files[active] ?? '';
   $('cmd').value = files.run;
+  fileActions();
 }
 const out = (t) => { const o = $('out'); o.textContent = (o.textContent + t.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '')).slice(-200000); o.scrollTop = o.scrollHeight; };
 const status = (t) => { $('status').textContent = t; };
@@ -73,9 +74,10 @@ function stop() {
 async function run() {
   stop();
   $('out').textContent = ''; $('run').disabled = true;
-  files.run = $('cmd').value; save();
+  files.run = $('cmd').value.trim() || defaultCommand(); $('cmd').value = files.run; save();
+  out(`$ ${files.run}\n`);
   try {
-    const { img, tree: t } = await tree(files.image);
+    const { img, tree: t } = await tree(imageFor(files.run));
     // The files at /w, afresh: what the last run left there goes.
     if (t.nodes.has('/w')) t.remove('/w');
     t.mkdir('/w');
@@ -85,7 +87,7 @@ async function run() {
       t.file('/w/' + n, enc.encode(src));
     }
     const e = img.entry || {};
-    const run = { ...img, entry: { ...e, run: '/bin/sh', args: ['-c', files.run], cwd: '/w', console: undefined } };
+    const run = { ...img, entry: { ...e, run: '/bin/sh', args: ['-c', files.run], cwd: '/w', console: undefined, env: { ...(e.env || {}), NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_FUND: 'false' } } };
     status(`running ${files.run}`);
     running = await startLinux({ canvas: $('screen'), img: run, host: t.host(), onOutput: out,
       onStatus: (s) => { if (/^exited|^\S*Error/.test(s)) { status(s); $('run').disabled = false; $('stop').disabled = true; } } });
@@ -119,14 +121,52 @@ function watchPorts(s) {
   tick();
 }
 
+/*
+ * WHAT RUNS is the command, as in a terminal or package.json's scripts -- not a file marked "main": it
+ * says `node server.js`, `python app.py` or `npm start` alike. Until it is typed, it follows the files:
+ * a package.json with a start script is `npm start`, else the first runnable file.
+ */
+const RUNNER = (n) => (/\.(m?js|cjs)$/.test(n) ? 'node' : /\.py$/.test(n) ? 'python3' : /\.sh$/.test(n) ? 'sh' : null);
+function defaultCommand() {
+  try { if (JSON.parse(files.files['package.json'] || 'null')?.scripts?.start) return 'npm start'; } catch { /* not JSON yet */ }
+  const f = Object.keys(files.files).find((n) => RUNNER(n));
+  return f ? `${RUNNER(f)} ${f}` : '';
+}
+/** The image a command needs: npm's for npm and npx (MIRAGE's node, npm beside it), else the example's. */
+const imageFor = (cmd) => (/^(npm|npx)\b/.test(cmd) ? 'linux/oasis-npm-11.20' : files.image);
+const follow = () => { if (files.auto) { files.run = defaultCommand(); $('cmd').value = files.run; } };
+
+function fileActions() {
+  const n = active, r = RUNNER(n);
+  $('runFile').hidden = !r; $('runFile').textContent = `▶ ${n}`; $('runFile').title = `Run ${r} ${n}`;
+  $('runFile').onclick = () => { files.run = `${r} ${n}`; files.auto = false; $('cmd').value = files.run; save(); run(); };
+  $('renameFile').onclick = () => {
+    const to = prompt(`Rename ${n} to:`, n); if (!to || to === n || files.files[to] !== undefined) return;
+    files.files = Object.fromEntries(Object.entries(files.files).map(([k, v]) => [k === n ? to : k, v]));
+    if (!files.auto) files.run = files.run.replace(new RegExp(`(^|\\s)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`), `$1${to}`);
+    active = to; follow(); save(); showTabs();
+  };
+  $('deleteFile').disabled = Object.keys(files.files).length < 2;
+  $('deleteFile').onclick = () => {
+    if (!confirm(`Delete ${n}?`)) return;
+    delete files.files[n]; active = Object.keys(files.files)[0]; follow(); save(); showTabs();
+  };
+}
+
 export function startLive() {
   files = load(); active = Object.keys(files.files)[0];
   const pick = $('example');
   for (const k of Object.keys(EXAMPLES)) pick.add(new Option(k, k));
   pick.value = files.example || '';
-  pick.onchange = () => { if (!EXAMPLES[pick.value]) return; files = { example: pick.value, ...structuredClone(EXAMPLES[pick.value]) }; active = Object.keys(files.files)[0]; save(); showTabs(); };
-  editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } save(); } });
-  $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; save(); showTabs(); };
+  // Another program: the last one stops, its output and its previews go -- they were not this one's.
+  pick.onchange = () => {
+    if (!EXAMPLES[pick.value]) return;
+    stop(); $('out').textContent = ''; status('ready -- Run (Ctrl+Enter)');
+    files = { example: pick.value, auto: true, ...structuredClone(EXAMPLES[pick.value]) }; active = Object.keys(files.files)[0]; save(); showTabs();
+  };
+  editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } if (active === 'package.json') follow(); save(); } });
+  $('cmd').oninput = () => { files.auto = !$('cmd').value.trim(); files.run = $('cmd').value; save(); };
+  $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; follow(); save(); showTabs(); };
   $('run').onclick = run; $('stop').onclick = stop;
   document.addEventListener('keydown', (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); } });
   showTabs(); status('ready -- Run (Ctrl+Enter)');

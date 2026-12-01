@@ -34,6 +34,7 @@
   .ed-text::selection { background: rgba(108, 182, 255, .3); color: transparent; }
   .ed-hl .k { color: #c792ea; } .ed-hl .s { color: #a5d6a7; } .ed-hl .n { color: #f78c6c; } .ed-hl .m { color: #6f7f88; font-style: italic; }
   button.preview { background: #1f3b31; border-color: #3f7a63; } #ports:empty { display: none; }
+  .acts { margin-left: auto; display: flex; gap: 4px; } .acts button { font-size: 12px; padding: 2px 7px; } .lbl { color: #8aa59a; font-size: 13px; }
   #status { color: #8aa59a; font-size: 13px; } #screen { display: none; }
 </style>
 </head>
@@ -41,9 +42,10 @@
 <header><h1>OASIS Live</h1><span>Node.js in the page, on MIRAGE-LINUX</span><a href="machines.html">Machines</a><a href="oasis.html">OASIS</a>
   <label>Example <select id="example"><option value="">(yours)</option></select></label></header>
 <main>
-  <section class="pane"><div class="row"><div id="tabs"></div><button id="newFile" title="Another file in /w">+</button></div>
+  <section class="pane"><div class="row"><div id="tabs"></div><button id="newFile" title="Another file in /w">+</button>
+    <span class="acts"><button id="runFile"></button><button id="renameFile" title="Rename this file">Rename</button><button id="deleteFile" title="Delete this file">Delete</button></span></div>
     <div id="src"></div></section>
-  <section class="pane"><div class="row"><input id="cmd" aria-label="The command run in /w"><button id="run">Run</button><button id="stop" disabled>Stop</button></div><div id="ports" class="row"></div>
+  <section class="pane"><div class="row"><label for="cmd" class="lbl">Command</label><input id="cmd" placeholder="node main.js" title="What Run runs, in /w -- node server.js, npm start, sh build.sh" aria-label="The command run in /w"><button id="run">Run</button><button id="stop" disabled>Stop</button></div><div id="ports" class="row"></div>
     <pre id="out" aria-live="polite"></pre><div id="status">loading…</div><canvas id="screen" width="640" height="400"></canvas></section>
 </main>
 <script type="module">
