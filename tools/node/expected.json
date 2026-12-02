@@ -317,5 +317,12 @@
   "files": {
    "main.js": "\nconst crypto = require('crypto');\nconsole.log(crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1').toString('hex'));\nconsole.log(crypto.pbkdf2Sync('passwordPASSWORDpassword', 'saltSALTsaltSALTsaltSALTsaltSALTsalt', 4096, 25, 'sha1').toString('hex'));\nconsole.log(crypto.pbkdf2Sync(Buffer.alloc(100, 7), 'salt', 50, 70, 'sha256').toString('base64'));\ncrypto.pbkdf2('pw', Buffer.from('s'), 1000, 64, 'sha512', (err, key) => console.log('async', err, key.length, key.toString('hex').slice(0, 32)));\nconsole.log('sync first');\n"
   }
+ },
+ "hashlengths": {
+  "out": "sha512 8373633dc5b433eef4e0196d10ce7af1ef3653366745c735921d39854dbbe141 /PR9ZPXOrdn4qT8iHn3Xg6gPAxlUxLEtAz22xx6CkabST2soeSPAVU62wq7JmHl0eLuk1/BecVJiOVlWfuYPkw== 83173d6dbf10ea3f\nsha256 9da5bee71a113fc220f442e684dcaf442e200e026e64f8e69a8c273d36be2b9c ymBzOS7nHb0aLTVsPKojP4+CiuF/j4uoVw7jSRvhKKs= dcf0b0a50c5c60cb\nsha1 3fb0da9f4aea1924158b26ce1efd2f670772fed94004e5d72138f8ee0496a607 wFhRnrnT40Jr9yLpAL6urn0QAIE= c9b40751b4115b75\nmd5 c6a88bb508e45ced8941538c32cdf4d920d91e2fce67905a72613dd434aa1d30 kA+tDja+jVugyxZTIIyfBw== 4e2ea56c704a3834\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// Every length across the block and padding edges (SHA-512's 112 and 128), and a megabyte.\nconst c = require('crypto');\nfor (const a of ['sha512', 'sha256', 'sha1', 'md5']) {\n  const all = c.createHash('sha256');\n  for (let n = 0; n <= 300; n++) { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 131 + n * 7) & 255; all.update(c.createHash(a).update(b).digest()); }\n  const big = Buffer.alloc(1 << 20); for (let i = 0; i < big.length; i++) big[i] = (i * 2654435761) >>> 24;\n  console.log(a, all.digest('hex'), c.createHash(a).update(big).digest('base64'), c.createHmac(a, 'k').update(big).digest('hex').slice(0, 16));\n}\n"
+  }
  }
 }

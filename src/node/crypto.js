@@ -81,22 +81,46 @@ export function crypto(N) {
     'a2bfe8a14cf10364', 'a81a664bbc423001', 'c24b8b70d0f89791', 'c76c51a30654be30', 'd192e819d6ef5218', 'd69906245565a910', 'f40e35855771202a', '106aa07032bbd1b8', '19a4c116b8d2d0c8', '1e376c085141ab53',
     '2748774cdf8eeb99', '34b0bcb5e19b48a8', '391c0cb3c5c95a63', '4ed8aa4ae3418acb', '5b9cca4f7763e373', '682e6ff3d6b2b8a3', '748f82ee5defb2fc', '78a5636f43172f60', '84c87814a1f0ab72', '8cc702081a6439ec',
     '90befffa23631e28', 'a4506cebde82bde9', 'bef9a3f7b2c67915', 'c67178f2e372532b', 'ca273eceea26619c', 'd186b8c721c0c207', 'eada7dd6cde0eb1e', 'f57d4f7fee6ed178', '06f067aa72176fba', '0a637dc5a2c898a6',
-    '113f9804bef90dae', '1b710b35131c471b', '28db77f523047d84', '32caab7b40c72493', '3c9ebe0a15c9bebc', '431d67c49c100d4c', '4cc5d4becb3e42b6', '597f299cfc657e2a', '5fcb6fab3ad6faec', '6c44198c4a475817'].map((x) => BigInt('0x' + x));
+    '113f9804bef90dae', '1b710b35131c471b', '28db77f523047d84', '32caab7b40c72493', '3c9ebe0a15c9bebc', '431d67c49c100d4c', '4cc5d4becb3e42b6', '597f299cfc657e2a', '5fcb6fab3ad6faec', '6c44198c4a475817'];
+  const K512H = Int32Array.from(K512, (x) => parseInt(x.slice(0, 8), 16) | 0), K512L = Int32Array.from(K512, (x) => parseInt(x.slice(8), 16) | 0);
+  // 64-bit words as pairs of 32-bit halves (high, low): BigInt allocates on every operation. No global
+  // (Math) in the loop: in the vm context of node on Node, every lookup of one goes through an interceptor.
   const sha512 = (m) => {
-    const M = 0xffffffffffffffffn, r = (x, n) => ((x >> BigInt(n)) | (x << BigInt(64 - n))) & M;
-    const b = pad(m, true, 16), d = new DataView(b.buffer), w = new Array(80);
-    const h = ['6a09e667f3bcc908', 'bb67ae8584caa73b', '3c6ef372fe94f82b', 'a54ff53a5f1d36f1', '510e527fade682d1', '9b05688c2b3e6c1f', '1f83d9abfb41bd6b', '5be0cd19137e2179'].map((x) => BigInt('0x' + x));
+    const b = pad(m, true, 16), d = new DataView(b.buffer), wh = new Int32Array(80), wl = new Int32Array(80), C = 4294967296;
+    const Hh = Int32Array.of(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19);
+    const Hl = Int32Array.of(0xf3bcc908, 0x84caa73b, 0xfe94f82b, 0x5f1d36f1, 0xade682d1, 0x2b3e6c1f, 0xfb41bd6b, 0x137e2179);
     for (let o = 0; o < b.length; o += 128) {
-      for (let i = 0; i < 16; i++) w[i] = d.getBigUint64(o + i * 8);
-      for (let i = 16; i < 80; i++) { const s0 = r(w[i - 15], 1) ^ r(w[i - 15], 8) ^ (w[i - 15] >> 7n), s1 = r(w[i - 2], 19) ^ r(w[i - 2], 61) ^ (w[i - 2] >> 6n); w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & M; }
-      let [a, bb, c, dd, e, f, g, hh] = h;
-      for (let i = 0; i < 80; i++) {
-        const t1 = (hh + (r(e, 14) ^ r(e, 18) ^ r(e, 41)) + ((e & f) ^ (~e & M & g)) + K512[i] + w[i]) & M, t2 = ((r(a, 28) ^ r(a, 34) ^ r(a, 39)) + ((a & bb) ^ (a & c) ^ (bb & c))) & M;
-        hh = g; g = f; f = e; e = (dd + t1) & M; dd = c; c = bb; bb = a; a = (t1 + t2) & M;
+      for (let i = 0; i < 16; i++) { wh[i] = d.getInt32(o + i * 8); wl[i] = d.getInt32(o + i * 8 + 4); }
+      for (let i = 16; i < 80; i++) {
+        let xh = wh[i - 15], xl = wl[i - 15];
+        const s0h = ((xh >>> 1) | (xl << 31)) ^ ((xh >>> 8) | (xl << 24)) ^ (xh >>> 7);
+        const s0l = ((xl >>> 1) | (xh << 31)) ^ ((xl >>> 8) | (xh << 24)) ^ ((xl >>> 7) | (xh << 25));
+        xh = wh[i - 2]; xl = wl[i - 2];
+        const s1h = ((xh >>> 19) | (xl << 13)) ^ ((xl >>> 29) | (xh << 3)) ^ (xh >>> 6);
+        const s1l = ((xl >>> 19) | (xh << 13)) ^ ((xh >>> 29) | (xl << 3)) ^ ((xl >>> 6) | (xh << 26));
+        const l = (wl[i - 16] >>> 0) + (s0l >>> 0) + (wl[i - 7] >>> 0) + (s1l >>> 0);
+        wh[i] = (wh[i - 16] + s0h + wh[i - 7] + s1h + ((l / C) | 0)) | 0; wl[i] = l | 0;
       }
-      [a, bb, c, dd, e, f, g, hh].forEach((v, i) => { h[i] = (h[i] + v) & M; });
+      let ah = Hh[0], al = Hl[0], bh = Hh[1], bl = Hl[1], ch = Hh[2], cl = Hl[2], dh = Hh[3], dl = Hl[3];
+      let eh = Hh[4], el = Hl[4], fh = Hh[5], fl = Hl[5], gh = Hh[6], gl = Hl[6], hh = Hh[7], hl = Hl[7];
+      for (let i = 0; i < 80; i++) {
+        const S1h = ((eh >>> 14) | (el << 18)) ^ ((eh >>> 18) | (el << 14)) ^ ((el >>> 9) | (eh << 23));
+        const S1l = ((el >>> 14) | (eh << 18)) ^ ((el >>> 18) | (eh << 14)) ^ ((eh >>> 9) | (el << 23));
+        const S0h = ((ah >>> 28) | (al << 4)) ^ ((al >>> 2) | (ah << 30)) ^ ((al >>> 7) | (ah << 25));
+        const S0l = ((al >>> 28) | (ah << 4)) ^ ((ah >>> 2) | (al << 30)) ^ ((ah >>> 7) | (al << 25));
+        const l1 = (hl >>> 0) + (S1l >>> 0) + (((el & fl) ^ (~el & gl)) >>> 0) + (K512L[i] >>> 0) + (wl[i] >>> 0);
+        const t1h = (hh + S1h + ((eh & fh) ^ (~eh & gh)) + K512H[i] + wh[i] + ((l1 / C) | 0)) | 0, t1l = l1 | 0;
+        const l2 = (S0l >>> 0) + (((al & bl) ^ (al & cl) ^ (bl & cl)) >>> 0);
+        const t2h = (S0h + ((ah & bh) ^ (ah & ch) ^ (bh & ch)) + ((l2 / C) | 0)) | 0, t2l = l2 | 0;
+        hh = gh; hl = gl; gh = fh; gl = fl; fh = eh; fl = el;
+        let l = (dl >>> 0) + (t1l >>> 0); eh = (dh + t1h + ((l / C) | 0)) | 0; el = l | 0;
+        dh = ch; dl = cl; ch = bh; cl = bl; bh = ah; bl = al;
+        l = (t1l >>> 0) + (t2l >>> 0); ah = (t1h + t2h + ((l / C) | 0)) | 0; al = l | 0;
+      }
+      const add = (k, xh, xl) => { const l = (Hl[k] >>> 0) + (xl >>> 0); Hh[k] = (Hh[k] + xh + ((l / C) | 0)) | 0; Hl[k] = l | 0; };
+      add(0, ah, al); add(1, bh, bl); add(2, ch, cl); add(3, dh, dl); add(4, eh, el); add(5, fh, fl); add(6, gh, gl); add(7, hh, hl);
     }
-    const out = new DataView(new ArrayBuffer(64)); h.forEach((v, i) => out.setBigUint64(i * 8, v));
+    const out = new DataView(new ArrayBuffer(64)); for (let k = 0; k < 8; k++) { out.setInt32(k * 8, Hh[k]); out.setInt32(k * 8 + 4, Hl[k]); }
     return new Uint8Array(out.buffer);
   };
   const HASHES = { md5: [md5, 64], sha1: [sha1, 64], sha256: [sha256, 64], sha224: [(m) => sha256(m, [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4], 28), 64], sha512: [sha512, 128] };

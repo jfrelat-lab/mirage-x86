@@ -555,5 +555,15 @@ console.log(crypto.pbkdf2Sync(Buffer.alloc(100, 7), 'salt', 50, 70, 'sha256').to
 crypto.pbkdf2('pw', Buffer.from('s'), 1000, 64, 'sha512', (err, key) => console.log('async', err, key.length, key.toString('hex').slice(0, 32)));
 console.log('sync first');
 ` } },
+  hashlengths: { files: { 'main.js': `
+// Every length across the block and padding edges (SHA-512's 112 and 128), and a megabyte.
+const c = require('crypto');
+for (const a of ['sha512', 'sha256', 'sha1', 'md5']) {
+  const all = c.createHash('sha256');
+  for (let n = 0; n <= 300; n++) { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 131 + n * 7) & 255; all.update(c.createHash(a).update(b).digest()); }
+  const big = Buffer.alloc(1 << 20); for (let i = 0; i < big.length; i++) big[i] = (i * 2654435761) >>> 24;
+  console.log(a, all.digest('hex'), c.createHash(a).update(big).digest('base64'), c.createHmac(a, 'k').update(big).digest('hex').slice(0, 16));
+}
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };
