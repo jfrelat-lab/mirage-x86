@@ -1483,6 +1483,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return at;
   };
   lx.addFile = (path, bytes) => { const p = norm(path, '/'); mkdirs(parent(p)); fs.set(p, { data: Uint8Array.from(bytes), size: bytes.length, mtime: lx.now() }); gone.delete(p); };
+  /** A file removed from outside (a page's editor, src/live.js), as unlink would. */
+  lx.removeFile = (path) => { const p = norm(path, '/'); const n = fs.get(p); if (!n || n.dir) return false; fs.delete(p); gone.add(p); return true; };
   lx.readFile = (path) => { const r = resolve(path, '/'), n = r && getNode(r); return n && !n.dir && n.link === undefined ? dataOf(n).subarray(0, n.size) : null; };
   lx.mkdir = (path) => mkdirs(norm(path, '/'));
   /** The user's name, on uid 0 (everything runs as root here): first in /etc/passwd, so getpwuid(0)
@@ -2000,7 +2002,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         wrBytes(arg, b); return 0;
       }
       case 0x5402: case 0x5403: case 0x5404: t.termios = rdBytes(arg, 36); return 0;   // TCSETS(W/F)
-      case 0x5413: wr32(arg, (25 << 0) | (80 << 16)); wr32(arg + 4, 0); return 0;     // TIOCGWINSZ: 25 rows, 80 columns
+      case 0x5413: { const z = lx.ttySize || { rows: 25, cols: 80 }; wr32(arg, z.rows | (z.cols << 16)); wr32(arg + 4, 0); return 0; }   // TIOCGWINSZ: the VGA's 80x25, or the page terminal's (src/term.js)
       case 0x540f: wr32(arg, t.fg ?? 1); return 0;                          // TIOCGPGRP: the console's foreground group (the first shell's)
       case 0x5410: t.fg = rd32(arg) | 0; return 0;                          // TIOCSPGRP
       case 0x5429: wr32(arg, lx.sid); return 0;                             // TIOCGSID

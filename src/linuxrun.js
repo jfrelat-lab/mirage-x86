@@ -36,7 +36,7 @@ export function oasisHost(imgName) {
  * machine goes on from in place of the entry's start -- its processes, files, console and clock as kept.
  * Returns { mc, lx, keep, resumed, stop }.
  */
-export async function startLinux({ canvas, img, host, user, moment = null, onOutput = () => {}, onStatus = () => {} }) {
+export async function startLinux({ canvas, img, host, user, moment = null, term = null, onOutput = () => {}, onStatus = () => {} }) {
   const m = img.machine || {};
   // world "win32": the entry is a PE .exe, run by MIRAGE-WIN32 (src/win32) on the same machinery; its
   // RAM is what its image reserves, which a Crinkler intro touches much of.
@@ -103,8 +103,11 @@ export async function startLinux({ canvas, img, host, user, moment = null, onOut
   lx.chdir(e.cwd || '/');
   if (e.console) {
     lx.consoleStdio();
-    lx.console = new VtConsole(mc.mem.u8, mc.vga);                       // the tty's text on the VGA screen
-    lx.console.clear(); lx.console.row = 0; lx.console.col = 0; lx.console.syncCursor();
+    if (term) { lx.console = term; lx.ttySize = { rows: term.rows, cols: term.cols }; }   // a terminal of the page's text (src/term.js)
+    else {
+      lx.console = new VtConsole(mc.mem.u8, mc.vga);                     // the tty's text on the VGA screen
+      lx.console.clear(); lx.console.row = 0; lx.console.col = 0; lx.console.syncCursor();
+    }
   }
   // entry.user (a Docker image's User): its own ids and name, its HOME from /etc/passwd unless the image sets one;
   // else the visitor's name, on uid 0.
@@ -158,7 +161,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, onOut
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
   const keyboard = new Keyboard({ keyQueue: w32in || sdlIn ? { length: 0, shift() {}, push() {} } : typed,
     pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
-  keyboard.attach(window, { text: canvas });                         // and text that comes without keys (pasted, composed)
+  if (!term) keyboard.attach(window, { text: canvas });              // and text that comes without keys (pasted, composed); a page terminal takes its own
   // The mouse: a click on the screen captures it (pointer lock, Esc releases it), and its moves and
   // buttons go to /dev/mouse as a Microsoft serial mouse's packets — SVGAlib's mouse, Quake's aim.
   let buttons = 0;
@@ -304,7 +307,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, onOut
     /** Run now rather than at the next timer: a hidden tab's timers wait up to a second (src/preview.js). */
     wake() { if (!stopped) tick.port2.postMessage(0); },
     stop() {
-      stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; keyboard.detach(window); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
+      stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; if (!term) keyboard.detach(window); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
       window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
       mc.rec.reset();                                                    // its compiled blocks go now: alive, they slowed the next machine's
     },

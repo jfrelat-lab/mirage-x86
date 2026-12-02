@@ -6,6 +6,7 @@
 import { startLinux } from './linuxrun.js';
 import { makeEditor, langOf } from './live-editor.js';
 import { installPreview, previewUrl } from './preview.js';
+import { Term } from './term.js';
 
 const $ = (id) => document.getElementById(id);
 export const EXAMPLES = {
@@ -52,11 +53,11 @@ app.listen(3000, () => console.log('Express on http://localhost:3000'));
 };
 
 const STORE = 'oasis-live:files';
-let files, active, running = null, editor = null, previewing = null;
+let files, active, running = null, editor = null, previewing = null, term = null;
 const trees = new Map();                                             // image name -> its built tree (a promise)
 
 const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) return s; } catch {} return { example: 'node/hello', auto: true, ...structuredClone(EXAMPLES['node/hello']) }; };
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); } catch {} };
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); } catch {} syncSoon(); };   // kept, and in the machine's /w
 
 function showTabs() {
   const bar = $('tabs');
@@ -68,7 +69,6 @@ function showTabs() {
   $('cmd').value = files.run;
   fileActions();
 }
-const out = (t) => { const o = $('out'); o.textContent = (o.textContent + t.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '')).slice(-200000); o.scrollTop = o.scrollHeight; };
 const status = (t) => { $('status').textContent = t; };
 
 async function tree(name) {
@@ -81,43 +81,63 @@ async function tree(name) {
   return trees.get(name);
 }
 
-function stop() {
-  if (!running) return;
-  if (running.keepInto) { keep(running, running.keepInto); running.done(); }
-  running.stop(); running = null; status('stopped'); showPorts(); $('run').textContent = 'Run';
-  $('run').disabled = false; $('stop').disabled = true;
+/*
+ * ONE MACHINE, ITS SHELL IN THE TERMINAL. It starts with the page and stays: what npm installs, what is
+ * typed, a server, all live on between runs. Run writes the files to /w and types the command into the
+ * shell -- after ^C when something runs in front -- as one would; the terminal is both its output and
+ * a place to type. Another image (a command that needs npm's) is another machine.
+ */
+const ENV = { NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_FUND: 'false' };
+async function boot(name) {
+  if (running && running.image === name && !running.lx.done) return running;
+  if (running) { running.stop(); running = null; showPorts(); }
+  term.clear();
+  const { img, tree: t } = await tree(name);
+  if (!t.nodes.has('/w')) t.mkdir('/w');
+  const e = img.entry || {};
+  const entry = { ...e, run: '/bin/sh', args: [], cwd: '/w', console: 'page', env: { ...(e.env || {}), ...ENV, TERM: 'xterm-256color', PS1: '\\w $ ' } };
+  status(`starting ${name}…`);
+  const m = await startLinux({ canvas: $('screen'), img: { ...img, entry }, host: t.host(), term,
+    onStatus: (st) => { if (running === m && /^exited|^\S*Error/.test(st)) status(`the shell ended (${st}) -- Run starts another`); } });
+  m.image = name; m.installedFor = '';
+  running = m; watchPorts(m); sync(m);
+  if (!previewing) previewing = installPreview(() => (running && running.lx) || null, () => running && running.wake());
+  status(`${name} -- type in the terminal, or Run (Ctrl+Enter)`);
+  return m;
 }
+/** The editor's files in the machine's /w, as they are now: written, and those gone from the editor removed. */
+function sync(m = running) {
+  if (!m || m.lx.done) return;
+  const enc = new TextEncoder(), now = new Set(Object.keys(files.files));
+  for (const n of m.synced || []) if (!now.has(n)) m.lx.removeFile('/w/' + n);
+  for (const [n, src] of Object.entries(files.files)) m.lx.addFile('/w/' + n, enc.encode(src));
+  m.synced = now;
+}
+let syncing = 0;
+const syncSoon = () => { clearTimeout(syncing); syncing = setTimeout(() => sync(), 300); };
+const type = (m, text) => { m.lx.ttyInput(typeof text === 'string' ? new TextEncoder().encode(text) : text); m.mc.blocked = false; m.wake(); };
+/** ^C to what runs in front of the shell, and the shell back at its prompt (a second at most). */
+async function interrupt(m) {
+  if (!m.lx.procs.length) return;
+  type(m, [3]);
+  for (let i = 0; i < 100 && m.lx.procs.length; i++) await new Promise((r) => setTimeout(r, 10));
+}
+async function stop() { if (running && !running.lx.done) await interrupt(running); }
 
 async function run() {
-  stop();
-  $('out').textContent = ''; $('run').disabled = true;
   files.run = $('cmd').value.trim() || defaultCommand(); $('cmd').value = files.run; save();
-  out(`$ ${files.run}\n`);
+  $('run').disabled = true;
   try {
-    const { img, tree: t } = await tree(imageFor(files.run));
-    // The files at /w, afresh -- but what npm made there (node_modules, package-lock.json) stays.
-    if (!t.nodes.has('/w')) t.mkdir('/w');
-    for (const k of [...(t.kids.get('/w') || [])]) if (!KEEP('/w/' + k)) t.remove('/w/' + k);
-    // Dependencies not installed yet, or changed since: npm install first, said in the command shown.
-    const deps = depsKey(), install = deps && t.installedFor !== deps;
-    const cmd = install ? `npm install && ${files.run}` : files.run;
-    if (install) $('out').textContent = `$ ${cmd}\n`;
-    const enc = new TextEncoder();
-    for (const [n, src] of Object.entries(files.files)) {
-      const parts = n.split('/'); for (let i = 1; i < parts.length; i++) { const d = '/w/' + parts.slice(0, i).join('/'); if (!t.nodes.has(d)) t.mkdir(d); }
-      t.file('/w/' + n, enc.encode(src));
-    }
-    const e = img.entry || {};
-    const run = { ...img, entry: { ...e, run: '/bin/sh', args: ['-c', cmd], cwd: '/w', console: undefined, env: { ...(e.env || {}), NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_FUND: 'false' } } };
-    status(`running ${files.run}`);
-    const done = () => { if (install && t.nodes.has('/w/node_modules')) t.installedFor = deps; };
-    running = await startLinux({ canvas: $('screen'), img: run, host: t.host(), onOutput: out,
-      onStatus: (st) => { if (/^exited|^\S*Error/.test(st)) { status(st); keep(running, t); done(); $('run').disabled = false; $('run').textContent = 'Run'; $('stop').disabled = true; } } });
-    running.keepInto = t; running.done = done;
-    $('run').disabled = false; $('run').textContent = 'Restart';                 // a server runs on: Run starts it afresh
-    $('stop').disabled = false;
-    watchPorts(running);
-  } catch (err) { status(String(err.message || err)); $('run').disabled = false; }
+    const m = await boot(imageFor(files.run));
+    await interrupt(m);
+    sync(m);
+    // Dependencies not installed yet, or changed since: npm install first, in the command typed.
+    const deps = depsKey(), install = deps && m.installedFor !== deps;
+    if (install) m.installedFor = deps;
+    type(m, `${install ? 'npm install && ' : ''}${files.run}\r`);
+    term.el.focus({ preventScroll: true });
+  } catch (err) { status(String(err.message || err)); }
+  $('run').disabled = false;
 }
 
 /*
@@ -145,21 +165,7 @@ function watchPorts(s) {
   tick();
 }
 
-/*
- * WHAT NPM MAKES in /w is kept from one run to the next, in the image's tree: node_modules and the lock
- * file, taken from what the run changed (lx.changes) when it ends or is stopped. The dependencies they
- * were installed for are remembered; Run installs again only when package.json's have changed.
- */
-const KEEP = (p) => p === '/w/node_modules' || p.startsWith('/w/node_modules/') || p === '/w/package-lock.json';
-function keep(s, t) {
-  if (!s || !s.lx || s.kept) return;
-  s.kept = true;
-  const c = s.lx.changes();
-  for (const p of c.removed) if (KEEP(p)) t.remove(p);
-  for (const d of c.dirs.filter((x) => KEEP(x.path)).sort((a, b) => a.path.length - b.path.length)) if (!t.nodes.has(d.path)) t.mkdir(d.path, d.mode ?? 0o755);
-  for (const f of c.files) if (KEEP(f.path)) t.file(f.path, f.bytes.slice(), f.mode ?? 0o644);
-  for (const l of c.links) if (KEEP(l.path)) t.symlink(l.path, l.target);
-}
+/** The dependencies package.json names: npm install runs again when they change. */
 function depsKey() {
   try { const p = JSON.parse(files.files['package.json'] || 'null'); const d = { ...(p && p.dependencies), ...(p && p.devDependencies) }; return Object.keys(d).length ? JSON.stringify(d) : ''; } catch { return ''; }
 }
@@ -167,16 +173,17 @@ function depsKey() {
 /*
  * WHAT RUNS is the command, as in a terminal or package.json's scripts -- not a file marked "main": it
  * says `node server.js`, `python app.py` or `npm start` alike. Until it is typed, it follows the files:
- * a package.json with a start script is `npm start`, else the first runnable file.
+ * a package.json's dev script (`npm run dev`), else its start script (`npm start`), else the first runnable file.
  */
 const RUNNER = (n) => (/\.(m?js|cjs)$/.test(n) ? 'node' : /\.py$/.test(n) ? 'python3' : /\.sh$/.test(n) ? 'sh' : null);
 function defaultCommand() {
-  try { if (JSON.parse(files.files['package.json'] || 'null')?.scripts?.start) return 'npm start'; } catch { /* not JSON yet */ }
+  // As StackBlitz: a dev script first (Vite, Next), then start.
+  try { const sc = JSON.parse(files.files['package.json'] || 'null')?.scripts || {}; if (sc.dev) return 'npm run dev'; if (sc.start) return 'npm start'; } catch { /* not JSON yet */ }
   const f = Object.keys(files.files).find((n) => RUNNER(n));
   return f ? `${RUNNER(f)} ${f}` : '';
 }
-/** The image a command needs: npm's for npm, npx or a package.json (MIRAGE's node, npm beside it), else the example's. */
-const imageFor = (cmd) => (/^(npm|npx)\b/.test(cmd) || 'package.json' in files.files ? 'linux/oasis-npm-11.20' : files.image);
+/** The machine's image: npm's for node's examples (MIRAGE's node, npm beside it: one machine for both), else the example's. */
+const imageFor = () => (files.image === 'linux/oasis-node' ? 'linux/oasis-npm-11.20' : files.image);
 const follow = () => { if (files.auto) { files.run = defaultCommand(); $('cmd').value = files.run; } };
 
 function fileActions() {
@@ -201,10 +208,10 @@ export function startLive() {
   const pick = $('example');
   for (const k of Object.keys(EXAMPLES)) pick.add(new Option(k, k));
   pick.value = files.example || '';
-  // Another program: the last one stops, its output and its previews go -- they were not this one's.
-  pick.onchange = () => {
+  // Another program: the last one stops, the terminal is cleared -- what was there was not this one's.
+  pick.onchange = async () => {
     if (!EXAMPLES[pick.value]) return;
-    stop(); $('out').textContent = ''; status('ready -- Run (Ctrl+Enter)');
+    if (running && !running.lx.done) { await interrupt(running); term.clear(); type(running, '\r'); }
     files = { example: pick.value, auto: true, ...structuredClone(EXAMPLES[pick.value]) }; active = Object.keys(files.files)[0]; save(); showTabs();
   };
   editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } if (active === 'package.json') follow(); save(); } });
@@ -212,5 +219,7 @@ export function startLive() {
   $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; follow(); save(); showTabs(); };
   $('run').onclick = run; $('stop').onclick = stop;
   document.addEventListener('keydown', (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); } });
-  showTabs(); status('ready -- Run (Ctrl+Enter)');
+  term = new Term($('term'), { onInput: (b) => { if (running && !running.lx.done) type(running, b); } });
+  showTabs();
+  boot(imageFor(files.run || defaultCommand())).catch((e) => status(String(e.message || e)));
 }
