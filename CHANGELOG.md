@@ -3,6 +3,11 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-02
+
+- Most of the official Express examples run on Node.js, sessions, logins and request logs included.
+- OASIS Live's terminal fits its frame, and clear empties it.
+
 ## 2026-12-01
 
 - A web server running in the Linux machine, such as a Node.js app, can be previewed in the page.

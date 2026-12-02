@@ -156,10 +156,13 @@ export function net(N) {
     constructor(req, socket, keepAlive) {
       super();
       this.req = req; this.socket = socket; this.connection = socket; this.statusCode = 200; this.statusMessage = undefined;
-      this._h = new Map(); this.headersSent = false; this.finished = false; this.writableEnded = false; this.writableFinished = false;
+      this._h = new Map(); this._hdr = null; this._sent = false; this.finished = false; this.writableEnded = false; this.writableFinished = false;
       this.sendDate = true; this._keep = keepAlive; this._chunked = false; this._head = req.method === 'HEAD'; this._out = [];
     }
-    setHeader(n, v) { if (this.headersSent) throw N.nodeError(Error, 'ERR_HTTP_HEADERS_SENT', 'Cannot set headers after they are sent to the client'); this._h.set(String(n).toLowerCase(), [n, v]); return this; }
+    // As Node: the head is fixed by writeHead (_header, headersSent), written to the socket with the first bytes.
+    get headersSent() { return !!this._hdr; }
+    get _header() { return this._hdr; }
+    setHeader(n, v) { if (this._hdr) throw N.nodeError(Error, 'ERR_HTTP_HEADERS_SENT', 'Cannot set headers after they are sent to the client'); this._h.set(String(n).toLowerCase(), [n, v]); return this; }
     getHeader(n) { const e = this._h.get(String(n).toLowerCase()); return e ? e[1] : undefined; }
     getHeaders() { const o = Object.create(null); for (const [k, [, v]] of this._h) o[k] = v; return o; }
     getHeaderNames() { return [...this._h.keys()]; }
@@ -168,14 +171,19 @@ export function net(N) {
     appendHeader(n, v) { const e = this.getHeader(n); this.setHeader(n, e === undefined ? v : [].concat(e, v)); return this; }
     writeHead(code, msg, headers) {
       if (typeof msg !== 'string') { headers = msg; msg = undefined; }
-      this.statusCode = code; if (msg) this.statusMessage = msg; this._wh = true;   // as Node, the head is fixed here: no Content-Length after
+      if (this._hdr) throw N.nodeError(Error, 'ERR_HTTP_HEADERS_SENT', 'Cannot write headers after they are sent to the client');
+      this.statusCode = code; if (msg) this.statusMessage = msg;
       if (Array.isArray(headers)) for (let i = 0; i < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]);
       else if (headers) for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
+      this._len = this._clen === undefined ? null : this._clen;                    // only end() knows the length; otherwise chunked
+      this._hdr = `HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS[this.statusCode] || 'unknown'}\r\n`;
       return this;
     }
-    flushHeaders() { if (!this.headersSent) this._sendHead(null); }
-    _sendHead(len) {
-      const lines = [`HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS[this.statusCode] || 'unknown'}`];
+    _implicitHeader() { this.writeHead(this.statusCode); }                          // through writeHead, which on-headers wraps
+    flushHeaders() { if (!this._hdr) this._implicitHeader(); this._sendHead(); }
+    _sendHead() {
+      if (this._sent) return; this._sent = true;
+      const len = this._len, lines = [`HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS[this.statusCode] || 'unknown'}`];
       for (const [, [n, v]] of this._h) for (const x of [].concat(v)) lines.push(`${n}: ${x}`);
       if (this.sendDate && !this._h.has('date')) lines.push(`Date: ${httpDate()}`);
       if (!this._h.has('connection')) lines.push(this._keep ? 'Connection: keep-alive' : 'Connection: close');
@@ -184,13 +192,13 @@ export function net(N) {
       if (!noBody && !this._h.has('content-length') && !this._h.has('transfer-encoding')) {
         if (len !== null) lines.push(`Content-Length: ${len}`); else { lines.push('Transfer-Encoding: chunked'); this._chunked = true; }
       }
-      this.headersSent = true;
       this.socket.write(lines.join('\r\n') + '\r\n\r\n');
     }
     write(chunk, enc, cb) {
       if (typeof enc === 'function') { cb = enc; enc = undefined; }
       if (this.writableEnded) { const e = N.nodeError(Error, 'ERR_STREAM_WRITE_AFTER_END', 'write after end'); N.nextTick(() => this.emit('error', e)); return false; }
-      if (!this.headersSent) this._sendHead(null);
+      if (!this._hdr) this._implicitHeader();
+      this._sendHead();
       const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc);
       // Written in the same tick, chunks leave as one (Node corks the socket until the next tick).
       if (b.length && !this._head) { if (!this._out.length) N.nextTick(() => this._flush()); this._out.push(b); }
@@ -201,7 +209,8 @@ export function net(N) {
       if (typeof chunk === 'function') { cb = chunk; chunk = undefined; } else if (typeof enc === 'function') { cb = enc; enc = undefined; }
       if (this.writableEnded) { if (cb) N.nextTick(cb); return this; }
       const b = chunk === undefined || chunk === null ? null : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc);
-      if (!this.headersSent) this._sendHead(this._wh ? null : b ? b.length : 0);
+      if (!this._hdr) { this._clen = b ? b.length : 0; this._implicitHeader(); }
+      this._sendHead();
       if (b && b.length && !this._head) this._out.push(b);
       this._flush();
       if (this._chunked) this.socket.write('0\r\n\r\n');

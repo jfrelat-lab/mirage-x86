@@ -303,5 +303,19 @@
   "files": {
    "main.js": "\n// safer-buffer's way (under iconv-lite, under Express): Buffer's statics copied by for..in.\nconst copy = {}; for (const k in Buffer) copy[k] = Buffer[k];\nconsole.log(Object.keys(Buffer), copy.isBuffer(Buffer.from('x')), copy.concat([Buffer.of(1, 2), copy.from('a')]));\n"
   }
+ },
+ "httphead": {
+  "out": "/a writeHead 200 false false\n/a after true string\n[\n  'HTTP/1.1 200 OK',\n  'Connection: close',\n  'Content-Length: 2',\n  '',\n  'hi'\n]\n/b writeHead 200 false false\n/b true\n[\n  'HTTP/1.1 200 OK',\n  'Connection: close',\n  'Transfer-Encoding: chunked',\n  '',\n  '3',\n  'abc',\n  '0',\n  '',\n  ''\n]\n/c writeHead 204 false false\n/c ERR_HTTP_HEADERS_SENT\n[ 'HTTP/1.1 204 No Content', 'Connection: close', '', '' ]\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// The head as Node fixes it: writeHead (which on-headers wraps, for morgan) runs for implicit heads too.\nconst net = require('net'), http = require('http');\nconst srv = http.createServer((req, res) => {\n  const wh = res.writeHead;\n  res.writeHead = function (...a) { console.log(req.url, 'writeHead', a[0], this.headersSent, !!this._header); return wh.apply(this, a); };\n  if (req.url === '/a') { res.end('hi'); console.log(req.url, 'after', res.headersSent, typeof res._header); }\n  else if (req.url === '/b') { res._implicitHeader(); console.log(req.url, res.headersSent); res.write('ab'); res.end('c'); }\n  else { res.writeHead(204); try { res.setHeader('X', '1'); } catch (e) { console.log(req.url, e.code); } res.end(); }\n});\nsrv.listen(0, '127.0.0.1', async () => {\n  for (const p of ['/a', '/b', '/c']) await new Promise((ok) => {               // one connection each: no pipelining\n    const c = net.connect(srv.address().port, '127.0.0.1'); let out = '';\n    c.on('data', (d) => out += d).on('end', () => { console.log(out.replace(/Date: .*\\r\\n/g, '').split('\\r\\n')); ok(); });\n    c.end('GET ' + p + ' HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');\n  });\n  srv.close();\n});\n"
+  }
+ },
+ "pbkdf2": {
+  "out": "0c60c80f961f0e71f3a9b524af6012062fe037a6\n3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038\n70z9dmKeFRjKupICjOLhicm3MT/GyZQVrqUOLPqQdbb7f0nNUSaqr8KSNDpiZRLv/wuP+r1nMWJQqEqcOFluOnjSZaR7JA==\nsync first\nasync null 64 2c8f2862577457aa2d30bbe6db0958aa\n",
+  "status": 0,
+  "files": {
+   "main.js": "\nconst crypto = require('crypto');\nconsole.log(crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1').toString('hex'));\nconsole.log(crypto.pbkdf2Sync('passwordPASSWORDpassword', 'saltSALTsaltSALTsaltSALTsaltSALTsalt', 4096, 25, 'sha1').toString('hex'));\nconsole.log(crypto.pbkdf2Sync(Buffer.alloc(100, 7), 'salt', 50, 70, 'sha256').toString('base64'));\ncrypto.pbkdf2('pw', Buffer.from('s'), 1000, 64, 'sha512', (err, key) => console.log('async', err, key.length, key.toString('hex').slice(0, 32)));\nconsole.log('sync first');\n"
+  }
  }
 }

@@ -528,5 +528,32 @@ const srv = http.createServer((req, res) => res.end('plain')).on('upgrade', (req
 const copy = {}; for (const k in Buffer) copy[k] = Buffer[k];
 console.log(Object.keys(Buffer), copy.isBuffer(Buffer.from('x')), copy.concat([Buffer.of(1, 2), copy.from('a')]));
 ` } },
+  httphead: { files: { 'main.js': `
+// The head as Node fixes it: writeHead (which on-headers wraps, for morgan) runs for implicit heads too.
+const net = require('net'), http = require('http');
+const srv = http.createServer((req, res) => {
+  const wh = res.writeHead;
+  res.writeHead = function (...a) { console.log(req.url, 'writeHead', a[0], this.headersSent, !!this._header); return wh.apply(this, a); };
+  if (req.url === '/a') { res.end('hi'); console.log(req.url, 'after', res.headersSent, typeof res._header); }
+  else if (req.url === '/b') { res._implicitHeader(); console.log(req.url, res.headersSent); res.write('ab'); res.end('c'); }
+  else { res.writeHead(204); try { res.setHeader('X', '1'); } catch (e) { console.log(req.url, e.code); } res.end(); }
+});
+srv.listen(0, '127.0.0.1', async () => {
+  for (const p of ['/a', '/b', '/c']) await new Promise((ok) => {               // one connection each: no pipelining
+    const c = net.connect(srv.address().port, '127.0.0.1'); let out = '';
+    c.on('data', (d) => out += d).on('end', () => { console.log(out.replace(/Date: .*\\r\\n/g, '').split('\\r\\n')); ok(); });
+    c.end('GET ' + p + ' HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');
+  });
+  srv.close();
+});
+` } },
+  pbkdf2: { files: { 'main.js': `
+const crypto = require('crypto');
+console.log(crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1').toString('hex'));
+console.log(crypto.pbkdf2Sync('passwordPASSWORDpassword', 'saltSALTsaltSALTsaltSALTsaltSALTsalt', 4096, 25, 'sha1').toString('hex'));
+console.log(crypto.pbkdf2Sync(Buffer.alloc(100, 7), 'salt', 50, 70, 'sha256').toString('base64'));
+crypto.pbkdf2('pw', Buffer.from('s'), 1000, 64, 'sha512', (err, key) => console.log('async', err, key.length, key.toString('hex').slice(0, 32)));
+console.log('sync first');
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };

@@ -1,5 +1,5 @@
 // crypto.js — what of Node's `crypto` needs no OpenSSL: random bytes from the kernel's getrandom, UUIDs,
-// and the hashes md5, sha1, sha256, sha512 with their HMACs. A part of the HLE node (src/node/kernel.js).
+// the hashes md5, sha1, sha256, sha512 with their HMACs, and PBKDF2. A part of the HLE node (src/node/kernel.js).
 export function crypto(N) {
   const { scope, alloc, sys, get } = N;
   const randomFill = (u) => {
@@ -125,6 +125,31 @@ export function crypto(N) {
     }
     copy() { const h = new Hash('md5'); h._h = this._h; h._parts = this._parts.slice(); h._key = this._key; return h; }
   }
+  // PBKDF2 (RFC 8018) over the HMAC above, with the padded keys computed once.
+  const pbkdf2Sync = (pw, salt, iter, keylen, digest) => {
+    const [f, block] = hashFn(digest);
+    let k = bytesOf(pw); if (k.length > block) k = f(k);
+    const kp = new Uint8Array(block); kp.set(k);
+    const ip = kp.map((x) => x ^ 0x36), op = kp.map((x) => x ^ 0x5c);
+    const hmac = (m) => {
+      const a = new Uint8Array(block + m.length); a.set(ip); a.set(m, block);
+      const inner = f(a), b = new Uint8Array(block + inner.length); b.set(op); b.set(inner, block);
+      return f(b);
+    };
+    const s = bytesOf(salt), out = N.Buffer.alloc(keylen);
+    for (let i = 1, at = 0; at < keylen; i++) {
+      const m = new Uint8Array(s.length + 4); m.set(s); new DataView(m.buffer).setUint32(s.length, i);
+      let u = hmac(m); const t = u.slice();
+      for (let j = 1; j < iter; j++) { u = hmac(u); for (let x = 0; x < t.length; x++) t[x] ^= u[x]; }
+      out.set(t.subarray(0, keylen - at), at); at += t.length;
+    }
+    return out;
+  };
+  const pbkdf2 = (pw, salt, iter, keylen, digest, cb) => {
+    if (typeof cb !== 'function') throw N.nodeError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "callback" argument must be of type function');
+    const key = pbkdf2Sync(pw, salt, iter, keylen, digest);
+    N.nextTick(cb, null, key);
+  };
   const uuid = () => { const b = N.randomBytes(16); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; const h = b.toString('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`; };
   const randomInt = (min, max, cb) => {
     if (max === undefined || typeof max === 'function') { cb = max; max = min; min = 0; }
@@ -138,12 +163,12 @@ export function crypto(N) {
     randomBytes: (n, cb) => { const b = N.randomBytes(n); if (cb) { N.nextTick(cb, null, b); return undefined; } return b; },
     randomFillSync: (b, off = 0, size) => { const u = new Uint8Array(b.buffer || b, (b.byteOffset || 0) + off, size ?? (b.byteLength - off)); randomFill(u); return b; },
     randomFill: (b, ...a) => { const cb = a.pop(); N.cryptoModule.randomFillSync(b, ...a); N.nextTick(cb, null, b); },
-    randomUUID: uuid, randomInt, getRandomValues,
+    randomUUID: uuid, randomInt, getRandomValues, pbkdf2, pbkdf2Sync,
     createHash: (alg) => new Hash(alg), createHmac: (alg, key) => new Hash(alg, key),
     hash: (alg, data, enc = 'hex') => new Hash(alg).update(data).digest(enc),
     getHashes: () => Object.keys(HASHES), getCiphers: () => [], getCurves: () => [],
     timingSafeEqual: (a, b) => { if (a.length !== b.length) throw N.nodeError(RangeError, 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH', 'Input buffers must have the same byte length'); let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; },
-    createCipheriv: notHere('createCipheriv'), createDecipheriv: notHere('createDecipheriv'), generateKeyPairSync: notHere('generateKeyPairSync'), pbkdf2Sync: notHere('pbkdf2Sync'), scryptSync: notHere('scryptSync'), createSign: notHere('createSign'), createVerify: notHere('createVerify'),
+    createCipheriv: notHere('createCipheriv'), createDecipheriv: notHere('createDecipheriv'), generateKeyPairSync: notHere('generateKeyPairSync'), scryptSync: notHere('scryptSync'), createSign: notHere('createSign'), createVerify: notHere('createVerify'),
     constants: {},
   };
   N.cryptoModule.webcrypto = { getRandomValues, randomUUID: uuid, subtle: {} };
