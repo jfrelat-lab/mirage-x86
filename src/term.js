@@ -35,10 +35,12 @@ export class Term {
   }
   /** The grid from the element's size and its font's cell. */
   measure() {
-    const probe = document.createElement('span'); probe.textContent = 'M'.repeat(10); probe.style.visibility = 'hidden';
+    // A line as drawn: a <div>'s height is the line-height (a span's is only the font's), a span's width the cell's.
+    const probe = document.createElement('div'), m = probe.appendChild(document.createElement('span'));
+    m.textContent = 'M'.repeat(10); probe.style.visibility = 'hidden'; probe.style.position = 'absolute';
     this.el.append(probe);
-    const r = probe.getBoundingClientRect(); probe.remove();
-    const cw = r.width / 10 || 8, ch = r.height || 16, cs = getComputedStyle(this.el);
+    const cw = m.getBoundingClientRect().width / 10 || 8, ch = probe.getBoundingClientRect().height || 16; probe.remove();
+    const cs = getComputedStyle(this.el);
     const w = this.el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), h = this.el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
     this.cols = Math.max(20, Math.floor(w / cw)); this.rows = Math.max(5, Math.floor(h / ch));
   }
@@ -118,6 +120,7 @@ export class Term {
         const m = a[0] ?? 0;
         if (m === 0) { this.erase(this.row, this.col, this.cols); for (let r = this.row + 1; r < this.rows; r++) this.erase(r, 0, this.cols); }
         else if (m === 1) { for (let r = 0; r < this.row; r++) this.erase(r, 0, this.cols); this.erase(this.row, 0, this.col + 1); }
+        else if (m === 3) { this.lines.splice(0, this.top); this.top = 0; this.drawn = []; this.el.replaceChildren(); this.cursorAt = undefined; this.dirty = new Set(this.lines.keys()); }  // the scrollback
         else { for (let r = 0; r < this.rows; r++) this.erase(r, 0, this.cols); }
         break;
       }

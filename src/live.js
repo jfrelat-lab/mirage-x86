@@ -94,8 +94,10 @@ async function boot(name) {
   term.clear();
   const { img, tree: t } = await tree(name);
   if (!t.nodes.has('/w')) t.mkdir('/w');
+  // As in the terminals of macOS or VS Code, clear also forgets what scrolled away (BusyBox's keeps it, as xterm).
+  t.file('/etc/oasisrc', new TextEncoder().encode("alias clear=\"printf '\\\\033[H\\\\033[2J\\\\033[3J'\"\n"));
   const e = img.entry || {};
-  const entry = { ...e, run: '/bin/sh', args: [], cwd: '/w', console: 'page', env: { ...(e.env || {}), ...ENV, TERM: 'xterm-256color', PS1: '\\w $ ' } };
+  const entry = { ...e, run: '/bin/sh', args: [], cwd: '/w', console: 'page', env: { ...(e.env || {}), ...ENV, TERM: 'xterm-256color', PS1: '\\w $ ', ENV: '/etc/oasisrc' } };
   status(`starting ${name}…`);
   const m = await startLinux({ canvas: $('screen'), img: { ...img, entry }, host: t.host(), term,
     onStatus: (st) => { if (running === m && /^exited|^\S*Error/.test(st)) status(`the shell ended (${st}) -- Run starts another`); } });
