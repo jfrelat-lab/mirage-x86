@@ -181,7 +181,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }
     return b;
   };
-  const wrBytes = (va, b) => { for (let i = 0; i < b.length; i++) wr8(va + i, b[i]); };
+  // Its reverse, a page at a time too (npm's reads of tarballs and packuments went through wr8 byte by byte);
+  // a page of code we already translated is marked dirty as wr8 marks it, and an unmapped page is EFAULT
+  // after the pages before it were written, as byte by byte.
+  const wrBytes = (va, b) => {
+    for (let i = 0; i < b.length;) {
+      const a = (va + i) >>> 0, vpn = a >>> 12, p = page(vpn);
+      if (!p) throw E.EFAULT;
+      const take = Math.min(b.length - i, 0x1000 - (a & 0xfff));
+      mem.u8.set(take === b.length ? b : b.subarray(i, i + take), p.frame + (a & 0xfff));
+      if (mem.codePage[vpn]) mem._dirty(a, take);
+      i += take;
+    }
+  };
   const rdStr = (va) => { let s = ''; for (let c; (c = rd8(va++));) s += String.fromCharCode(c); return s; };
   lx.rdBytes = rdBytes; lx.rdStr = rdStr;
 
@@ -489,6 +501,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // each system call (src/node/worker.js). The trap serves the call the Worker asks for -- or waits for
   // the Worker to ask (PAUSE: the machine's loop awaits it, nobody else runs meanwhile), or waits in the
   // kernel as any call does (BLOCK). In Node, the trap waits on Atomics itself a moment before pausing.
+  // How long a page watches for a node's next call after serving one (the host's own `SPIN_US`, else 300 µs).
+  const SPIN_MS = typeof window === 'undefined' ? 0 : (typeof window.SPIN_US === 'number' ? window.SPIN_US : 300) / 1000;
   const loadNode = (argv, envp) => {
     prepareSpace();
     mapRange(WASM_CODE, WASM_CODE + PAGE, false);
@@ -510,10 +524,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         if (w.error) { out(2, new TextEncoder().encode(`${argv[0]}: ${w.error}\n`)); w = null; exit(1); return undefined; }
       }
       const c = w.ctrl;
+      let served = false;
       for (;;) {
         const s = Atomics.load(c, 0);
         if (s === NODE_RUN) {
           if (canBlock && Atomics.wait(c, 0, NODE_RUN, 50) !== 'timed-out') continue;
+          // A page cannot block: a call served, it watches a moment for the next one (npm makes tens of
+          // thousands, most within microseconds of the last) rather than give the thread back and be woken
+          // through Atomics.waitAsync and the machine's loop, two tasks of the page's each time.
+          if (served && SPIN_MS) { const t = performance.now(); while (Atomics.load(c, 0) === NODE_RUN && performance.now() - t < SPIN_MS); served = false; if (Atomics.load(c, 0) !== NODE_RUN) continue; }
           return pause();
         }
         if (s === NODE_DONE) { const code = c[9]; exit(code & 0xff); return undefined; }
@@ -538,6 +557,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         if (lx.switches !== sw || lx.done) return undefined;               // it ended this process (kill, exit)
         if (top) w.buf.set(rdBytes(WASM_BUF, top));
         c[9] = r === undefined ? 0 : r; Atomics.store(c, 0, NODE_RUN); Atomics.notify(c, 0);
+        served = true;
       }
     };
     handler.end = () => { if (w) { w.end(); w = null; } };
