@@ -4,6 +4,7 @@ import { Machine } from '../../src/machine.js';
 import { installLinux } from '../../src/linux.js';
 import { installLinux64, STOP } from '../../src/cpu64/linux64.js';
 import { REG_NAMES } from '../../src/cpu64/cpu.js';
+import { ARITH } from '../../src/cpu64/alu.js';
 
 /**
  * Run `elf` with `argv` and `env` in /w (where `files`, a Map name -> bytes, are put).
@@ -49,15 +50,17 @@ export function lockstepElf64(elf, argv, opts = {}) {
   const a = A.k.cpu, b = B.k.cpu, max = opts.max ?? 2e9;
   const hx = (v) => (v >>> 0).toString(16);
   const state = (c) => {
-    const s = { rip: c.rip, flags: c.flags };
+    const s = { rip: c.rip, flags: c.flags & mask };
     for (let n = 0; n < 16; n++) s[REG_NAMES[n]] = hx(c.rh[n]) + ':' + hx(c.rl[n]);
     s.x32 = Array.from(c.x32, (v, i) => (SCRATCH_LANE(i) ? '-' : hx(v))).join(','); s.mxcsr = c.mxcsr;
     s.fpu = [c.fsw, c.fcw, c.ftw, ...c.fpr].join(',');
     return s;
   };
   // Equal? Cheap comparisons first; the description only when they differ.
+  // RFLAGS bits the code at RIP writes before reading may be stale in the recompiler's: masked.
+  let mask = -1;
   const same = (x, y) => {
-    if (x.rip !== y.rip || x.flags !== y.flags || x.mxcsr !== y.mxcsr || x.fsw !== y.fsw || x.fcw !== y.fcw || x.ftw !== y.ftw) return false;
+    if (x.rip !== y.rip || ((x.flags ^ y.flags) & mask) !== 0 || x.mxcsr !== y.mxcsr || x.fsw !== y.fsw || x.fcw !== y.fcw || x.ftw !== y.ftw) return false;
     for (let i = 0; i < 16; i++) if (x.rl[i] !== y.rl[i] || x.rh[i] !== y.rh[i]) return false;
     for (let i = 0; i < x.x32.length; i++) if (x.x32[i] !== y.x32[i] && !SCRATCH_LANE(i)) return false;
     for (let i = 0; i < 8; i++) if (!Object.is(x.fpr[i], y.fpr[i])) return false;
@@ -72,6 +75,7 @@ export function lockstepElf64(elf, argv, opts = {}) {
     blocks++;
     if (ea !== eb) { diff = `block at 0x${from.toString(16)}: fault ${ea} want ${eb}`; break; }
     if (ea) break;
+    mask = ~ARITH | a.rec.liveIn(a.rip, STOP);
     if (same(a, b)) continue;
     const sa = state(a), sb = state(b);
     const d = Object.keys(sb).filter((k) => sa[k] !== sb[k]);

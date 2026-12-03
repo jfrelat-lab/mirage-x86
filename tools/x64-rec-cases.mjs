@@ -119,3 +119,35 @@ REC_CASES.push({ n: 'fuse: CMP RSI,RDI / MOV RSI,RAX / CMOVB RCX,RDX / CMOVGE R8
 // setter's flags must be in RFLAGS at the fault, though nothing after the reader reads them.
 REC_CASES.push({ n: 'fuse: CMP, MOV EAX,[RBX] faulting, SETZ, flags dead after', code: [0x39, 0xfe, 0x8b, 0x03, ...setcc(4, 1), 0x45, 0x31, 0xdb], size: 0x1000, regs: { 6: 1, 7: 1, 3: BASE + 0x2000 } });
 REC_CASES.push({ n: 'fuse: CMP, SETZ [RBX] faulting, flags dead after', code: [0x39, 0xfe, 0x0f, 0x94, 0x03, 0x45, 0x31, 0xdb], size: 0x1000, regs: { 6: 1, 7: 1, 3: BASE + 0x2000 } });
+
+// ---- flags across blocks (rec.js liveIn): a block computes only the flags its known successors
+// may read before writing them. A successor that reads them, on either side of a Jcc, after a CALL;
+// one that writes them (the setter's flags are dead, and a loop's Jcc fused); and a successor that
+// changes after the block was compiled, on another page: the block must be compiled again.
+{
+  const le = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
+  for (const [a, b] of [[1, 1], [1, 2], [2, 1]]) {
+    REC_CASES.push({ n: `live: CMP, JNE over SETZ (the fall-through reads ZF), ${a} ${b}`, code: [0x39, 0xfe, 0x75, 0x03, ...setcc(4, 1)], regs: { 6: a, 7: b } });
+    REC_CASES.push({ n: `live: CMP, JE to SETB (the target reads CF), ${a} ${b}`, code: [0x39, 0xfe, 0x74, 0x02, 0xeb, 0x03, ...setcc(2, 1)], regs: { 6: a, 7: b } });
+    REC_CASES.push({ n: `live: CMP, CALL to SETL; RET, ${a} ${b}`, code: [0x39, 0xfe, 0xe8, 5, 0, 0, 0, 0xe9, 4, 0, 0, 0, ...setcc(12, 1), 0xc3], regs: { 6: a, 7: b, 4: BASE + 0x7000 } });
+  }
+  REC_CASES.push({ n: 'live: a loop whose ADD writes the flags its DEC/JNZ leaves (fused, none computed), then XOR', code: [0xb9, 5, 0, 0, 0, 0x83, 0xc0, 0x02, 0xff, 0xc9, 0x75, 0xf9, 0x31, 0xd2], regs: {}, want: [0, 10] });
+  const code = new Array(0x101a).fill(0x90);
+  // MOV EBX,2; JMP A; A: CMP ESI,EDI; JMP B (A starts its own block, so the second turn enters the same one)
+  [0xbb, 2, 0, 0, 0, 0xeb, 0x00, 0x39, 0xfe, 0xe9, ...le(0x1000 - 0xe)].forEach((x, i) => { code[i] = x; });
+  [0x83, 0xe0, 0x00, 0xff, 0xcb, 0x74, 0x13, 0xba, ...le(BASE + 0x1000), 0x66, 0xc7, 0x02, 0x0f, 0x94, 0xc6, 0x42, 0x02, 0xc1, 0xe9, ...le(0x7 - 0x101a)]
+    .forEach((x, i) => { code[0x1000 + i] = x; });
+  REC_CASES.push({ n: 'live: the successor on the next page rewritten to read the flags (AND -> SETZ): the block is compiled again', code, regs: { 6: 1, 7: 1 }, want: [1, 1] });
+}
+// The flags a RET's block sets are read after the return (a successor not known: all live); a block cut
+// at 64 ops falls through into a reader; a successor whose first op the interpreter runs (LAHF) reads them.
+for (const [a, b] of [[1, 1], [1, 2]]) {
+  REC_CASES.push({ n: `live: CALL f; SETZ after the RET; f: CMP; RET, ${a} ${b}`, code: [0xe8, 5, 0, 0, 0, ...setcc(4, 1), 0xeb, 3, 0x39, 0xfe, 0xc3], regs: { 6: a, 7: b, 4: BASE + 0x7000 } });
+  REC_CASES.push({ n: `live: 63 NOPs, CMP (the 64th op ends the block), SETZ, ${a} ${b}`, code: [...nops(63), 0x39, 0xfe, ...setcc(4, 1)], regs: { 6: a, 7: b } });
+  REC_CASES.push({ n: `live: CMP, JMP to LAHF (interpreted), ${a} ${b}`, code: [0x39, 0xfe, 0xeb, 0x00, 0x9f, 0x45, 0x31, 0xdb], regs: { 6: a, 7: b } });
+}
+// A successor that writes some flags and then leaves (INC keeps CF): the ones it does not write are
+// live past it (SETB two blocks on reads the CMP's CF).
+for (const [a, b] of [[1, 2], [2, 1]]) {
+  REC_CASES.push({ n: `live: CMP, JMP; INC EAX, JMP; SETB, ${a} ${b}`, code: [0x39, 0xfe, 0xeb, 0x00, 0xff, 0xc0, 0xeb, 0x00, ...setcc(2, 1)], regs: { 6: a, 7: b } });
+}

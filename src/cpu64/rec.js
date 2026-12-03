@@ -69,6 +69,9 @@ function flagUse(op) {
     case K.MOV_EG: case K.MOV_GE: case K.MOV_EI: case K.LEA: case K.MOVZX: case K.MOVSX: case K.MOVSXD:
     case K.PUSH_E: case K.PUSH_I: case K.POP_E: case K.NOT: case K.XCHG: case K.NOP: case K.MOV_MOFFS:
     case K.DIV: case K.IDIV: case K.BSWAP: case K.CBW: case K.CWD: case K.LEAVE:
+    // A jump, call or return reads no flag itself: what is live after it is its successors' business
+    // (the block's liveOut: their liveIn when known, every flag after RET and the indirect ones).
+    case K.JMP: case K.CALL: case K.RET: case K.JMP_E: case K.CALL_E:
       return { kill: 0, read: 0 };
     // SHIFT: a count of zero leaves the flags as they were, so it kills nothing; it reads them all.
     default: return { kill: 0, read: ARITH };
@@ -157,14 +160,45 @@ export class Rec64 {
     }
     const last = ops[ops.length - 1];
     const b = { start, end: last.next, fn: null, dead: false, t0: undefined, b0: null, t1: undefined, b1: null, ops, src: '' };
-    const src = gen(ops, start);
+    // The flags live at the block's end: those its successors may read, when they are known.
+    const pages = new Set(), k = last.k;
+    const liveOut = k === K.JCC ? this.liveIn(last.target, until, pages) | this.liveIn(last.next, until, pages)
+      : k === K.JMP || k === K.CALL ? this.liveIn(last.target, until, pages)
+        : ENDS.has(k) ? ARITH : this.liveIn(last.next, until, pages);
+    const src = gen(ops, start, liveOut);
     b.src = src;
     b.fn = new Function('cpu', 'R', 'OPS', ...HELPER_NAMES, src)(cpu, this, ops, ...HELPER_VALUES);
     this.blocks.set(start, b);
+    // Its pages, and the pages of the successor code its liveness was read from: a store there drops it.
     const p0 = Math.floor(start / PAGE), p1 = Math.floor((last.next - 1) / PAGE);
-    for (let p = p0; p <= p1; p++) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
+    for (let p = p0; p <= p1; p++) pages.add(p);
+    for (const p of pages) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
     this.stats.compiled++;
     return b;
+  }
+
+  /**
+   * The arithmetic flags the code at `rip` may read before writing them: its ops scanned forward to
+   * the first that ends a block (MAXOPS at most), every flag not written by then counted as read;
+   * all of them at `until`, or where the code cannot be decoded. The pages scanned go into `pages`.
+   * Also what the ELF lockstep masks RFLAGS with at a block exit: the bits outside it may be stale.
+   */
+  liveIn(rip, until, pages = null) {
+    if (rip === until) return ARITH;
+    const cpu = this.cpu;
+    let need = 0, kill = 0, a = rip;
+    for (let n = 0; n < MAXOPS; n++) {
+      let op;
+      try { op = cpu.fetch(a); } catch (e) { break; }
+      if (pages !== null) { pages.add(Math.floor(a / PAGE)); pages.add(Math.floor((op.next - 1) / PAGE)); }
+      const u = translatable(op) ? flagUse(op) : { kill: 0, read: ARITH };
+      need |= u.read & ~kill; kill |= u.kill;
+      if ((need | kill) === ARITH) return need;
+      if (ENDS.has(op.k)) break;
+      a = op.next;
+      if (a === until) break;
+    }
+    return need | (ARITH & ~kill);
   }
 }
 
@@ -229,12 +263,12 @@ function strOp(cpu, op) {
  * The source of a block function `(budget, until) -> next RIP`, which leaves in R.n the instructions
  * it retired. OPS[i] is the i-th op (for the interpreter calls).
  */
-export function gen(ops, start) {
+export function gen(ops, start, liveOut = ARITH) {
   const used = new Set();
   let flagsAll = false;
   // Liveness of the arithmetic flags after each op (all live after the last).
   const live = new Array(ops.length);
-  let lv = ARITH;
+  let lv = liveOut;
   for (let i = ops.length - 1; i >= 0; i--) {
     live[i] = lv;
     const t = translatable(ops[i]) ? flagUse(ops[i]) : { kill: 0, read: ARITH };
