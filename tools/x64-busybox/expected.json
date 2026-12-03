@@ -134,5 +134,73 @@
  "false": {
   "stdout": "",
   "status": 1
+ },
+ "sh: execve": {
+  "stdout": "hi\n",
+  "status": 0
+ },
+ "sh: exec": {
+  "stdout": "replaced\n",
+  "status": 0
+ },
+ "sh: fork, wait4, status": {
+  "stdout": "a\nst=1\n7\n",
+  "status": 0
+ },
+ "sh: pipe": {
+  "stdout": "HELLO\n",
+  "status": 0
+ },
+ "sh: three-stage pipe": {
+  "stdout": "4\n",
+  "status": 0
+ },
+ "sh: pipe of a loop": {
+  "stdout": "1\n2\n3\n",
+  "status": 0
+ },
+ "sh: a big file through a pipe": {
+  "stdout": "1210640\n",
+  "status": 0
+ },
+ "sh: pipe into a subshell": {
+  "stdout": "r=a\n",
+  "status": 0
+ },
+ "sh: command substitution": {
+  "stdout": "[sub] 6\n",
+  "status": 0
+ },
+ "sh: redirection, dup2": {
+  "stdout": "out\ne1\n",
+  "status": 0
+ },
+ "sh: pipeline status": {
+  "stdout": "fig\nelderberry\ndate\ncherry\nbanana\napple\n0\n",
+  "status": 0
+ },
+ "sh: trap a signal": {
+  "stdout": "got\nafter\n",
+  "status": 0
+ },
+ "sh: the same signal twice": {
+  "stdout": "got\ngot\nafter\n",
+  "status": 0
+ },
+ "sh: trap SIGCHLD": {
+  "stdout": "chld\ndone\n",
+  "status": 0
+ },
+ "sh: a signal ends it": {
+  "stdout": "",
+  "status": 143
+ },
+ "sh: trap EXIT": {
+  "stdout": "y\nbye\n",
+  "status": 0
+ },
+ "sh: kill a child": {
+  "stdout": "st=143\n",
+  "status": 0
  }
 }

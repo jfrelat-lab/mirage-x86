@@ -24,7 +24,7 @@ import { fileURLToPath } from 'url';
 import { runElf64 } from './x64-elf/harness.mjs';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'x64-busybox');
-const EXPECTED = join(DIR, 'expected.json'), BIN = join(DIR, 'busybox');
+const EXPECTED = join(DIR, 'expected.json'), BB = join(DIR, 'busybox');
 const IMAGE = 'mirage-oracle-x64';
 const ENV = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'];
 const enc = (s) => new TextEncoder().encode(s);
@@ -70,26 +70,53 @@ export const CASES = [
   { n: 'dirname', a: ['dirname', '/a/b/c.txt'] },
   { n: 'true', a: ['true'] },
   { n: 'false', a: ['false'] },
+  // sh -c: fork (vfork), execve, wait4, pipe, dup2, signals -- the applets it runs are /w/bin's copies of busybox.
+  ...[
+    ['execve', '/w/bin/echo hi'],
+    ['exec', 'exec /w/bin/echo replaced; echo not reached'],
+    ['fork, wait4, status', '/w/bin/echo a; /w/bin/false; echo st=$?; (exit 7); echo $?'],
+    ['pipe', '/w/bin/echo hello | /w/bin/tr a-z A-Z'],
+    ['three-stage pipe', '/w/bin/sort data.txt | /w/bin/head -n 4 | /w/bin/wc -l'],
+    ['pipe of a loop', 'for i in 1 2 3; do /w/bin/echo $i; done | /w/bin/cat'],
+    ['a big file through a pipe', '/w/bin/cat busybox | /w/bin/wc -c'],
+    ['pipe into a subshell', 'echo a | (read x; echo "r=$x")'],
+    ['command substitution', 'x=$(/w/bin/echo sub); echo "[$x] $(/w/bin/cat data.txt | /w/bin/wc -l)"'],
+    ['redirection, dup2', '/w/bin/echo out > f.txt; /w/bin/cat f.txt; { /w/bin/echo e1 1>&2; } 2>&1 | /w/bin/cat'],
+    ['pipeline status', '/w/bin/cat data.txt | /w/bin/cut -d " " -f1 | /w/bin/sort -r; /w/bin/false | /w/bin/true; echo $?'],
+    ['trap a signal', 'trap "echo got" USR1; kill -USR1 $$; echo after'],
+    ['the same signal twice', 'trap "echo got" USR1; kill -USR1 $$; kill -USR1 $$; echo after'],
+    ['trap SIGCHLD', 'trap "echo chld" CHLD; /w/bin/true; echo done'],
+    ['a signal ends it', 'kill -TERM $$; echo not reached'],
+    ['trap EXIT', 'trap "echo bye" EXIT; /w/bin/echo x | /w/bin/tr x y'],
+    ['kill a child', '/w/bin/sleep 5 & kill $!; wait $!; echo st=$?'],
+  ].map(([n, script]) => ({ n: 'sh: ' + n, a: ['sh', '-c', script] })),
 ];
+/** sh's commands: busybox under their own names in /w/bin. */
+const BIN = ['echo', 'cat', 'tr', 'wc', 'sort', 'head', 'cut', 'true', 'false', 'sleep'];
 
 /** ls -l's dates ("Dec  3 21:57", "Dec  3  2025") and times are the files' own: one placeholder. */
 const normalise = (c, s) => (c.a[0] === 'ls' && c.a.includes('-l') ? s.replace(/[A-Z][a-z]{2} [ \d]\d (?: \d{4}|\d\d:\d\d)/g, 'DATE') : s);
 const dec = (b) => new TextDecoder().decode(b);
 
 function runMirage(c, engine) {
-  const files = new Map([['busybox', new Uint8Array(readFileSync(BIN))], ...Object.entries({ ...FILES, ...ETC }).map(([k, v]) => [k, enc(v)])]);
-  const r = runElf64(new Uint8Array(readFileSync(BIN)), ['/w/busybox', ...c.a], { env: ENV, files, engine, x87: 'exact', stdin: c.stdin ? enc(c.stdin) : undefined, max: 5e8 });
+  const bb = new Uint8Array(readFileSync(BB));
+  const files = new Map([['busybox', bb], ...BIN.map((n) => ['bin/' + n, bb]), ...Object.entries({ ...FILES, ...ETC }).map(([k, v]) => [k, enc(v)])]);
+  const r = runElf64(bb, ['/w/busybox', ...c.a], { env: ENV, files, engine, x87: 'exact', stdin: c.stdin ? enc(c.stdin) : undefined, max: 5e8 });
   return { stdout: normalise(c, dec(r.stdout)), status: r.status, fault: r.fault, unimplemented: r.unimplemented };
 }
 
 function capture() {
   const host = mkdtempSync(join(tmpdir(), 'bb-'));
   for (const [k, v] of Object.entries(FILES)) { mkdirSync(dirname(join(host, k)), { recursive: true }); writeFileSync(join(host, k), v); }
-  writeFileSync(join(host, 'busybox'), readFileSync(BIN), { mode: 0o755 });
+  writeFileSync(join(host, 'busybox'), readFileSync(BB), { mode: 0o755 });
+  mkdirSync(join(host, 'bin'));
+  for (const n of BIN) writeFileSync(join(host, 'bin', n), readFileSync(BB), { mode: 0o755 });
   const out = {};
   for (const c of CASES) {
-    // Copied into the container's own /w (not run on the bind mount), the stdin from a file there.
-    const sh = 'cp -a /in/. /w/ && cd /w && exec /w/busybox "$@"' + (c.stdin ? ' < /w/.stdin' : ' < /dev/null');
+    // Copied into the container's own /w (not run on the bind mount), the stdin from a file there. Not
+    // exec'd, and not the script's last command (sh would exec it): as PID 1 a signal's default would
+    // not end it -- the kernel spares init.
+    const sh = 'cp -a /in/. /w/ && cd /w && /w/busybox "$@"' + (c.stdin ? ' < /w/.stdin' : ' < /dev/null') + '; exit $?';
     if (c.stdin) writeFileSync(join(host, '.stdin'), c.stdin); 
     const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', host + ':/in:ro', ...ENV.flatMap((e) => ['-e', e]), IMAGE, 'sh', '-c', sh, 'sh', ...c.a], { encoding: 'buffer' });
     if (r.error) throw r.error;

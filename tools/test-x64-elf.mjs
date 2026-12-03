@@ -56,6 +56,7 @@ const CASES = [
   { name: 'sha256' },
   { name: 'jmp' },
   { name: 'auxv', args: ['x'] },
+  { name: 'signals' },
 ];
 
 const argvOf = (c) => ['/w/' + c.name, ...(c.args || [])];

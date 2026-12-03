@@ -23,7 +23,7 @@ const STACK_TOP = 0xc0000000, STACK_SIZE = 0x40000, STACK_MAX = 8 << 20;
 const PIE_BASE = 0x10000000;                 // a static PIE: below the scratch page and mmap's start
 const SCRATCH = 0x3ff00000, SCRATCH_SIZE = 0x10000;   // the kernel side's own page, below mmap's start
 export const STOP = -1;                      // a RIP no instruction has: cpu.run's end
-const EFAULT = 14, ENOSYS = 38, EINVAL = 22;
+const EFAULT = 14, ENOSYS = 38, EINVAL = 22, EINTR = 4;
 
 /** cpu64's memory interface on lx's pages: virtual address -> mem.u8 offset, through a TLB. */
 export class LxMemory {
@@ -75,12 +75,12 @@ export const SYSCALL_NAMES = {
   0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap',
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
   18: 'pwrite64', 19: 'readv', 20: 'writev', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise',
-  32: 'dup', 33: 'dup2', 35: 'nanosleep', 39: 'getpid', 40: 'sendfile', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 74: 'fsync',
+  32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 74: 'fsync',
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
-  158: 'arch_prctl', 186: 'gettid', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
-  228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
+  158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
+  228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
   293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 332: 'statx', 334: 'rseq', 439: 'faccessat2',
 };
@@ -93,7 +93,7 @@ export const SYSCALL_NAMES = {
 export function installLinux64(lx, machine, opts = {}) {
   const SYS = lx.SYS, u8 = machine.mem.u8;
   const mem = new LxMemory(lx, u8);
-  const k = { cpu: null, mem, trace: null, unimplemented: new Map() };
+  const k = { cpu: null, mem, trace: null, unimplemented: new Map(), blockRun: 0 };
 
   const dv = () => new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const rd32 = (a) => { const p = lx.phys(a); if (p < 0) throw EFAULT; return dv().getUint32(p, true); };
@@ -101,6 +101,95 @@ export function installLinux64(lx, machine, opts = {}) {
   const wr = (a, bytes) => lx.wrBytes(a, bytes);
   const le = (n, words) => { const b = new Uint8Array(n * words.length), d = new DataView(b.buffer); words.forEach((w, i) => { if (n === 8) { d.setUint32(i * 8, w % TWO32 >>> 0, true); d.setInt32(i * 8 + 4, Math.floor(w / TWO32), true); } else d.setUint32(i * 4, w >>> 0, true); }); return b; };
   const scratchWords = (n) => { const b = lx.rdBytes(SCRATCH, n * 4), d = new DataView(b.buffer); return Array.from({ length: n }, (_, i) => d.getUint32(i * 4, true)); };
+
+  /**
+   * Processes: src/linux.js's own (fork, execve, wait, exit, a call that waits giving way). A process's
+   * CPU64 and its registers ride in linux.js's snapshot (x64Save/x64Restore): a fork's child shares its
+   * parent's CPU64 -- the same code at the same addresses, so the same decoded and translated blocks --
+   * and each switch puts the registers of the one that runs next into it; execve makes a new one.
+   * The retired-instruction count is the machine's: it goes on from one CPU64 to the next.
+   */
+  const ARCH = ['rl', 'rh', 'fpr', 'xu8'], ARCH_N = ['rip', 'flags', 'fsBase', 'gsBase', 'mxcsr', 'fcw', 'fsw', 'ftw'];
+  const save = (c) => { const st = {}; for (const f of ARCH) st[f] = c[f].slice(); for (const f of ARCH_N) st[f] = c[f]; return st; };
+  const load = (c, st) => { for (const f of ARCH) c[f].set(st[f]); for (const f of ARCH_N) c[f] = st[f]; };
+  lx.x64Save = () => (k.cpu ? { cpu: k.cpu, st: save(k.cpu) } : null);
+  lx.x64Restore = (x) => {
+    if (!x) return;
+    if (k.cpu && x.cpu !== k.cpu) { x.cpu.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
+    load(x.cpu, x.st); k.cpu = x.cpu; mem.flush();
+  };
+  /** After fork: the parent (waiting in the queue) returns the child's id, the child (running) 0. */
+  const forked = (r) => {
+    if (r !== 0) return r;
+    const parent = lx.procs.find((q) => q.pid === lx.ppid);
+    if (parent && parent.x64) { parent.x64.st.rl[0] = lx.pid; parent.x64.st.rh[0] = 0; }
+    return 0;
+  };
+  /*
+   * Signals: linux.js's (pending, blocked, the handlers rt_sigaction gave it as i386's), taken after a
+   * system call as linux.js takes them -- an x86-64 rt_sigframe (arch/x86/kernel/signal_64.c): the return
+   * address (sa_restorer, which musl always gives), a ucontext (flags, link, stack, the 256-byte
+   * sigcontext, the mask), a siginfo (SI_USER). RSP 8 below a 16-byte boundary, under the red zone. The
+   * x87 and SSE state is kept beside, in linux.js's per-process lx.fpuFrames, not in the frame: the
+   * sigcontext's fpstate pointer is 0.
+   */
+  const SIG_IGNORED = new Set([17, 18, 19, 20, 21, 22, 23, 28]);             // as linux.js: CHLD CONT, the stops, URG WINCH
+  const RESTARTS = new Set([0, 1, 2, 16, 17, 18, 19, 20, 61, 257]);          // read write open ioctl pread pwrite readv writev wait4 openat
+  const SA_RESTORER = 0x04000000, SA_RESTART = 0x10000000, SA_NODEFER = 0x40000000, SA_RESETHAND = 0x80000000;
+  const KEEP = Symbol('keep RAX');                                            // rt_sigreturn: RAX is the frame's
+  const blocked = (s) => s !== 9 && s !== 19 && (((s <= 32 ? lx.sigBlocked[0] >>> (s - 1) : lx.sigBlocked[1] >>> (s - 33)) & 1) === 1);
+  const mcRegs = [8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 3, 2, 0, 1, 4];      // sigcontext's order: r8-r15 rdi rsi rbp rbx rdx rax rcx rsp
+  const sigFrame = (c, sig, h) => {
+    const info = lx.sigInfo[sig] || { flags: 0, mask: [0, 0], restorer: 0 };
+    const old = lx.sigSaved || lx.sigBlocked; lx.sigSaved = null;
+    const f = Math.floor((c.get64(4) - 128 - 440) / 16) * 16 - 8;
+    const w = [info.flags & SA_RESTORER ? info.restorer : 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];   // pretcode; uc_flags, uc_link; uc_stack (SS_DISABLE)
+    for (const r of mcRegs) w.push(c.rl[r] >>> 0, c.rh[r] >>> 0);
+    w.push(c.rip % TWO32 >>> 0, Math.floor(c.rip / TWO32), c.flags >>> 0, 0, 0x33, 0x2b << 16, 0, 0, 0, 0, old[0], 0, 0, 0, 0, 0);   // rip flags; cs gs fs ss; err trapno oldmask cr2 fpstate
+    for (let i = 0; i < 16; i++) w.push(0);                                   // reserved
+    w.push(old[0], old[1], sig, 0, 0);                                        // uc_sigmask; siginfo: signo errno code (SI_USER)
+    while (w.length < 110) w.push(0);
+    wr(f, le(4, w));
+    lx.fpuFrames.set(f, { fpr: c.fpr.slice(), xu8: c.xu8.slice(), mxcsr: c.mxcsr, fcw: c.fcw, fsw: c.fsw, ftw: c.ftw });   // x87 and SSE only
+    c.set64(7, sig); c.set64(6, f + 312); c.set64(2, f + 8); c.set64(0, 0); c.set64(4, f);
+    c.rip = h; c.flags &= ~0x500;                                             // DF and TF off
+    const add = info.flags & SA_NODEFER ? [0, 0] : sig <= 32 ? [(1 << (sig - 1)) >>> 0, 0] : [0, (1 << (sig - 33)) >>> 0];
+    lx.sigBlocked = [((lx.sigBlocked[0] | info.mask[0] | add[0]) & ~((1 << 8) | (1 << 18))) >>> 0, (lx.sigBlocked[1] | info.mask[1] | add[1]) >>> 0];
+    if (info.flags & SA_RESETHAND) { lx.sigHandlers[sig] = 0; lx.sigInfo[sig] = undefined; }
+  };
+  const sigreturn = (c) => {
+    const f = c.get64(4) - 8, v = (i) => rd32(f + 48 + i * 4) >>> 0;
+    const fp = lx.fpuFrames.get(f);
+    if (fp) { c.fpr.set(fp.fpr); c.xu8.set(fp.xu8); c.mxcsr = fp.mxcsr; c.fcw = fp.fcw; c.fsw = fp.fsw; c.ftw = fp.ftw; lx.fpuFrames.delete(f); }
+    mcRegs.forEach((r, i) => { c.rl[r] = v(2 * i); c.rh[r] = v(2 * i + 1); });
+    c.rip = v(32) + v(33) * TWO32;
+    c.flags = (c.flags & ~0x50dd5) | (v(34) & 0x50dd5);
+    lx.sigBlocked = [(rd32(f + 304) & ~((1 << 8) | (1 << 18))) >>> 0, rd32(f + 308) >>> 0];
+    return KEEP;
+  };
+  /** The signals that can be taken now; `waiting`: the number of a call that waits (its SYSCALL rewound).
+   *  True when a handler was entered or the process ended. */
+  const takeSignals = (c, waiting) => {
+    for (;;) {
+      let s = 0; for (const x of lx.sigPend) if (!blocked(x) && (!s || x < s)) s = x;
+      if (!s) return false;
+      lx.sigPend.delete(s);
+      const h = lx.sigHandlers[s] || 0;
+      if (h === 1 || (h === 0 && SIG_IGNORED.has(s))) continue;
+      if (h === 0) { lx.exit(0, s); return true; }
+      if (waiting !== undefined && !((lx.sigInfo[s] || { flags: 0 }).flags & SA_RESTART && RESTARTS.has(waiting))) { c.rip += 2; c.set64(0, -EINTR); }
+      sigFrame(c, s, h);
+      return true;
+    }
+  };
+  /** A NULL-ended array of 8-byte pointers (all below 4 GB here) as an i386 one of 4-byte pointers at `at`. */
+  const ptrs32 = (p, at) => {
+    if (!p) return 0;
+    const w = []; for (let a; (a = rd64(p)) && w.length < 0x1f00; p += 8) w.push(a);
+    wr(at, le(4, [...w, 0])); return at;
+  };
+  const load32 = lx.load;
+  lx.load = (elf, argv, envp) => (elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[4] === 2 && elf[18] === 62 ? k.load(elf, argv, envp) : load32(elf, argv, envp));
 
   /** An i386 call by number, errors (thrown errno numbers) as -errno. */
   const call = (n, ...a) => {
@@ -163,6 +252,7 @@ export function installLinux64(lx, machine, opts = {}) {
       wr(oact, le(4, [h, 0, fl, 0, rest, 0, m0, m1])); return 0;
     },
     14: (a) => call(175, a[0], a[1], a[2]),                                     // rt_sigprocmask: the same 8-byte set
+    15: () => sigreturn(k.cpu),                                                 // rt_sigreturn
     16: (a) => call(54, a[0], a[1], a[2]),                                      // ioctl (TIOCGWINSZ, TCGETS: same structs)
     17: (a, s64) => { const o = s64(3); return call(180, a[0], a[1], a[2], o % TWO32 >>> 0, Math.floor(o / TWO32)); },   // pread64
     18: (a, s64) => { const o = s64(3); return call(181, a[0], a[1], a[2], o % TWO32 >>> 0, Math.floor(o / TWO32)); },   // pwrite64
@@ -177,15 +267,21 @@ export function installLinux64(lx, machine, opts = {}) {
       const [out, inp, offp, cnt] = a, buf = SCRATCH + 0x1000, n = Math.min(cnt, SCRATCH_SIZE - 0x1000);
       const off = offp ? rd64(offp) : 0;
       const r = offp ? call(180, inp, buf, n, off % TWO32 >>> 0, Math.floor(off / TWO32)) : call(3, inp, buf, n);
-      if (r <= 0) return r;
+      if (typeof r !== 'number' || r <= 0) return r;
       const w = call(4, out, buf, r);
+      if (w === lx.BLOCK) { if (!offp) call(19, inp, -r >>> 0, 1); return w; }   // a full pipe: the input back where it was, the call again later
       if (offp && w > 0) wr(offp, le(8, [off + w]));
       return w;
     },
     35: (a) => call(407, 1, 0, a[0], a[1]),                                     // nanosleep: a timespec64 already
     39: () => call(20), 110: () => call(64), 186: () => call(224),             // getpid, getppid, gettid
     60: (a) => call(1, a[0]),                                                   // exit
+    56: (a) => (a[0] & 0x100 ? -ENOSYS : forked(call(120, a[0], a[1], a[2], 0, a[3]))),   // clone: a process (CLONE_VM's threads: not yet)
+    57: () => forked(call(2)), 58: () => forked(call(190)),                     // fork, vfork (a fork, as for i386)
+    59: (a) => call(11, a[0], ptrs32(a[1], SCRATCH + 0x100), ptrs32(a[2], SCRATCH + 0x8100)),   // execve: the 8-byte pointer arrays as i386's
+    61: (a) => { const r = call(114, a[0], a[1], a[2], 0); if (a[3] && typeof r === 'number' && r > 0) wr(a[3], new Uint8Array(144)); return r; },   // wait4: struct rusage zeroed, as for i386
     62: (a) => call(37, a[0], a[1]),                                            // kill
+    200: (a) => call(238, a[0], a[1]), 234: (a) => call(270, a[0], a[1], a[2]),   // tkill, tgkill (raise)
     63: (a) => {                                                                // uname: the same six 65-byte fields; this machine is x86_64
       const r = call(122, a[0]); if (r < 0) return r;
       const m = new TextEncoder().encode('x86_64\0'); wr(a[0] + 4 * 65, m); return 0;
@@ -250,16 +346,26 @@ export function installLinux64(lx, machine, opts = {}) {
   const syscall = (c) => {
     const n = c.get64(0), regs = [7, 6, 2, 10, 8, 9];
     const a = regs.map((r) => c.rl[r] >>> 0), s64 = (i) => c.get64(regs[i]);
-    const name = SYSCALL_NAMES[n] || `sys_${n}`;
+    const name = SYSCALL_NAMES[n] || `sys_${n}`, sw = lx.switches;
     if (k.trace) k.trace.push(name);
     machine.cpu.cycles = c.instret;                                             // the guest's clock (lx.now, lx.mono)
     const f = X[n];
     let r;
     if (!f) { k.unimplemented.set(n, (k.unimplemented.get(n) || 0) + 1); r = -ENOSYS; } else r = f(a, s64);
-    if (r === lx.BLOCK) throw new Error(`linux64: ${name} would wait; one process, nothing to wait for`);
     mem.flush();
-    if (lx.done) c.rip = STOP;                                                  // the run loop stops there
-    else c.set64(0, r);
+    if (r === lx.BLOCK) {                                                       // SYSCALL again on its next turn; another runs meanwhile
+      if (!lx.procs.length || ++k.blockRun > 2 * lx.procs.length + 2) throw new Error(`linux64: ${name} would wait, and nobody else can run`);
+      c.rip -= 2;                                                               // RAX still holds the number
+      if (lx.sigPend.size && takeSignals(c, n)) { k.blockRun = 0; if (lx.done) { k.cpu.rip = STOP; c.rip = STOP; } return; }   // a signal ends the wait (or it runs again after)
+      lx.yieldTo();
+      return;
+    }
+    k.blockRun = 0;
+    if (lx.done) { k.cpu.rip = STOP; if (c !== k.cpu) c.rip = STOP; return; }   // the run loop stops there
+    if (lx.switches !== sw) return;                                             // it ended this process: the next one's registers are in
+    if (c !== k.cpu) c.rip = STOP;                                              // execve: a new CPU64 runs from here
+    if (r !== KEEP) k.cpu.set64(0, r ?? 0);
+    if (lx.sigPend.size && takeSignals(k.cpu) && lx.done) { k.cpu.rip = STOP; c.rip = STOP; }   // a signal's default: the end
   };
 
   /** Map an ELF64 x86-64 static program and build its initial stack (System V ABI, 3.4.1). */
@@ -319,7 +425,9 @@ export function installLinux64(lx, machine, opts = {}) {
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
 
-    const c = k.cpu = new CPU64(mem, { x87: opts.x87, engine: opts.engine });
+    const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine });
+    if (k.cpu) c.instret = k.cpu.instret;                                      // execve: the machine's count goes on
+    k.cpu = c;
     c.set64(4, sp);
     c.rip = entry0 + bias;
     c.onSyscall = syscall;
@@ -329,8 +437,9 @@ export function installLinux64(lx, machine, opts = {}) {
 
   /** Run until the program exits or `max` instructions retire. A fault ends it with its signal. */
   k.run = (max = 1e10) => {
-    const c = k.cpu, end = c.instret + max;
-    while (!lx.done && c.instret < end) {
+    const end = k.cpu.instret + max;
+    while (!lx.done && k.cpu.instret < end) {
+      const c = k.cpu;                                                          // another process's after a switch or an execve
       try { c.run(STOP, Math.min(1e6, end - c.instret)); } catch (e) {
         const sig = e instanceof PageFault ? 11 : e instanceof CpuFault ? (e.vector === 0 ? 8 : e.vector === 6 ? 4 : 11) : 0;
         if (!sig) throw e;

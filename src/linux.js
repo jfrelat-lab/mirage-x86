@@ -666,7 +666,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     cpu.halted = true;
     machine.rec.stop && machine.rec.stop();
   };
-  lx.exit = (status) => exit(status);                                    // ExitProcess (src/win32)
+  lx.exit = (status, signal = 0) => exit(status, signal);                // ExitProcess (src/win32); a signal's end (src/cpu64/linux64.js)
   lx.fault = (n, err) => {
     // The stack grows on demand, as a kernel grows it: a page fault anywhere in its 8 MiB maps the
     // page and the instruction runs again. gcc's memcpy-1 keeps two 1 MiB arrays there.
@@ -728,6 +728,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     tls: mem.u8.slice(TLS_A, TLS_Z), io: mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1),
     hle: lx.hle, hleTable: lx.hleTable,                                  // a Windows process's own DLLs in JavaScript (src/win32)
     wasm: lx.wasm,                                                       // a WebAssembly process's module
+    x64: lx.x64Save ? lx.x64Save() : null,                               // an x86-64 process's CPU (src/cpu64/linux64.js)
   });
   const restore = (s) => {
     // Threads share their process's address space (the same lx.vm): its page map is the same object,
@@ -754,6 +755,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (s.mm && cpu.mm) cpu.mm.u8.set(s.mm);
     if (s.hle) { lx.hle = s.hle; lx.hleTable = s.hleTable; }
     lx.wasm = s.wasm || null;
+    if (lx.x64Restore) lx.x64Restore(s.x64);
     cpu.halted = false; lx.done = false;
   };
   /** Put the running process aside (its pages unmapped, not freed) and run `next`. */
@@ -765,6 +767,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   // Threads held (src/win32's SuspendThread) wait in the queue and are passed over until let go.
   lx.held = new Set();
+  lx.yieldTo = () => yieldTo();                                          // src/cpu64/linux64.js: a call that waits gives way
   /** `pid` runs next: put first in the queue, and the running thread gives way at the end of its call. */
   lx.runNext = (pid) => {
     const i = lx.procs.findIndex((q) => q.pid === pid); if (i < 0) return;
