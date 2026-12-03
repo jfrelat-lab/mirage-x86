@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - A server's preview can use WebSockets.
 - OASIS Live has a Fastify example: a chat over a WebSocket.
 - npm install is faster.
+- Node's fetch works in a machine: a program can call its own server, or npm's registry.
 
 ## 2026-12-02
 

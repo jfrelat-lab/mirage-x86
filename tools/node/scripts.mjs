@@ -587,6 +587,71 @@ console.log(crypto.pbkdf2Sync(Buffer.alloc(100, 7), 'salt', 50, 70, 'sha256').to
 crypto.pbkdf2('pw', Buffer.from('s'), 1000, 64, 'sha512', (err, key) => console.log('async', err, key.length, key.toString('hex').slice(0, 32)));
 console.log('sync first');
 ` } },
+  fetchglobal: { files: { 'main.js': `
+const http = require('http'), zlib = require('zlib');
+const h = new Headers([['B', ' 2 '], ['a', '1'], ['set-cookie', 'x=1'], ['Set-Cookie', 'y=2'], ['a', '3']]);
+console.log([...h], h.get('A'), h.get('set-cookie'), h.getSetCookie(), h.has('b'), h.get('zz'));
+h.delete('a'); h.set('c', 'v'); console.log([...h.keys()], [...h.values()]);
+try { h.append('bad name', 'x'); } catch (e) { console.log(e.name); }
+const srv = http.createServer((q, r) => {
+  let b = ''; q.on('data', (c) => b += c); q.on('end', () => {
+    const u = q.url;
+    if (u === '/json') { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ hello: 'world', n: 42 })); }
+    else if (u === '/echo') r.end([q.method, q.headers['content-type'] || '-', q.headers['content-length'] || '-', b].join('|'));
+    else if (u === '/hdrs') r.end(['accept', 'accept-language', 'sec-fetch-mode', 'user-agent', 'accept-encoding', 'x-mine'].map((k) => k + '=' + q.headers[k]).join(' '));
+    else if (u === '/r302') { r.writeHead(302, { location: '/json' }); r.end(); }
+    else if (u === '/r303') { r.writeHead(303, { location: '/echo' }); r.end(); }
+    else if (u === '/r307') { r.writeHead(307, { location: '/echo' }); r.end(); }
+    else if (u === '/loop') { r.writeHead(302, { location: '/loop' }); r.end(); }
+    else if (u === '/gzip') { r.writeHead(200, { 'content-encoding': 'gzip' }); r.end(zlib.gzipSync('compressed body '.repeat(20))); }
+    else if (u === '/deflate') { r.writeHead(200, { 'content-encoding': 'deflate' }); r.end(zlib.deflateSync('deflated')); }
+    else if (u === '/stream') { r.write('one,'); setTimeout(() => { r.write('two,'); setTimeout(() => r.end('three'), 20); }, 20); }
+    else if (u === '/slow') { setTimeout(() => r.end('late'), 2000); }
+    else if (u === '/cookies') { r.setHeader('set-cookie', ['a=1', 'b=2']); r.setHeader('x-z', 'z'); r.end(''); }
+    else { r.statusCode = 404; r.statusMessage = 'Nope'; r.end('missing'); }
+  });
+}).listen(0, '127.0.0.1', async () => {
+  const base = 'http://127.0.0.1:' + srv.address().port;
+  let r = await fetch(base + '/json');
+  console.log(r.status, r.ok, r.statusText, r.type, r.redirected, r.url === base + '/json', r.headers.get('content-type'), await r.json(), r.bodyUsed);
+  try { await r.text(); } catch (e) { console.log(e.name, e.message); }
+  console.log(await (await fetch(base + '/echo', { method: 'POST', body: 'hi there' })).text());
+  console.log(await (await fetch(base + '/echo', { method: 'put', body: new URLSearchParams({ a: 1, b: 'x y' }) })).text());
+  console.log(await (await fetch(base + '/echo', { method: 'PATCH', body: new Uint8Array([65, 66, 67]), headers: { 'content-type': 'app/x' } })).text());
+  console.log(await (await fetch(base + '/echo', { method: 'POST' })).text());
+  console.log(await (await fetch(new Request(base + '/hdrs', { headers: { 'X-Mine': 'yes' } }))).text());
+  r = await fetch(base + '/r302'); console.log(r.status, r.redirected, r.url === base + '/json', (await r.json()).n);
+  console.log(await (await fetch(base + '/r303', { method: 'POST', body: 'dropped' })).text());
+  console.log(await (await fetch(base + '/r307', { method: 'POST', body: 'kept' })).text());
+  r = await fetch(base + '/r302', { redirect: 'manual' }); console.log(r.status, r.headers.get('location'));
+  try { await fetch(base + '/r302', { redirect: 'error' }); } catch (e) { console.log(e.name, e.message); }
+  try { await fetch(base + '/loop'); } catch (e) { console.log(e.name, e.message, e.cause && e.cause.message); }
+  console.log((await (await fetch(base + '/gzip')).text()).length, await (await fetch(base + '/deflate')).text());
+  r = await fetch(base + '/stream'); const parts = []; for await (const c of r.body) parts.push(Buffer.from(c).toString()); console.log(parts.join('').split(','));
+  r = await fetch(base + '/stream'); const rd = r.body.getReader(); let all = ''; for (;;) { const { value, done } = await rd.read(); if (done) break; all += Buffer.from(value); } console.log(all);
+  r = await fetch(base + '/nope'); console.log(r.status, r.ok, r.statusText, await r.text());
+  r = await fetch(base + '/cookies'); console.log(r.headers.getSetCookie(), r.headers.get('x-z'));
+  r = await fetch(base + '/json'); const c2 = r.clone(); console.log((await r.json()).hello, (await c2.text()).length);
+  console.log(await (await fetch(base + '/hdrs', { method: 'HEAD' })).text() === '');
+  const ac = new AbortController(); const p = fetch(base + '/slow', { signal: ac.signal }); setTimeout(() => ac.abort(), 30);
+  try { await p; } catch (e) { console.log('aborted:', e.name); }
+  try { await fetch(base + '/json', { signal: AbortSignal.abort() }); } catch (e) { console.log('pre-aborted:', e.name); }
+  try { await fetch('http://127.0.0.1:1/'); } catch (e) { console.log(e.name, e.message); }
+  try { await fetch('/relative'); } catch (e) { console.log(e.name, e.message); }
+  try { await fetch(base + '/json', { method: 'GET', body: 'x' }); } catch (e) { console.log(e.name, e.message); }
+  r = await fetch('data:text/plain;base64,aGVsbG8='); console.log(r.status, r.headers.get('content-type'), await r.text());
+  const rs = new Response('abc', { status: 201, statusText: 'Made', headers: { 'X-A': '1' } });
+  console.log(rs.status, rs.statusText, rs.ok, rs.headers.get('content-type'), rs.headers.get('x-a'), await rs.text(), rs.bodyUsed);
+  console.log(Response.json({ a: 1 }).headers.get('content-type'), await Response.json([1, 2]).text(), Response.redirect('http://a.b/c', 301).headers.get('location'), Response.error().type, Response.error().status);
+  console.log(new Uint8Array(await new Response(new Uint8Array([1, 2, 3])).arrayBuffer()), (await new Response('xyz').bytes()).length, await new Response(null).text() === '', new Response(null).body);
+  try { new Response('x', { status: 204 }); } catch (e) { console.log(e.name); }
+  try { new Response('x', { status: 99 }); } catch (e) { console.log(e.name); }
+  const rq = new Request('http://a.b/c?d', { method: 'post', body: '{}', headers: { 'content-type': 'application/json' } });
+  console.log(rq.method, rq.url, rq.headers.get('content-type'), await rq.clone().json(), await rq.text(), rq.bodyUsed);
+  console.log(typeof fetch, fetch.name, typeof ReadableStream, Object.prototype.toString.call(new Headers()));
+  srv.close();
+});
+` } },
   hashlengths: { files: { 'main.js': `
 // Every length across the block and padding edges (SHA-512's 112 and 128), and a megabyte.
 const c = require('crypto');
