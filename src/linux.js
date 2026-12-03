@@ -2865,6 +2865,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       return 0;
     },
   };
+  lx.SYS = SYS;                    // the i386 calls by number: src/cpu64/linux64.js translates x86-64's onto them
 
   // A call that waits with a timeout (nanosleep, select, poll) runs again until what it waits for
   // comes or its deadline passes: `lx.wake`, the process's own (kept when it is put aside), set on
