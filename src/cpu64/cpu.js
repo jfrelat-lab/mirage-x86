@@ -312,7 +312,7 @@ export class CPU64 {
         const c = (op.cnt < 0 ? this.rl[1] : op.cnt) & (sz === 64 ? 63 : 31);
         const r = shift(op.sub, sz, l, h, c, this.flags);
         this.flags = out.f;
-        if (c !== 0) this.setE(op, a, sz, r, out.h);
+        this.setE(op, a, sz, r, out.h);                       // a count of 0 still writes: SHL EAX,0 zero-extends
         break;
       }
       case K.SHLD: case K.SHRD: {
@@ -322,7 +322,7 @@ export class CPU64 {
         const c = (op.cnt < 0 ? this.rl[1] : op.cnt) & (sz === 64 ? 63 : 31);
         const r = shiftd(op.k === K.SHLD, sz, dl, dh, sl, sh, c, this.flags);
         this.flags = out.f;
-        if (c !== 0) this.setE(op, a, sz, r, out.h);
+        this.setE(op, a, sz, r, out.h);
         break;
       }
       case K.JCC: if (this.cond(op.cc)) next = op.target; break;
@@ -433,7 +433,13 @@ export class CPU64 {
         sub(sz, al, ah, dl, dh, 0);
         this.setArith(out.f);
         if (out.f & ZF) { const sl = this.getReg(op.reg, sz); this.setE(op, a, sz, sl, this.h); }
-        else { this.setE(op, a, sz, dl, dh); this.setReg(0, sz, dl, dh); }   // the destination is written either way
+        else {
+          // Memory receives a write cycle either way; a register destination is left alone (no
+          // zero-extension) and only the accumulator is loaded. Equal leaves RAX alone too. Unicorn
+          // 2.1.4 (QEMU 5) zero-extends both; QEMU fixed it in 2023 — see x64-cases.mjs `hw`.
+          if (op.mem) this.wr(a, sz, dl, dh);
+          this.setReg(0, sz, dl, dh);
+        }
         break;
       }
       case K.SYSCALL:

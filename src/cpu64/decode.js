@@ -221,10 +221,10 @@ export function decode(mem, addr) {
       case 0x05: op.k = K.SYSCALL; break;
       case 0x0b: op.k = K.UD; break;
       case 0x1f: op.k = K.NOP; modrm(false, false); break;
-      case 0xa3: op.k = K.BT; op.sub = 0; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
-      case 0xab: op.k = K.BT; op.sub = 1; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
-      case 0xb3: op.k = K.BT; op.sub = 2; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
-      case 0xbb: op.k = K.BT; op.sub = 3; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xa3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 0; op.cnt = -1; break;
+      case 0xab: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 1; op.cnt = -1; break;
+      case 0xb3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 2; op.cnt = -1; break;
+      case 0xbb: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 3; op.cnt = -1; break;
       case 0xba: op.sz = vsz; modrm(false, false); op.cnt = f8();
         if (op.sub >= 4) { op.k = K.BT; op.sub -= 4; } else op.k = K.UD; break;
       case 0xa4: op.k = K.SHLD; op.sz = vsz; modrm(false, false); op.cnt = f8(); break;
