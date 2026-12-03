@@ -255,7 +255,7 @@ export function pint(cpu, b, d, s) {
 }
 
 /** PUNPCKL/H (element `e` bytes) and PACK*: built in U, then copied to d. */
-function unpack(cpu, d, s, e, high) {
+export function unpack(cpu, d, s, e, high) {
   const u = cpu.xu8, o = high ? 8 : 0, D = d * 16, S = s * 16, R = U * 16;
   for (let i = 0; i < 8 / e; i++) for (let k = 0; k < e; k++) {
     u[R + 2 * e * i + k] = u[D + o + e * i + k];
@@ -263,7 +263,7 @@ function unpack(cpu, d, s, e, high) {
   }
   copy(cpu.x32, d, U);
 }
-function pack(cpu, b, d, s) {
+export function pack(cpu, b, d, s) {
   const R = U * 16;
   if (b === 0x6b) {                                           // PACKSSDW
     const x = cpu.x32, w = cpu.xi16;

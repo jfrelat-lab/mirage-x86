@@ -2,7 +2,7 @@
 // tools/test-x64-uc.mjs on both engines over one FlatMemory: the recompiler must end in the
 // interpreter's registers, flags, fault and memory, byte for byte (the interpreter is the one checked
 // against the oracles). Each case: `code` at BASE, `regs` (number or [lo, hi] by register number),
-// optional `size` (the memory's, BASE onward; default SIZE), `x0` (XMM0's low quadword as two int32),
+// optional `size` (the memory's, BASE onward; default SIZE), `x0` (XMM0's dwords, low first, as int32),
 // `want` ([register, value] the interpreter must end with, so a case cannot pass vacuously).
 // The memory is patterned (i * 7 + (i >> 8)) & 0xff; FS base is D; flags start 0x202.
 
@@ -50,4 +50,13 @@ export const REC_CASES = [
   { n: 'flags: CMP, SHLD EDX,ESI,CL with CL = 0 (flags unchanged), SETZ', code: [0x39, 0xfe, 0x0f, 0xa5, 0xf2, 0x0f, 0x94, 0xc1], regs: { [RSI]: 1, [RDI]: 1, 2: 0x1234 }, want: [RCX, 1] },
   { n: 'flags: CMP, BT EDX,3 (CF only), SETZ', code: [0x39, 0xfe, 0x0f, 0xba, 0xe2, 0x03, 0x0f, 0x94, 0xc1], regs: { [RSI]: 1, [RDI]: 1, 2: 8 }, want: [RCX, 1] },
   { n: 'flags: CMP, DIV EBX (flags unchanged), SETZ', code: [0x39, 0xfe, 0xf7, 0xf3, 0x0f, 0x94, 0xc1], regs: { [RSI]: 1, [RDI]: 1, [RAX]: 10, 3: 3 }, want: [RCX, 1] },
+  // SSE in the recompiler (XMM stays in cpu.x32): a 16-byte store over the rest of its own block
+  // writes all four dwords, then the block ends (eight INC EAX run: RAX 8); one that faults at the end
+  // of memory leaves the dwords before the fault written; the flags pass through an SSE op.
+  { n: 'MOVDQU [RIP] over its own block', code: [0xf3, 0x0f, 0x7f, 0x05, 0, 0, 0, 0, ...nops(16)], regs: { [RAX]: 0 }, x0: [0xc0ffc0ff | 0, 0xc0ffc0ff | 0, 0xc0ffc0ff | 0, 0xc0ffc0ff | 0], want: [0, 8] },
+  { n: 'MOVDQU store across the end of memory', code: [0xf3, 0x0f, 0x7f, 0x06], regs: { [RSI]: BASE + SIZE - 8 }, x0: [0x11111111, 0x22222222, 0x33333333, 0x44444444] },
+  { n: 'MOVQ [RSI],XMM0 then MOVDQA XMM1,[RSI] misaligned: #GP, the store kept', code: [0x66, 0x0f, 0xd6, 0x06, 0x66, 0x0f, 0x6f, 0x0e], regs: { [RSI]: D + 8 }, x0: [5, 6, 7, 8] },
+  { n: 'flags: CMP, PXOR XMM1,XMM1, SETZ', code: [0x39, 0xfe, 0x66, 0x0f, 0xef, 0xc9, 0x0f, 0x94, 0xc1], regs: { [RSI]: 1, [RDI]: 1 }, want: [RCX, 1] },
+  { n: 'PSHUFD XMM0,XMM0,0x1B (source and destination one register)', code: [0x66, 0x0f, 0x70, 0xc0, 0x1b], regs: {}, x0: [1, 2, 3, 4] },
+  { n: 'PSRLQ XMM0,64 and PSLLQ XMM0,64 (counts past 63 clear)', code: [0x66, 0x0f, 0x73, 0xd0, 0x40, 0x66, 0x0f, 0x73, 0xf1, 0x40], regs: {}, x0: [1, 2, 3, 4] },
 ];

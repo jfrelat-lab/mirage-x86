@@ -526,10 +526,10 @@ const KILL = [0x4d, 0x85, 0xdb];                                 // TEST R11,R11
       fm.write(BASE, t.code);
       const cpu = new CPU64(fm, { engine });
       for (const [n, v] of Object.entries(t.regs)) { const [l, h] = Array.isArray(v) ? v : [v % 4294967296, Math.floor(v / 4294967296)]; cpu.rl[n] = l | 0; cpu.rh[n] = h | 0; }
-      cpu.flags = 0x202; cpu.fsBase = BASE + 0x1000; cpu.rip = BASE; if (t.x0) { cpu.x32[0] = t.x0[0]; cpu.x32[1] = t.x0[1]; }
+      cpu.flags = 0x202; cpu.fsBase = BASE + 0x1000; cpu.rip = BASE; if (t.x0) t.x0.forEach((v, i) => { cpu.x32[i] = v; });
       let fault = null;
       try { cpu.run(BASE + t.code.length, 1e6); } catch (e) { if (e instanceof CpuFault || e instanceof PageFault) fault = e.message; else throw e; }
-      return { rip: cpu.rip, rl: [...cpu.rl], rh: [...cpu.rh], flags: cpu.flags, fault, mem: Buffer.from(fm.u8).toString('base64') };
+      return { rip: cpu.rip, rl: [...cpu.rl], rh: [...cpu.rh], flags: cpu.flags, xmm: [...cpu.x32.slice(0, 64)], fault, mem: Buffer.from(fm.u8).toString('base64') };
     };
     for (const t of REC_CASES) {
       rec.cases++;

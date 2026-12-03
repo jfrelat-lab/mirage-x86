@@ -30,6 +30,7 @@ import {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, DF, ARITH,
 } from './alu.js';
+import { pint, pshift, unpack, pack } from './sse.js';
 
 const MAXOPS = 64;
 const TWO32 = 4294967296;
@@ -54,6 +55,7 @@ function flagUse(op) {
       const c = op.cnt < 0 ? -1 : op.cnt & (op.sz === 64 ? 63 : 31);
       return c === 0 ? { kill: 0, read: 0 } : c > 0 ? { kill: ARITH, read: 0 } : { kill: 0, read: ARITH };
     }
+    case K.SSE: return sseKind(op) !== null ? { kill: 0, read: 0 } : { kill: 0, read: ARITH };
     case K.FLAG: return op.sub === 1 || op.sub === 2 ? { kill: CF, read: 0 } : op.sub === 0 ? { kill: 0, read: CF } : { kill: 0, read: 0 };
     case K.SETCC: case K.CMOVCC: return { kill: 0, read: ARITH };
     case K.SHIFT: {
@@ -169,7 +171,7 @@ export class Rec64 {
 // What generated code calls, by name.
 const HELPERS = {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
-  bsf32, bsr32, bswap32, A, strOp,
+  bsf32, bsr32, bswap32, A, strOp, pint, pshift, unpack, pack,
 };
 const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS);
 
@@ -243,7 +245,7 @@ export function gen(ops, start) {
 
   const body = [];
   let tmp = 0;
-  const T = () => `t${tmp++}`;
+  const T = () => `t${tmp++}_`;                      // the _ keeps `${t}1` apart from t11
   // ---- registers ----
   const reg = (n) => { used.add(n); return [`L${n}`, `H${n}`]; };
   /** [lo, hi] expressions of register n at size sz (hi '0' below 64). */
@@ -335,6 +337,112 @@ export function gen(ops, start) {
   const interp = (op) => {
     flagsAll = true; calls.add(idx);
     body.push(`WB; ${ENDS.has(op.k) ? `R.n = c + ${idx + 1}; return cpu.exec(OPS[${idx}]);` : `cpu.exec(OPS[${idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`}`);
+  };
+
+  // ---- SSE (XMM stays in cpu.x32: X, XU8) ----
+  /** [e0..e3] expressions of the 16-byte source (register rm, or memory: op.mw bytes, the rest 0). */
+  const sseSrc = (op) => {
+    if (!op.mem) return [0, 1, 2, 3].map((i) => `X[${op.rm * 4 + i}]`);
+    const a = sseAddr(op), t = T(), w = op.mw;
+    const e = w === 16 ? [`m.r32(${a})`, `m.r32(${a} + 4)`, `m.r32(${a} + 8)`, `m.r32(${a} + 12)`]
+      : w === 8 ? [`m.r32(${a})`, `m.r32(${a} + 4)`, '0', '0'] : w === 4 ? [`m.r32(${a})`, '0', '0', '0'] : [`m.r16(${a})`, '0', '0', '0'];
+    body.push(`const ${e.map((x, i) => `${t}${i} = ${x}`).join(', ')};`);
+    return [0, 1, 2, 3].map((i) => `${t}${i}`);
+  };
+  /** The address of an SSE memory operand, with sse.js's alignment check (#GP before any access). */
+  const sseAddr = (op) => {
+    const a = ea(op);
+    if (op.al) body.push(`if (${a} % 16 !== 0) cpu.fault(13, OPS[${idx}], 'misaligned SSE operand');`);
+    return a;
+  };
+  /** The source as an XMM slot for a helper: the register, or T (16) loaded as sse.js's src(). */
+  const sseSlot = (op) => {
+    if (!op.mem) return String(op.rm);
+    const e = sseSrc(op);
+    body.push(`X[64] = ${e[0]}; X[65] = ${e[1]}; X[66] = ${e[2]}; X[67] = ${e[3]};`);
+    return '16';
+  };
+  /** Store the dword expressions `e` at the memory operand; one code check after the last. */
+  const sseStore = (op, e) => {
+    const a = sseAddr(op), n = 4 * e.length;
+    body.push(`${e.map((x, i) => `m.w32(${i ? `${a} + ${4 * i}` : a}, ${x});`).join(' ')} if (${a} < cpu.codeHi && ${a} + ${n} > cpu.codeLo) { cpu.smc(${a}, ${n}); if (R.stale) { ${exit(String(op.next))} } }`);
+  };
+  /** Write lanes of XMM d from expressions (all read first when `cross`, so d may be among them). */
+  const xset = (d, e, cross) => {
+    if (cross) { const t = T(); body.push(`const ${e.map((x, i) => (x === null ? null : `${t}${i} = ${x}`)).filter((x) => x).join(', ')};`); e = e.map((x, i) => (x === null ? null : `${t}${i}`)); }
+    body.push(e.map((x, i) => (x === null ? '' : `X[${d * 4 + i}] = ${x};`)).join(' '));
+  };
+  const genSSE = (op) => {
+    const k = sseKind(op), d = op.reg, D = d * 4;
+    switch (k) {
+      case 'load': xset(d, sseSrc(op)); return;
+      case 'store': if (op.mem) sseStore(op, [0, 1, 2, 3].map((i) => `X[${D + i}]`)); else xset(op.rm, [0, 1, 2, 3].map((i) => `X[${D + i}]`)); return;
+      case 'movss': { const s = sseSrc(op); xset(d, op.mem ? s : [s[0], null, null, null]); return; }
+      case 'movsd': { const s = sseSrc(op); xset(d, op.mem ? s : [s[0], s[1], null, null]); return; }
+      case 'movss_st': if (op.mem) sseStore(op, [`X[${D}]`]); else xset(op.rm, [`X[${D}]`, null, null, null]); return;
+      case 'movsd_st': if (op.mem) sseStore(op, [`X[${D}]`, `X[${D + 1}]`]); else xset(op.rm, [`X[${D}]`, `X[${D + 1}]`, null, null]); return;
+      case 'movlp': { const s = sseSrc(op), o = op.mem ? 0 : 2; xset(d, [s[o], s[o + 1], null, null], true); return; }
+      case 'movhp': { const s = sseSrc(op); xset(d, [null, null, s[0], s[1]], true); return; }
+      case 'movlp_st': sseStore(op, [`X[${D}]`, `X[${D + 1}]`]); return;
+      case 'movhp_st': sseStore(op, [`X[${D + 2}]`, `X[${D + 3}]`]); return;
+      case 'movd_x': {                                                // MOVD/MOVQ xmm, r/m
+        let l, h;
+        if (op.mem) { const a = ea(op), t = T(); body.push(`const ${t} = m.r32(${a}), ${t}h = ${op.sz === 64 ? `m.r32(${a} + 4)` : '0'};`); l = t; h = `${t}h`; }
+        else [l, h] = getReg(op.rm, op.sz);
+        xset(d, [l, h, '0', '0']); return;
+      }
+      case 'movd_r':                                                  // MOVD/MOVQ r/m, xmm
+        if (op.mem) sseStore(op, op.sz === 64 ? [`X[${D}]`, `X[${D + 1}]`] : [`X[${D}]`]);
+        else body.push(setReg(op.rm, op.sz, `X[${D}]`, `X[${D + 1}]`));
+        return;
+      case 'movq': { const s = sseSrc(op); xset(d, [s[0], s[1], '0', '0']); return; }
+      case 'movq_st': if (op.mem) sseStore(op, [`X[${D}]`, `X[${D + 1}]`]); else xset(op.rm, [`X[${D}]`, `X[${D + 1}]`, '0', '0']); return;
+      case 'and': case 'andn': case 'or': case 'xor': case 'addd': case 'subd': case 'cmpeqd': case 'cmpgtd': {
+        const s = sseSrc(op);
+        const f = { and: (a, b) => `${a} & ${b}`, andn: (a, b) => `~${a} & ${b}`, or: (a, b) => `${a} | ${b}`, xor: (a, b) => `${a} ^ ${b}`,
+          addd: (a, b) => `(${a} + ${b}) | 0`, subd: (a, b) => `(${a} - ${b}) | 0`,
+          cmpeqd: (a, b) => `${a} === ${b} ? -1 : 0`, cmpgtd: (a, b) => `${a} > ${b} ? -1 : 0` }[k];
+        xset(d, s.map((x, i) => f(`X[${D + i}]`, x))); return;
+      }
+      case 'addq': case 'subq': {
+        const s = sseSrc(op), t = T();
+        for (let i = 0; i < 2; i++) {
+          const dl = `X[${D + 2 * i}]`, dh = `X[${D + 2 * i + 1}]`, sl = s[2 * i], sh = s[2 * i + 1];
+          if (k === 'addq') body.push(`const ${t}${i} = (${dl} >>> 0) + (${sl} >>> 0); ${dh} = (${dh} + ${sh} + (${t}${i} >= ${TWO32} ? 1 : 0)) | 0; ${dl} = ${t}${i} | 0;`);
+          else body.push(`const ${t}${i} = (${dl} >>> 0) - (${sl} >>> 0); ${dh} = (${dh} - ${sh} - (${t}${i} < 0 ? 1 : 0)) | 0; ${dl} = ${t}${i} | 0;`);
+        }
+        return;
+      }
+      case 'pshufd': { const s = sseSrc(op), i = op.imm; xset(d, [0, 1, 2, 3].map((j) => s[(i >> (2 * j)) & 3]), true); return; }
+      case 'shiftd': {                                                // PSRLD, PSRAD, PSLLD by imm8
+        const r = op.rm * 4, c = op.imm & 0xff, e = op.ext;
+        const f = (x) => (e === 2 ? (c > 31 ? '0' : `${x} >>> ${c}`) : e === 4 ? `${x} >> ${c > 31 ? 31 : c}` : (c > 31 ? '0' : `${x} << ${c}`));
+        xset(op.rm, [0, 1, 2, 3].map((i) => f(`X[${r + i}]`))); return;
+      }
+      case 'shiftq': {                                                // PSRLQ, PSLLQ by imm8
+        const r = op.rm * 4, c = op.imm & 0xff;
+        if (c > 63) { xset(op.rm, ['0', '0', '0', '0']); return; }
+        const t = T(), f = op.ext === 2 ? 'shr64' : 'shl64';
+        body.push(`const ${t}0 = ${f}(X[${r}], X[${r + 1}], ${c}), ${t}1 = out.h, ${t}2 = ${f}(X[${r + 2}], X[${r + 3}], ${c}), ${t}3 = out.h;`);
+        xset(op.rm, [0, 1, 2, 3].map((i) => `${t}${i}`)); return;
+      }
+      case 'shiftw': body.push(`pshift(cpu, ${op.ext === 2 ? 0 : op.ext === 4 ? 1 : 2}, 16, ${op.rm}, ${op.imm & 0xff});`); return;
+      case 'pmovmskb': {
+        const t = T();
+        body.push(`let ${t} = 0; for (let j = 0; j < 16; j++) ${t} |= (XU8[${op.rm * 16} + j] >> 7) << j;`);
+        body.push(setReg(d, 32, t, '0')); return;
+      }
+      case 'pint': body.push(`pint(cpu, ${op.sub & 0xff}, ${d}, ${sseSlot(op)});`); return;
+      case 'unpack': {
+        const b = op.sub & 0xff, s = sseSlot(op);
+        const e = op.sub >> 8 === 0 ? 4 : b === 0x14 || b === 0x15 || b === 0x6c || b === 0x6d ? 8 : 1 << (b & 3);
+        const high = b === 0x15 || (b >= 0x68 && b <= 0x6a) || b === 0x6d;
+        body.push(`unpack(cpu, ${d}, ${s}, ${e}, ${high});`); return;
+      }
+      case 'pack': body.push(`pack(cpu, ${op.sub & 0xff}, ${d}, ${sseSlot(op)});`); return;
+      case 'nop': return;
+      default: throw new Error('rec: no SSE generator for ' + k);
+    }
   };
 
   for (idx = 0; idx < ops.length; idx++) {
@@ -614,6 +722,7 @@ export function gen(ops, start) {
         body.push(`${l4} = (${sp} + 8) % ${TWO32} | 0; ${h4} = Math.floor((${sp} + 8) / ${TWO32}) | 0; ${l5} = ${v[0]}; ${h5} = ${v[1]};`);
         break;
       }
+      case K.SSE: genSSE(op); break;
       case K.STR:
         calls.add(idx);
         body.push(`WB; strOp(cpu, OPS[${idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`);
@@ -685,7 +794,7 @@ export function gen(ops, start) {
   const rl = regs.map((n) => `L${n} = rl[${n}]; H${n} = rh[${n}];`).join(' ') + ' F = cpu.flags;';
   void flagsAll;
   const code = body.join('\n').replace(/\bWB;/g, wb).replace(/\bRL;/g, rl);
-  return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem;
+  return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8;
 const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));
 return function block(budget, until) {
   ${decl}
@@ -717,7 +826,53 @@ function translatable(op) {
     case K.BT: case K.BSF: case K.BSR: case K.BSWAP: case K.CBW: case K.CWD: case K.SHLD: case K.SHRD:
     case K.FLAG: case K.STR:
       return true;
+    case K.SSE: return sseKind(op) !== null;
     case K.RET: case K.LEAVE: return op.sz === 64;
     default: return false;
   }
+}
+
+// The SSE ops the generator translates (by op.sub, the prefix << 8 | opcode id; MMX forms excluded),
+// as the name of their generator; null for the rest, which go to the interpreter (execSSE).
+const PINT = new Set([0xdc, 0xdd, 0xd5, 0xd8, 0xd9, 0xda, 0xde, 0xe0, 0xe3, 0xe4, 0xe5, 0xe8, 0xe9, 0xea, 0xec, 0xed, 0xee,
+  0xf4, 0xf5, 0xf6, 0xf8, 0xf9, 0xfc, 0xfd, 0x64, 0x65, 0x74, 0x75]);
+function sseKind(op) {
+  if (op.mmx) return null;
+  const id = op.sub, b = id & 0xff;
+  switch (id) {
+    case 0x010: case 0x110: case 0x028: case 0x128: case 0x16f: case 0x26f: return 'load';
+    case 0x011: case 0x111: case 0x029: case 0x129: case 0x17f: case 0x27f: case 0x02b: case 0x12b: case 0x1e7: return 'store';
+    case 0x210: return 'movss';
+    case 0x310: return 'movsd';
+    case 0x211: return 'movss_st';
+    case 0x311: return 'movsd_st';
+    case 0x012: case 0x112: return 'movlp';
+    case 0x016: case 0x116: return 'movhp';
+    case 0x013: case 0x113: return 'movlp_st';
+    case 0x017: case 0x117: return 'movhp_st';
+    case 0x16e: return 'movd_x';
+    case 0x17e: return 'movd_r';
+    case 0x27e: return 'movq';
+    case 0x1d6: return 'movq_st';
+    case 0x054: case 0x154: case 0x1db: return 'and';
+    case 0x055: case 0x155: case 0x1df: return 'andn';
+    case 0x056: case 0x156: case 0x1eb: return 'or';
+    case 0x057: case 0x157: case 0x1ef: return 'xor';
+    case 0x1fe: return 'addd';
+    case 0x1fa: return 'subd';
+    case 0x176: return 'cmpeqd';
+    case 0x166: return 'cmpgtd';
+    case 0x1d4: return 'addq';
+    case 0x1fb: return 'subq';
+    case 0x170: return 'pshufd';
+    case 0x171: return op.ext === 2 || op.ext === 4 || op.ext === 6 ? 'shiftw' : null;
+    case 0x172: return op.ext === 2 || op.ext === 4 || op.ext === 6 ? 'shiftd' : null;
+    case 0x173: return op.ext === 2 || op.ext === 6 ? 'shiftq' : null;
+    case 0x1d7: return 'pmovmskb';
+    case 0x014: case 0x015: case 0x114: case 0x115: case 0x160: case 0x161: case 0x162: case 0x16c:
+    case 0x168: case 0x169: case 0x16a: case 0x16d: return 'unpack';
+    case 0x163: case 0x167: case 0x16b: return 'pack';
+    case 0x0ae: return !op.mem ? 'nop' : null;                     // LFENCE, MFENCE, SFENCE
+  }
+  return (id >> 8) === 1 && PINT.has(b) ? 'pint' : null;
 }
