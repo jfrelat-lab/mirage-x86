@@ -1,26 +1,37 @@
-// x64-cases.mjs — hand-written x86-64 instruction cases, checked against Unicorn (UC_MODE_64) by
-// tools/test-x64-uc.mjs. Each is a regression lock for a rule of long mode that is easy to get
-// wrong: 32-bit writes zero-extend and 16/8-bit ones do not, REX turns AH..BH into SPL..DIL,
+// x64-cases.mjs — hand-written x86-64 instruction cases, checked against Unicorn (UC_MODE_64) and
+// Rosetta 2 by tools/test-x64-uc.mjs. Each is a regression lock for a rule of long mode that is easy
+// to get wrong: 32-bit writes zero-extend and 16/8-bit ones do not, REX turns AH..BH into SPL..DIL,
 // RIP-relative operands count from the instruction's end, [disp32] is sign-extended, the stack is
 // 64 bits wide. The generated grid is tools/x64-gen.mjs.
 //
-// A case: { n, s (stage 1..10), code: [bytes], regs: { rax: number | '0x…' }, xmm: { 0: '32 hex' },
-// init: [[scratch offset, 'hex bytes']], flags, undef, hw }.
+// A case: { n, s (stage 1..11), code: [bytes], regs: { rax: number | '0x…' }, xmm: { 0: '32 hex' },
+// mm: { 0: number | '0x…' }, init: [[scratch offset, 'hex bytes']], flags, undef, hw, hwBy, rosetta }.
 // Registers not given are 0 (RSP is LAYOUT.RSP0). `undef` masks flags the architecture leaves
 // undefined for that instruction, so Unicorn's choice is not held against us.
 // CF=1 PF=4 AF=0x10 ZF=0x40 SF=0x80 DF=0x400 OF=0x800.
 //
-// `hw` overrides the oracle where Unicorn 2.1.4 (QEMU 5.0's TCG) is known to differ from silicon,
-// with the reason beside it; the gate counts and prints them, so the list cannot grow unseen.
-// Known so far: CMPXCHG with a 32-bit register destination (QEMU zero-extends RAX when equal and
+// `hw` overrides Unicorn where Unicorn 2.1.4 (QEMU 5.0's TCG) is known to differ from silicon, with
+// the reason beside it, and `hwBy` says what backs the silicon values: 'rosetta' (Rosetta 2 agrees,
+// and is checked) or 'sdm' (Rosetta is wrong as well, `rosetta` says how; the Intel SDM, and QEMU's
+// later fixes, are the evidence). `rosetta` alone: Rosetta is wrong, Unicorn right. A note that no
+// longer matches a disagreement fails the gate. ROSETTA_RULES (the end of this file) cover the
+// generated cases.
+// Unicorn, known so far: CMPXCHG with a 32-bit register destination (QEMU zero-extends RAX when equal and
 // the destination when not; Intel writes neither — QEMU's own fix, 2023), and SHLD/SHRD imm8 with
 // a RIP-relative operand (QEMU computes the address one byte short; the generator avoids the form).
 
+import { K, STR } from '../src/cpu64/decode.js';
+
+// Two regions: one just below 4 GB, one above it. The upper one is at 0x1_4000_0000, not just past
+// the line (a disp32 must still reach the scratch area from the code), because Rosetta (the second
+// oracle) keeps its runtime and dyld from 0x1_0000_0000 to about 0x1_0889_0000 in every x86-64
+// process; rosetta-capture64.c hardcodes the same numbers.
 export const LAYOUT = {
-  MEM_BASE: 0xffff0000, MEM_SIZE: 0x30000,                    // 0xffff0000 .. 0x1_0002_0000
+  LOW_BASE: 0xffff0000, LOW_SIZE: 0x10000,                    // 0xffff0000 .. 4 GB
+  HIGH_BASE: 0x140000000, HIGH_SIZE: 0x20000,                 // 0x1_4000_0000 .. 0x1_4002_0000
   SCRATCH: 0xfffff000, SCRATCH_LEN: 512,                      // below 4 GB: reachable with 0x67
-  CODE: 0x100001000,                                          // above 4 GB
-  RSP0: 0x100010000, STACK_LO: 0x100010000 - 0x200, STACK_LEN: 0x400,
+  CODE: 0x140001000,                                          // above 4 GB
+  RSP0: 0x140010000, STACK_LO: 0x140010000 - 0x200, STACK_LEN: 0x400,
   FS_BASE: 0xfffff000, GS_BASE: 0xfffff100,
   FLAGMASK: 0xcd5, MAX_STEPS: 10000,
 };
@@ -303,8 +314,10 @@ export const CASES = [
   { s: 6, n: 'XADD [RBX],ECX', code: [0x0f, 0xc1, 0x0b], regs: { rbx: S(0x20), rcx: ONES } },
   { s: 6, n: 'CMPXCHG RBX,RCX equal', code: [0x48, 0x0f, 0xb1, 0xcb], regs: { rax: MIX, rbx: MIX, rcx: 7 } },
   { s: 6, n: 'CMPXCHG RBX,RCX not equal', code: [0x48, 0x0f, 0xb1, 0xcb], regs: { rax: 1, rbx: MIX, rcx: 7 } },
-  { s: 6, n: 'CMPXCHG EBX,ECX equal (32)', code: [0x0f, 0xb1, 0xcb], regs: { rax: ONES, rbx: ONES, rcx: 7 }, hw: { rax: ONES } },     // RAX not written
-  { s: 6, n: 'CMPXCHG EBX,ECX not equal (32)', code: [0x0f, 0xb1, 0xcb], regs: { rax: ONES, rbx: MIX, rcx: 7 }, hw: { rbx: MIX } },  // RBX not written
+  { s: 6, n: 'CMPXCHG EBX,ECX equal (32)', code: [0x0f, 0xb1, 0xcb], regs: { rax: ONES, rbx: ONES, rcx: 7 }, hw: { rax: ONES }, hwBy: 'sdm',     // RAX not written
+    rosetta: 'zero-extends RAX on success, as QEMU 5 does' },
+  { s: 6, n: 'CMPXCHG EBX,ECX not equal (32)', code: [0x0f, 0xb1, 0xcb], regs: { rax: ONES, rbx: MIX, rcx: 7 }, hw: { rbx: MIX }, hwBy: 'sdm',  // RBX not written
+    rosetta: 'writes RBX back zero-extended, and sets the flags of DEST - EAX' },
   { s: 6, n: 'CMPXCHG [RBX],ECX not equal (32, memory)', code: [0x0f, 0xb1, 0x0b], regs: { rax: ONES, rbx: S(0x20), rcx: 7 } },
   { s: 3, n: 'SHLD [disp32],EBX,5 (0x67; the RIP-relative form is a QEMU bug)', code: [0x67, 0x0f, 0xa4, 0x1c, 0x25, ...le32(S(0x30)), 5], regs: { rbx: MIX }, undef: 0x810 },
   { s: 6, n: 'CMPXCHG [RBX],RCX', code: [0x48, 0x0f, 0xb1, 0x0b], regs: { rax: 0, rbx: S(0x20), rcx: 7 } },
@@ -348,9 +361,9 @@ export const CASES = [
   { s: 8, n: 'MOVUPS store to an odd address', code: [0x0f, 0x11, 0x03], regs: { rbx: S(0x43) }, xmm: { 0: X(0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00) } },
   // Silicon raises #GP for a misaligned m128 of MOVDQA/MOVAPS and of every legacy SSE arithmetic op;
   // QEMU 5 never checks (it loads from the odd address). `hw.fault` asks for the fault.
-  { s: 8, n: 'MOVDQA from an odd address: #GP on silicon, not in Unicorn', code: [0x66, 0x0f, 0x6f, 0x03], regs: { rbx: S(0x41) }, hw: { fault: 13 } },
-  { s: 8, n: 'MOVAPS store to an odd address: #GP on silicon', code: [0x0f, 0x29, 0x03], regs: { rbx: S(0x48) }, hw: { fault: 13 } },
-  { s: 10, n: 'ADDPS with a misaligned m128: #GP on silicon', code: [0x0f, 0x58, 0x03], regs: { rbx: S(0x44) }, hw: { fault: 13 } },
+  { s: 8, n: 'MOVDQA from an odd address: #GP on silicon, not in Unicorn', code: [0x66, 0x0f, 0x6f, 0x03], regs: { rbx: S(0x41) }, hw: { fault: 13 }, hwBy: 'sdm', rosetta: 'no alignment check on a legacy-SSE m128' },
+  { s: 8, n: 'MOVAPS store to an odd address: #GP on silicon', code: [0x0f, 0x29, 0x03], regs: { rbx: S(0x48) }, hw: { fault: 13 }, hwBy: 'sdm', rosetta: 'no alignment check on a legacy-SSE m128' },
+  { s: 10, n: 'ADDPS with a misaligned m128: #GP on silicon', code: [0x0f, 0x58, 0x03], regs: { rbx: S(0x44) }, hw: { fault: 13 }, hwBy: 'sdm', rosetta: 'no alignment check on a legacy-SSE m128' },
   { s: 8, n: 'MOVD EAX,XMM0 zero-extends RAX', code: [0x66, 0x0f, 0x7e, 0xc0], regs: { rax: ONES }, xmm: { 0: X(1, 2, 3, 0x80000004) } },
   { s: 8, n: 'MOVQ RAX,XMM0', code: [0x66, 0x48, 0x0f, 0x7e, 0xc0], xmm: { 0: X(1, 2, 0x80000003, 4) } },
   { s: 8, n: 'MOVQ XMM9,R10 zeroes the upper half', code: [0x66, 0x4d, 0x0f, 0x6e, 0xca], regs: { r10: MIX }, xmm: { 9: X(-1, -1, -1, -1) } },
@@ -363,7 +376,7 @@ export const CASES = [
   { s: 8, n: 'PSRLDQ 16 clears, PSLLDQ 5', code: [0x66, 0x0f, 0x73, 0xd8, 16, 0x66, 0x0f, 0x73, 0xf9, 5], xmm: { 0: X(1, 2, 3, 4), 1: X(0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00) } },
   { s: 8, n: 'STMXCSR (the default 0x1F80)', code: [0x0f, 0xae, 0x1b], regs: { rbx: S(0x20) } },
   { s: 8, n: 'LDMXCSR then STMXCSR', code: [0x0f, 0xae, 0x13, 0x0f, 0xae, 0x5b, 0x04], regs: { rbx: S(0x20) }, init: [[0x20, '801f0000']] },
-  { s: 8, n: 'LDMXCSR with a reserved bit: #GP on silicon, not in Unicorn', code: [0x0f, 0xae, 0x13], regs: { rbx: S(0x20) }, init: [[0x20, '801f0100']], hw: { fault: 13 } },
+  { s: 8, n: 'LDMXCSR with a reserved bit: #GP on silicon, not in Unicorn', code: [0x0f, 0xae, 0x13], regs: { rbx: S(0x20) }, init: [[0x20, '801f0100']], hw: { fault: 13 }, hwBy: 'sdm', rosetta: 'no #GP for a reserved MXCSR bit' },
   { s: 8, n: 'PREFETCHT0, LFENCE, MFENCE, SFENCE', code: [0x0f, 0x18, 0x0b, 0x0f, 0xae, 0xe8, 0x0f, 0xae, 0xf0, 0x0f, 0xae, 0xf8], regs: { rbx: S(0x20) } },
 
   // ======== stage 9: packed integer ========
@@ -377,11 +390,11 @@ export const CASES = [
   // NaN propagation: silicon's SSE returns the FIRST operand (quieted); QEMU 5's softfloat prefers a
   // QNaN, then the larger significand (Unicorn, 2026-12-03: ADDSS 7f800001,7fc0beef -> 7fc0beef;
   // 7fc00001,7fc0beef -> 7fc0beef; 7f800001,7fa00000 -> 7fe00000). Intel SDM vol. 1, table 4-7.
-  { s: 10, n: 'ADDSS sNaN,qNaN: the first operand, quieted', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7f800001), 1: X(0, 0, 0, 0x7fc0beef) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) } },
+  { s: 10, n: 'ADDSS sNaN,qNaN: the first operand, quieted', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7f800001), 1: X(0, 0, 0, 0x7fc0beef) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) }, hwBy: 'rosetta' },
   { s: 10, n: 'ADDSS qNaN,sNaN: the first operand', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7fc0beef), 1: X(0, 0, 0, 0x7f800001) } },
-  { s: 10, n: 'ADDSS qNaN,qNaN: the first operand', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7fc00001), 1: X(0, 0, 0, 0x7fc0beef) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) } },
-  { s: 10, n: 'MULSS sNaN,sNaN: the first operand, quieted', code: [0xf3, 0x0f, 0x59, 0xc1], xmm: { 0: X(0, 0, 0, 0x7f800001), 1: X(0, 0, 0, 0x7fa00000) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) } },
-  { s: 10, n: 'SUBSD qNaN,qNaN: the first operand', code: [0xf2, 0x0f, 0x5c, 0xc1], xmm: { 0: X(0, 0, 0x7ff80000, 1), 1: X(0, 0, 0x7ff8dead, 0xbeef) }, hw: { xmm0: X(0, 0, 0x7ff80000, 1) } },
+  { s: 10, n: 'ADDSS qNaN,qNaN: the first operand', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7fc00001), 1: X(0, 0, 0, 0x7fc0beef) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) }, hwBy: 'rosetta' },
+  { s: 10, n: 'MULSS sNaN,sNaN: the first operand, quieted', code: [0xf3, 0x0f, 0x59, 0xc1], xmm: { 0: X(0, 0, 0, 0x7f800001), 1: X(0, 0, 0, 0x7fa00000) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) }, hwBy: 'rosetta' },
+  { s: 10, n: 'SUBSD qNaN,qNaN: the first operand', code: [0xf2, 0x0f, 0x5c, 0xc1], xmm: { 0: X(0, 0, 0x7ff80000, 1), 1: X(0, 0, 0x7ff8dead, 0xbeef) }, hw: { xmm0: X(0, 0, 0x7ff80000, 1) }, hwBy: 'rosetta' },
   { s: 10, n: 'ADDSS x,sNaN: the source, quieted', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x3f800000), 1: X(0, 0, 0, 0xff800123) } },
   { s: 10, n: 'DIVSS 0/0: QNaN indefinite', code: [0xf3, 0x0f, 0x5e, 0xc1], xmm: { 0: X(9, 9, 9, 0), 1: X(0, 0, 0, 0x80000000) } },
   { s: 10, n: 'SUBPD inf-inf, 1-1 (+0)', code: [0x66, 0x0f, 0x5c, 0xc1], xmm: { 0: X(0x7ff00000, 0, 0x3ff00000, 0), 1: X(0x7ff00000, 0, 0x3ff00000, 0) } },
@@ -415,9 +428,86 @@ export const CASES = [
   { s: 10, n: 'COMISS less, equal', code: [0x0f, 0x2f, 0xc1, 0x0f, 0x92, 0xc0, 0x0f, 0x2f, 0xd3], xmm: { 0: X(0, 0, 0, 0xbf800000), 1: X(0, 0, 0, 0), 2: X(0, 0, 0, 0), 3: X(0, 0, 0, 0x80000000) } },
   { s: 10, n: 'CMPPS imm 3 (unordered)', code: [0x0f, 0xc2, 0xc1, 0x03], xmm: { 0: X(0, 0x40000000, 0x7fc00000, 0x3f800000), 1: X(0, 0x7fc00000, 0x3f800000, 0x3f800000) } },
   { s: 10, n: 'CMPPS imm 0x0B: silicon uses imm8[2:0] (UNORD); QEMU 5 raises #UD', code: [0x0f, 0xc2, 0xc1, 0x0b],
-    xmm: { 0: X(0, 0x40000000, 0x7fc00000, 0x3f800000), 1: X(0, 0x7fc00000, 0x3f800000, 0x3f800000) }, hw: { xmm0: X(0, -1, -1, 0) } },
+    xmm: { 0: X(0, 0x40000000, 0x7fc00000, 0x3f800000), 1: X(0, 0x7fc00000, 0x3f800000, 0x3f800000) }, hw: { xmm0: X(0, -1, -1, 0) }, hwBy: 'rosetta' },
   { s: 10, n: 'SHUFPS with the same register', code: [0x0f, 0xc6, 0xc0, 0x1b], xmm: { 0: X(4, 3, 2, 1) } },
   { s: 10, n: 'CVTPS2PD from the same register', code: [0x0f, 0x5a, 0xc0], xmm: { 0: X(0x40000000, 0x3f800000, 0x7f800001, 0xbf800000) } },
   { s: 10, n: 'a dot product: MULPD, MOVAPD, UNPCKHPD, ADDSD', code: [0x66, 0x0f, 0x59, 0xc1, 0x66, 0x0f, 0x28, 0xd0, 0x66, 0x0f, 0x15, 0xd2, 0xf2, 0x0f, 0x58, 0xc2],
     xmm: { 0: X(0x40080000, 0, 0x40000000, 0), 1: X(0x3fe00000, 0, 0x40100000, 0) } },
+
+  // ---- stage 7, again: 16-bit string loads keep RAX's upper bits (Rosetta probes) ----
+  { s: 7, n: 'LODSW keeps the rest', code: [0x66, 0xad], regs: { rsi: S(0x18), rax: MIX } },
+  { s: 7, n: 'LODSW DF keeps the rest', code: [0xfd, 0x66, 0xad, 0xfc], regs: { rsi: S(0x18), rax: MIX } },
+  { s: 7, n: 'LODSW a32 keeps the rest', code: [0x67, 0x66, 0xad], regs: { rsi: S(0x18), rax: MIX } },
+  { s: 7, n: 'LODSW a32 DF keeps the rest', code: [0xfd, 0x67, 0x66, 0xad, 0xfc], regs: { rsi: S(0x18), rax: MIX } },
+  { s: 7, n: 'LODSB a32 keeps the rest', code: [0x67, 0xac], regs: { rsi: S(0x18), rax: MIX } },
+  { s: 7, n: 'MOVSXD EAX,ECX without REX.W is a 32-bit move', code: [0x63, 0xc1], regs: { rax: ONES, rcx: '0x80000000' } },
+
+  // ---- stage 11: MMX. MM0-7 start loaded (all tags valid); `ftw` is checked against Unicorn ----
+  { s: 11, n: 'EMMS empties every tag', code: [0x0f, 0xfc, 0xc1, 0x0f, 0x77], mm: { 1: '0x0101010101010101' } },
+  { s: 11, n: 'an MMX op after EMMS: every tag valid again', code: [0x0f, 0x77, 0x0f, 0x6f, 0xc1], mm: { 1: '0x1122334455667788' } },
+  // SDM, CVTPI2PS/CVTPI2PD: "For operands of the form ... xmm, m64: the instruction does not cause a
+  // transition to MMX technology". QEMU 5 calls enter_mmx before it looks at ModRM.mod.
+  { s: 11, n: 'CVTPI2PS from memory leaves the x87 state alone', code: [0x0f, 0x77, 0x0f, 0x2a, 0x03], regs: { rbx: S(0x20) }, init: [[0x20, '0100000080ffffff']], hw: { ftw: 0 }, hwBy: 'sdm' },
+  { s: 11, n: 'CVTPI2PS from MM: an MMX transition', code: [0x0f, 0x77, 0x0f, 0x2a, 0xc1], mm: { 1: '0x0100000180000000' } },
+  { s: 11, n: 'CVTPI2PD from memory leaves the x87 state alone', code: [0x0f, 0x77, 0x66, 0x0f, 0x2a, 0x03], regs: { rbx: S(0x20) }, init: [[0x20, 'ffffff7f00000080']], hw: { ftw: 0 }, hwBy: 'sdm' },
+  { s: 11, n: 'CVTPI2PS rounds 2^24+1 and keeps the upper lanes', code: [0x0f, 0x2a, 0xc1], xmm: { 0: X(7, 8, 9, 10) }, mm: { 1: '0x0100000101000003' } },
+  { s: 11, n: 'MOVD MM0,EAX zero-extends', code: [0x0f, 0x6e, 0xc0], regs: { rax: ONES }, mm: { 0: MIX } },
+  { s: 11, n: 'MOVQ MM0,RAX and MOVQ RCX,MM0 (REX.W)', code: [0x48, 0x0f, 0x6e, 0xc0, 0x48, 0x0f, 0x7e, 0xc1], regs: { rax: MIX } },
+  { s: 11, n: 'MOVD ECX,MM1 zero-extends RCX', code: [0x0f, 0x7e, 0xc9], regs: { rcx: ONES }, mm: { 1: MIX } },
+  { s: 11, n: 'MOVD [RBX],MM1 stores 4 bytes', code: [0x0f, 0x7e, 0x0b], regs: { rbx: S(0x30) }, mm: { 1: MIX } },
+  { s: 11, n: 'REX.B does not reach an MM8: MOVQ MM0,MM1', code: [0x41, 0x0f, 0x6f, 0xc1], mm: { 1: MIX } },
+  { s: 11, n: 'REX.R does not reach an MM8: PADDB MM0,MM1', code: [0x44, 0x0f, 0xfc, 0xc1], mm: { 0: '0x0102030405060708', 1: '0x10ff10ff10ff10ff' } },
+  { s: 11, n: 'MOVQ2DQ XMM9,MM2 (REX.R extends the XMM)', code: [0xf3, 0x44, 0x0f, 0xd6, 0xca], xmm: { 9: X(-1, -1, -1, -1) }, mm: { 2: MIX } },
+  { s: 11, n: 'MOVDQ2Q MM1,XMM10 (REX.B extends the XMM)', code: [0xf2, 0x41, 0x0f, 0xd6, 0xca], xmm: { 10: X(1, 2, 3, 4) } },
+  { s: 11, n: '0F 73 /3 (PSRLDQ) has no MMX form: #UD', code: [0x0f, 0x73, 0xd8, 0x08], fault: true },
+  { s: 11, n: '0F 73 /7 (PSLLDQ) has no MMX form: #UD', code: [0x0f, 0x73, 0xf8, 0x08], fault: true },
+  // SDM: "NP 0F 77 EMMS" (a 66/F2/F3 prefix is #UD or another instruction; there is none here).
+  { s: 11, n: '66 0F 77 is not EMMS: #UD', code: [0x66, 0x0f, 0x77], fault: true, rosetta: 'runs 66 0F 77 without #UD' },
+  { s: 11, n: 'CVTPS2PI of a NaN and of 2^31: indefinite', code: [0x0f, 0x2d, 0xc1], xmm: { 1: X(0, 0, 0x4f000000, 0x7fc00000) } },
+  { s: 11, n: 'CVTPS2PI ties to even: 2.5, -1.5', code: [0x0f, 0x2d, 0xc1], xmm: { 1: X(0, 0, 0xbfc00000, 0x40200000) } },
+  { s: 11, n: 'CVTTPS2PI truncates: -1.5, 2.5', code: [0x0f, 0x2c, 0xc1], xmm: { 1: X(0, 0, 0xbfc00000, 0x40200000) } },
+  { s: 11, n: 'CVTPD2PI of -2^31-0.5 and +inf', code: [0x66, 0x0f, 0x2d, 0xc1], xmm: { 1: X(0x7ff00000, 0, 0xc1e00000, 0x00100000) } },
+  { s: 11, n: 'CVTTPD2PI of a signalling NaN', code: [0x66, 0x0f, 0x2c, 0xc1], xmm: { 1: X(0x7ff00000, 1, 0x40000000, 0) } },
+  { s: 11, n: 'CVTPD2PI with a misaligned m128: #GP on silicon', code: [0x66, 0x0f, 0x2d, 0x03], regs: { rbx: S(0x41) }, hw: { fault: 13 }, hwBy: 'sdm', rosetta: 'no alignment check on a legacy-SSE m128' },
+  { s: 11, n: 'MASKMOVQ stores only the marked bytes at [RDI]', code: [0x0f, 0xf7, 0xc1], regs: { rdi: S(0x10) }, mm: { 0: '0x1122334455667788', 1: '0x80007f00ff810001' } },
+  { s: 11, n: 'MASKMOVQ under 0x67 uses EDI', code: [0x67, 0x0f, 0xf7, 0xc1], regs: { rdi: S(0x10) + 0x500000000 }, mm: { 0: MIX, 1: '0xffffffffffffffff' } },
+  { s: 11, n: 'MASKMOVDQU stores only the marked bytes at [RDI]', code: [0x66, 0x0f, 0xf7, 0xc1], regs: { rdi: S(0x40) }, xmm: { 0: X(1, 2, 3, 4), 1: X(0x80000080, 0, 0xffffffff, 0x00800080) } },
+  { s: 11, n: 'PEXTRW EAX,MM1,5 uses imm8[1:0]', code: [0x0f, 0xc5, 0xc1, 0x05], regs: { rax: ONES }, mm: { 1: MIX } },
+  { s: 11, n: 'PINSRW MM0,EAX,6 uses imm8[1:0]', code: [0x0f, 0xc4, 0xc0, 0x06], regs: { rax: '0xabcd' }, mm: { 0: MIX } },
+  { s: 11, n: 'PINSRW MM0,word [RBX],1', code: [0x0f, 0xc4, 0x03, 0x01], regs: { rbx: S(0x21) } },
+  { s: 11, n: 'PMOVMSKB EAX,MM1', code: [0x0f, 0xd7, 0xc1], regs: { rax: ONES }, mm: { 1: '0x80ff7f0001fe8081' } },
+  { s: 11, n: 'PSHUFW reversed', code: [0x0f, 0x70, 0xc1, 0x1b], mm: { 1: '0x1111222233334444' } },
+  { s: 11, n: 'PACKSSDW MM0,MM1', code: [0x0f, 0x6b, 0xc1], mm: { 0: '0x0001000080000000', 1: '0xffff7fff7fffffff' } },
+  { s: 11, n: 'PACKUSWB MM0,MM1', code: [0x0f, 0x67, 0xc1], mm: { 0: '0x0100ff80007f0001', 1: '0xffff800000ff0100' } },
+  { s: 11, n: 'PUNPCKHBW MM0,MM1', code: [0x0f, 0x68, 0xc1], mm: { 0: '0x0706050403020100', 1: '0x1716151413121110' } },
+  { s: 11, n: 'PUNPCKLDQ MM0,[RBX] reads an m32', code: [0x0f, 0x62, 0x03], regs: { rbx: S(0x28) }, mm: { 0: MIX } },
+  // SDM: PUNPCKLBW mm, mm/m32. QEMU 5 loads 8 bytes, past the end of the mapping. Rosetta agrees with
+  // silicon but cannot tell: its own runtime is mapped at 0x1_0000_0000.
+  { s: 11, n: 'PUNPCKLBW MM0,[0xfffffffc]: the m32 ends at the 4 GB line', code: [0x0f, 0x60, 0x03], regs: { rbx: 0xfffffffc }, mm: { 0: MIX },
+    hw: { mm0: '0x008900ab00cd00ef' }, hwBy: 'sdm', rosettaBlind: 'its runtime is mapped past the line, so an 8-byte read would not fault either' },
+  { s: 11, n: 'PSADBW MM0,MM1', code: [0x0f, 0xf6, 0xc1], mm: { 0: '0xff00ff00ff00ff00', 1: '0x00ff00ff00ff00ff' } },
+  { s: 11, n: 'PMULUDQ MM0,MM1', code: [0x0f, 0xf4, 0xc1], mm: { 0: '0x12345678ffffffff', 1: '0x9abcdef0ffffffff' } },
+  { s: 11, n: 'PSLLQ MM0,64: zero', code: [0x0f, 0x73, 0xf0, 0x40], mm: { 0: MIX } },
+  { s: 11, n: 'PSRAW MM0,MM1 with a count above 15 fills the sign', code: [0x0f, 0xe1, 0xc1], mm: { 0: '0x80007fff0001ffff', 1: '0x64' } },
+  { s: 11, n: 'PSRLQ MM0,MM1 with a count above 2^32', code: [0x0f, 0xd3, 0xc1], mm: { 0: MIX, 1: '0x100000001' } },
+  { s: 11, n: 'MOVNTQ [RBX],MM2', code: [0x0f, 0xe7, 0x13], regs: { rbx: S(0x50) }, mm: { 2: MIX } },
+  { s: 11, n: 'PADDQ MM0,MM1 carries across halves', code: [0x0f, 0xd4, 0xc1], mm: { 0: '0x00000000ffffffff', 1: '0x0000000000000001' } },
+];
+
+// Where Rosetta 2 (macOS 15.6, M1 Pro) is wrong, for every case, generated ones included: `op` picks
+// the instruction (a decode.js op record), `ignore` the parts of the end state not compared with
+// Rosetta there ('flags', 'regs'). Unicorn and cpu64 still check those parts.
+export const ROSETTA_RULES = [
+  // Rosetta sets the flags of DEST - accumulator. The SDM's CMPXCHG compares the accumulator with
+  // DEST ("the CF, PF, AF, SF, and OF flags are set according to the results of the comparison"),
+  // as CMP accumulator,DEST does; Bochs (diff = EAX - op1), QEMU and Unicorn agree, and swapping
+  // the operands in cpu64 turns every Rosetta difference into a Unicorn one.
+  { why: 'CMPXCHG flags of DEST - accumulator', op: (op) => op.k === K.CMPXCHG, ignore: ['flags'] },
+  // Rosetta sign-extends into 64 bits without REX.W. The SDM's 63 /r without REX.W is `MOVSXD r32,
+  // r/m32`: a 32-bit destination, so the result is zero-extended into the register.
+  { why: 'MOVSXD without REX.W sign-extends to 64 bits', op: (op) => op.k === K.MOVSXD && op.sz !== 64, ignore: ['regs'] },
+  // Under 0x67, Rosetta's LODSB/LODSW clear RAX's bits 63:32 (it writes the destination as if it
+  // were 32 bits). The address size has no say in the operand size: an 8- or 16-bit load keeps the
+  // rest of RAX, as LODSB/LODSW without 0x67 do on Rosetta too ('LODSW keeps the rest').
+  { why: 'LODSB/LODSW under 0x67 clear RAX bits 63:32', op: (op) => op.k === K.STR && op.sub === STR.LODS && op.a32 && op.sz < 32, ignore: ['regs'] },
 ];

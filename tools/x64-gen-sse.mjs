@@ -28,18 +28,18 @@ const F64_POOL = [[0, 0], [0x80000000, 0], [0x3ff00000, 0], [0xbff00000, 0], [0x
 const BYTE_POOL = [0x00, 0xff, 0x80, 0x7f, 0x01, 0xfe, 0x41, 0x61, 0x0a, 0x2f];
 // [hi, lo]: the corners of int<->float conversion (2^53 + 1, values that need round-to-odd to land
 // in float32 correctly, INT64 limits).
-const GPR_POOL = [[0, 0], [0, 1], [0xffffffff, 0xffffffff], [0x7fffffff, 0xffffffff], [0x80000000, 0],
+export const GPR_POOL = [[0, 0], [0, 1], [0xffffffff, 0xffffffff], [0x7fffffff, 0xffffffff], [0x80000000, 0],
   [0, 0x7fffffff], [0, 0x80000000], [0xffffffff, 0x80000000], [0x00200000, 1], [0x00200000, 3],
   [0x01000000, 0x00000001], [0x7fffffff, 0xfffffe00], [0x7fffffff, 0xfffffdff], [0x00ffffff, 0xffffffff],
   [0x10000000, 0x00000201], [0xffe00000, 0xffffffff], [0, 0x01000001], [0, 0xffffff7f], [0x00800000, 0x80000001]];
 
-const h8 = (n) => (n >>> 0).toString(16).padStart(8, '0');
+export const h8 = (n) => (n >>> 0).toString(16).padStart(8, '0');
 /** Four dwords (lane 0 first) as the 32 hex digits of an XMM, most significant first. */
-const dw4 = (d) => h8(d[3]) + h8(d[2]) + h8(d[1]) + h8(d[0]);
+export const dw4 = (d) => h8(d[3]) + h8(d[2]) + h8(d[1]) + h8(d[0]);
 /** The same dwords as bytes in memory order. */
-const memHex = (d) => d.map((v) => { const s = h8(v); return s.slice(6, 8) + s.slice(4, 6) + s.slice(2, 4) + s.slice(0, 2); }).join('');
+export const memHex = (d) => d.map((v) => { const s = h8(v); return s.slice(6, 8) + s.slice(4, 6) + s.slice(2, 4) + s.slice(0, 2); }).join('');
 
-function lanes(r, kind) {
+export function lanes(r, kind) {
   const d = [0, 0, 0, 0];
   if (kind === 'f32') for (let i = 0; i < 4; i++) d[i] = r() % 5 === 0 ? r() : F32_POOL[r() % F32_POOL.length];
   else if (kind === 'f64') for (let i = 0; i < 2; i++) {

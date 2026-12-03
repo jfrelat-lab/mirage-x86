@@ -1,16 +1,26 @@
-// test-x64-uc.mjs — check src/cpu64 (the x86-64 user-mode CPU) against Unicorn in UC_MODE_64.
+// test-x64-uc.mjs — check src/cpu64 (the x86-64 user-mode CPU) against two oracles: Unicorn in
+// UC_MODE_64 (QEMU 5's TCG) and Rosetta 2 (Apple's translator, an independent lineage).
 //
-//   node tools/test-x64-uc.mjs                 # gate: replay the committed expectations
-//   node tools/test-x64-uc.mjs --stage 3       # only stages 1..3 (see x64-cases.mjs)
-//   node tools/test-x64-uc.mjs -k LEA -v       # cases whose name contains LEA, with every failure
-//   node tools/test-x64-uc.mjs --capture       # regenerate (needs python3 + `pip install unicorn`)
+//   node tools/test-x64-uc.mjs                    # gate: replay both committed expectations
+//   node tools/test-x64-uc.mjs --stage 3          # only stages 1..3 (see x64-cases.mjs)
+//   node tools/test-x64-uc.mjs -k LEA -v          # cases whose name contains LEA, with every failure
+//   node tools/test-x64-uc.mjs --three-way        # also list every case in each disagreement class
+//   node tools/test-x64-uc.mjs --capture          # regenerate Unicorn's (python3 + `pip install unicorn`)
+//   node tools/test-x64-uc.mjs --capture-rosetta  # regenerate Rosetta's (an Apple Silicon Mac, clang)
 //
-// Each case runs from the same state on both sides (registers, RFLAGS, a patterned scratch area and
-// stack window, FS/GS bases) and both stop when RIP reaches the end of the case's bytes. Compared:
-// the 16 GPRs, the arithmetic flags and DF (minus the case's architecturally undefined ones), the
-// scratch area, the stack window and the end RIP. A case the oracle could not finish (an exception:
-// #DE, #UD) must fault in MIRAGE too. The expectations are committed, like the 32-bit gate's
-// (test-x86-uc.mjs), so this needs neither Python nor Unicorn.
+// Each case runs from the same state everywhere (registers, RFLAGS, XMM, MM, a patterned scratch
+// area and stack window, FS/GS bases) and stops when RIP reaches the end of the case's bytes.
+// Compared: the 16 GPRs, XMM0-15, MM0-7, the arithmetic flags and DF (minus the case's
+// architecturally undefined ones), the scratch area, the stack window and the end RIP; the x87 tag
+// word against Unicorn only (Rosetta keeps MMX apart from the x87 registers). A case an oracle
+// could not finish must fault in MIRAGE too. Both expectations are committed, so the gate needs
+// neither Python, Unicorn, a Mac nor Rosetta.
+//
+// Where an oracle is wrong, the case says so (x64-cases.mjs): `hw` holds silicon's values against
+// Unicorn, and `hwBy` names what backs them: 'rosetta' (Rosetta agrees, and is checked) or 'sdm'
+// (Rosetta is wrong too; the case then carries `rosetta`, the reason it is not compared). A
+// `rosetta` note alone means Rosetta is wrong and Unicorn right. A note that no longer matches a
+// disagreement fails the gate, so the lists cannot go stale.
 
 import { readFileSync, writeFileSync, existsSync, mkdtempSync } from 'fs';
 import { execFileSync } from 'child_process';
@@ -19,12 +29,15 @@ import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { CPU64, CpuFault, REG_NAMES } from '../src/cpu64/cpu.js';
 import { FlatMemory, PageFault } from '../src/cpu64/memory.js';
-import { CASES as HAND, LAYOUT, SCRATCH_PATTERN, STACK_PATTERN } from './x64-cases.mjs';
+import { decode } from '../src/cpu64/decode.js';
+import { MM0 } from '../src/cpu64/sse.js';
+import { CASES as HAND, LAYOUT, SCRATCH_PATTERN, STACK_PATTERN, ROSETTA_RULES } from './x64-cases.mjs';
 import { generateCases, hex64 } from './x64-gen.mjs';
 import { generateSseCases } from './x64-gen-sse.mjs';
+import { generateMmxCases } from './x64-gen-mmx.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const EXPECTED = join(HERE, 'x64-uc-expected.json');
+const EXPECTED = join(HERE, 'x64-uc-expected.json'), ROSETTA = join(HERE, 'x64-rosetta-expected.json');
 const L = LAYOUT;
 const args = process.argv.slice(2);
 const argv = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
@@ -32,21 +45,24 @@ const verbose = args.includes('-v');
 
 /** Normalise a case's register values to 16-digit hex strings (numbers may be negative). */
 const hexN = (v) => (typeof v === 'number' ? hex64(v) : '0x' + v.replace(/^0x/, '').padStart(16, '0'));
+const hexX = (v) => v.replace(/^0x/, '').padStart(32, '0').toLowerCase();
 const norm = (c) => {
   const regs = {};
   for (const [k, v] of Object.entries(c.regs || {})) regs[k] = hexN(v);
-  const hw = c.hw && Object.fromEntries(Object.entries(c.hw).map(([k, v]) => [k, k === 'fault' ? v : k.startsWith('xmm') ? v.replace(/^0x/, '').padStart(32, '0').toLowerCase() : hexN(v).slice(2)]));
-  const xmm = c.xmm && Object.fromEntries(Object.entries(c.xmm).map(([k, v]) => [k, v.replace(/^0x/, '').padStart(32, '0').toLowerCase()]));
-  return { ...c, regs, ...(hw ? { hw } : {}), ...(xmm ? { xmm } : {}) };
+  const hw = c.hw && Object.fromEntries(Object.entries(c.hw).map(([k, v]) => [k, k === 'fault' || k === 'ftw' ? v : k.startsWith('xmm') ? hexX(v) : hexN(v).slice(2)]));
+  const xmm = c.xmm && Object.fromEntries(Object.entries(c.xmm).map(([k, v]) => [k, hexX(v)]));
+  const mm = c.mm && Object.fromEntries(Object.entries(c.mm).map(([k, v]) => [k, hexN(v).slice(2)]));
+  return { ...c, regs, ...(hw ? { hw } : {}), ...(xmm ? { xmm } : {}), ...(mm ? { mm } : {}) };
 };
-const CASES = [...HAND, ...generateCases(), ...generateSseCases()].map(norm);
+const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases()].map(norm);
 
 // The expectations are stored as differences from each case's initial state (registers that
-// changed, runs of scratch and stack bytes that changed), which keeps the committed file small.
+// changed, runs of scratch and stack bytes that changed), which keeps the committed files small.
 const hexPattern = (f, n) => Array.from({ length: n }, (_, i) => f(i).toString(16).padStart(2, '0')).join('');
 const SCRATCH0 = hexPattern(SCRATCH_PATTERN, L.SCRATCH_LEN), STACK0 = hexPattern(STACK_PATTERN, L.STACK_LEN);
-const XMM0 = '0'.repeat(32);
+const XMM0 = '0'.repeat(32), MMZ = '0'.repeat(16), FTW0 = 0xff;   // every side starts with MM0-7 loaded: all valid
 const initXmmOf = (c) => Array.from({ length: 16 }, (_, i) => (c.xmm && c.xmm[i]) || XMM0);
+const initMmOf = (c) => Array.from({ length: 8 }, (_, i) => (c.mm && c.mm[i]) || MMZ);
 /** The scratch area a case starts from: the pattern, with the case's `init` bytes written over it. */
 const scratch0 = (c) => { let s = SCRATCH0; for (const [o, h] of c.init || []) s = s.slice(0, 2 * o) + h + s.slice(2 * o + h.length); return s; };
 const initRegs = (c) => Object.fromEntries(REG_NAMES.map((r) => [r, (c.regs[r] || (r === 'rsp' ? hex64(L.RSP0) : '0x0000000000000000')).slice(2)]));
@@ -65,41 +81,94 @@ function unruns(list, before) {
   return s;
 }
 function pack(c, g) {
-  if (g.error) return g;
+  if (g.error || g.skip) return g;
   const r0 = initRegs(c), regs = {};
   for (const r of REG_NAMES) if (g.regs[r] !== r0[r]) regs[r] = g.regs[r];
   const x0 = initXmmOf(c), xmm = {};
   for (let i = 0; i < 16; i++) if (g.xmm[i] !== x0[i]) xmm[i] = g.xmm[i];
-  return { regs, ...(Object.keys(xmm).length ? { xmm } : {}), flags: g.flags, mem: runs(g.mem, scratch0(c)), stack: runs(g.stack, STACK0) };
+  const m0 = initMmOf(c), mm = {};
+  for (let i = 0; i < 8; i++) if (g.mm[i] !== m0[i]) mm[i] = g.mm[i];
+  return { regs, ...(Object.keys(xmm).length ? { xmm } : {}), ...(Object.keys(mm).length ? { mm } : {}),
+    ...(g.ftw !== undefined && g.ftw !== FTW0 ? { ftw: g.ftw } : {}),
+    flags: g.flags, mem: runs(g.mem, scratch0(c)), stack: runs(g.stack, STACK0) };
 }
 function unpack(c, w) {
-  if (w.error) return w;
+  if (w.error || w.skip) return w;
   const xmm = initXmmOf(c); for (const [i, v] of Object.entries(w.xmm || {})) xmm[i] = v;
-  return { regs: { ...initRegs(c), ...w.regs }, xmm, flags: w.flags, mem: unruns(w.mem, scratch0(c)), stack: unruns(w.stack, STACK0) };
+  const mm = initMmOf(c); for (const [i, v] of Object.entries(w.mm || {})) mm[i] = v;
+  return { regs: { ...initRegs(c), ...w.regs }, xmm, mm, ftw: w.ftw ?? FTW0, flags: w.flags, mem: unruns(w.mem, scratch0(c)), stack: unruns(w.stack, STACK0) };
 }
+const save = (file, got) => writeFileSync(file, '[\n' + got.map((g, i) => JSON.stringify({ n: CASES[i].n, ...pack(CASES[i], g) })).join(',\n') + '\n]\n');
 
 if (args.includes('--capture')) {
   const dir = mkdtempSync(join(tmpdir(), 'x64-uc-'));
   const inFile = join(dir, 'cases.json'), outFile = join(dir, 'expected.json'), layout = join(dir, 'layout.json');
-  writeFileSync(inFile, JSON.stringify(CASES.map(({ code, regs, flags, xmm, init }) => ({ code, regs, flags, xmm, init }))));
+  writeFileSync(inFile, JSON.stringify(CASES.map(({ code, regs, flags, xmm, mm, init }) => ({ code, regs, flags, xmm, mm, init }))));
   writeFileSync(layout, JSON.stringify(L));
   console.log(execFileSync('python3', [join(HERE, 'uc-capture64.py'), inFile, outFile, layout]).toString().trim());
   const got = JSON.parse(readFileSync(outFile, 'utf8'));
-  writeFileSync(EXPECTED, '[\n' + got.map((g, i) => JSON.stringify({ n: CASES[i].n, ...pack(CASES[i], g) })).join(',\n') + '\n]\n');
+  save(EXPECTED, got);
   console.log(`wrote ${got.length} expectations -> ${EXPECTED}`);
+  process.exit(0);
+}
+
+/** A case's instructions, decoded in a line (a loop's body is all there). */
+function opsOf(c) {
+  const m = { r8: (a) => (a < c.code.length ? c.code[a] : 0) }, ops = [];
+  for (let a = 0; a < c.code.length;) { const op = decode(m, a); ops.push(op); a += Math.max(op.len, 1); }
+  return ops;
+}
+/** The ROSETTA_RULES a case falls under (an instruction Rosetta is known to get wrong). */
+const rulesOf = (c) => ROSETTA_RULES.filter((rule) => opsOf(c).some(rule.op));
+/** A case Rosetta cannot run as written: an FS or GS override (user mode cannot set their bases here). */
+const usesSegment = (c) => opsOf(c).some((op) => op.seg);
+
+if (args.includes('--capture-rosetta')) {
+  const dir = mkdtempSync(join(tmpdir(), 'x64-rosetta-')), bin = join(dir, 'rosetta-capture64');
+  execFileSync('clang', ['-arch', 'x86_64', '-O1', '-Wl,-pagezero_size,0x10000', '-Wl,-no_pie', '-o', bin, join(HERE, 'rosetta-capture64.c')], { stdio: ['ignore', 'ignore', 'ignore'] });
+  const run = CASES.map((c) => !usesSegment(c));
+  const lines = CASES.filter((_, i) => run[i]).map((c) => {
+    const r0 = initRegs(c);
+    return [Buffer.from(c.code).toString('hex'), (0x202 | (c.flags || 0)).toString(16), ...REG_NAMES.map((r) => r0[r]),
+      ...initXmmOf(c), ...initMmOf(c), scratch0(c)].join(' ');
+  });
+  const outLines = execFileSync('arch', ['-x86_64', bin], { input: lines.join('\n') + '\n', maxBuffer: 1 << 30 }).toString().trim().split('\n');
+  if (outLines.length !== lines.length) throw new Error(`rosetta: ${outLines.length} results for ${lines.length} cases`);
+  let k = 0;
+  const got = CASES.map((c, i) => {
+    if (!run[i]) return { skip: 'FS/GS base' };
+    const t = outLines[k++].split(' ');
+    if (t[0] === 'SIG') return { error: `signal ${t[1]} code ${t[2]} trap ${t[3]}`, trap: Number(t[3]) };
+    if (t[0] !== 'OK') throw new Error(`rosetta: ${t.slice(0, 3).join(' ')}`);
+    const regs = Object.fromEntries(REG_NAMES.map((r, n) => [r, t[3 + n]]));
+    const xmm = t.slice(19, 35), mm = t.slice(38, 46);
+    return { regs, xmm, mm, flags: parseInt(t[1], 16) & L.FLAGMASK, mem: t[46], stack: t[47] };
+  });
+  save(ROSETTA, got);
+  console.log(`rosetta (x86-64): captured ${k} cases, ${CASES.length - k} left out (FS/GS) -> ${ROSETTA}`);
   process.exit(0);
 }
 
 // ---- the MIRAGE side ----
 
-const mem = new FlatMemory(L.MEM_BASE, L.MEM_SIZE);
-const hexBytes = (u8, a, n) => Buffer.from(u8.subarray(a - L.MEM_BASE, a - L.MEM_BASE + n)).toString('hex');
+/** The two regions of LAYOUT as one memory: the six accessors, `write`, and a byte view by address. */
+class SplitMemory {
+  constructor() { this.lo = new FlatMemory(L.LOW_BASE, L.LOW_SIZE); this.hi = new FlatMemory(L.HIGH_BASE, L.HIGH_SIZE); }
+  m(a) { return a >= L.HIGH_BASE ? this.hi : this.lo; }
+  r8(a) { return this.m(a).r8(a); } r16(a) { return this.m(a).r16(a); } r32(a) { return this.m(a).r32(a); }
+  w8(a, v) { this.m(a).w8(a, v); } w16(a, v) { this.m(a).w16(a, v); } w32(a, v) { this.m(a).w32(a, v); }
+  write(a, b) { this.m(a).write(a, b); }
+  bytes(a, n) { const m = this.m(a); return m.u8.subarray(a - m.base, a - m.base + n); }
+}
+const mem = new SplitMemory();
+const hexBytes = (a, n) => Buffer.from(mem.bytes(a, n)).toString('hex');
+const h32 = (v) => (v >>> 0).toString(16).padStart(8, '0');
 
 function runMirage(c) {
   for (let i = 0; i < L.SCRATCH_LEN; i++) mem.w8(L.SCRATCH + i, SCRATCH_PATTERN(i));
   for (const [o, h] of c.init || []) mem.write(L.SCRATCH + o, Buffer.from(h, 'hex'));
   for (let i = 0; i < L.STACK_LEN; i++) mem.w8(L.STACK_LO + i, STACK_PATTERN(i));
-  mem.u8.fill(0, L.CODE - L.MEM_BASE, L.CODE - L.MEM_BASE + 256);
+  mem.bytes(L.CODE, 256).fill(0);
   mem.write(L.CODE, c.code);
   const cpu = new CPU64(mem);
   for (let n = 0; n < 16; n++) {
@@ -110,106 +179,183 @@ function runMirage(c) {
   cpu.fsBase = L.FS_BASE; cpu.gsBase = L.GS_BASE;
   cpu.flags = 0x202 | (c.flags || 0);
   for (const [i, h] of Object.entries(c.xmm || {})) for (let k = 0; k < 4; k++) cpu.x32[i * 4 + k] = parseInt(h.slice(24 - 8 * k, 32 - 8 * k), 16) | 0;
+  // The oracles start from MM0-7 loaded by MOVQ: TOP 0, every tag valid, exponents all ones.
+  const m0 = initMmOf(c);
+  for (let i = 0; i < 8; i++) { const o = (MM0 + i) * 4; cpu.x32[o] = parseInt(m0[i].slice(8), 16) | 0; cpu.x32[o + 1] = parseInt(m0[i].slice(0, 8), 16) | 0; cpu.x32[o + 2] = 0xffff; }
+  cpu.ftw = FTW0;
   cpu.rip = L.CODE;
   const end = L.CODE + c.code.length;
   let fault = null;
   try { cpu.run(end, L.MAX_STEPS); }
   catch (e) { if (e instanceof CpuFault || e instanceof PageFault) fault = e; else throw e; }
   const regs = {};
-  for (let n = 0; n < 16; n++) regs[REG_NAMES[n]] = (cpu.rh[n] >>> 0).toString(16).padStart(8, '0') + (cpu.rl[n] >>> 0).toString(16).padStart(8, '0');
-  const xmm = [];
-  for (let i = 0; i < 16; i++) { let h = ''; for (let k = 3; k >= 0; k--) h += (cpu.x32[i * 4 + k] >>> 0).toString(16).padStart(8, '0'); xmm.push(h); }
-  return { fault, regs, xmm, flags: cpu.flags & L.FLAGMASK, rip: cpu.rip, end,
-    mem: hexBytes(mem.u8, L.SCRATCH, L.SCRATCH_LEN), stack: hexBytes(mem.u8, L.STACK_LO, L.STACK_LEN) };
+  for (let n = 0; n < 16; n++) regs[REG_NAMES[n]] = h32(cpu.rh[n]) + h32(cpu.rl[n]);
+  const xmm = [], mm = [], exp = [];
+  for (let i = 0; i < 16; i++) { let h = ''; for (let k = 3; k >= 0; k--) h += h32(cpu.x32[i * 4 + k]); xmm.push(h); }
+  for (let i = 0; i < 8; i++) { const o = (MM0 + i) * 4; mm.push(h32(cpu.x32[o + 1]) + h32(cpu.x32[o])); exp.push(cpu.x32[o + 2] & 0xffff); }
+  return { fault, regs, xmm, mm, exp, ftw: cpu.ftw, fsw: cpu.fsw, flags: cpu.flags & L.FLAGMASK, rip: cpu.rip, end,
+    mem: hexBytes(L.SCRATCH, L.SCRATCH_LEN), stack: hexBytes(L.STACK_LO, L.STACK_LEN) };
 }
 
-if (!existsSync(EXPECTED)) { console.error('no expectations yet: node tools/test-x64-uc.mjs --capture'); process.exit(2); }
-const want = JSON.parse(readFileSync(EXPECTED, 'utf8'));
-if (want.length !== CASES.length) { console.error(`case count changed (${CASES.length} vs ${want.length}): re-run --capture`); process.exit(2); }
+for (const f of [EXPECTED, ROSETTA]) if (!existsSync(f)) { console.error(`no ${f}: re-run --capture / --capture-rosetta`); process.exit(2); }
+const want = JSON.parse(readFileSync(EXPECTED, 'utf8')), wantR = JSON.parse(readFileSync(ROSETTA, 'utf8'));
+for (const [w, how] of [[want, '--capture'], [wantR, '--capture-rosetta']]) {
+  if (w.length !== CASES.length) { console.error(`case count changed (${CASES.length} vs ${w.length}): re-run ${how}`); process.exit(2); }
+  for (let i = 0; i < w.length; i++) if (w[i].n !== CASES[i].n) { console.error(`case ${i} renamed (${CASES[i].n} vs ${w[i].n}): re-run ${how}`); process.exit(2); }
+}
 
-const stageMax = Number(argv('--stage') || 99), filter = argv('-k');
+const faultVector = (f) => (f instanceof PageFault ? 14 : f.vector);
+/** Unicorn names an exception only by class: INSN_INVALID is #UD; EXCEPTION is the rest. Rosetta gives the trap number. */
+const oracleVector = (w) => (w.trap !== undefined ? w.trap : /INSN_INVALID/.test(w.error) ? 6 : -1);
 const firstDiff = (a, b) => { for (let i = 0; i < a.length; i += 2) if (a.slice(i, i + 2) !== b.slice(i, i + 2)) return i / 2; return -1; };
-let pass = 0, faults = 0, ran = 0, hwOverrides = 0;
-const fails = [], perStage = {};
-for (let i = 0; i < CASES.length; i++) {
-  const c = CASES[i], w = { n: want[i].n, ...unpack(c, want[i]) };
-  if (w.n !== c.n) { console.error(`case ${i} renamed (${c.n} vs ${w.n}): re-run --capture`); process.exit(2); }
-  if ((c.s || 1) > stageMax || (filter && !c.n.includes(filter))) continue;
-  ran++;
-  const st = (perStage[c.s] ||= { pass: 0, fail: 0 });
-  const g = runMirage(c);
+
+/** Differences between MIRAGE's end state `g` and an oracle's `w`, with silicon's `hw` values (or none) over it. */
+function compare(c, g, w, hw, ftw, ignore = []) {
   const diffs = [];
-  if (w.error && c.hw && c.hw.fault === undefined) {
+  if (w.error && hw && hw.fault === undefined) {
     // The oracle raised where silicon does not (CMPPS with imm8 >= 8: QEMU 5's #UD); only the
     // silicon values given in `hw` can be checked.
-    hwOverrides++;
     if (g.fault) diffs.push(`mirage faulted: ${g.fault.message}`);
-    for (const [k, v] of Object.entries(c.hw)) {
-      const got = k.startsWith('xmm') ? g.xmm[Number(k.slice(3))] : g.regs[k];
+    for (const [k, v] of Object.entries(hw)) {
+      const got = k.startsWith('xmm') ? g.xmm[Number(k.slice(3))] : k.startsWith('mm') ? g.mm[Number(k.slice(2))] : k === 'ftw' ? g.ftw : g.regs[k];
       if (got !== v) diffs.push(`${k}=${got} want ${v} (silicon)`);
     }
   } else if (w.error) {
-    // Unicorn names the exception only by class: INSN_INVALID is #UD; EXCEPTION is the rest (#DE here).
-    const vec = /INSN_INVALID/.test(w.error) ? 6 : /EXCEPTION/.test(w.error) ? 0 : -1;
+    const vec = oracleVector(w);
     if (!g.fault) diffs.push(`oracle faulted (${w.error}), mirage did not`);
-    else if (vec >= 0 && g.fault.vector !== vec) diffs.push(`mirage raised ${g.fault.message}, oracle ${w.error}`);
-    else faults++;
+    else if (vec >= 0 && faultVector(g.fault) !== vec) diffs.push(`mirage raised ${g.fault.message}, oracle ${w.error}`);
     if (c.fault === false) diffs.push('declared not to fault');
-  } else if (c.hw && c.hw.fault !== undefined) {
-    // Silicon faults where Unicorn does not (a misaligned MOVDQA: QEMU 5 never checks): the
+  } else if (hw && hw.fault !== undefined) {
+    // Silicon faults where the oracle does not (a misaligned MOVDQA: QEMU 5 never checks): the
     // oracle's end state is not wanted, the fault is.
-    hwOverrides++;
-    if (!g.fault || g.fault.vector !== c.hw.fault) diffs.push(`silicon raises vector ${c.hw.fault}, mirage ${g.fault ? g.fault.message : 'did not'}`);
+    if (!g.fault || faultVector(g.fault) !== hw.fault) diffs.push(`silicon raises vector ${hw.fault}, mirage ${g.fault ? g.fault.message : 'did not'}`);
   } else if (g.fault) diffs.push(`mirage faulted: ${g.fault.message}`);
   else {
     if (c.fault) diffs.push('declared to fault, oracle did not');
-    const wr = { ...w.regs };
-    for (const r of REG_NAMES) if (c.hw && c.hw[r]) wr[r] = c.hw[r];
-    if (c.hw) hwOverrides++;
-    for (const r of REG_NAMES) if (g.regs[r] !== wr[r]) diffs.push(`${r}=${g.regs[r]} want ${wr[r]}`);
-    for (let x = 0; x < 16; x++) { const want = (c.hw && c.hw['xmm' + x]) || w.xmm[x]; if (g.xmm[x] !== want) diffs.push(`xmm${x}=${g.xmm[x]} want ${want}`); }
+    if (!ignore.includes('regs')) for (const r of REG_NAMES) { const v = (hw && hw[r]) || w.regs[r]; if (g.regs[r] !== v) diffs.push(`${r}=${g.regs[r]} want ${v}`); }
+    for (let x = 0; x < 16; x++) { const v = (hw && hw['xmm' + x]) || w.xmm[x]; if (g.xmm[x] !== v) diffs.push(`xmm${x}=${g.xmm[x]} want ${v}`); }
+    for (let x = 0; x < 8; x++) { const v = (hw && hw['mm' + x]) || w.mm[x]; if (g.mm[x] !== v) diffs.push(`mm${x}=${g.mm[x]} want ${v}`); }
+    if (ftw) { const v = hw && hw.ftw !== undefined ? hw.ftw : w.ftw; if (g.ftw !== v) diffs.push(`ftw=${g.ftw.toString(16)} want ${v.toString(16)}`); }
     const mask = L.FLAGMASK & ~(c.undef || 0);
-    if ((g.flags & mask) !== (w.flags & mask)) diffs.push(`flags=${(g.flags & mask).toString(16)} want ${(w.flags & mask).toString(16)}`);
+    if (!ignore.includes('flags') && (g.flags & mask) !== (w.flags & mask)) diffs.push(`flags=${(g.flags & mask).toString(16)} want ${(w.flags & mask).toString(16)}`);
     let k = firstDiff(g.mem, w.mem); if (k >= 0) diffs.push(`scratch[+0x${k.toString(16)}]=${g.mem.slice(2 * k, 2 * k + 2)} want ${w.mem.slice(2 * k, 2 * k + 2)}`);
     k = firstDiff(g.stack, w.stack); if (k >= 0) diffs.push(`stack[RSP0-0x${(0x200 - k).toString(16)}]=${g.stack.slice(2 * k, 2 * k + 2)} want ${w.stack.slice(2 * k, 2 * k + 2)}`);
     if (g.rip !== g.end) diffs.push(`rip=${g.rip.toString(16)} want ${g.end.toString(16)}`);
   }
+  return diffs;
+}
+
+/** A case's end state as one comparable string, for the three-way table (no overrides applied). */
+function keyOf(c, s, isMirage) {
+  if (isMirage ? s.fault : s.error) return 'fault';
+  if (isMirage && s.rip !== s.end) return 'stray';
+  return [REG_NAMES.map((r) => s.regs[r]).join(), s.xmm.join(), s.mm.join(), s.flags & L.FLAGMASK & ~(c.undef || 0), s.mem, s.stack].join('|');
+}
+
+const stageMax = Number(argv('--stage') || 99), filter = argv('-k');
+let pass = 0, ran = 0, faults = 0;
+const fails = [], perStage = {}, ruleHits = new Map();
+const CLASSES = ['all three agree', 'Unicorn alone differs', 'Rosetta alone differs', 'cpu64 alone differs', 'all three differ', 'Rosetta cannot run it (FS/GS)'];
+const three = Object.fromEntries(CLASSES.map((k) => [k, []]));
+for (let i = 0; i < CASES.length; i++) {
+  const c = CASES[i];
+  if ((c.s || 1) > stageMax || (filter && !c.n.includes(filter))) continue;
+  ran++;
+  const st = (perStage[c.s] ||= { pass: 0, fail: 0 });
+  const w = unpack(c, want[i]), r = unpack(c, wantR[i]), g = runMirage(c);
+  const diffs = compare(c, g, w, c.hw, true).map((d) => 'unicorn: ' + d);
+  if (w.error && g.fault) faults++;
+
+  // Rosetta: compared unless the case records why it is wrong there.
+  if (c.hw && !['rosetta', 'sdm'].includes(c.hwBy)) diffs.push(`hw override without hwBy ('rosetta' or 'sdm')`);
+  // An 'sdm' override needs to say why Rosetta is not the evidence: `rosetta` (it is wrong) or
+  // `rosettaBlind` (it agrees, but cannot tell; it is still compared). The x87 tag
+  // word needs neither: Rosetta does not model it (it keeps MMX apart from the x87 registers).
+  const rosettaBlind = c.rosettaBlind || (c.hw && Object.keys(c.hw).every((k) => k === 'ftw'));
+  if (c.hwBy === 'sdm' && !c.rosetta && !rosettaBlind) diffs.push(`hwBy 'sdm' needs a 'rosetta' note (why Rosetta is not the evidence)`);
+  if (!r.skip) {
+    const rules = c.rosetta ? [] : rulesOf(c);
+    for (const rule of rules) ruleHits.set(rule, (ruleHits.get(rule) || 0) + 1);
+    const rd = compare(c, g, r, null, false, rules.flatMap((rule) => rule.ignore));
+    if (c.rosetta) { if (!rd.length) diffs.push(`stale 'rosetta' note: Rosetta now agrees with cpu64`); }
+    else diffs.push(...rd.map((d) => 'rosetta: ' + d));
+  }
+  if (c.hw && !compare(c, g, w, null, true).length) diffs.push(`stale 'hw' override: Unicorn agrees with cpu64`);
+
+  // The three-way table, on the raw results.
+  const km = keyOf(c, g, true), ku = keyOf(c, w, false);
+  let cls;
+  if (r.skip) cls = CLASSES[5];
+  else {
+    const kr = keyOf(c, r, false);
+    cls = km === ku && ku === kr ? CLASSES[0] : km === kr ? CLASSES[1] : km === ku ? CLASSES[2] : ku === kr ? CLASSES[3] : CLASSES[4];
+  }
+  three[cls].push(c);
+
   if (diffs.length) { st.fail++; fails.push(`${c.n} [${c.code.map((b) => b.toString(16).padStart(2, '0')).join(' ')}]: ${diffs.join(', ')}`); }
   else { st.pass++; pass++; }
 }
 
 // ---- oracle-free checks ----
 
+const selfTest = (name, ok, why) => { ran++; if (ok) pass++; else fails.push(`${name}: ${why}`); };
 // Self-modifying code: the decode cache must drop an instruction whose bytes a store rewrites, and
 // the store must be the CPU's own (no flushCode). The loop runs MOV EAX,1 twice and rewrites its
 // immediate to 7 in between: RBX = 1 + 7. A stale cache gives 2. The same bytes are an oracle case
 // too ('SMC: ...'); this one also checks that the cache was in use and was invalidated.
-{
+if (!filter || 'SMC self-test'.includes(filter)) {
   const code = [0xb8, 1, 0, 0, 0, 0x48, 0x01, 0xc3, 0xc7, 0x05, 0xef, 0xff, 0xff, 0xff, 7, 0, 0, 0, 0xff, 0xc1, 0x83, 0xf9, 0x02, 0x75, 0xe7];
-  mem.u8.fill(0, L.CODE - L.MEM_BASE, L.CODE - L.MEM_BASE + 256);
+  mem.bytes(L.CODE, 256).fill(0);
   mem.write(L.CODE, code);
   const cpu = new CPU64(mem);
   cpu.set64(4, L.RSP0); cpu.rip = L.CODE;
   const n = cpu.run(L.CODE + code.length, 100);
-  ran++;
-  const ok = cpu.rl[3] === 8 && n === 12 && cpu.cache.size > 0;
-  if (ok) pass++; else fails.push(`SMC self-test: rbx=${cpu.rl[3]} (want 8), ${n} instructions (want 12), ${cpu.cache.size} cached`);
+  selfTest('SMC self-test', cpu.rl[3] === 8 && n === 12 && cpu.cache.size > 0, `rbx=${cpu.rl[3]} (want 8), ${n} instructions (want 12), ${cpu.cache.size} cached`);
   // A store that lands in a decoded page but not on an instruction drops the page (re-decoded, same result).
   const cpu2 = new CPU64(mem);
   cpu2.set64(4, L.RSP0); cpu2.rip = L.CODE; cpu2.run(L.CODE + 5, 1);
   const before = cpu2.cache.size;
   cpu2.wr(L.CODE + 0x800, 32, 0, 0);
-  ran++;
-  if (before === 1 && cpu2.cache.size === 0) pass++; else fails.push(`SMC self-test: a store into a decoded page left ${cpu2.cache.size} of ${before} ops`);
+  selfTest('SMC self-test', before === 1 && cpu2.cache.size === 0, `a store into a decoded page left ${cpu2.cache.size} of ${before} ops`);
+}
+// The x87 side of MMX that neither oracle shows (Unicorn leaves the exponent alone, Rosetta keeps
+// MMX apart from x87; SDM vol. 1, 9.5.1): writing MMi sets bits 79:64 of R_i to ones, TOP becomes 0,
+// EMMS empties every tag. The CPU starts in FNINIT's state.
+if (!filter || 'MMX x87 self-test'.includes(filter)) {
+  const fresh = new CPU64(mem);
+  selfTest('MMX x87 self-test', fresh.ftw === 0 && fresh.fsw === 0 && fresh.fcw === 0x37f, `power-on x87 state fcw=${fresh.fcw} fsw=${fresh.fsw} ftw=${fresh.ftw}, want FNINIT's`);
+  const c = norm({ n: 'x87', code: [0x0f, 0xfc, 0xc1, 0x0f, 0x7f, 0xd3], regs: {}, mm: { 1: '0x0101010101010101' } });   // PADDB MM0,MM1; MOVQ MM3,MM2
+  const g = runMirage({ ...c, fsw0: 0 });
+  selfTest('MMX x87 self-test', g.exp[0] === 0xffff && g.exp[3] === 0xffff && g.ftw === 0xff && (g.fsw & 0x3800) === 0, `exponents ${g.exp.map((e) => e.toString(16))}, ftw ${g.ftw.toString(16)}, fsw ${g.fsw.toString(16)}`);
+  const cpu = new CPU64(mem);
+  mem.bytes(L.CODE, 256).fill(0); mem.write(L.CODE, [0x0f, 0x6f, 0xc1, 0x0f, 0x77]);
+  cpu.fsw = 0x3800; cpu.rip = L.CODE; cpu.set64(4, L.RSP0); cpu.run(L.CODE + 3, 10);
+  const afterMovq = [cpu.ftw, cpu.fsw];
+  cpu.run(L.CODE + 5, 10);
+  selfTest('MMX x87 self-test', afterMovq[0] === 0xff && afterMovq[1] === 0 && cpu.ftw === 0, `MOVQ left ftw=${afterMovq[0].toString(16)} fsw=${afterMovq[1].toString(16)}, EMMS left ftw=${cpu.ftw.toString(16)}`);
 }
 
-console.log(`\ncpu64 vs unicorn (x86-64): ${pass}/${ran} passed, ${fails.length} failed (${faults} faults matched on both sides)`);
-if (hwOverrides) console.log(`  ${hwOverrides} cases where silicon overrides the oracle (\`hw\`, see x64-cases.mjs): ${CASES.filter((c) => c.hw).map((c) => c.n).join('; ')}`);
+console.log(`\ncpu64 vs unicorn and rosetta (x86-64): ${pass}/${ran} passed, ${fails.length} failed (${faults} faults matched)`);
 for (const [s, v] of Object.entries(perStage)) console.log(`  stage ${s}: ${v.pass} passed${v.fail ? `, ${v.fail} failed` : ''}`);
+console.log('\nThree-way agreement (raw results, before any override):');
+for (const k of CLASSES) console.log(`  ${String(three[k].length).padStart(5)}  ${k}`);
+console.log('\nRosetta rules (x64-cases.mjs ROSETTA_RULES), applied:');
+for (const [rule, k] of ruleHits) console.log(`  ${String(k).padStart(5)}  ${rule.why} (${rule.ignore.join(', ')} not compared with Rosetta)`);
+const listAll = args.includes('--three-way');
+for (const k of CLASSES.slice(1, 5)) {
+  if (!three[k].length) continue;
+  console.log(`\n  ${k}:`);
+  for (const c of listAll ? three[k] : three[k].slice(0, 12)) {
+    const rules = rulesOf(c).map((rule) => rule.why).join('; ');
+    const why = c.hw ? `hw by ${c.hwBy}` + (c.rosetta ? `; rosetta: ${c.rosetta}` : c.rosettaBlind ? `; rosetta cannot tell: ${c.rosettaBlind}` : '') : c.rosetta ? `rosetta: ${c.rosetta}` : rules ? `rule: ${rules}` : 'no note';
+    console.log(`    ${c.n}  (${why})`);
+  }
+  if (!listAll && three[k].length > 12) console.log(`    ... ${three[k].length - 12} more (--three-way)`);
+}
 if (fails.length) {
   console.log('\nFailures:');
   for (const f of verbose ? fails : fails.slice(0, 40)) console.log('  x ' + f);
   if (!verbose && fails.length > 40) console.log(`  ... ${fails.length - 40} more (-v)`);
   process.exit(1);
 }
-console.log('all green');
+console.log('\nall green');
