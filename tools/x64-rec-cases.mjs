@@ -60,3 +60,62 @@ export const REC_CASES = [
   { n: 'PSHUFD XMM0,XMM0,0x1B (source and destination one register)', code: [0x66, 0x0f, 0x70, 0xc0, 0x1b], regs: {}, x0: [1, 2, 3, 4] },
   { n: 'PSRLQ XMM0,64 and PSLLQ XMM0,64 (counts past 63 clear)', code: [0x66, 0x0f, 0x73, 0xd0, 0x40, 0x66, 0x0f, 0x73, 0xf1, 0x40], regs: {}, x0: [1, 2, 3, 4] },
 ];
+
+// ---- flag fusion (rec.js planFusion, fusedCond) ----
+// A setter on RSI (a) and RDI (b), then the SETcc readers its kind can fuse, each into its own
+// register's low byte (register n for condition n, RSI and RDI among them: the readers must use the
+// operands as they were), then: nothing (its flags live at the end, so they are computed as well),
+// XOR R11D,R11D (dead: not computed), or the SETcc of the conditions it cannot fuse (PF always; OF
+// after ADD, INC, DEC...), which read RFLAGS: computed for them. Every kind and
+// size, on pairs of values around the carries, the signs and the zero; and the immediate and reg-first
+// forms. The interpreter's flags and registers are the reference.
+const V64 = [[0, 0], [1, 0], [-1, -1], [0x7fffffff, 0], [0x80000000 | 0, 0], [-1, 0x7fffffff], [0, 0x80000000 | 0], [0, 1], [0x80, 0], [0x7fff, 0x8000]];
+const FUSE_OPS = [                                           // [name, opcode 8-bit, opcode 16/32/64, fusable conditions]
+  ['CMP', 0x38, 0x39, 'sub'], ['SUB', 0x28, 0x29, 'sub'], ['ADD', 0x00, 0x01, 'add'], ['AND', 0x20, 0x21, 'logic'],
+  ['OR', 0x08, 0x09, 'logic'], ['XOR', 0x30, 0x31, 'logic'], ['TEST', 0x84, 0x85, 'logic'], ['INC', 0xfe, 0xff, 'inc'], ['DEC', 0xfe, 0xff, 'dec'],
+];
+const fusableCc = (kind, sz) => Array.from({ length: 16 }, (_, cc) => cc).filter((cc) => {
+  const c = cc >> 1;
+  if (c === 5) return false;
+  if (kind === 'sub') return sz >= 32 || c !== 0;
+  if (kind === 'logic') return true;
+  if (kind === 'add') return c === 1 || c === 2 || c === 4;
+  return c === 2 || c === 4;
+});
+/** SETcc into the low byte of register r (REX for SPL..DIL and R8B..R15B). */
+const setcc = (cc, r) => [...(r >= 4 ? [0x40 | (r >> 3)] : []), 0x0f, 0x90 | cc, 0xc0 | (r & 7)];
+const pfx = (sz, w = 0) => [...(sz === 16 ? [0x66] : []), ...(sz === 64 || sz === 8 ? [0x40 | (sz === 64 ? 8 : 0) | w] : [])];
+for (const [name, op8, op, kind] of FUSE_OPS) {
+  for (const sz of [8, 16, 32, 64]) {
+    const ccs = fusableCc(kind, sz);
+    const setter = kind === 'inc' || kind === 'dec' ? [...pfx(sz), sz === 8 ? op8 : op, kind === 'inc' ? 0xc6 : 0xce]
+      : [...pfx(sz), sz === 8 ? op8 : op, 0xfe];          // op rsi(rm), rdi(reg)
+    const readers = ccs.flatMap((cc) => setcc(cc, cc));
+    const rest = Array.from({ length: 16 }, (_, cc) => cc).filter((cc) => !ccs.includes(cc));
+    const ends = [['live', []], ['dead', [0x45, 0x31, 0xdb]], ['then the unfused ones, from RFLAGS', rest.flatMap((cc) => setcc(cc, cc))]];
+    const pairs = kind === 'inc' || kind === 'dec' ? V64.map((a) => [a, [0, 0]]) : V64.flatMap((a) => V64.map((b) => [a, b]));
+    for (const [tag, end] of ends) for (const [a, b] of pairs) {
+      REC_CASES.push({ n: `fuse: ${name}${sz} then SETcc (${tag}), a=${a}, b=${b}`, code: [...setter, ...readers, ...end], size: 0x1000, regs: { 6: a, 7: b } });
+    }
+  }
+}
+// The immediate and register-first forms, and a Jcc reader: CMP RSI,imm8 (sign-extended to 64); CMP EDI,ESI (3B:
+// the register is a); TEST ESI,imm32; then JL over INC EAX, which runs only when not taken.
+for (const [a, b] of V64.flatMap((x) => V64.map((y) => [x, y]))) {
+  REC_CASES.push({ n: `fuse: CMP RSI,-1 / SETL, SETB, SETA, a=${a}`, code: [0x48, 0x83, 0xfe, 0xff, ...setcc(12, 1), ...setcc(2, 2), ...setcc(7, 3)], size: 0x1000, regs: { 6: a, 7: b } });
+  REC_CASES.push({ n: `fuse: CMP EDI,ESI (reg first) / SETL, SETBE, a=${a}, b=${b}`, code: [0x3b, 0xfe, ...setcc(12, 1), ...setcc(6, 2), 0x45, 0x31, 0xdb], size: 0x1000, regs: { 6: a, 7: b } });
+  REC_CASES.push({ n: `fuse: CMP RSI,RDI / JL over INC EAX, a=${a}, b=${b}`, code: [0x48, 0x39, 0xfe, 0x7c, 0x02, 0xff, 0xc0], size: 0x1000, regs: { 6: a, 7: b } });
+}
+// Immediates below 32 bits come sign-extended in the op record: CMP SIL,0x9F and CMP SI,0xFF80 against every value.
+for (const [a] of V64) {
+  REC_CASES.push({ n: `fuse: CMP SIL,0x9F / SETB, SETBE, SETL, SETLE, SETZ, SETS, a=${a}`, code: [0x40, 0x80, 0xfe, 0x9f, ...[2, 6, 12, 14, 4, 8].flatMap((cc, i) => setcc(cc, [0, 1, 2, 3, 8, 9][i]))], size: 0x1000, regs: { 6: a } });
+  REC_CASES.push({ n: `fuse: CMP SI,0xFF80 / SETB, SETBE, SETL, SETLE, SETZ, SETS, a=${a}`, code: [0x66, 0x83, 0xfe, 0x80, ...[2, 6, 12, 14, 4, 8].flatMap((cc, i) => setcc(cc, [0, 1, 2, 3, 8, 9][i]))], size: 0x1000, regs: { 6: a } });
+  REC_CASES.push({ n: `fuse: TEST SIL,0x80 / SETS, SETZ, SETLE, a=${a}`, code: [0x40, 0xf6, 0xc6, 0x80, ...setcc(8, 0), ...setcc(4, 1), ...setcc(14, 2)], size: 0x1000, regs: { 6: a } });
+}
+REC_CASES.push({ n: 'fuse: TEST ESI,0x80000000 / SETS, SETZ, SETLE, with a MOV between', code: [0xf7, 0xc6, 0, 0, 0, 0x80, ...setcc(8, 1), 0x89, 0xf2, ...setcc(4, 3), ...setcc(14, 8)], size: 0x1000, regs: { 6: [0x80000000 | 0, 0] } });
+// CMOVcc readers (register forms), a MOV between that changes an operand's register.
+REC_CASES.push({ n: 'fuse: CMP RSI,RDI / MOV RSI,RAX / CMOVB RCX,RDX / CMOVGE R8,RDX', code: [0x48, 0x39, 0xfe, 0x48, 0x89, 0xc6, 0x48, 0x0f, 0x42, 0xca, 0x4c, 0x0f, 0x4d, 0xc2], size: 0x1000, regs: { 6: [5, 0], 7: [0, 1], 0: [9, 9], 2: [0x1234, 0x5678] } });
+// A fault inside the window (between a fused setter and its reader) or at a reader that stores: the
+// setter's flags must be in RFLAGS at the fault, though nothing after the reader reads them.
+REC_CASES.push({ n: 'fuse: CMP, MOV EAX,[RBX] faulting, SETZ, flags dead after', code: [0x39, 0xfe, 0x8b, 0x03, ...setcc(4, 1), 0x45, 0x31, 0xdb], size: 0x1000, regs: { 6: 1, 7: 1, 3: BASE + 0x2000 } });
+REC_CASES.push({ n: 'fuse: CMP, SETZ [RBX] faulting, flags dead after', code: [0x39, 0xfe, 0x0f, 0x94, 0x03, 0x45, 0x31, 0xdb], size: 0x1000, regs: { 6: 1, 7: 1, 3: BASE + 0x2000 } });

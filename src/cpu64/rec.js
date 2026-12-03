@@ -242,6 +242,8 @@ export function gen(ops, start) {
   }
   const last = ops[ops.length - 1];
   const loops = (last.k === K.JCC || last.k === K.JMP) && last.target === start;
+  const fuse = planFusion(ops, live);
+  const fused = new Map();                                    // reader idx -> its condition, from operands
 
   const body = [];
   let tmp = 0;
@@ -304,9 +306,22 @@ export function gen(ops, start) {
   const flushRegs = () => 'WB;';
   const reloadRegs = () => 'RL;';
   const cond = (cc) => {
+    if (fused.has(idx)) return fused.get(idx);
     const r = ['(F & 0x800)', '(F & 0x1)', '(F & 0x40)', '(F & 0x41)', '(F & 0x80)', '(F & 0x4)',
       '(!(F & 0x80) !== !(F & 0x800))', '((F & 0x40) || (!(F & 0x80) !== !(F & 0x800)))'][cc >> 1];
     return cc & 1 ? `!${r}` : `!!${r}`;
+  };
+  /**
+   * Op idx sets flags its readers (planFusion) take from its operands: kind 'sub' (CMP, SUB), 'add',
+   * 'logic' (AND, TEST, OR, XOR: CF = OF = 0) or 'inc'/'dec'; d and s the operands' [lo, hi]
+   * (copied, a later op may change their registers). Each reader's condition goes into `fused`.
+   */
+  const fuseFlags = (kind, sz, d, s) => {
+    const f = fuse[idx], t = T();
+    // Below 32 bits the operands are values of sz bits (an immediate comes sign-extended: masked here).
+    const mk = (x) => (sz >= 32 ? x : `(${x}) & ${sz === 8 ? 0xff : 0xffff}`);
+    body.push(`const ${t}a = ${mk(d[0])}, ${t}ah = ${d[1]}, ${t}b = ${mk(s[0])}, ${t}bh = ${s[1]};`);
+    for (const r of f.readers) fused.set(r, fusedCond(kind, sz, ops[r].cc, `${t}a`, `${t}ah`, `${t}b`, `${t}bh`));
   };
   /** An ALU op (sub 0..7) on [dl,dh] and [sl,sh]: [rl, rh] variables; flags computed if live. */
   const aluOp = (sub, sz, d, s, flagsLive) => {
@@ -447,7 +462,8 @@ export function gen(ops, start) {
 
   for (idx = 0; idx < ops.length; idx++) {
     const op = ops[idx], sz = op.sz;
-    const flagsLive = (live[idx] & ARITH) !== 0;            // any flag read before it is written again
+    // Any flag read before it is written again (by an op other than the readers a fusion serves).
+    const flagsLive = fuse[idx] ? fuse[idx].needF : (live[idx] & ARITH) !== 0;
     body.push(`i = ${idx};`);
     if (!translatable(op)) { interp(op); continue; }
     switch (op.k) {
@@ -455,6 +471,7 @@ export function gen(ops, start) {
         const a = op.mem ? ea(op) : null;
         const d = getE(op, a, sz);
         const s = op.k === K.ALU_EI ? [String(op.imm | 0), String(op.immHi | 0)] : getReg(op.reg, sz);
+        if (fuse[idx]) fuseFlags(FUSE_KIND[op.sub], sz, d, s);
         const r = aluOp(op.sub, sz, d, s, flagsLive);
         if (op.sub !== 7) body.push(setE(op, a, sz, r[0], r[1], op.next));
         break;
@@ -463,6 +480,7 @@ export function gen(ops, start) {
         const a = op.mem ? ea(op) : null;
         const s = getE(op, a, sz);
         const d = getReg(op.reg, sz).map((x) => { if (x === '0') return '0'; const t = T(); body.push(`const ${t} = ${x};`); return t; });
+        if (fuse[idx]) fuseFlags(FUSE_KIND[op.sub], sz, d, s);
         const r = aluOp(op.sub, sz, d, s, flagsLive);
         if (op.sub !== 7) body.push(setReg(op.reg, sz, r[0], r[1]));
         break;
@@ -471,6 +489,7 @@ export function gen(ops, start) {
         const a = op.mem ? ea(op) : null;
         const d = getE(op, a, sz);
         const s = op.k === K.TEST_EI ? [String(op.imm | 0), String(op.immHi | 0)] : getReg(op.reg, sz);
+        if (fuse[idx]) fuseFlags('and', sz, d, s);
         if (flagsLive) body.push(`alu(4, ${sz}, ${d[0]}, ${d[1]}, ${s[0]}, ${s[1]}, 0); F = (F & ~${ARITH}) | out.f;`);
         break;
       }
@@ -552,6 +571,7 @@ export function gen(ops, start) {
       case K.INCDEC: {
         const a = op.mem ? ea(op) : null;
         const d = getE(op, a, sz), r = T();
+        if (fuse[idx]) fuseFlags(op.sub === 0 ? 'inc' : 'dec', sz, d, ['1', '0']);
         if (flagsLive || sz < 32) {
           body.push(`const ${r} = ${op.sub === 0 ? 'add' : 'sub'}(${sz}, ${d[0]}, ${d[1]}, 1, 0, 0), ${r}h = out.h;`);
           if (flagsLive) body.push(`F = (F & ~${ARITH}) | (out.f & ~${CF}) | (F & ${CF});`);
@@ -875,4 +895,110 @@ function sseKind(op) {
     case 0x0ae: return !op.mem ? 'nop' : null;                     // LFENCE, MFENCE, SFENCE
   }
   return (id >> 8) === 1 && PINT.has(b) ? 'pint' : null;
+}
+
+// ---- flag fusion ----
+// A CMP (or SUB, ADD, AND, TEST, OR, XOR, INC, DEC) whose flags are read only by the Jcc, SETcc or
+// CMOVcc after it gives them their condition from its operands (`a < b`, not SF != OF), and computes
+// no flags at all when nothing else reads them before they are written again. Between the setter
+// and its last reader only register ops that cannot fault and touch no flag may stand, so no fault
+// and no exit but the readers' own comes while its flags are live and not computed. After the last
+// reader, the liveness pass decides as for any op (dead flags are not computed).
+
+/** ALU sub (ModRM reg) -> fusion kind; ADC and SBB (2, 3) read CF and are not fused. */
+const FUSE_KIND = { 0: 'add', 1: 'or', 4: 'and', 5: 'sub', 6: 'xor', 7: 'sub' };
+
+/** The ops that may stand between a fused setter and its readers: register forms, no flags, no fault. */
+function neutral(op) {
+  if (op.mem) return false;
+  switch (op.k) {
+    case K.MOV_EG: case K.MOV_GE: case K.MOV_EI: case K.LEA: case K.MOVZX: case K.MOVSX: case K.MOVSXD:
+    case K.NOT: case K.XCHG: case K.NOP: case K.BSWAP: case K.CBW: case K.CWD:
+      return true;
+    default: return false;
+  }
+}
+
+/** Can a condition code be read from the operands of a setter of this kind and size? */
+function fusable(kind, sz, cc) {
+  const c = cc >> 1;                                          // O B Z BE S P L LE
+  if (c === 5) return false;                                  // PF: the low byte's parity, from F
+  if (kind === 'sub') return sz >= 32 || c !== 0;
+  if (kind === 'and' || kind === 'or' || kind === 'xor') return true;
+  if (kind === 'add') return c === 1 || c === 2 || c === 4;   // CF, ZF, SF
+  return c === 2 || c === 4;                                  // INC/DEC: ZF, SF
+}
+
+/**
+ * For each op, null or { readers, needF }: the flag setter at i, its readers (the Jcc, SETcc and
+ * CMOVcc register forms that read its flags), and whether its flags must still be computed (some
+ * are live after the last reader, among those it writes).
+ */
+function planFusion(ops, live) {
+  const plan = new Array(ops.length).fill(null);
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    let kind = null;
+    if ((op.k === K.ALU_EG || op.k === K.ALU_GE || op.k === K.ALU_EI) && op.sub in FUSE_KIND) kind = FUSE_KIND[op.sub];
+    else if (op.k === K.TEST_EG || op.k === K.TEST_EI) kind = 'and';
+    else if (op.k === K.INCDEC && op.sub <= 1) kind = op.sub === 0 ? 'inc' : 'dec';
+    if (kind === null) continue;
+    const readers = [];
+    for (let j = i + 1; j < ops.length; j++) {
+      const q = ops[j];
+      if ((q.k === K.JCC || ((q.k === K.SETCC || q.k === K.CMOVCC) && !q.mem)) && fusable(kind, op.sz, q.cc)) { readers.push(j); if (q.k === K.JCC) break; continue; }
+      if (!neutral(q)) break;                                 // the window ends; liveness decides the rest
+    }
+    if (readers.length === 0) continue;
+    const lastR = readers[readers.length - 1];
+    const writes = kind === 'inc' || kind === 'dec' ? ARITH & ~CF : ARITH;
+    plan[i] = { readers, needF: (live[lastR] & writes) !== 0 };
+  }
+  return plan;
+}
+
+/** A condition code from a setter's operands: a = [al, ah], b = [bl, bh] (int32 halves; below 64, values of sz bits). */
+function fusedCond(kind, sz, cc, al, ah, bl, bh) {
+  const c = cc >> 1;
+  let e;
+  const sx = (v) => (sz === 8 ? `((${v} << 24) >> 24)` : sz === 16 ? `((${v} << 16) >> 16)` : v);
+  if (kind === 'sub') {
+    if (sz === 64) {
+      const rh = `((${ah} - ${bh} - ((${al} >>> 0) < (${bl} >>> 0) ? 1 : 0)) | 0)`;
+      e = [`((${ah} ^ ${bh}) & (${ah} ^ ${rh})) < 0`,
+        `(${ah} >>> 0) < (${bh} >>> 0) || (${ah} === ${bh} && (${al} >>> 0) < (${bl} >>> 0))`,
+        `${al} === ${bl} && ${ah} === ${bh}`,
+        `(${ah} >>> 0) < (${bh} >>> 0) || (${ah} === ${bh} && (${al} >>> 0) <= (${bl} >>> 0))`,
+        `${rh} < 0`, null,
+        `${ah} < ${bh} || (${ah} === ${bh} && (${al} >>> 0) < (${bl} >>> 0))`,
+        `${ah} < ${bh} || (${ah} === ${bh} && (${al} >>> 0) <= (${bl} >>> 0))`][c];
+    } else if (sz === 32) {
+      e = [`((${al} ^ ${bl}) & (${al} ^ ((${al} - ${bl}) | 0))) < 0`, `(${al} >>> 0) < (${bl} >>> 0)`, `${al} === ${bl}`,
+        `(${al} >>> 0) <= (${bl} >>> 0)`, `((${al} - ${bl}) | 0) < 0`, null, `${al} < ${bl}`, `${al} <= ${bl}`][c];
+    } else {
+      e = [null, `${al} < ${bl}`, `${al} === ${bl}`, `${al} <= ${bl}`, `((${al} - ${bl}) & ${sz === 8 ? 0x80 : 0x8000}) !== 0`, null,
+        `${sx(al)} < ${sx(bl)}`, `${sx(al)} <= ${sx(bl)}`][c];
+    }
+  } else if (kind === 'and' || kind === 'or' || kind === 'xor') {
+    // The result r = a & b (TEST, AND), a | b or a ^ b: ZF, SF; CF = OF = 0, so L is S and LE is Z or S.
+    const o = { and: '&', or: '|', xor: '^' }[kind];
+    const z = sz === 64 ? `(${al} ${o} ${bl}) === 0 && (${ah} ${o} ${bh}) === 0` : `(${al} ${o} ${bl}) === 0`;
+    const sgn = sz === 64 ? `(${ah} ${o} ${bh}) < 0` : sz === 32 ? `(${al} ${o} ${bl}) < 0` : `((${al} ${o} ${bl}) & ${sz === 8 ? 0x80 : 0x8000}) !== 0`;
+    e = ['false', 'false', z, z, sgn, null, sgn, `(${z}) || (${sgn})`][c];
+  } else if (kind === 'add') {
+    if (sz === 64) {
+      const lo = `((${al} >>> 0) + (${bl} >>> 0))`, hi = `(${ah} >>> 0) + (${bh} >>> 0) + (${lo} >= ${TWO32} ? 1 : 0)`;
+      e = [null, `${hi} >= ${TWO32}`, `(${lo} % ${TWO32}) === 0 && ((${hi}) | 0) === 0`, null, `((${hi}) | 0) < 0`][c];
+    } else if (sz === 32) e = [null, `(${al} >>> 0) + (${bl} >>> 0) >= ${TWO32}`, `((${al} + ${bl}) | 0) === 0`, null, `((${al} + ${bl}) | 0) < 0`][c];
+    else { const m = sz === 8 ? 0xff : 0xffff; e = [null, `${al} + ${bl} > ${m}`, `((${al} + ${bl}) & ${m}) === 0`, null, `((${al} + ${bl}) & ${(m + 1) >> 1}) !== 0`][c]; }
+  } else {                                                    // inc, dec: ZF, SF of a +- 1
+    const o = kind === 'inc' ? '+' : '-';
+    if (sz === 64) {
+      const rh = kind === 'inc' ? `(${al} === -1 ? (${ah} + 1) | 0 : ${ah})` : `(${al} === 0 ? (${ah} - 1) | 0 : ${ah})`;
+      e = [null, null, kind === 'inc' ? `${al} === -1 && ${ah} === -1` : `${al} === 1 && ${ah} === 0`, null, `${rh} < 0`][c];
+    } else if (sz === 32) e = [null, null, `((${al} ${o} 1) | 0) === 0`, null, `((${al} ${o} 1) | 0) < 0`][c];
+    else { const m = sz === 8 ? 0xff : 0xffff; e = [null, null, `((${al} ${o} 1) & ${m}) === 0`, null, `((${al} ${o} 1) & ${(m + 1) >> 1}) !== 0`][c]; }
+  }
+  if (e == null) throw new Error(`rec: no fused condition for ${kind} ${sz} cc ${cc}`);
+  return cc & 1 ? `!(${e})` : `(${e})`;
 }
