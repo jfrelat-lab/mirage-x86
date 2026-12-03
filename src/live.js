@@ -50,6 +50,43 @@ app.listen(3000, () => console.log('Express on http://localhost:3000'));
   "dependencies": { "express": "^5.1.0" }
 }
 ` } },
+  'node/fastify': { image: 'linux/oasis-node', run: 'npm start', files: {
+    'server.js': `// Fastify from npm, with a WebSocket: Run installs them (npm install) the first time, then starts the server.
+const fs = require('fs');
+const fastify = require('fastify')();
+fastify.register(require('@fastify/websocket'));
+fastify.register(async (app) => {
+  app.get('/', (req, reply) => reply.type('text/html').send(fs.readFileSync(__dirname + '/index.html')));
+  app.get('/api/hello', async (req) => ({ hello: req.query.name || 'world' }));
+  // A chat: each message goes to every page connected -- open the preview twice.
+  app.get('/chat', { websocket: true }, (socket) => {
+    socket.on('message', (m) => { for (const c of app.websocketServer.clients) c.send(String(m)); });
+  });
+});
+fastify.listen({ port: 3000 }).then(() => console.log('Fastify on http://localhost:3000'));
+`,
+    'index.html': `<!doctype html>
+<meta charset="utf-8"><title>Fastify chat</title>
+<h1>Fastify in OASIS Live</h1>
+<p>A WebSocket to the server in the machine: what you send goes to every page open on it.</p>
+<form id="f"><input id="m" autocomplete="off" placeholder="Say something"> <button>Send</button></form>
+<ul id="log"></ul>
+<script>
+const ws = new WebSocket('ws://' + location.host + '/chat');
+const log = (t) => document.getElementById('log').appendChild(document.createElement('li')).textContent = t;
+ws.onopen = () => log('connected');
+ws.onmessage = (e) => log(e.data);
+ws.onclose = () => log('closed');
+document.getElementById('f').onsubmit = (e) => { e.preventDefault(); const m = document.getElementById('m'); if (m.value) ws.send(m.value); m.value = ''; };
+</script>
+`,
+    'package.json': `{
+  "name": "fastify-demo",
+  "private": true,
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "fastify": "^5.0.0", "@fastify/websocket": "^11.0.0" }
+}
+` } },
 };
 
 const STORE = 'oasis-live:files';

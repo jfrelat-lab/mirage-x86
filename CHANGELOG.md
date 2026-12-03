@@ -6,6 +6,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-03
 
 - A server's preview shows its answer as it comes, live event streams included.
+- A server's preview can use WebSockets.
+- OASIS Live has a Fastify example: a chat over a WebSocket.
 - npm install is faster.
 
 ## 2026-12-02

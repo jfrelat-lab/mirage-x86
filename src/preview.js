@@ -4,6 +4,8 @@
 // it comes -- a page as soon as its head is written, Server-Sent Events event by event. The server sees
 // an ordinary client: node's http.Server, BusyBox's httpd, any x86 one.
 
+import { connect as wsConnect } from './preview-ws.js';
+
 const enc = new TextEncoder(), latin1 = new TextDecoder('latin1');
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
 
@@ -111,6 +113,7 @@ export async function installPreview(getLx, wake = null) {
   if (!('serviceWorker' in navigator)) return false;
   navigator.serviceWorker.addEventListener('message', async (ev) => {
     const q = ev.data, reply = ev.ports[0];
+    if (q && q.type === 'mirage-ws' && reply) { relaySocket(getLx(), q, reply, wake); return; }
     if (!q || q.type !== 'mirage-preview' || !reply) return;
     const lx = getLx(), conn = lx && lx.connectPort(q.port);
     if (!conn) { reply.postMessage({ head: { status: 502, statusText: 'Bad Gateway', headers: [['content-type', 'text/plain']] } }); reply.postMessage({ data: enc.encode(`nothing listens on port ${q.port} in the machine\n`) }); reply.postMessage({ end: true }); return; }
@@ -136,5 +139,21 @@ export async function installPreview(getLx, wake = null) {
   // This page runs the machine: the worker asks it first (another page of the site may be open too).
   (navigator.serviceWorker.controller || reg.active).postMessage({ type: 'mirage-owner' });
   return true;
+}
+/**
+ * A preview's WebSocket (mirage-sw.js's shim in its tab, the port its own): the server's port in the machine
+ * connected and upgraded (src/preview-ws.js); { open }, { message } and { close } to the tab, its { send }
+ * and { close } to the server.
+ */
+function relaySocket(lx, q, tab, wake) {
+  const conn = lx && lx.connectPort(q.port);
+  if (!conn) { tab.postMessage({ close: { code: 1006, reason: '', clean: false } }); tab.close(); return; }
+  const ws = wsConnect(conn, q, waker(wake), {
+    open: (protocol) => tab.postMessage({ open: protocol }),
+    message: (d) => tab.postMessage({ message: d }, typeof d === 'string' ? [] : [d.buffer]),
+    close: (code, reason, clean) => { tab.postMessage({ close: { code, reason, clean } }); tab.close(); },
+  });
+  tab.onmessage = ({ data: m }) => { if (m.send !== undefined) ws.send(m.send); else if (m.close) ws.close(...m.close); };
+  tab.addEventListener('close', () => ws.close(1001, ''));                // the tab gone (where a port says so)
 }
 export const previewUrl = (port) => new URL(`__mirage/${port}/`, location.href).href;

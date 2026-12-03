@@ -8604,6 +8604,49 @@ await (async () => {
   eq('preview: an answer that never ends streamed event by event, and left when the reader goes', JSON.stringify(got),
     JSON.stringify([['200 text/event-stream', 'data: 0\n\n', 'data: 1\n\n', 'data: 2\n\n'], true, 0]));
 })();
+// A preview's WebSocket (src/preview-ws.js connect): the upgrade asked of the server in the machine as a
+// browser asks it (a node 'upgrade' handler answering by hand: Sec-WebSocket-Accept, its protocol), the
+// page's frames masked and the server's read -- text, binary, a 16-bit length -- and the close returned.
+await (async () => {
+  let got;
+  try {
+    const { NODE_MAGIC } = await import('../src/node/host.js');
+    const { connect } = await import('../src/preview-ws.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc), enc = new TextEncoder();
+    for (const d of ['/usr', '/usr/bin', '/w']) lx.mkdir(d);
+    lx.addFile('/usr/bin/node', enc.encode(NODE_MAGIC));
+    lx.addFile('/w/s.js', enc.encode(`const http = require('http'), crypto = require('crypto');
+      const frame = (op, p) => Buffer.concat([Buffer.from(p.length < 126 ? [0x80 | op, p.length] : [0x80 | op, 126, p.length >> 8, p.length & 255]), p]);
+      const srv = http.createServer().on('upgrade', (q, sock) => {
+        const accept = crypto.createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\nSec-WebSocket-Protocol: ' + q.headers['sec-websocket-protocol'].split(',')[1].trim() + '\\r\\n\\r\\n');
+        let buf = Buffer.alloc(0);
+        sock.on('data', (d) => {
+          for (buf = Buffer.concat([buf, d]); buf.length >= 6;) {
+            const op = buf[0] & 15, n = buf[1] & 127; if (buf.length < 6 + n) break;
+            const p = Buffer.from(buf.subarray(6, 6 + n).map((b, i) => b ^ buf[2 + (i & 3)])); buf = buf.subarray(6 + n);
+            if (op === 1) { sock.write(frame(1, Buffer.from('echo: ' + p))); if (String(p) === 'long') sock.write(frame(1, Buffer.alloc(300, 'x'))); }
+            else if (op === 2) sock.write(frame(2, p.reverse()));
+            else if (op === 8) { console.log('closed by the page', p.readUInt16BE(0), String(p.subarray(2))); sock.end(frame(8, p.subarray(0, 2))); srv.close(); }
+          }
+        });
+      }).listen(8080, '127.0.0.1');`));
+    lx.load(enc.encode(NODE_MAGIC), ['/usr/bin/node', '/w/s.js'], ['PATH=/usr/bin']);
+    const step = async () => { mc.runSlice(200000); if (mc.pending) await lx.settle(); };
+    for (let i = 0; i < 2000 && !lx.listeningPorts().length; i++) await step();
+    const seen = [];
+    const ws = connect(lx.connectPort(8080), { path: '/chat', protocols: ['a', 'b'] }, step, {
+      open: (p) => { seen.push('open ' + p); ws.send('hi'); ws.send(new Uint8Array([1, 2, 3])); ws.send('long'); },
+      message: (d) => { seen.push(typeof d === 'string' ? (d.length > 100 ? d.length + ' x' : d) : [...d].join()); if (seen.length === 5) ws.close(4000, 'bye'); },
+      close: (code, reason, clean) => seen.push(`close ${code} ${reason} ${clean}`),
+    });
+    await ws.done;
+    for (let i = 0; i < 5000 && !lx.done; i++) await step();
+    got = [seen, lx.done, lx.status];
+  } catch (e) { got = String(e.stack || e).slice(0, 300); }
+  eq('preview: a WebSocket from the page to a server in the machine, upgraded, framed both ways, closed', JSON.stringify(got),
+    JSON.stringify([['open b', 'echo: hi', '3,2,1', 'echo: long', '300 x', 'close 4000  true'], true, 0]));
+})();
 // A program's own fetch (FETCH, src/node/host.js; https.get in src/node/http.js): carried by the host's
 // fetch to registry.npmjs.org only; the response read as it comes, in pieces, its gzip already undone (so
 // no Content-Encoding is passed on); the guest's clock still while the host takes its time (a 1-second
