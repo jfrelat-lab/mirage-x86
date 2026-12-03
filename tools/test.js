@@ -8573,6 +8573,37 @@ await (async () => {
   eq('preview: a request from the page to node\'s http.Server in the machine, by its port', JSON.stringify(got),
     JSON.stringify([0, null, 200, 'OK', [['X-Seen', 'POST /p?x=1 b hello']], 'part one, part two', true, 0]));
 })();
+// The preview streams (src/preview.js stream): a server that never ends its answer (Server-Sent Events) --
+// its head handed on as soon as written, each event as it comes, chunked framing undone piece by piece;
+// the reader gone, the connection ends and the server sees its client leave.
+await (async () => {
+  let got;
+  try {
+    const { NODE_MAGIC } = await import('../src/node/host.js');
+    const { stream } = await import('../src/preview.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc), enc = new TextEncoder(), dec = new TextDecoder();
+    for (const d of ['/usr', '/usr/bin', '/w']) lx.mkdir(d);
+    lx.addFile('/usr/bin/node', enc.encode(NODE_MAGIC));
+    lx.addFile('/w/s.js', enc.encode(`const srv = require('http').createServer((q, r) => {
+      r.writeHead(200, { 'Content-Type': 'text/event-stream' }); r.write('data: 0\\n\\n'); let n = 0;
+      const t = setInterval(() => r.write('data: ' + ++n + '\\n\\n'), 100);
+      q.socket.on('close', () => { clearInterval(t); srv.close(); });
+    }).listen(8080, '127.0.0.1');`));
+    lx.load(enc.encode(NODE_MAGIC), ['/usr/bin/node', '/w/s.js'], ['PATH=/usr/bin']);
+    const step = async () => { mc.runSlice(200000); if (mc.pending) await lx.settle(); };
+    for (let i = 0; i < 2000 && !lx.listeningPorts().length; i++) await step();
+    const seen = [];
+    await stream(lx.connectPort(8080), { path: '/events' }, step, {
+      onHead: (h) => seen.push(h.status + ' ' + h.headers.find(([k]) => k === 'Content-Type')[1]),
+      onData: (b) => seen.push(dec.decode(b)),
+      cancelled: () => seen.length >= 4,
+    });
+    for (let i = 0; i < 5000 && !lx.done; i++) await step();
+    got = [seen, lx.done, lx.status];
+  } catch (e) { got = String(e.stack || e).slice(0, 300); }
+  eq('preview: an answer that never ends streamed event by event, and left when the reader goes', JSON.stringify(got),
+    JSON.stringify([['200 text/event-stream', 'data: 0\n\n', 'data: 1\n\n', 'data: 2\n\n'], true, 0]));
+})();
 // A program's own fetch (FETCH, src/node/host.js; https.get in src/node/http.js): carried by the host's
 // fetch to registry.npmjs.org only; the response read as it comes, in pieces, its gzip already undone (so
 // no Content-Encoding is passed on); the guest's clock still while the host takes its time (a 1-second
