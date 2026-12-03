@@ -22,6 +22,7 @@ one level up ([ARCHITECTURE](../ARCHITECTURE.md), [COMPATIBILITY](../COMPATIBILI
 | [2026-09-05-mesha.md](2026-09-05-mesha.md) | The intro `mesha.com`: a wrong picture, traced through the palette call, the machine's speed, a real XMS driver and DPMI. Also `intoanew.com` and Wolfenstein 3D. |
 | [2026-08-25-dune.md](2026-08-25-dune.md) | Why Cryo's *Dune* did not animate, from one bit to the screen. |
 | [2026-08-04-audit.md](2026-08-04-audit.md) | A conformance audit of the whole code base against the x86, DOS and VGA specifications. |
+| [x86-64.md](x86-64.md) | The x86-64 user-mode CPU's first stage: why a separate CPU, 64-bit registers without BigInt, the Unicorn oracle and where it is wrong, what will hurt in a recompiler. |
 | [win16-spike.md](win16-spike.md) | A feasibility study: running 16-bit Windows programs directly, without booting Windows. |
 
 ## Writing a note
