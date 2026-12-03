@@ -652,6 +652,19 @@ const srv = http.createServer((q, r) => {
   srv.close();
 });
 ` } },
+  messagechannel: { files: { 'main.js': `
+const { MessageChannel, MessagePort, receiveMessageOnPort, isMainThread, setEnvironmentData, getEnvironmentData } = require('worker_threads');
+const { port1, port2 } = new MessageChannel();
+console.log(isMainThread, port1 instanceof MessagePort, typeof port1.postMessage);
+port1.postMessage({ a: [1, 2], m: new Map([['k', 1]]) });
+console.log('sync', receiveMessageOnPort(port2), receiveMessageOnPort(port2));
+const o = { x: 1 }; port1.postMessage(o); o.x = 2;
+port2.on('message', (m) => { console.log('got', m); if (m === 'last') port2.close(); });
+port1.postMessage('second'); port1.postMessage('last');
+port2.on('close', () => console.log('closed'));
+setEnvironmentData('k', 'v'); console.log(getEnvironmentData('k'));
+console.log('posted');
+` } },
   hashlengths: { files: { 'main.js': `
 // Every length across the block and padding edges (SHA-512's 112 and 128), and a megabyte.
 const c = require('crypto');

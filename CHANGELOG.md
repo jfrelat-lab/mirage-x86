@@ -10,6 +10,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - OASIS Live has a Fastify example: a chat over a WebSocket.
 - npm install is faster.
 - Node's fetch works in a machine: a program can call its own server, or npm's registry.
+- OASIS Live has a Vite example: its preview follows your edits as you type.
 
 ## 2026-12-02
 

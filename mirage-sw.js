@@ -22,23 +22,41 @@ self.addEventListener('message', (ev) => {
   }));
 });
 self.addEventListener('fetch', route);
+// Which preview each tab is: its client id -> the port, or 0 for a tab of the site. A preview's module
+// imports its next one by a path absolute to the root (Vite: /@vite/client, then /node_modules/...), and
+// that request's referrer is the importing module, not the preview: the tab it comes from says it.
+const tabs = new Map();
 function route(ev) {
   const u = new URL(ev.request.url);
   if (u.origin !== location.origin) return;
-  let m = PREVIEW.exec(u.pathname), port, path;
-  if (m) { port = +m[1]; path = (m[2] || '/') + u.search; }
-  else {
-    // A path absolute to the site's root, asked from a preview (a link to /users, a script's fetch('/api')):
-    // the server's, not the site's. A page's request is redirected into the preview's prefix, so the tab's
-    // address stays there; anything else is answered as it is.
-    const from = ev.request.referrer && new URL(ev.request.referrer, location.href);
-    const p = from && from.origin === location.origin && PREVIEW.exec(from.pathname);
-    if (!p) return;
-    const into = from.pathname.slice(0, from.pathname.indexOf('/__mirage/')) + `/__mirage/${p[1]}`;
-    if (ev.request.mode === 'navigate') { ev.respondWith(Response.redirect(into + u.pathname + u.search, 302)); return; }
-    port = +p[1]; path = u.pathname + u.search;
+  const m = PREVIEW.exec(u.pathname);
+  if (m) {
+    if (ev.request.mode === 'navigate' && ev.resultingClientId) tabs.set(ev.resultingClientId, +m[1]);
+    ev.respondWith(answer(ev, +m[1], (m[2] || '/') + u.search)); return;
   }
-  ev.respondWith((async () => {
+  // A path absolute to the site's root, asked from a preview (a link to /users, a script's fetch('/api')):
+  // the server's, not the site's. A page's request is redirected into the preview's prefix, so the tab's
+  // address stays there; anything else is answered as it is.
+  const from = ev.request.referrer && new URL(ev.request.referrer, location.href);
+  const p = from && from.origin === location.origin && PREVIEW.exec(from.pathname);
+  if (p) {
+    if (ev.request.mode === 'navigate') { ev.respondWith(Response.redirect(from.pathname.slice(0, from.pathname.indexOf('/__mirage/')) + `/__mirage/${p[1]}` + u.pathname + u.search, 302)); return; }
+    if (ev.clientId) tabs.set(ev.clientId, +p[1]);
+    ev.respondWith(answer(ev, +p[1], u.pathname + u.search)); return;
+  }
+  if (ev.request.mode === 'navigate' || !ev.clientId) return;
+  const known = tabs.get(ev.clientId);
+  if (known === 0) return;
+  if (known) { ev.respondWith(answer(ev, known, u.pathname + u.search)); return; }
+  // A tab this worker has not met (it was started afresh): asked once, then known.
+  ev.respondWith(self.clients.get(ev.clientId).then((c) => {
+    const q = c && PREVIEW.exec(new URL(c.url).pathname);
+    tabs.set(ev.clientId, q ? +q[1] : 0);
+    return q ? answer(ev, +q[1], u.pathname + u.search) : fetch(ev.request);
+  }));
+}
+function answer(ev, port, path) {
+  return (async () => {
     const page = await ownerPage();
     if (!page) return new Response('the page running the machine is closed\n', { status: 502, headers: { 'content-type': 'text/plain' } });
     const sent = ev.request.method === 'GET' || ev.request.method === 'HEAD' ? null : new Uint8Array(await ev.request.arrayBuffer());
@@ -65,7 +83,7 @@ function route(ev) {
     const html = /^text\/html/i.test(h.get('content-type') || '') && !h.has('content-encoding') && (ev.request.mode === 'navigate' || ev.request.destination === 'iframe');
     if (html) h.delete('content-length');
     return new Response(r.status === 204 || r.status === 304 || none ? null : html ? body.pipeThrough(injector()) : body, { status: r.status, statusText: r.statusText, headers: h });
-  })());
+  })();
 }
 
 /*

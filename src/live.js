@@ -87,6 +87,35 @@ document.getElementById('f').onsubmit = (e) => { e.preventDefault(); const m = d
   "dependencies": { "fastify": "^5.0.0", "@fastify/websocket": "^11.0.0" }
 }
 ` } },
+  'node/vite': { image: 'linux/oasis-node', run: 'npm run dev', files: {
+    'main.js': `// Vite's dev server, with hot reload: Run installs it (npm install) the first time, then starts it.
+// Open the preview, then edit style.css (it changes in place) or this file (the page reloads).
+// package.json takes Rollup's WebAssembly build: its native ones are not made for MIRAGE's machine.
+import './style.css';
+document.querySelector('#app').innerHTML = \`
+  <h1>Vite in OASIS Live</h1>
+  <p>Edit <code>style.css</code> or <code>main.js</code>: the change shows here at once.</p>
+  <button id="n">clicked 0 times</button>\`;
+let n = 0;
+document.querySelector('#n').onclick = (e) => { e.target.textContent = \`clicked \${++n} times\`; };
+`,
+    'style.css': `body { font: 16px system-ui, sans-serif; margin: 2em; }
+h1 { color: #646cff; }
+`,
+    'index.html': `<!doctype html>
+<meta charset="utf-8"><title>Vite</title>
+<div id="app"></div>
+<script type="module" src="/main.js"></script>
+`,
+    'package.json': `{
+  "name": "vite-demo",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite --host 127.0.0.1 --port 5173" },
+  "devDependencies": { "vite": "^7.0.0" },
+  "overrides": { "rollup": "npm:@rollup/wasm-node@^4" }
+}
+` } },
 };
 
 const STORE = 'oasis-live:files';
@@ -145,11 +174,13 @@ async function boot(name) {
   return m;
 }
 /** The editor's files in the machine's /w, as they are now: written, and those gone from the editor removed. */
-function sync(m = running) {
+function sync(m = running, all = false) {
   if (!m || m.lx.done) return;
-  const enc = new TextEncoder(), now = new Set(Object.keys(files.files));
-  for (const n of m.synced || []) if (!now.has(n)) m.lx.removeFile('/w/' + n);
-  for (const [n, src] of Object.entries(files.files)) m.lx.addFile('/w/' + n, enc.encode(src));
+  // Only what changed is written (Run writes them all, as the program may have changed one itself): a file rewritten looks changed to a watcher (Vite would reload the page
+  // for an index.html written again with the same bytes, where a style.css alone is swapped in place).
+  const enc = new TextEncoder(), had = m.synced || new Map(), now = new Map(Object.entries(files.files));
+  for (const n of had.keys()) if (!now.has(n)) m.lx.removeFile('/w/' + n);
+  for (const [n, src] of now) if (all || had.get(n) !== src) m.lx.addFile('/w/' + n, enc.encode(src));
   m.synced = now;
 }
 let syncing = 0;
@@ -169,7 +200,7 @@ async function run() {
   try {
     const m = await boot(imageFor(files.run));
     await interrupt(m);
-    sync(m);
+    sync(m, true);
     // Dependencies not installed yet, or changed since: npm install first, in the command typed.
     const deps = depsKey(), install = deps && m.installedFor !== deps;
     if (install) m.installedFor = deps;

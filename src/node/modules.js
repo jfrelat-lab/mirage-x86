@@ -402,6 +402,30 @@ export function modules(N) {
     setInterval: async function* (ms, v) { for (;;) { await new Promise((r) => N.timers.setTimeout(r, ms)); yield v; } },
     scheduler: { wait: (ms) => new Promise((r) => N.timers.setTimeout(r, ms)), yield: () => new Promise((r) => N.timers.setImmediate(r)) },
   };
+  /*
+   * worker_threads' MessageChannel and MessagePort within one thread (the only one a MIRAGE node has): a
+   * message structured-cloned and delivered on a later turn to the other port's 'message' listeners, held
+   * until one is added (or start()); receiveMessageOnPort takes the next one at once. Vite and its
+   * dependencies import them beside Worker, which still throws.
+   */
+  const messaging = () => {
+    class MessagePort extends N.EventEmitter {
+      constructor() { super(); this._q = []; this._other = null; this._closed = false; this._started = false; this._ref = true;
+        this.on('newListener', (e) => { if (e === 'message') { this._started = true; N.nextTick(() => this._drain()); } }); }
+      postMessage(v) { const o = this._other; if (this._closed || !o || o._closed) return; o._q.push(G.structuredClone(v)); N.timers.setImmediate(() => o._drain()); }
+      _drain() { if (!this._started) return; while (this._q.length && this.listenerCount('message')) { const m = this._q.shift(); this.emit('message', m); if (typeof this.onmessage === 'function') this.onmessage({ data: m }); } }
+      start() { this._started = true; this._drain(); }
+      close() { if (this._closed) return; this._closed = true; const o = this._other; N.timers.setImmediate(() => { this.emit('close'); if (o && !o._closed) { o._closed = true; o.emit('close'); } }); }
+      ref() { this._ref = true; return this; } unref() { this._ref = false; return this; } hasRef() { return this._ref; }
+      addEventListener(t, f) { this.on(t, t === 'message' ? (m) => f({ data: m, type: 'message' }) : f); } removeEventListener() {}
+    }
+    class MessageChannel { constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._other = this.port2; this.port2._other = this.port1; } }
+    const receiveMessageOnPort = (p) => (p._q.length ? { message: p._q.shift() } : undefined);
+    const env = new Map();
+    return { MessageChannel, MessagePort, receiveMessageOnPort, BroadcastChannel: class BroadcastChannel extends N.EventEmitter { constructor(name) { super(); this.name = name; } postMessage() {} close() {} ref() { return this; } unref() { return this; } },
+      SHARE_ENV: Symbol.for('nodejs.worker_threads.SHARE_ENV'), markAsUntransferable() {}, isMarkedAsUntransferable: () => false, markAsUncloneable() {}, moveMessagePortToContext: (p) => p,
+      getEnvironmentData: (k) => env.get(k), setEnvironmentData: (k, v) => { if (v === undefined) env.delete(k); else env.set(k, v); }, resourceLimits: {} };
+  };
   const builtins = {
     assert, 'assert/strict': assert.strict, buffer: N.bufferModule, child_process: N.childProcess || notYet('child_process'), console: N.console, constants: { ...os.constants.errno, ...N.signals, ...fs.constants },
     crypto: N.cryptoModule, events: N.EventEmitter, fs, 'fs/promises': fs.promises, module: null, os, path, 'path/posix': path, 'path/win32': path, process: N.process, querystring,
@@ -409,7 +433,7 @@ export function modules(N) {
     timers: { ...N.timers, promises: timersPromises }, 'timers/promises': timersPromises, tty: { isatty: (fd) => N.scope(() => N.sys(54, fd, 0x5401, N.alloc(64)) >= 0), ReadStream: N.stream.Readable, WriteStream: N.stream.Writable },
     url, util, 'util/types': types, v8: { getHeapStatistics: () => ({ total_heap_size: 20e6, used_heap_size: 10e6, heap_size_limit: 2 ** 31 }), serialize: (v) => N.Buffer.from(JSON.stringify(v)), deserialize: (b) => JSON.parse(b.toString()) },
     vm: { runInThisContext: (code) => (0, eval)(code), runInNewContext: (code, ctx = {}) => Function(...Object.keys(ctx), `return eval(${JSON.stringify(String(code))})`)(...Object.values(ctx)), Script: class Script { constructor(c) { this.code = c; } runInThisContext() { return (0, eval)(this.code); } }, isContext: () => false, createContext: (o = {}) => o },
-    worker_threads: { isMainThread: true, parentPort: null, workerData: null, threadId: 0, Worker: class Worker { constructor() { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'worker_threads is not available in MIRAGE yet'); } } },
+    worker_threads: { ...messaging(), isMainThread: true, parentPort: null, workerData: null, threadId: 0, Worker: class Worker { constructor() { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'worker_threads is not available in MIRAGE yet'); } } },
     zlib: notYet('zlib'), http: notYet('http'), https: notYet('https'), net: notYet('net'), dgram: notYet('dgram'), dns: notYet('dns'), tls: notYet('tls'), http2: notYet('http2'),
     cluster: { isPrimary: true, isMaster: true, isWorker: false }, perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage: class AsyncLocalStorage { run(s, f, ...a) { this._s = s; try { return f(...a); } finally { this._s = undefined; } } getStore() { return this._s; } enterWith(s) { this._s = s; } }, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource: class AsyncResource { runInAsyncScope(f, t, ...a) { return f.apply(t, a); } } },
     diagnostics_channel: diagnostics(),

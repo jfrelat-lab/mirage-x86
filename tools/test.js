@@ -8647,6 +8647,40 @@ await (async () => {
   eq('preview: a WebSocket from the page to a server in the machine, upgraded, framed both ways, closed', JSON.stringify(got),
     JSON.stringify([['open b', 'echo: hi', '3,2,1', 'echo: long', '300 x', 'close 4000  true'], true, 0]));
 })();
+// The preview's service worker (mirage-sw.js route): which requests go to the machine, and to which port.
+// A path absolute to the root goes there when the preview asks for it -- by its referrer, or by its tab when
+// the referrer is a module of the preview (Vite's /@vite/client importing /node_modules/...), including in
+// a worker started afresh, which asks the tab once; the site's own tabs are left alone.
+await (async () => {
+  let got;
+  try {
+    const vm = await import('vm'), { readFileSync } = await import('fs');
+    const handlers = {}, wins = { c1: 'http://h/__mirage/5173/', site: 'http://h/oasis-live.html' };
+    const start = () => {                                                  // the worker, started (afresh)
+      const ctx = vm.createContext({ URL, TextEncoder, TextDecoder, Response: { redirect: (u, s) => ({ redirect: u, s }) }, Promise,
+        location: new URL('http://h/mirage-sw.js'), fetch: (r) => Promise.resolve({ passthrough: r.url }),
+        self: { addEventListener: (t, f) => { handlers[t] = f; }, clients: { get: async (id) => (wins[id] ? { url: wins[id] } : null) } } });
+      vm.runInContext(readFileSync(new URL('../mirage-sw.js', import.meta.url), 'utf8'), ctx);
+      ctx.answer = (ev, port, path) => Promise.resolve({ port, path });
+    };
+    start();
+    const ask = async (url, o = {}) => { let r = 'not handled'; handlers.fetch({ request: { url, referrer: o.ref || '', mode: o.mode || 'cors' }, clientId: o.client || '', resultingClientId: o.made || '', respondWith: (p) => { r = p; } }); return JSON.stringify(await r); };
+    got = [
+      await ask('http://h/__mirage/5173/', { mode: 'navigate', made: 'c1' }),
+      await ask('http://h/@vite/client', { ref: 'http://h/__mirage/5173/', client: 'c1' }),
+      await ask('http://h/node_modules/vite/dist/client/env.mjs', { ref: 'http://h/@vite/client', client: 'c1' }),
+      await ask('http://h/about', { ref: 'http://h/__mirage/5173/x', mode: 'navigate' }),
+      await ask('http://h/src/main.js', { ref: 'http://h/oasis-live.html', client: 'site' }),
+      await ask('http://h/src/ui.js', { ref: 'http://h/src/main.js', client: 'site' }),
+      await ask('http://other/x.js', { client: 'c1' }),
+    ];
+    start();
+    got.push(await ask('http://h/main.js?t=1', { ref: 'http://h/@vite/client', client: 'c1' }));
+  } catch (e) { got = String(e.stack || e).slice(0, 300); }
+  eq('preview: the service worker sends a preview\'s requests to its port, by referrer or by its tab', JSON.stringify(got), JSON.stringify([
+    '{"port":5173,"path":"/"}', '{"port":5173,"path":"/@vite/client"}', '{"port":5173,"path":"/node_modules/vite/dist/client/env.mjs"}',
+    '{"redirect":"/__mirage/5173/about","s":302}', '{"passthrough":"http://h/src/main.js"}', '"not handled"', '"not handled"', '{"port":5173,"path":"/main.js?t=1"}']));
+})();
 // A program's own fetch (FETCH, src/node/host.js; https.get in src/node/http.js): carried by the host's
 // fetch to registry.npmjs.org only; the response read as it comes, in pieces, its gzip already undone (so
 // no Content-Encoding is passed on); the guest's clock still while the host takes its time (a 1-second
