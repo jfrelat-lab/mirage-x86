@@ -89,12 +89,13 @@ document.getElementById('f').onsubmit = (e) => { e.preventDefault(); const m = d
 ` } },
   'node/vite': { image: 'linux/oasis-node', run: 'npm run dev', files: {
     'main.js': `// Vite's dev server, with hot reload: Run installs it (npm install) the first time, then starts it.
-// Open the preview, then edit style.css (it changes in place) or this file (the page reloads).
+// Open the preview, then edit style.css and save it (⌘S / Ctrl+S): it changes in place. Save this
+// file and the page reloads.
 // package.json takes Rollup's WebAssembly build: its native ones are not made for MIRAGE's machine.
 import './style.css';
 document.querySelector('#app').innerHTML = \`
   <h1>Vite in OASIS Live</h1>
-  <p>Edit <code>style.css</code> or <code>main.js</code>: the change shows here at once.</p>
+  <p>Edit <code>style.css</code> or <code>main.js</code> and save: the change shows here at once.</p>
   <button id="n">clicked 0 times</button>\`;
 let n = 0;
 document.querySelector('#n').onclick = (e) => { e.target.textContent = \`clicked \${++n} times\`; };
@@ -122,15 +123,31 @@ const STORE = 'oasis-live:files';
 let files, active, running = null, editor = null, previewing = null, term = null;
 const trees = new Map();                                             // image name -> its built tree (a promise)
 
-const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) return s; } catch {} return { example: 'node/hello', auto: true, ...structuredClone(EXAMPLES['node/hello']) }; };
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); } catch {} syncSoon(); };   // kept, and in the machine's /w
+/*
+ * SAVING. What is typed is kept in the page at once (localStorage: a reload loses nothing), but reaches the
+ * machine's /w only when saved -- ⌘S / Ctrl+S for the file in front, Run for them all -- as in an editor:
+ * a watcher (Vite, node --watch) sees whole edits, not each keystroke. `files.saved` is what the machine
+ * has; a tab whose text differs from it carries a dot.
+ */
+const fromExample = (k) => { const f = { example: k, auto: true, ...structuredClone(EXAMPLES[k]) }; f.saved = { ...f.files }; return f; };
+const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) { if (!s.saved) s.saved = { ...s.files }; return s; } } catch {} return fromExample('node/hello'); };
+const keep = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); } catch {} };
+/** Into the machine: `names` (all by default) saved, then written there; the tabs' dots follow. */
+const save = (names = Object.keys(files.files)) => {
+  for (const n of names) if (n in files.files) files.saved[n] = files.files[n];
+  for (const n of Object.keys(files.saved)) if (!(n in files.files)) delete files.saved[n];
+  keep(); sync(); markTabs();
+};
+const unsaved = (n) => files.files[n] !== files.saved[n];
 
 function showTabs() {
   const bar = $('tabs');
   bar.replaceChildren(...Object.keys(files.files).map((n) => {
-    const b = document.createElement('button'); b.textContent = n; b.setAttribute('aria-pressed', String(n === active));
+    const b = document.createElement('button'); b.dataset.file = n; b.textContent = n; b.setAttribute('aria-pressed', String(n === active));
+    b.appendChild(document.createElement('span')).className = 'dirty';
     b.onclick = () => { active = n; showTabs(); }; return b;
   }));
+  markTabs();
   editor.lang = langOf(active); editor.value = files.files[active] ?? '';
   $('cmd').value = files.run;
   fileActions();
@@ -174,17 +191,22 @@ async function boot(name) {
   return m;
 }
 /** The editor's files in the machine's /w, as they are now: written, and those gone from the editor removed. */
+function markTabs() {
+  for (const b of $('tabs').children) {
+    const d = unsaved(b.dataset.file);
+    b.lastChild.textContent = d ? ' ●' : '';
+    b.title = d ? `${b.dataset.file}: not saved into the machine yet (${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'}S, or Run)` : b.dataset.file;
+  }
+}
 function sync(m = running, all = false) {
   if (!m || m.lx.done) return;
   // Only what changed is written (Run writes them all, as the program may have changed one itself): a file rewritten looks changed to a watcher (Vite would reload the page
   // for an index.html written again with the same bytes, where a style.css alone is swapped in place).
-  const enc = new TextEncoder(), had = m.synced || new Map(), now = new Map(Object.entries(files.files));
+  const enc = new TextEncoder(), had = m.synced || new Map(), now = new Map(Object.entries(files.saved));
   for (const n of had.keys()) if (!now.has(n)) m.lx.removeFile('/w/' + n);
   for (const [n, src] of now) if (all || had.get(n) !== src) m.lx.addFile('/w/' + n, enc.encode(src));
   m.synced = now;
 }
-let syncing = 0;
-const syncSoon = () => { clearTimeout(syncing); syncing = setTimeout(() => sync(), 300); };
 const type = (m, text) => { m.lx.ttyInput(typeof text === 'string' ? new TextEncoder().encode(text) : text); m.mc.blocked = false; m.wake(); };
 /** ^C to what runs in front of the shell, and the shell back at its prompt (a second at most). */
 async function interrupt(m) {
@@ -263,13 +285,14 @@ function fileActions() {
   $('renameFile').onclick = () => {
     const to = prompt(`Rename ${n} to:`, n); if (!to || to === n || files.files[to] !== undefined) return;
     files.files = Object.fromEntries(Object.entries(files.files).map(([k, v]) => [k === n ? to : k, v]));
+    files.saved = Object.fromEntries(Object.entries(files.saved).map(([k, v]) => [k === n ? to : k, v]));
     if (!files.auto) files.run = files.run.replace(new RegExp(`(^|\\s)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`), `$1${to}`);
-    active = to; follow(); save(); showTabs();
+    active = to; follow(); save([]); showTabs();
   };
   $('deleteFile').disabled = Object.keys(files.files).length < 2;
   $('deleteFile').onclick = () => {
     if (!confirm(`Delete ${n}?`)) return;
-    delete files.files[n]; active = Object.keys(files.files)[0]; follow(); save(); showTabs();
+    delete files.files[n]; active = Object.keys(files.files)[0]; follow(); save([]); showTabs();
   };
 }
 
@@ -282,13 +305,16 @@ export function startLive() {
   pick.onchange = async () => {
     if (!EXAMPLES[pick.value]) return;
     if (running && !running.lx.done) { await interrupt(running); term.clear(); type(running, '\r'); }
-    files = { example: pick.value, auto: true, ...structuredClone(EXAMPLES[pick.value]) }; active = Object.keys(files.files)[0]; save(); showTabs();
+    files = fromExample(pick.value); active = Object.keys(files.files)[0]; save(); showTabs();
   };
-  editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } if (active === 'package.json') follow(); save(); } });
-  $('cmd').oninput = () => { files.auto = !$('cmd').value.trim(); files.run = $('cmd').value; save(); };
-  $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; follow(); save(); showTabs(); };
+  editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } if (active === 'package.json') follow(); keep(); markTabs(); } });
+  $('cmd').oninput = () => { files.auto = !$('cmd').value.trim(); files.run = $('cmd').value; keep(); };
+  $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; follow(); save([n]); showTabs(); };
   $('run').onclick = run; $('stop').onclick = stop;
-  document.addEventListener('keydown', (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); } });
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 's') { ev.preventDefault(); save([active]); }   // the browser's Save Page, not wanted here
+  });
   term = new Term($('term'), { onInput: (b) => { if (running && !running.lx.done) type(running, b); } });
   showTabs();
   boot(imageFor(files.run || defaultCommand())).catch((e) => status(String(e.message || e)));

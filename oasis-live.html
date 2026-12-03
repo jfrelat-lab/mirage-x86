@@ -19,7 +19,7 @@
   @media (max-width: 800px) { main { grid-template-columns: 1fr; height: auto; } }
   .pane { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
   #tabs { display: flex; gap: 4px; flex-wrap: wrap; } button, select, input { background: #131c24; color: inherit; border: 1px solid #24343f; border-radius: 5px; padding: 4px 9px; font: inherit; }
-  button[aria-pressed="true"] { background: #1f3b31; border-color: #3f7a63; } button:disabled { opacity: .45; }
+  button[aria-pressed="true"] { background: #1f3b31; border-color: #3f7a63; } #tabs .dirty { color: #e3b341; } button:disabled { opacity: .45; }
   /* The terminal (src/term.js): text of the page, so selected, copied and searched as any. */
   .term { flex: 1; min-height: 300px; overflow: auto; background: #070a0e; color: #d6e2dc; border: 1px solid #1d2a33; border-radius: 6px; padding: 8px 10px;
     font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; cursor: text; outline: none; }
@@ -49,7 +49,7 @@
   <section class="pane"><div class="row"><div id="tabs"></div><button id="newFile" title="Another file in /w">+</button>
     <span class="acts"><button id="runFile"></button><button id="renameFile" title="Rename this file">Rename</button><button id="deleteFile" title="Delete this file">Delete</button></span></div>
     <div id="src"></div></section>
-  <section class="pane"><div class="row"><label for="cmd" class="lbl">Command</label><input id="cmd" placeholder="node main.js" title="What Run runs, in /w -- node server.js, npm start, sh build.sh" aria-label="The command run in /w"><button id="run">Run</button><button id="stop" title="^C to what runs in the terminal">Stop</button></div><div id="ports" class="row"></div>
+  <section class="pane"><div class="row"><label for="cmd" class="lbl">Command</label><input id="cmd" placeholder="node main.js" title="What Run runs, in /w -- node server.js, npm start, sh build.sh" aria-label="The command run in /w"><button id="run" title="Save every file into /w, then run the command (⌘/Ctrl+Enter); ⌘/Ctrl+S saves the file in front">Run</button><button id="stop" title="^C to what runs in the terminal">Stop</button></div><div id="ports" class="row"></div>
     <div id="term"></div><div id="status">loading…</div><canvas id="screen" width="640" height="400"></canvas></section>
 </main>
 <script type="module">
