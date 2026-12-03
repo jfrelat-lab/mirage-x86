@@ -282,6 +282,70 @@ export function divU128(n0, n1, n2, n3, dl, dh) {
   out.q = ql | 0; out.qh = qh | 0; out.r = rl | 0; out.rh = rh | 0;
 }
 
+/**
+ * DIV (IDIV when `signed`) of size sz: the dividend is AX, DX:AX, EDX:EAX or RDX:RAX, given as the
+ * halves of RAX (a0, a1) and RDX (d0, d1); the divisor (vl, vh). Returns false for #DE (a zero
+ * divisor, a quotient that does not fit); otherwise the quotient is in out.q/out.qh and the
+ * remainder in out.r/out.rh (int32 halves; below 64, in out.q and out.r). The interpreter and the
+ * recompiler both call it.
+ */
+export function divide(sz, signed, a0, a1, d0, d1, vl, vh) {
+  if (sz === 8 || sz === 16) {
+    const M = MASK[sz];
+    let n, d;
+    if (sz === 8) n = a0 & 0xffff; else n = ((d0 & 0xffff) * 65536 + (a0 & 0xffff));
+    d = vl & M;
+    if (signed) { n = sz === 8 ? (n << 16) >> 16 : n | 0; d = sz === 8 ? (d << 24) >> 24 : (d << 16) >> 16; }
+    if (d === 0) return false;
+    const q = Math.trunc(n / d), r = n - q * d;
+    if (signed ? (q > (M >> 1) || q < -((M >> 1) + 1)) : q > M) return false;
+    out.q = q; out.qh = 0; out.r = r; out.rh = 0;
+    return true;
+  }
+  // 32: EDX:EAX / r32 — 64: RDX:RAX / r64, as 128/64 on limbs.
+  let n0, n1, n2, n3;
+  if (sz === 32) { n0 = a0; n1 = d0; n2 = 0; n3 = 0; vh = 0; }
+  else { n0 = a0; n1 = a1; n2 = d0; n3 = d1; }
+  if ((vl | vh) === 0) return false;
+  let nneg = false, dneg = false;
+  if (signed) {
+    if (sz === 32) {
+      if (n1 < 0) { nneg = true; n0 = neg64(n0, n1); n1 = out.h; }
+      if (vl < 0) { dneg = true; vl = -vl | 0; }
+    } else {
+      if (n3 < 0) {                                         // negate the 128-bit dividend
+        nneg = true;
+        n0 = ~n0; n1 = ~n1; n2 = ~n2; n3 = ~n3;
+        let c = 1, t;
+        t = (n0 >>> 0) + c; n0 = t | 0; c = t >= TWO32 ? 1 : 0;
+        t = (n1 >>> 0) + c; n1 = t | 0; c = t >= TWO32 ? 1 : 0;
+        t = (n2 >>> 0) + c; n2 = t | 0; c = t >= TWO32 ? 1 : 0;
+        n3 = (n3 + c) | 0;
+      }
+      if (vh < 0) { dneg = true; vl = neg64(vl, vh); vh = out.h; }
+    }
+  }
+  // The quotient must fit: high half of the dividend below the divisor (unsigned).
+  if (sz === 32 ? !((n1 >>> 0) < (vl >>> 0) || signed) : !ltU64(n2, n3, vl, vh)) return false;
+  divU128(n0, n1, n2, n3, vl, vh);
+  let ql = out.q, qh = out.qh, rl = out.r, rh = out.rh;
+  if (signed) {
+    const qneg = nneg !== dneg;
+    if (sz === 32) {
+      // q must fit in a signed 32: |q| <= 2^31 if negative, < 2^31 if positive
+      if (qh !== 0 || (qneg ? (ql >>> 0) > 0x80000000 : (ql >>> 0) > 0x7fffffff)) return false;
+      if (qneg) ql = -ql | 0;
+      if (nneg) rl = -rl | 0;
+    } else {
+      if (qneg ? ((qh >>> 0) > 0x80000000 || (qh === (0x80000000 | 0) && ql !== 0)) : qh < 0) return false;
+      if (qneg) { ql = neg64(ql, qh); qh = out.h; }
+      if (nneg) { rl = neg64(rl, rh); rh = out.h; }
+    }
+  }
+  out.q = ql; out.qh = qh; out.r = rl; out.rh = rh;
+  return true;
+}
+
 /** Unsigned compare of two pairs: a < b. */
 export const ltU64 = (al, ah, bl, bh) => (ah >>> 0) < (bh >>> 0) || (ah === bh && (al >>> 0) < (bl >>> 0));
 

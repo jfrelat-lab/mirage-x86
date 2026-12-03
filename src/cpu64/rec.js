@@ -25,8 +25,11 @@
 //   - A fault (a memory access, an interpreter call) leaves RIP at the faulting op and the registers as
 //     they were before it: every op writes its registers after its last access that may fault.
 
-import { K } from './decode.js';
-import { out, alu, add, sub, shift, shl64, shr64, sar64, szp, CF, ZF, SF, OF, PF, ARITH } from './alu.js';
+import { K, STR } from './decode.js';
+import {
+  out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
+  bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, DF, ARITH,
+} from './alu.js';
 
 const MAXOPS = 64;
 const TWO32 = 4294967296;
@@ -44,7 +47,14 @@ function flagUse(op) {
       return { kill: ARITH, read: op.sub === 2 || op.sub === 3 ? CF : 0 };
     case K.TEST_EG: case K.TEST_EI: case K.NEG: return { kill: ARITH, read: 0 };
     case K.INCDEC: return { kill: ARITH & ~CF, read: 0 };
-    case K.IMUL_GE: case K.IMUL_GEI: return { kill: ARITH, read: 0 };
+    case K.IMUL_GE: case K.IMUL_GEI: case K.MUL: case K.IMUL1: case K.BSF: case K.BSR:
+      return { kill: ARITH, read: 0 };
+    case K.BT: return { kill: CF, read: 0 };                 // CF; the others pass through
+    case K.SHLD: case K.SHRD: {
+      const c = op.cnt < 0 ? -1 : op.cnt & (op.sz === 64 ? 63 : 31);
+      return c === 0 ? { kill: 0, read: 0 } : c > 0 ? { kill: ARITH, read: 0 } : { kill: 0, read: ARITH };
+    }
+    case K.FLAG: return op.sub === 1 || op.sub === 2 ? { kill: CF, read: 0 } : op.sub === 0 ? { kill: 0, read: CF } : { kill: 0, read: 0 };
     case K.SETCC: case K.CMOVCC: return { kill: 0, read: ARITH };
     case K.SHIFT: {
       // A count of zero leaves every flag as it was; others write CF and OF (rotates), or all but AF
@@ -56,6 +66,7 @@ function flagUse(op) {
     }
     case K.MOV_EG: case K.MOV_GE: case K.MOV_EI: case K.LEA: case K.MOVZX: case K.MOVSX: case K.MOVSXD:
     case K.PUSH_E: case K.PUSH_I: case K.POP_E: case K.NOT: case K.XCHG: case K.NOP: case K.MOV_MOFFS:
+    case K.DIV: case K.IDIV: case K.BSWAP: case K.CBW: case K.CWD: case K.LEAVE:
       return { kill: 0, read: 0 };
     // SHIFT: a count of zero leaves the flags as they were, so it kills nothing; it reads them all.
     default: return { kill: 0, read: ARITH };
@@ -146,13 +157,69 @@ export class Rec64 {
     const b = { start, end: last.next, fn: null, dead: false, t0: undefined, b0: null, t1: undefined, b1: null, ops, src: '' };
     const src = gen(ops, start);
     b.src = src;
-    b.fn = new Function('cpu', 'R', 'OPS', 'out', 'alu', 'add', 'sub', 'shift', 'shl64', 'shr64', 'sar64', 'szp', 'A', src)(
-      cpu, this, ops, out, alu, add, sub, shift, shl64, shr64, sar64, szp, A);
+    b.fn = new Function('cpu', 'R', 'OPS', ...HELPER_NAMES, src)(cpu, this, ops, ...HELPER_VALUES);
     this.blocks.set(start, b);
     const p0 = Math.floor(start / PAGE), p1 = Math.floor((last.next - 1) / PAGE);
     for (let p = p0; p <= p1; p++) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
     this.stats.compiled++;
     return b;
+  }
+}
+
+// What generated code calls, by name.
+const HELPERS = {
+  out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
+  bsf32, bsr32, bswap32, A, strOp,
+};
+const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS);
+
+/**
+ * A string instruction from a block (registers written back around it). REP MOVS and REP STOS
+ * forwards on 64-bit pointers, over a memory that gives its bytes (`m.u8`, `m.p(a, write)` -> the
+ * byte's offset), go a page at a time: the elements that lie whole within the destination's page
+ * (and the source's) are stored with fill/copyWithin, then RCX RSI RDI are advanced past them, so a
+ * fault on the next page leaves them where the interpreter would. A chunk that meets decoded code,
+ * an element across a page, a destination that starts inside the source (a repeated pattern) or a
+ * page whose access faults goes one element at a time, as cpu.str does. Everything else is cpu.str.
+ */
+function strOp(cpu, op) {
+  const m = cpu.mem, kind = op.sub;
+  if (!op.rep || op.a32 || (kind !== STR.MOVS && kind !== STR.STOS) || (cpu.flags & DF) || m.p === undefined) { cpu.str(op); return; }
+  const n = op.sz >> 3, u8 = m.u8, rl = cpu.rl, rh = cpu.rh;
+  const segS = op.seg === 4 ? cpu.fsBase : op.seg === 5 ? cpu.gsBase : 0;
+  for (;;) {
+    const c = (rh[1] >>> 0) * TWO32 + (rl[1] >>> 0);
+    if (c === 0) return;
+    if (c >= 2 ** 52) { cpu.str(op); return; }               // a count past exact doubles: the interpreter's loop
+    const d = cpu.get64(7), s = kind === STR.MOVS ? segS + cpu.get64(6) : 0;
+    let k = Math.min(c, Math.floor((PAGE - (d & (PAGE - 1))) / n));
+    if (kind === STR.MOVS) k = Math.min(k, Math.floor((PAGE - (s & (PAGE - 1))) / n));
+    const len = k * n;
+    let dp = -1, sp = -1;
+    if (k > 0 && d >= 0 && d + len <= TWO32 && s >= 0 && s + len <= TWO32 && !(d < cpu.codeHi && d + len > cpu.codeLo)) {
+      try {
+        dp = m.p(d, true);
+        if (m.p(d + len - 1, true) !== dp + len - 1) dp = -1;
+        if (kind === STR.MOVS) { sp = m.p(s, false); if (m.p(s + len - 1, false) !== sp + len - 1 || (dp > sp && dp < sp + len)) dp = -1; }
+      } catch (e) { dp = -1; }
+    }
+    if (dp < 0) {                                            // one element, as cpu.str does
+      if (kind === STR.MOVS) { const l = cpu.rd(s, op.sz); cpu.wr(d, op.sz, l, cpu.h); cpu.set64(6, cpu.get64(6) + n); }
+      else cpu.wr(d, op.sz, rl[0], rh[0]);
+      cpu.set64(7, d + n);
+      if (rl[1] === 0) rh[1] = (rh[1] - 1) | 0;
+      rl[1] = (rl[1] - 1) | 0;
+      continue;
+    }
+    if (kind === STR.MOVS) { u8.copyWithin(dp, sp, sp + len); cpu.set64(6, cpu.get64(6) + len); }
+    else {
+      const a = rl[0], b = rh[0];
+      for (let i = 0; i < n; i++) u8[dp + i] = (i < 4 ? a >>> (8 * i) : b >>> (8 * (i - 4))) & 0xff;
+      for (let done = n; done < len;) { const l = Math.min(done, len - done); u8.copyWithin(dp + done, dp, dp + l); done += l; }
+    }
+    cpu.set64(7, d + len);
+    const r = c - k;
+    rl[1] = r % TWO32 | 0; rh[1] = Math.floor(r / TWO32) | 0;
   }
 }
 
@@ -264,9 +331,10 @@ export function gen(ops, start) {
     return [r, `${r}h`];
   };
   /** The interpreter runs op i (its registers and flags written back first, read again after). */
+  const calls = new Set();                                    // ops run by a call that writes cpu.rl/rh itself
   const interp = (op) => {
-    flagsAll = true;
-    body.push(`WB; ${ENDS.has(op.k) ? `R.n = c + ${idx + 1}; return cpu.exec(OPS[${idx}]);` : `cpu.exec(OPS[${idx}]); RL;`}`);
+    flagsAll = true; calls.add(idx);
+    body.push(`WB; ${ENDS.has(op.k) ? `R.n = c + ${idx + 1}; return cpu.exec(OPS[${idx}]);` : `cpu.exec(OPS[${idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`}`);
   };
 
   for (idx = 0; idx < ops.length; idx++) {
@@ -417,14 +485,139 @@ export function gen(ops, start) {
         body.push(setE(op, a, sz, r, `${r}h`, op.next));
         break;
       }
-      case K.IMUL_GE: case K.IMUL_GEI: {
-        if (flagsLive) { interp(op); break; }                 // CF/OF of the product: the interpreter's imul2
+      case K.MUL: case K.IMUL1: {
         const a = op.mem ? ea(op) : null;
-        const s = getE(op, a, sz);
-        const b = op.k === K.IMUL_GEI ? [String(op.imm | 0)] : getReg(op.reg, sz);
-        body.push(setReg(op.reg, 32, `Math.imul(${s[0]}, ${b[0]})`, '0'));
+        const s = getE(op, a, sz), sg = op.k === K.IMUL1, p = T(), [l0, h0] = reg(0), [l2, h2] = reg(2);
+        let ovf, fz;
+        if (sz === 8) {
+          body.push(`const ${p} = ${sg ? `((${l0} << 24) >> 24) * ((${s[0]} << 24) >> 24)` : `(${l0} & 0xff) * ${s[0]}`};`);
+          body.push(setReg(0, 16, p, '0'));
+          ovf = sg ? `((${p} << 24) >> 24) !== ${p}` : `(${p} & 0xff00) !== 0`; fz = `szp(8, ${p}, 0)`;
+        } else if (sz === 16) {
+          body.push(`const ${p} = ${sg ? `((${l0} << 16) >> 16) * ((${s[0]} << 16) >> 16)` : `(${l0} & 0xffff) * ${s[0]}`};`);
+          body.push(setReg(0, 16, p, '0'), setReg(2, 16, `${p} >> 16`, '0'));
+          ovf = sg ? `((${p} << 16) >> 16) !== ${p}` : `(${p} >>> 16) !== 0`; fz = `szp(16, ${p}, 0)`;
+        } else if (sz === 32) {
+          body.push(`const ${p} = ${sg ? 'mulS32' : 'mulU32'}(${l0}, ${s[0]}), ${p}h = out.h;`);
+          body.push(`${l0} = ${p}; ${h0} = 0; ${l2} = ${p}h; ${h2} = 0;`);
+          ovf = sg ? `${p}h !== (${p} >> 31)` : `${p}h !== 0`; fz = `szp(32, ${p}, 0)`;
+        } else {
+          body.push(`const ${p} = ${sg ? 'mulS64' : 'mulU64'}(${l0}, ${h0}, ${s[0]}, ${s[1]}), ${p}1 = out.h, ${p}2 = out.w2, ${p}3 = out.w3;`);
+          body.push(`${l0} = ${p}; ${h0} = ${p}1; ${l2} = ${p}2; ${h2} = ${p}3;`);
+          ovf = sg ? `!(${p}2 === ${p}1 >> 31 && ${p}3 === ${p}1 >> 31)` : `(${p}2 | ${p}3) !== 0`; fz = `szp(64, ${p}, ${p}1)`;
+        }
+        if (flagsLive) body.push(`F = (F & ~${ARITH}) | ${fz} | (${ovf} ? ${CF | OF} : 0);`);
         break;
       }
+      case K.DIV: case K.IDIV: {
+        const a = op.mem ? ea(op) : null;
+        const s = getE(op, a, sz), [l0, h0] = reg(0), [l2, h2] = reg(2);
+        body.push(`if (!divide(${sz}, ${op.k === K.IDIV}, ${l0}, ${h0}, ${l2}, ${h2}, ${s[0]}, ${s[1]})) cpu.fault(0, OPS[${idx}], 'divide error');`);
+        if (sz === 8) body.push(setReg(0, 16, '(out.q & 0xff) | ((out.r & 0xff) << 8)', '0'));
+        else if (sz === 16) body.push(setReg(0, 16, 'out.q', '0'), setReg(2, 16, 'out.r', '0'));
+        else if (sz === 32) body.push(`${l0} = out.q; ${h0} = 0; ${l2} = out.r; ${h2} = 0;`);
+        else body.push(`${l0} = out.q; ${h0} = out.qh; ${l2} = out.r; ${h2} = out.rh;`);
+        break;
+      }
+      case K.IMUL_GE: case K.IMUL_GEI: {
+        const a = op.mem ? ea(op) : null;
+        const s = getE(op, a, sz), r = T();
+        const b = op.k === K.IMUL_GEI ? [String(op.imm | 0), String(op.immHi | 0)] : getReg(op.reg, sz).map((x) => { if (x === '0') return '0'; const t = T(); body.push(`const ${t} = ${x};`); return t; });
+        if (sz === 16) {
+          body.push(`const ${r}p = ((${s[0]} << 16) >> 16) * ((${b[0]} << 16) >> 16), ${r} = ${r}p & 0xffff;`);
+          body.push(setReg(op.reg, 16, r, '0'));
+          if (flagsLive) body.push(`F = (F & ~${ARITH}) | szp(16, ${r}, 0) | (((${r}p << 16) >> 16) !== ${r}p ? ${CF | OF} : 0);`);
+        } else if (sz === 32) {
+          body.push(`const ${r} = Math.imul(${s[0]}, ${b[0]});`);
+          body.push(setReg(op.reg, 32, r, '0'));
+          if (flagsLive) body.push(`F = (F & ~${ARITH}) | szp(32, ${r}, 0) | (${s[0]} * ${b[0]} !== ${r} ? ${CF | OF} : 0);`);
+        } else if (!flagsLive) {
+          // The low 64 bits of the product: lo*lo in full, the cross terms' low halves into the high half.
+          body.push(`const ${r} = mulU32(${s[0]}, ${b[0]}), ${r}h = (out.h + Math.imul(${s[0]}, ${b[1]}) + Math.imul(${s[1]}, ${b[0]})) | 0;`);
+          body.push(setReg(op.reg, 64, r, `${r}h`));
+        } else {
+          body.push(`const ${r} = mulS64(${s[0]}, ${s[1]}, ${b[0]}, ${b[1]}), ${r}h = out.h;`);
+          body.push(setReg(op.reg, 64, r, `${r}h`));
+          body.push(`F = (F & ~${ARITH}) | szp(64, ${r}, ${r}h) | (out.w2 === ${r}h >> 31 && out.w3 === ${r}h >> 31 ? 0 : ${CF | OF});`);
+        }
+        break;
+      }
+      case K.BT: {
+        let a = op.mem ? ea(op) : null, bit;
+        if (op.cnt >= 0) bit = String(op.cnt & (sz - 1));
+        else {
+          const [ol, oh] = getReg(op.reg, sz);
+          bit = T();
+          if (!op.mem) body.push(`const ${bit} = ${ol} & ${sz - 1};`);
+          else {
+            // A register bit offset on memory is a signed index into a bit string, not masked.
+            const off = T(), un = T(), a2 = T();
+            body.push(`const ${off} = ${sz === 64 ? `${oh} * ${TWO32} + (${ol} >>> 0)` : sz === 32 ? ol : `(${ol} << 16) >> 16`}, ${un} = Math.floor(${off} / ${sz}), ${bit} = ${off} - ${un} * ${sz}, ${a2} = ${a} + ${un} * ${sz >> 3};`);
+            a = a2;
+          }
+        }
+        const [l, h] = getE(op, a, sz), m = T();
+        body.push(`const ${m} = 1 << (${bit} & 31);`);
+        if (sz === 64) body.push(`F = (F & ~${CF}) | ((${bit} >= 32 ? ${h} : ${l}) & ${m} ? ${CF} : 0);`);
+        else body.push(`F = (F & ~${CF}) | (${l} & ${m} ? ${CF} : 0);`);
+        if (op.sub !== 0) {
+          const f = (x) => (op.sub === 1 ? `${x} | ${m}` : op.sub === 2 ? `${x} & ~${m}` : `${x} ^ ${m}`);
+          if (sz === 64) body.push(setE(op, a, sz, `(${bit} >= 32 ? ${l} : ${f(l)})`, `(${bit} >= 32 ? ${f(h)} : ${h})`, op.next));
+          else body.push(setE(op, a, sz, f(l), '0', op.next));
+        }
+        break;
+      }
+      case K.BSF: case K.BSR: {
+        const a = op.mem ? ea(op) : null;
+        const [l, h] = getE(op, a, sz), v = sz === 16 ? `(${l} & 0xffff)` : l, hh = sz === 64 ? h : '0', n = T();
+        const e = op.k === K.BSF ? `${v} !== 0 ? bsf32(${v}) : 32 + bsf32(${hh})` : `${hh} !== 0 ? 32 + bsr32(${hh}) : bsr32(${v})`;
+        body.push(`if (${v} === 0 && ${hh} === 0) F = (F & ~${ARITH}) | ${ZF}; else { const ${n} = ${e}; F = F & ~${ARITH}; ${setReg(op.reg, sz, n, '0')} }`);
+        break;
+      }
+      case K.BSWAP: {
+        const [l, h] = reg(op.rm);
+        if (sz === 64) body.push(`{ const t = ${l}; ${l} = bswap32(${h}); ${h} = bswap32(t); }`);
+        else if (sz === 32) body.push(`${l} = bswap32(${l}); ${h} = 0;`);
+        else body.push(`${l} &= ~0xffff;`);
+        break;
+      }
+      case K.CBW: {
+        const [l0, h0] = reg(0);
+        if (sz === 16) body.push(setReg(0, 16, `(${l0} << 24) >> 24`, '0'));
+        else if (sz === 32) body.push(`${l0} = (${l0} << 16) >> 16; ${h0} = 0;`);
+        else body.push(`${h0} = ${l0} >> 31;`);
+        break;
+      }
+      case K.CWD: {
+        const [l0, h0] = reg(0), [l2, h2] = reg(2);
+        if (sz === 16) body.push(setReg(2, 16, `(${l0} << 16) >> 31`, '0'));
+        else if (sz === 32) body.push(`${l2} = ${l0} >> 31; ${h2} = 0;`);
+        else body.push(`${l2} = ${h0} >> 31; ${h2} = ${l2};`);
+        break;
+      }
+      case K.SHLD: case K.SHRD: {
+        const a = op.mem ? ea(op) : null;
+        const d = getE(op, a, sz), s = getReg(op.reg, sz), r = T(), m = sz === 64 ? 63 : 31;
+        const cnt = op.cnt < 0 ? `(${reg(1)[0]} & ${m})` : String(op.cnt & m);
+        body.push(`const ${r} = shiftd(${op.k === K.SHLD}, ${sz}, ${d[0]}, ${d[1]}, ${s[0]}, ${s[1]}, ${cnt}, F), ${r}h = out.h; F = out.f;`);
+        body.push(setE(op, a, sz, r, `${r}h`, op.next));
+        break;
+      }
+      case K.FLAG:
+        body.push(['F ^= 1;', 'F &= ~1;', 'F |= 1;', `F &= ~${DF};`, `F |= ${DF};`][op.sub > 4 ? 4 : op.sub]);
+        break;
+      case K.LEAVE: {
+        const [l4, h4] = reg(4), [l5, h5] = reg(5), sp = T();
+        if (sz !== 64) { interp(op); break; }
+        body.push(`const ${sp} = ${h5} * ${TWO32} + (${l5} >>> 0);`);
+        const v = rd(sp, 64);
+        body.push(`${l4} = (${sp} + 8) % ${TWO32} | 0; ${h4} = Math.floor((${sp} + 8) / ${TWO32}) | 0; ${l5} = ${v[0]}; ${h5} = ${v[1]};`);
+        break;
+      }
+      case K.STR:
+        calls.add(idx);
+        body.push(`WB; strOp(cpu, OPS[${idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`);
+        break;
       case K.SETCC: {
         const a = op.mem ? ea(op) : null;
         body.push(setE(op, a, 8, `(${cond(op.cc)} ? 1 : 0)`, '0', op.next));
@@ -493,7 +686,7 @@ export function gen(ops, start) {
   void flagsAll;
   const code = body.join('\n').replace(/\bWB;/g, wb).replace(/\bRL;/g, rl);
   return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem;
-const ADDR = OPS.map((o) => o.addr);
+const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));
 return function block(budget, until) {
   ${decl}
   let F = cpu.flags, i = 0, c = 0;
@@ -502,7 +695,9 @@ return function block(budget, until) {
 ${code}
     }
   } catch (e) {
-    ${regs.map((n) => `rl[${n}] = L${n}; rh[${n}] = H${n};`).join(' ')} cpu.flags = F;
+    // A fault inside a call (the interpreter, strOp) leaves the registers and flags as the call left
+    // them (a REP op advanced RCX/RDI before it): the locals were written back before it, and are stale.
+    if (!CALL[i]) { ${regs.map((n) => `rl[${n}] = L${n}; rh[${n}] = H${n};`).join(' ')} cpu.flags = F; }
     if (!e.rec64) { cpu.rip = ADDR[i]; R.n = c + i; e.rec64 = true; }
     throw e;
   }
@@ -518,8 +713,11 @@ function translatable(op) {
     case K.INCDEC: case K.NOT: case K.NEG: case K.SHIFT: case K.SETCC: case K.CMOVCC: case K.NOP:
     case K.JCC: case K.JMP: case K.CALL: case K.JMP_E: case K.CALL_E:
       return true;
-    case K.IMUL_GE: case K.IMUL_GEI: return op.sz === 32;
-    case K.RET: return op.sz === 64;
+    case K.IMUL_GE: case K.IMUL_GEI: case K.MUL: case K.IMUL1: case K.DIV: case K.IDIV:
+    case K.BT: case K.BSF: case K.BSR: case K.BSWAP: case K.CBW: case K.CWD: case K.SHLD: case K.SHRD:
+    case K.FLAG: case K.STR:
+      return true;
+    case K.RET: case K.LEAVE: return op.sz === 64;
     default: return false;
   }
 }

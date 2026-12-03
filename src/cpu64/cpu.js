@@ -16,8 +16,8 @@ import { execX87 } from './x87.js';
 import { execX87Double } from './x87d.js';
 import { Rec64 } from './rec.js';
 import {
-  out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divU128, ltU64, neg64,
-  bsf32, bsr32, bswap32, MASK, CF, PF, AF, ZF, SF, DF, OF, ARITH,
+  out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divide,
+  bsf32, bsr32, bswap32, CF, PF, AF, ZF, SF, DF, OF, ARITH,
 } from './alu.js';
 
 const TWO32 = 4294967296;
@@ -556,62 +556,13 @@ export class CPU64 {
   }
 
   div(op, dl, dh) {
-    const sz = op.sz, signed = op.k === K.IDIV, de = () => new CpuFault(0, op.addr, 'divide error');
-    if (sz === 8 || sz === 16) {
-      const M = MASK[sz];
-      let n, d;
-      if (sz === 8) n = this.rl[0] & 0xffff; else n = ((this.rl[2] & 0xffff) * 65536 + (this.rl[0] & 0xffff));
-      d = dl & M;
-      if (signed) { n = sz === 8 ? (n << 16) >> 16 : n | 0; d = sz === 8 ? (d << 24) >> 24 : (d << 16) >> 16; }
-      if (d === 0) throw de();
-      const q = Math.trunc(n / d), r = n - q * d;
-      if (signed ? (q > (M >> 1) || q < -((M >> 1) + 1)) : q > M) throw de();
-      if (sz === 8) this.setReg(0, 16, (q & 0xff) | ((r & 0xff) << 8), 0);
-      else { this.setReg(0, 16, q, 0); this.setReg(2, 16, r, 0); }
-      return;
-    }
-    // 32: EDX:EAX / r32 — 64: RDX:RAX / r64, as 128/64 on limbs.
-    let n0, n1, n2, n3, vl, vh;
-    if (sz === 32) { n0 = this.rl[0]; n1 = this.rl[2]; n2 = 0; n3 = 0; vl = dl; vh = 0; }
-    else { n0 = this.rl[0]; n1 = this.rh[0]; n2 = this.rl[2]; n3 = this.rh[2]; vl = dl; vh = dh; }
-    if ((vl | vh) === 0) throw de();
-    let nneg = false, dneg = false;
-    if (signed) {
-      if (sz === 32) {
-        if (n1 < 0) { nneg = true; n0 = neg64(n0, n1); n1 = out.h; }
-        if (vl < 0) { dneg = true; vl = -vl | 0; }
-      } else {
-        if (n3 < 0) {                                         // negate the 128-bit dividend
-          nneg = true;
-          n0 = ~n0; n1 = ~n1; n2 = ~n2; n3 = ~n3;
-          let c = 1, t;
-          t = (n0 >>> 0) + c; n0 = t | 0; c = t >= TWO32 ? 1 : 0;
-          t = (n1 >>> 0) + c; n1 = t | 0; c = t >= TWO32 ? 1 : 0;
-          t = (n2 >>> 0) + c; n2 = t | 0; c = t >= TWO32 ? 1 : 0;
-          n3 = (n3 + c) | 0;
-        }
-        if (vh < 0) { dneg = true; vl = neg64(vl, vh); vh = out.h; }
-      }
-    }
-    // The quotient must fit: high half of the dividend below the divisor (unsigned).
-    if (sz === 32 ? !((n1 >>> 0) < (vl >>> 0) || signed) : !ltU64(n2, n3, vl, vh)) throw de();
-    divU128(n0, n1, n2, n3, vl, vh);
-    let ql = out.q, qh = out.qh, rl = out.r, rh = out.rh;
-    if (signed) {
-      const qneg = nneg !== dneg;
-      if (sz === 32) {
-        // q must fit in a signed 32: |q| <= 2^31 if negative, < 2^31 if positive
-        if (qh !== 0 || (qneg ? (ql >>> 0) > 0x80000000 : (ql >>> 0) > 0x7fffffff)) throw de();
-        if (qneg) ql = -ql | 0;
-        if (nneg) rl = -rl | 0;
-      } else {
-        if (qneg ? ((qh >>> 0) > 0x80000000 || (qh === (0x80000000 | 0) && ql !== 0)) : qh < 0) throw de();
-        if (qneg) { ql = neg64(ql, qh); qh = out.h; }
-        if (nneg) { rl = neg64(rl, rh); rh = out.h; }
-      }
-    }
-    if (sz === 32) { this.setReg(0, 32, ql, 0); this.setReg(2, 32, rl, 0); }
-    else { this.rl[0] = ql; this.rh[0] = qh; this.rl[2] = rl; this.rh[2] = rh; }
+    const sz = op.sz;
+    if (!divide(sz, op.k === K.IDIV, this.rl[0], this.rh[0], this.rl[2], this.rh[2], dl, dh)) throw new CpuFault(0, op.addr, 'divide error');
+    const q = out.q, r = out.r;
+    if (sz === 8) this.setReg(0, 16, (q & 0xff) | ((r & 0xff) << 8), 0);
+    else if (sz === 16) { this.setReg(0, 16, q, 0); this.setReg(2, 16, r, 0); }
+    else if (sz === 32) { this.setReg(0, 32, q, 0); this.setReg(2, 32, r, 0); }
+    else { this.rl[0] = q; this.rh[0] = out.qh; this.rl[2] = r; this.rh[2] = out.rh; }
   }
 
   bt(op) {

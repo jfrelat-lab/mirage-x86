@@ -36,6 +36,7 @@ import { MM0 } from '../src/cpu64/sse.js';
 import { f80ToNumber, numberToF80 } from '../src/f80.js';
 import { CASES as HAND, LAYOUT, SCRATCH_PATTERN, STACK_PATTERN, ROSETTA_RULES } from './x64-cases.mjs';
 import { generateCases, hex64 } from './x64-gen.mjs';
+import { REC_CASES, REC_LAYOUT } from './x64-rec-cases.mjs';
 import { generateSseCases } from './x64-gen-sse.mjs';
 import { generateMmxCases } from './x64-gen-mmx.mjs';
 import { generateX87Cases, f80Mem, UC_X87_RULES } from './x64-gen-x87.mjs';
@@ -513,6 +514,31 @@ const KILL = [0x4d, 0x85, 0xdb];                                 // TEST R11,R11
     const a = runMirage(c), b = runMirage(c, 'exact', 'rec');
     if (key(a) === key(b) && a.regs.rdx === '0000000000000006') rec.same++;
     else recFails.push(`${c.n}: rdx ${b.regs.rdx} want ${a.regs.rdx} (6)`);
+  }
+  // Oracle-free: the recompiler's REP MOVS/STOS fast path (rec.js strOp), which needs a memory that
+  // gives its bytes (u8, p) as LxMemory does; SplitMemory does not, so these run on one FlatMemory,
+  // on both engines, and end in the same registers, flags, fault and memory, byte for byte.
+  {
+    const { BASE, SIZE } = REC_LAYOUT;
+    const runRep = (t, engine) => {
+      const size = t.size || SIZE, fm = new FlatMemory(BASE, size);
+      for (let i = 0; i < size; i++) fm.u8[i] = (i * 7 + (i >> 8)) & 0xff;
+      fm.write(BASE, t.code);
+      const cpu = new CPU64(fm, { engine });
+      for (const [n, v] of Object.entries(t.regs)) { const [l, h] = Array.isArray(v) ? v : [v % 4294967296, Math.floor(v / 4294967296)]; cpu.rl[n] = l | 0; cpu.rh[n] = h | 0; }
+      cpu.flags = 0x202; cpu.fsBase = BASE + 0x1000; cpu.rip = BASE; if (t.x0) { cpu.x32[0] = t.x0[0]; cpu.x32[1] = t.x0[1]; }
+      let fault = null;
+      try { cpu.run(BASE + t.code.length, 1e6); } catch (e) { if (e instanceof CpuFault || e instanceof PageFault) fault = e.message; else throw e; }
+      return { rip: cpu.rip, rl: [...cpu.rl], rh: [...cpu.rh], flags: cpu.flags, fault, mem: Buffer.from(fm.u8).toString('base64') };
+    };
+    for (const t of REC_CASES) {
+      rec.cases++;
+      const a = runRep(t, 'interp'), b = runRep(t, 'rec');
+      const d = Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+      if (t.want && a.rl[t.want[0]] !== t.want[1]) d.push(`r${t.want[0]} ${a.rl[t.want[0]]} (interpreter) want ${t.want[1]}`);
+      if (!d.length) rec.same++;
+      else recFails.push(`rec hand: ${t.n}: ${d.map((k) => (k === 'mem' ? 'memory differs' : `${k}=${JSON.stringify(b[k]).slice(0, 80)} want ${JSON.stringify(a[k]).slice(0, 80)}`)).join(', ')}`);
+    }
   }
   ran++;
   if (!recFails.length) pass++;

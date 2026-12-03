@@ -32,6 +32,8 @@ export class FlatMemory {
   w8(a, v) { this.u8[this._o(a, 1, true)] = v; }
   w16(a, v) { const o = this._o(a, 2, true), u = this.u8; u[o] = v; u[o + 1] = v >> 8; }
   w32(a, v) { const o = this._o(a, 4, true), u = this.u8; u[o] = v; u[o + 1] = v >> 8; u[o + 2] = v >> 16; u[o + 3] = v >> 24; }
+  /** The offset in u8 of the byte at `a` (a bulk copy's view, as LxMemory's). */
+  p(a, w) { return this._o(a, 1, w); }
   /** Copy bytes in (loader / test harness). */
   write(a, bytes) { this.u8.set(bytes, this._o(a, bytes.length, true)); }
   read(a, n) { const o = this._o(a, n, false); return this.u8.slice(o, o + n); }
