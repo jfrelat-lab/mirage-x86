@@ -10,16 +10,19 @@
 // Rosetta's runtime and dyld (0x1_0000_0000 to about 0x1_0889_0000; a MAP_FIXED over them hangs the
 // process, so the addresses are asked for and checked).
 //
-// Each case runs in a child process: a trampoline loads MXCSR, MM0-7, XMM0-15, RFLAGS and the 16
-// GPRs and jumps to the code. The code is followed by an epilogue that stores what the signal
-// context does not show under Rosetta — MOVQ [rip+d] of MM0-7, FNSTENV — then INT3. Every way out
+// Each case runs in a child process: a trampoline loads MXCSR, MM0-7 (or, for an x87 case, the
+// whole x87 state by FRSTOR), XMM0-15, RFLAGS and the 16 GPRs and jumps to the code. The code is
+// followed by an epilogue that stores what the signal context does not show under Rosetta — MOVQ
+// [rip+d] of MM0-7, FNSTENV, FNSAVE — then INT3. Every way out
 // (the INT3 or a fault) is a signal, taken on an alternate stack; the handler prints the state from
 // the ucontext and the epilogue's area, and the child exits. (A siglongjmp or a sigreturn out of a
 // SIGILL handler leaves Rosetta's state broken for the next case; a process per case does not.)
 // FS and GS bases cannot be set from user mode here: the driver leaves out the cases that use them.
 //
-// Input, one case per line: code flags r0..r15 x0..x15 mm0..mm7 scratch-hex
-// Output, one line per case: OK rflags rip r0..r15 x0..x15 mxcsr fsw ftw(full) mm0..mm7 scratch stack
+// Input, one case per line: code flags r0..r15 x0..x15 mm0..mm7 scratch-hex frstor-image-hex|-
+// Output, one line per case: OK rflags rip r0..r15 x0..x15 mxcsr fsw ftw(full) mm0..mm7 scratch stack fnsave-hex
+// (FNSAVE's 108 bytes: R0-R7 in stack order, CW, SW and the full tag word. Rosetta stores the
+// indefinite for an empty register, whatever it held: the gate compares only the tags there.)
 //                        or: SIG signo si_code trapno err rip addr
 
 #include <stdio.h>
@@ -55,14 +58,22 @@ struct st {                       // offsets used by the trampoline below
 };
 struct st S;
 uint64_t case_rip;
+uint8_t use_frstor;               // an x87 case: FRSTOR this image instead of FNINIT + MOVQ MM0-7
+uint8_t fpimg[108];
 
 __asm__(
   ".globl _enter_case\n"
   "_enter_case:\n"
   "  movq %rdi, %rax\n"
+  "  cmpb $0, _use_frstor(%rip)\n"
+  "  je 1f\n"
+  "  frstor _fpimg(%rip)\n"
+  "  jmp 2f\n"
+  "1:\n"
   "  fninit\n"
   "  movq 416(%rax), %mm0\n  movq 424(%rax), %mm1\n  movq 432(%rax), %mm2\n  movq 440(%rax), %mm3\n"
   "  movq 448(%rax), %mm4\n  movq 456(%rax), %mm5\n  movq 464(%rax), %mm6\n  movq 472(%rax), %mm7\n"
+  "2:\n"
   "  ldmxcsr 144(%rax)\n"
   "  movdqu 160(%rax), %xmm0\n  movdqu 176(%rax), %xmm1\n  movdqu 192(%rax), %xmm2\n  movdqu 208(%rax), %xmm3\n"
   "  movdqu 224(%rax), %xmm4\n  movdqu 240(%rax), %xmm5\n  movdqu 256(%rax), %xmm6\n  movdqu 272(%rax), %xmm7\n"
@@ -106,6 +117,7 @@ static void handler(int sig, siginfo_t *si, void *ctx) {
     for (int i = 0; i < 8; i++) { uint64_t v; memcpy(&v, sv + 8 * i, 8); put(" %016llx", v); }
     bytes(AT(SCRATCH), SCRATCH_LEN);
     bytes(AT(STACK_LO), STACK_LEN);
+    bytes(AT(SAVE) + 128, 108);     // FNSAVE: the x87 environment, then ST0-7 of 80 bits each
     buf[bl++] = '\n';
   }
   write(1, buf, bl);
@@ -124,13 +136,15 @@ int main(void) {
   while (fgets(line, sizeof line, stdin)) {
     char *tok[64]; int nt = 0;
     for (char *p = strtok(line, " \n"); p && nt < 64; p = strtok(0, " \n")) tok[nt++] = p;
-    if (nt != 1 + 1 + 16 + 16 + 8 + 1) { printf("BAD %d\n", nt); fflush(stdout); continue; }
+    if (nt != 1 + 1 + 16 + 16 + 8 + 1 + 1) { printf("BAD %d\n", nt); fflush(stdout); continue; }
     uint8_t code[4096]; n = hexbytes(tok[0], code);
     S.rflags = h64(tok[1]);
     for (int i = 0; i < 16; i++) S.r[i] = h64(tok[2 + i]);
     for (int i = 0; i < 16; i++) { uint8_t b[16]; hexbytes(tok[18 + i], b); for (int k = 0; k < 16; k++) S.x[i][k] = b[15 - k]; }
     for (int i = 0; i < 8; i++) S.mm[i] = h64(tok[34 + i]);
     S.mxcsr = 0x1f80;
+    use_frstor = tok[43][0] != '-';
+    if (use_frstor) hexbytes(tok[43], fpimg);
     fflush(stdout);
     pid_t pid = fork();
     if (pid == 0) {
@@ -145,12 +159,13 @@ int main(void) {
       for (int i = 0; i < STACK_LEN; i++) AT(STACK_LO)[i] = (i * 13 + 0x5a) & 0xff;
       memset(AT(CODE), 0, 256);
       memcpy(AT(CODE), code, n);
-      // The epilogue: MOVQ [rip+d], MM0..MM7; FNSTENV [rip+d]; INT3.
+      // The epilogue: MOVQ [rip+d], MM0..MM7; FNSTENV [rip+d]; FNSAVE [rip+d]; INT3.
       uint8_t *e = AT(CODE) + n; int k = 0;
-      for (int i = 0; i < 9; i++) {
-        uint64_t at = SAVE + (i < 8 ? 8 * i : 64);
+      for (int i = 0; i < 10; i++) {
+        uint64_t at = SAVE + (i < 8 ? 8 * i : i == 8 ? 64 : 128);
         if (i < 8) { e[k++] = 0x0f; e[k++] = 0x7f; e[k++] = 0x05 | i << 3; }
-        else { e[k++] = 0xd9; e[k++] = 0x35; }
+        else if (i == 8) { e[k++] = 0xd9; e[k++] = 0x35; }
+        else { e[k++] = 0xdd; e[k++] = 0x35; }
         int32_t d = (int32_t)(at - (CODE + n + k + 4)); memcpy(e + k, &d, 4); k += 4;
       }
       e[k] = 0xcc; epi = k;

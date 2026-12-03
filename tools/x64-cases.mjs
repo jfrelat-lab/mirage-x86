@@ -492,6 +492,12 @@ export const CASES = [
   { s: 11, n: 'PSRLQ MM0,MM1 with a count above 2^32', code: [0x0f, 0xd3, 0xc1], mm: { 0: MIX, 1: '0x100000001' } },
   { s: 11, n: 'MOVNTQ [RBX],MM2', code: [0x0f, 0xe7, 0x13], regs: { rbx: S(0x50) }, mm: { 2: MIX } },
   { s: 11, n: 'PADDQ MM0,MM1 carries across halves', code: [0x0f, 0xd4, 0xc1], mm: { 0: '0x00000000ffffffff', 1: '0x0000000000000001' } },
+
+  // ---- stage 12: x87 (most cases are generated, x64-gen-x87.mjs) ----
+  // The quotient's 32 guard bits read as an exact tie (0x80000000); only a 1 past them breaks it.
+  // Rounded to nearest at 64 bits: up to ...0001, not to the even ...0000.
+  { s: 12, n: 'FDIV ST0,ST1: a tie broken past the guard word', code: [0xd8, 0xf1],
+    fpu: { cw: 0x37f, top: 0, st: ['3fff8000000100000000', '3fff800000007fffffff'] } },
 ];
 
 // Where Rosetta 2 (macOS 15.6, M1 Pro) is wrong, for every case, generated ones included: `op` picks

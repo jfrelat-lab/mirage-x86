@@ -12,7 +12,9 @@
 // area and stack window, FS/GS bases) and stops when RIP reaches the end of the case's bytes.
 // Compared: the 16 GPRs, XMM0-15, MM0-7, the arithmetic flags and DF (minus the case's
 // architecturally undefined ones), the scratch area, the stack window and the end RIP; the x87 tag
-// word against Unicorn only (Rosetta keeps MMX apart from the x87 registers). A case an oracle
+// word against Unicorn only for MMX cases (Rosetta keeps MMX apart from the x87 registers). An x87
+// case (stage 12) compares R0-R7 whole, the tags, FSW and FCW with both, Rosetta's by FRSTOR and
+// FNSAVE; where Unicorn's x87 is wrong (an empty register, UC_X87_RULES) Rosetta alone. A case an oracle
 // could not finish must fault in MIRAGE too. Both expectations are committed, so the gate needs
 // neither Python, Unicorn, a Mac nor Rosetta.
 //
@@ -35,6 +37,7 @@ import { CASES as HAND, LAYOUT, SCRATCH_PATTERN, STACK_PATTERN, ROSETTA_RULES } 
 import { generateCases, hex64 } from './x64-gen.mjs';
 import { generateSseCases } from './x64-gen-sse.mjs';
 import { generateMmxCases } from './x64-gen-mmx.mjs';
+import { generateX87Cases, f80Mem, UC_X87_RULES } from './x64-gen-x87.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXPECTED = join(HERE, 'x64-uc-expected.json'), ROSETTA = join(HERE, 'x64-rosetta-expected.json');
@@ -54,7 +57,7 @@ const norm = (c) => {
   const mm = c.mm && Object.fromEntries(Object.entries(c.mm).map(([k, v]) => [k, hexN(v).slice(2)]));
   return { ...c, regs, ...(hw ? { hw } : {}), ...(xmm ? { xmm } : {}), ...(mm ? { mm } : {}) };
 };
-const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases()].map(norm);
+const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases(), ...generateX87Cases()].map(norm);
 
 // The expectations are stored as differences from each case's initial state (registers that
 // changed, runs of scratch and stack bytes that changed), which keeps the committed files small.
@@ -63,6 +66,35 @@ const SCRATCH0 = hexPattern(SCRATCH_PATTERN, L.SCRATCH_LEN), STACK0 = hexPattern
 const XMM0 = '0'.repeat(32), MMZ = '0'.repeat(16), FTW0 = 0xff;   // every side starts with MM0-7 loaded: all valid
 const initXmmOf = (c) => Array.from({ length: 16 }, (_, i) => (c.xmm && c.xmm[i]) || XMM0);
 const initMmOf = (c) => Array.from({ length: 8 }, (_, i) => (c.mm && c.mm[i]) || MMZ);
+/**
+ * An x87 case's starting state (`fpu`: { cw, top, st: [ST0..] }, x64-gen-x87.mjs): R0-R7 by physical
+ * number as 20 hex digits, CW, SW (TOP alone), the full tag word (00 valid, 11 empty) and the abridged one.
+ */
+const F80Z = '0'.repeat(20);
+function fpuState(c) {
+  const f = c.fpu, r = Array(8).fill(F80Z); let tag = 0xffff, ftw = 0;
+  f.st.forEach((v, i) => { const p = (f.top + i) & 7; r[p] = v; tag &= ~(3 << (2 * p)); ftw |= 1 << p; });
+  return { cw: f.cw, sw: f.top << 11, tag, ftw, r };
+}
+/** The 108 bytes FRSTOR takes (32-bit layout, as in 64-bit mode without REX.W): the environment, then ST0-ST7. */
+function frstorImage(c) {
+  const s = fpuState(c), w16 = (v) => { const h = v.toString(16).padStart(4, '0'); return h.slice(2) + h.slice(0, 2) + 'ffff'; };
+  let img = w16(s.cw) + w16(s.sw) + w16(s.tag) + '00'.repeat(16);
+  for (let i = 0; i < 8; i++) img += f80Mem(s.r[(c.fpu.top + i) & 7]);
+  return img;
+}
+/** FNSAVE's 108 bytes (hex) as { fp (physical), fsw, fcw, ftw }. */
+function fromFnsave(h) {
+  const b = (k) => parseInt(h.slice(2 * k, 2 * k + 2), 16), w = (k) => b(k) | (b(k + 1) << 8);
+  const fsw = w(4), top = (fsw >> 11) & 7, tag = w(8), fp = Array(8);
+  for (let i = 0; i < 8; i++) { let v = ''; for (let k = 9; k >= 0; k--) v += h.slice(2 * (28 + 10 * i + k), 2 * (28 + 10 * i + k) + 2); fp[(top + i) & 7] = v; }
+  let ftw = 0; for (let p = 0; p < 8; p++) if (((tag >> (2 * p)) & 3) !== 3) ftw |= 1 << p;
+  return { fp, fsw, fcw: w(0), ftw };
+}
+/** FSW bits compared: TOP, C3-C0, and the exception flags with SF (not ES and B, which follow from them).
+ *  Unicorn (QEMU 5) sets neither the exception flags nor C1 (the rounding direction): against it, TOP, C3 C2 C0. */
+const FSWMASK = 0x7f7f, FSWMASK_UC = 0x7d00;
+
 /** The scratch area a case starts from: the pattern, with the case's `init` bytes written over it. */
 const scratch0 = (c) => { let s = SCRATCH0; for (const [o, h] of c.init || []) s = s.slice(0, 2 * o) + h + s.slice(2 * o + h.length); return s; };
 const initRegs = (c) => Object.fromEntries(REG_NAMES.map((r) => [r, (c.regs[r] || (r === 'rsp' ? hex64(L.RSP0) : '0x0000000000000000')).slice(2)]));
@@ -88,7 +120,13 @@ function pack(c, g) {
   for (let i = 0; i < 16; i++) if (g.xmm[i] !== x0[i]) xmm[i] = g.xmm[i];
   const m0 = initMmOf(c), mm = {};
   for (let i = 0; i < 8; i++) if (g.mm[i] !== m0[i]) mm[i] = g.mm[i];
-  return { regs, ...(Object.keys(xmm).length ? { xmm } : {}), ...(Object.keys(mm).length ? { mm } : {}),
+  let x87 = {};
+  if (c.fpu) {
+    const r0 = fpuState(c).r, fp = {};
+    for (let p = 0; p < 8; p++) if (g.fp[p] !== r0[p]) fp[p] = g.fp[p];
+    x87 = { fp, fsw: g.fsw, fcw: g.fcw };
+  }
+  return { regs, ...(Object.keys(xmm).length ? { xmm } : {}), ...(Object.keys(mm).length ? { mm } : {}), ...x87,
     ...(g.ftw !== undefined && g.ftw !== FTW0 ? { ftw: g.ftw } : {}),
     flags: g.flags, mem: runs(g.mem, scratch0(c)), stack: runs(g.stack, STACK0) };
 }
@@ -96,14 +134,16 @@ function unpack(c, w) {
   if (w.error || w.skip) return w;
   const xmm = initXmmOf(c); for (const [i, v] of Object.entries(w.xmm || {})) xmm[i] = v;
   const mm = initMmOf(c); for (const [i, v] of Object.entries(w.mm || {})) mm[i] = v;
-  return { regs: { ...initRegs(c), ...w.regs }, xmm, mm, ftw: w.ftw ?? FTW0, flags: w.flags, mem: unruns(w.mem, scratch0(c)), stack: unruns(w.stack, STACK0) };
+  let x87 = {};
+  if (c.fpu) { const fp = [...fpuState(c).r]; for (const [p, v] of Object.entries(w.fp || {})) fp[p] = v; x87 = { fp, fsw: w.fsw, fcw: w.fcw }; }
+  return { regs: { ...initRegs(c), ...w.regs }, xmm, mm, ...x87, ftw: w.ftw ?? FTW0, flags: w.flags, mem: unruns(w.mem, scratch0(c)), stack: unruns(w.stack, STACK0) };
 }
 const save = (file, got) => writeFileSync(file, '[\n' + got.map((g, i) => JSON.stringify({ n: CASES[i].n, ...pack(CASES[i], g) })).join(',\n') + '\n]\n');
 
 if (args.includes('--capture')) {
   const dir = mkdtempSync(join(tmpdir(), 'x64-uc-'));
   const inFile = join(dir, 'cases.json'), outFile = join(dir, 'expected.json'), layout = join(dir, 'layout.json');
-  writeFileSync(inFile, JSON.stringify(CASES.map(({ code, regs, flags, xmm, mm, init }) => ({ code, regs, flags, xmm, mm, init }))));
+  writeFileSync(inFile, JSON.stringify(CASES.map((c) => { const { code, regs, flags, xmm, mm, init } = c; return { code, regs, flags, xmm, mm, init, ...(c.fpu ? { fpu: fpuState(c) } : {}) }; })));
   writeFileSync(layout, JSON.stringify(L));
   console.log(execFileSync('python3', [join(HERE, 'uc-capture64.py'), inFile, outFile, layout]).toString().trim());
   const got = JSON.parse(readFileSync(outFile, 'utf8'));
@@ -130,7 +170,7 @@ if (args.includes('--capture-rosetta')) {
   const lines = CASES.filter((_, i) => run[i]).map((c) => {
     const r0 = initRegs(c);
     return [Buffer.from(c.code).toString('hex'), (0x202 | (c.flags || 0)).toString(16), ...REG_NAMES.map((r) => r0[r]),
-      ...initXmmOf(c), ...initMmOf(c), scratch0(c)].join(' ');
+      ...initXmmOf(c), ...initMmOf(c), scratch0(c), c.fpu ? frstorImage(c) : '-'].join(' ');
   });
   const outLines = execFileSync('arch', ['-x86_64', bin], { input: lines.join('\n') + '\n', maxBuffer: 1 << 30 }).toString().trim().split('\n');
   if (outLines.length !== lines.length) throw new Error(`rosetta: ${outLines.length} results for ${lines.length} cases`);
@@ -142,7 +182,8 @@ if (args.includes('--capture-rosetta')) {
     if (t[0] !== 'OK') throw new Error(`rosetta: ${t.slice(0, 3).join(' ')}`);
     const regs = Object.fromEntries(REG_NAMES.map((r, n) => [r, t[3 + n]]));
     const xmm = t.slice(19, 35), mm = t.slice(38, 46);
-    return { regs, xmm, mm, flags: parseInt(t[1], 16) & L.FLAGMASK, mem: t[46], stack: t[47] };
+    const x87 = c.fpu ? fromFnsave(t[48]) : {};
+    return { regs, xmm, mm, ...x87, flags: parseInt(t[1], 16) & L.FLAGMASK, mem: t[46], stack: t[47] };
   });
   save(ROSETTA, got);
   console.log(`rosetta (x86-64): captured ${k} cases, ${CASES.length - k} left out (FS/GS) -> ${ROSETTA}`);
@@ -183,6 +224,11 @@ function runMirage(c) {
   const m0 = initMmOf(c);
   for (let i = 0; i < 8; i++) { const o = (MM0 + i) * 4; cpu.x32[o] = parseInt(m0[i].slice(8), 16) | 0; cpu.x32[o + 1] = parseInt(m0[i].slice(0, 8), 16) | 0; cpu.x32[o + 2] = 0xffff; }
   cpu.ftw = FTW0;
+  if (c.fpu) {                                       // an x87 case: R0-R7 whole, CW, TOP, the tags
+    const s = fpuState(c);
+    for (let p = 0; p < 8; p++) { const o = (MM0 + p) * 4, h = s.r[p]; cpu.x32[o] = parseInt(h.slice(12), 16) | 0; cpu.x32[o + 1] = parseInt(h.slice(4, 12), 16) | 0; cpu.x32[o + 2] = parseInt(h.slice(0, 4), 16); }
+    cpu.ftw = s.ftw; cpu.fsw = s.sw; cpu.fcw = s.cw;
+  }
   cpu.rip = L.CODE;
   const end = L.CODE + c.code.length;
   let fault = null;
@@ -193,7 +239,8 @@ function runMirage(c) {
   const xmm = [], mm = [], exp = [];
   for (let i = 0; i < 16; i++) { let h = ''; for (let k = 3; k >= 0; k--) h += h32(cpu.x32[i * 4 + k]); xmm.push(h); }
   for (let i = 0; i < 8; i++) { const o = (MM0 + i) * 4; mm.push(h32(cpu.x32[o + 1]) + h32(cpu.x32[o])); exp.push(cpu.x32[o + 2] & 0xffff); }
-  return { fault, regs, xmm, mm, exp, ftw: cpu.ftw, fsw: cpu.fsw, flags: cpu.flags & L.FLAGMASK, rip: cpu.rip, end,
+  const fp = mm.map((m, i) => exp[i].toString(16).padStart(4, '0') + m);
+  return { fault, regs, xmm, mm, exp, fp, ftw: cpu.ftw, fsw: cpu.fsw, fcw: cpu.fcw, flags: cpu.flags & L.FLAGMASK, rip: cpu.rip, end,
     mem: hexBytes(L.SCRATCH, L.SCRATCH_LEN), stack: hexBytes(L.STACK_LO, L.STACK_LEN) };
 }
 
@@ -217,7 +264,8 @@ function compare(c, g, w, hw, ftw, ignore = []) {
     // silicon values given in `hw` can be checked.
     if (g.fault) diffs.push(`mirage faulted: ${g.fault.message}`);
     for (const [k, v] of Object.entries(hw)) {
-      const got = k.startsWith('xmm') ? g.xmm[Number(k.slice(3))] : k.startsWith('mm') ? g.mm[Number(k.slice(2))] : k === 'ftw' ? g.ftw : g.regs[k];
+      const got = k.startsWith('xmm') ? g.xmm[Number(k.slice(3))] : k.startsWith('mm') ? g.mm[Number(k.slice(2))] : k.startsWith('fp') ? g.fp[Number(k.slice(2))]
+        : k === 'ftw' ? g.ftw : k === 'fsw' ? g.fsw & FSWMASK : g.regs[k];
       if (got !== v) diffs.push(`${k}=${got} want ${v} (silicon)`);
     }
   } else if (w.error) {
@@ -234,8 +282,19 @@ function compare(c, g, w, hw, ftw, ignore = []) {
     if (c.fault) diffs.push('declared to fault, oracle did not');
     if (!ignore.includes('regs')) for (const r of REG_NAMES) { const v = (hw && hw[r]) || w.regs[r]; if (g.regs[r] !== v) diffs.push(`${r}=${g.regs[r]} want ${v}`); }
     for (let x = 0; x < 16; x++) { const v = (hw && hw['xmm' + x]) || w.xmm[x]; if (g.xmm[x] !== v) diffs.push(`xmm${x}=${g.xmm[x]} want ${v}`); }
-    for (let x = 0; x < 8; x++) { const v = (hw && hw['mm' + x]) || w.mm[x]; if (g.mm[x] !== v) diffs.push(`mm${x}=${g.mm[x]} want ${v}`); }
-    if (ftw) { const v = hw && hw.ftw !== undefined ? hw.ftw : w.ftw; if (g.ftw !== v) diffs.push(`ftw=${g.ftw.toString(16)} want ${v.toString(16)}`); }
+    // An x87 case is compared on R0-R7 whole; Rosetta's MM registers are not the x87 ones (they are not aliased there).
+    if (!c.fpu || ftw) for (let x = 0; x < 8; x++) { const v = (hw && hw['mm' + x]) || w.mm[x]; if (g.mm[x] !== v) diffs.push(`mm${x}=${g.mm[x]} want ${v}`); }
+    if (ftw || c.fpu) { const v = hw && hw.ftw !== undefined ? hw.ftw : w.ftw; if (g.ftw !== v) diffs.push(`ftw=${g.ftw.toString(16)} want ${v.toString(16)}`); }
+    if (c.fpu) {
+      // Rosetta's FNSAVE writes the indefinite for an empty register, whatever it held: only the tags are compared there.
+      for (let p = 0; p < 8; p++) {
+        if (!ftw && !((w.ftw >> p) & 1)) continue;
+        const v = (hw && hw['fp' + p]) || w.fp[p]; if (g.fp[p] !== v) diffs.push(`R${p}=${g.fp[p]} want ${v}`);
+      }
+      const m = ftw ? FSWMASK_UC : FSWMASK, sw = hw && hw.fsw !== undefined ? hw.fsw & m : w.fsw & m;   // ftw: the Unicorn side
+      if ((g.fsw & m) !== sw) diffs.push(`fsw=${(g.fsw & m).toString(16)} want ${sw.toString(16)}`);
+      if (g.fcw !== w.fcw) diffs.push(`fcw=${g.fcw.toString(16)} want ${w.fcw.toString(16)}`);
+    }
     const mask = L.FLAGMASK & ~(c.undef || 0);
     if (!ignore.includes('flags') && (g.flags & mask) !== (w.flags & mask)) diffs.push(`flags=${(g.flags & mask).toString(16)} want ${(w.flags & mask).toString(16)}`);
     let k = firstDiff(g.mem, w.mem); if (k >= 0) diffs.push(`scratch[+0x${k.toString(16)}]=${g.mem.slice(2 * k, 2 * k + 2)} want ${w.mem.slice(2 * k, 2 * k + 2)}`);
@@ -249,11 +308,13 @@ function compare(c, g, w, hw, ftw, ignore = []) {
 function keyOf(c, s, isMirage) {
   if (isMirage ? s.fault : s.error) return 'fault';
   if (isMirage && s.rip !== s.end) return 'stray';
-  return [REG_NAMES.map((r) => s.regs[r]).join(), s.xmm.join(), s.mm.join(), s.flags & L.FLAGMASK & ~(c.undef || 0), s.mem, s.stack].join('|');
+  const x87 = c.fpu ? [s.fp.map((v, p) => ((s.ftw >> p) & 1 ? v : 'empty')).join(), s.fsw & FSWMASK_UC, s.ftw, s.fcw] : [s.mm.join()];
+  return [REG_NAMES.map((r) => s.regs[r]).join(), s.xmm.join(), ...x87, s.flags & L.FLAGMASK & ~(c.undef || 0), s.mem, s.stack].join('|');
 }
 
 const stageMax = Number(argv('--stage') || 99), filter = argv('-k');
-let pass = 0, ran = 0, faults = 0;
+let pass = 0, ran = 0, faults = 0, ucTagCases = 0;
+const ucRuleCases = new Map(), ucRuleHits = new Map();   // UC_X87_RULES: cases under each, and those where Unicorn does differ
 const fails = [], perStage = {}, ruleHits = new Map();
 const CLASSES = ['all three agree', 'Unicorn alone differs', 'Rosetta alone differs', 'cpu64 alone differs', 'all three differ', 'Rosetta cannot run it (FS/GS)'];
 const three = Object.fromEntries(CLASSES.map((k) => [k, []]));
@@ -263,7 +324,15 @@ for (let i = 0; i < CASES.length; i++) {
   ran++;
   const st = (perStage[c.s] ||= { pass: 0, fail: 0 });
   const w = unpack(c, want[i]), r = unpack(c, wantR[i]), g = runMirage(c);
-  const diffs = compare(c, g, w, c.hw, true).map((d) => 'unicorn: ' + d);
+  // An x87 case on an empty register (x64-gen-x87.mjs emptyRegs): Unicorn ignores the tag word (no
+  // stack underflow or overflow, no tag set by a write); Rosetta, which checks them, is the oracle there.
+  if (c.emptyRegs) ucTagCases++;
+  // A case under UC_X87_RULES (an x87 helper QEMU 5.0 gets wrong): Rosetta is the oracle there too.
+  if (c.ucWrong) {
+    ucRuleCases.set(c.ucWrong, (ucRuleCases.get(c.ucWrong) || 0) + 1);
+    if (compare(c, g, w, null, true).length) ucRuleHits.set(c.ucWrong, (ucRuleHits.get(c.ucWrong) || 0) + 1);
+  }
+  const diffs = c.emptyRegs || c.ucWrong ? [] : compare(c, g, w, c.hw, true).map((d) => 'unicorn: ' + d);
   if (w.error && g.fault) faults++;
 
   // Rosetta: compared unless the case records why it is wrong there.
@@ -335,10 +404,15 @@ if (!filter || 'MMX x87 self-test'.includes(filter)) {
   selfTest('MMX x87 self-test', afterMovq[0] === 0xff && afterMovq[1] === 0 && cpu.ftw === 0, `MOVQ left ftw=${afterMovq[0].toString(16)} fsw=${afterMovq[1].toString(16)}, EMMS left ftw=${cpu.ftw.toString(16)}`);
 }
 
+// A Unicorn rule that no longer catches a disagreement is stale (only checked on a full stage-12 run).
+if (!filter && stageMax >= 12) for (const k of Object.keys(UC_X87_RULES)) if (!ucRuleHits.get(k)) fails.push(`stale UC_X87_RULES.${k}: Unicorn agrees with cpu64 on all ${ucRuleCases.get(k) || 0} of its cases`);
+
 console.log(`\ncpu64 vs unicorn and rosetta (x86-64): ${pass}/${ran} passed, ${fails.length} failed (${faults} faults matched)`);
 for (const [s, v] of Object.entries(perStage)) console.log(`  stage ${s}: ${v.pass} passed${v.fail ? `, ${v.fail} failed` : ''}`);
 console.log('\nThree-way agreement (raw results, before any override):');
 for (const k of CLASSES) console.log(`  ${String(three[k].length).padStart(5)}  ${k}`);
+console.log(`\nUnicorn not compared: ${ucTagCases} x87 cases on an empty register or a full stack (Unicorn ignores the tag word; Rosetta checked)`);
+for (const [k, n] of ucRuleCases) console.log(`  ${String(n).padStart(5)}  ${UC_X87_RULES[k].why} (Unicorn differs on ${ucRuleHits.get(k) || 0}; Rosetta checked)`);
 console.log('\nRosetta rules (x64-cases.mjs ROSETTA_RULES), applied:');
 for (const [rule, k] of ruleHits) console.log(`  ${String(k).padStart(5)}  ${rule.why} (${rule.ignore.join(', ')} not compared with Rosetta)`);
 const listAll = args.includes('--three-way');

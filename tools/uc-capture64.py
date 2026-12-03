@@ -45,8 +45,17 @@ def run(case):
         uc.reg_write(XMM[int(i)], int(hx, 16))
     uc.reg_write(UC_X86_REG_MXCSR, 0x1f80)                  # Unicorn starts at 0 (all exceptions unmasked)
     mm = case.get('mm') or {}
-    for i in range(8):                                       # as MOVQ loads them: exponent all ones
-        uc.reg_write(FP[i], (int(mm.get(str(i), '0'), 16), 0xffff))
+    fpu = case.get('fpu')
+    if fpu:                                                  # an x87 case: R0-R7 whole, the control and status words, the tags
+        for i in range(8):
+            h = fpu['r'][i]
+            uc.reg_write(FP[i], (int(h[4:], 16), int(h[:4], 16)))
+        uc.reg_write(UC_X86_REG_FPCW, fpu['cw'])
+        uc.reg_write(UC_X86_REG_FPSW, fpu['sw'])
+        uc.reg_write(UC_X86_REG_FPTAG, fpu['tag'])
+    else:
+        for i in range(8):                                   # as MOVQ loads them: exponent all ones
+            uc.reg_write(FP[i], (int(mm.get(str(i), '0'), 16), 0xffff))
     code = bytes(case['code'])
     uc.mem_write(CODE, code)
     regs = case.get('regs', {})
@@ -65,7 +74,11 @@ def run(case):
     rip = uc.reg_read(UC_X86_REG_RIP)
     if rip != end:
         return {'error': 'did not reach the end (RIP=%#x)' % rip}
-    return {'regs': {n: '%016x' % uc.reg_read(r) for n, r in zip(NAMES, REGS)},
+    x87 = {}
+    if fpu:
+        x87 = {'fp': ['%04x%016x' % (uc.reg_read(r)[1] & 0xffff, uc.reg_read(r)[0]) for r in FP],
+               'fsw': uc.reg_read(UC_X86_REG_FPSW), 'fcw': uc.reg_read(UC_X86_REG_FPCW)}
+    return {**x87, 'regs': {n: '%016x' % uc.reg_read(r) for n, r in zip(NAMES, REGS)},
             'flags': uc.reg_read(UC_X86_REG_EFLAGS) & FLAGMASK,
             'xmm': ['%032x' % uc.reg_read(r) for r in XMM],
             'mm': ['%016x' % uc.reg_read(r)[0] for r in FP],
