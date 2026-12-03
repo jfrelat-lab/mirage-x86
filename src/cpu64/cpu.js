@@ -10,6 +10,7 @@
 // Memory is anything with r8/r16/r32/w8/w16/w32 taking a number address (see memory.js).
 
 import { decode, K, STR } from './decode.js';
+import { initXmm, execSSE } from './sse.js';
 import {
   out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divU128, ltU64, neg64,
   bsf32, bsr32, bswap32, MASK, CF, PF, AF, ZF, SF, DF, OF, ARITH,
@@ -39,9 +40,17 @@ export class CPU64 {
     this.h = 0;                          // high half of the last 64-bit read (getReg/getE/rd)
     this.instret = 0;
     this.onSyscall = null;               // (cpu) => void; SYSCALL is #UD without it
-    this.cache = new Map();              // decoded ops by address (see flushCode)
+    this.cache = new Map();              // decoded ops by address
     this.useCache = true;
+    // Self-modifying code: the pages holding decoded instructions, and the range they span, so a
+    // store outside it costs two comparisons; a store inside a decoded page drops that page's ops.
+    this.codePages = new Map();          // page number -> addresses of the ops decoded in it
+    this.codeLo = Infinity; this.codeHi = -Infinity;
+    initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
   }
+
+  /** Raise an exception (used by sse.js). */
+  fault(vector, op, why) { throw new CpuFault(vector, op.addr, why); }
 
   // ---- register file ----
 
@@ -82,6 +91,7 @@ export class CPU64 {
   }
   wr(a, sz, lo, hi) {
     const m = this.mem;
+    if (a < this.codeHi && a + 8 > this.codeLo) this.smc(a, sz >> 3);
     switch (sz) {
       case 64: m.w32(a, lo); m.w32(a + 4, hi); return;
       case 32: m.w32(a, lo); return;
@@ -154,13 +164,36 @@ export class CPU64 {
 
   // ---- execution ----
 
-  /** Forget decoded instructions (after the guest or a loader writes code). */
-  flushCode() { this.cache.clear(); }
+  /** Forget every decoded instruction (after a loader writes code behind the CPU's back: the
+   *  CPU's own stores are seen by smc()). */
+  flushCode() { this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; }
+
+  /** A store of n bytes at a hit the decoded range: drop the ops of the page(s) it touches. */
+  smc(a, n) {
+    const p0 = Math.floor(a / 4096), p1 = Math.floor((a + n - 1) / 4096);
+    for (let p = p0; p <= p1; p++) {
+      const list = this.codePages.get(p);
+      if (list === undefined) continue;
+      for (let i = 0; i < list.length; i++) this.cache.delete(list[i]);
+      this.codePages.delete(p);
+    }
+  }
 
   fetch(a) {
     if (!this.useCache) return decode(this.mem, a);
     let op = this.cache.get(a);
-    if (op === undefined) { op = decode(this.mem, a); this.cache.set(a, op); }
+    if (op === undefined) {
+      op = decode(this.mem, a);
+      this.cache.set(a, op);
+      const p0 = Math.floor(a / 4096), p1 = Math.floor((a + op.len - 1) / 4096);
+      for (let p = p0; p <= p1; p++) {
+        let list = this.codePages.get(p);
+        if (list === undefined) { list = []; this.codePages.set(p, list); }
+        list.push(a);
+      }
+      if (p0 * 4096 < this.codeLo) this.codeLo = p0 * 4096;
+      if ((p1 + 1) * 4096 > this.codeHi) this.codeHi = (p1 + 1) * 4096;
+    }
     return op;
   }
 
@@ -449,6 +482,7 @@ export class CPU64 {
         this.onSyscall(this);
         next = this.rip;
         break;
+      case K.SSE: execSSE(this, op); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
       default: throw new CpuFault(6, op.addr);
     }

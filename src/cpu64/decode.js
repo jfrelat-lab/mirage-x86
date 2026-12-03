@@ -20,7 +20,7 @@ export const K = {
   SHIFT: 26, SHLD: 27, SHRD: 28, JCC: 29, JMP: 30, JMP_E: 31, CALL: 32, CALL_E: 33, RET: 34,
   LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
   STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
-  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56,
+  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57,
 };
 export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
 
@@ -37,7 +37,44 @@ class Op {
     this.imm = 0; this.immHi = 0; this.cnt = 0;             // immediate (pair), shift count (-1 = CL)
     this.cc = 0; this.target = 0; this.rep = 0;             // condition, branch target, 1 = F3, 2 = F2
     this.ssz = 0;                                           // source size (MOVZX/MOVSX)
+    this.ext = 0; this.mw = 0; this.al = false;             // SSE: ModRM /digit, memory width, 16-byte alignment
   }
+}
+
+// ---- SSE/SSE2: which (mandatory prefix, 0F opcode) pairs exist, and their memory operand ----
+// An SSE op's `sub` is its id: prefix << 8 | opcode, prefix 0 none, 1 = 66, 2 = F3, 3 = F2 (F2/F3
+// win over 66). The flags: memory width in bytes ('g' = the GPR size, 4 or 8), a = a memory
+// operand must be 16-byte aligned (#GP otherwise), i = an imm8 follows, r = register form only,
+// m = memory form only. sse.js holds what each one does.
+export const SSE = new Map();
+{
+  const put = (pf, op, spec) => {
+    const m = /^(\d+|g)?(a?)(i?)(r?)(m?)$/.exec(spec);
+    SSE.set((pf << 8) | op, { mw: m[1] === 'g' ? -1 : Number(m[1] || 0), al: !!m[2], imm: !!m[3], regOnly: !!m[4], memOnly: !!m[5] });
+  };
+  const N = 0, P = 1, S = 2, D = 3;
+  for (const op of [0x10, 0x11]) { put(N, op, '16'); put(P, op, '16'); put(S, op, '4'); put(D, op, '8'); }
+  put(N, 0x12, '8'); put(P, 0x12, '8m'); put(N, 0x13, '8m'); put(P, 0x13, '8m');
+  put(N, 0x16, '8'); put(P, 0x16, '8m'); put(N, 0x17, '8m'); put(P, 0x17, '8m');
+  for (const op of [0x14, 0x15, 0x28, 0x29, 0x54, 0x55, 0x56, 0x57, 0x5b]) { put(N, op, '16a'); put(P, op, '16a'); }
+  put(N, 0x2b, '16am'); put(P, 0x2b, '16am');
+  put(S, 0x2a, 'g'); put(D, 0x2a, 'g');
+  for (const op of [0x2c, 0x2d]) { put(S, op, '4'); put(D, op, '8'); }
+  for (const op of [0x2e, 0x2f]) { put(N, op, '4'); put(P, op, '8'); }
+  put(N, 0x50, 'r'); put(P, 0x50, 'r');
+  for (const op of [0x51, 0x58, 0x59, 0x5c, 0x5d, 0x5e, 0x5f]) { put(N, op, '16a'); put(P, op, '16a'); put(S, op, '4'); put(D, op, '8'); }
+  put(N, 0x5a, '8'); put(P, 0x5a, '16a'); put(S, 0x5a, '4'); put(D, 0x5a, '8'); put(S, 0x5b, '16a');
+  for (let op = 0x60; op <= 0x6d; op++) put(P, op, '16a');
+  put(P, 0x6e, 'g'); put(P, 0x6f, '16a'); put(S, 0x6f, '16');
+  put(P, 0x70, '16ai'); put(S, 0x70, '16ai'); put(D, 0x70, '16ai');
+  for (const op of [0x71, 0x72, 0x73]) put(P, op, 'ir');
+  for (const op of [0x74, 0x75, 0x76]) put(P, op, '16a');
+  put(P, 0x7e, 'g'); put(S, 0x7e, '8'); put(P, 0x7f, '16a'); put(S, 0x7f, '16');
+  put(N, 0xae, '4');                                          // LDMXCSR /2, STMXCSR /3, fences
+  put(N, 0xc2, '16ai'); put(P, 0xc2, '16ai'); put(S, 0xc2, '4i'); put(D, 0xc2, '8i');
+  put(P, 0xc4, '2i'); put(P, 0xc5, 'ir'); put(N, 0xc6, '16ai'); put(P, 0xc6, '16ai');
+  for (let op = 0xd1; op <= 0xfe; op++) if (op !== 0xf7 && op !== 0xf0) put(P, op, '16a');
+  put(P, 0xd6, '8'); put(P, 0xd7, 'r'); put(P, 0xe7, '16am'); put(S, 0xe6, '8'); put(D, 0xe6, '16a');
 }
 
 const breg = (n, rex) => (!rex && n >= 4 && n < 8 ? n + 12 : n);
@@ -220,7 +257,7 @@ export function decode(mem, addr) {
     switch (b) {
       case 0x05: op.k = K.SYSCALL; break;
       case 0x0b: op.k = K.UD; break;
-      case 0x1f: op.k = K.NOP; modrm(false, false); break;
+      case 0x1f: case 0x18: case 0x0d: op.k = K.NOP; modrm(false, false); break;   // NOP r/m, PREFETCHh, PREFETCHW
       case 0xa3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 0; op.cnt = -1; break;
       case 0xab: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 1; op.cnt = -1; break;
       case 0xb3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 2; op.cnt = -1; break;
@@ -247,7 +284,17 @@ export function decode(mem, addr) {
         else if (b >= 0x80 && b <= 0x8f) { op.k = K.JCC; op.cc = b & 15; op.target = f32(); }
         else if (b >= 0x90 && b <= 0x9f) { op.k = K.SETCC; op.cc = b & 15; op.sz = 8; modrm(true, true); }
         else if (b >= 0xc8 && b <= 0xcf) { op.k = K.BSWAP; op.sz = vsz; op.rm = (b & 7) | B; }
-        else op.k = K.UD;
+        else {
+          const id = ((op.rep === 1 ? 2 : op.rep === 2 ? 3 : p66 ? 1 : 0) << 8) | b, t = SSE.get(id);
+          if (t === undefined) { op.k = K.UD; break; }
+          op.k = K.SSE; op.sz = W ? 64 : 32;
+          modrm(false, false);
+          op.ext = op.sub; op.sub = id;
+          op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al;
+          if (t.imm) op.imm = f8();
+          if ((t.regOnly && op.mem) || (t.memOnly && !op.mem)) op.k = K.UD;
+          if (b === 0xae && !(op.mem ? op.ext === 2 || op.ext === 3 : op.ext >= 5)) op.k = K.UD;
+        }
     }
   }
   op.len = p - addr;
