@@ -1,0 +1,638 @@
+// cpu64/cpu.js — an x86-64 user-mode CPU: the register file and an interpreter over decode.js's
+// op records. No BigInt: each 64-bit register is two int32 halves, rl[n] (bits 0-31) and rh[n]
+// (bits 32-63), and the arithmetic is alu.js's. RIP is a plain number (user addresses are below
+// 2^47). RFLAGS is computed eagerly after each instruction.
+//
+// It is separate from src/cpu.js on purpose: long mode changes the register width, the decoder
+// (REX, RIP-relative, the removed opcodes), the stack width and the rules for partial-register
+// writes (a 32-bit write zero-extends), so sharing the 32-bit core would cost both of them.
+//
+// Memory is anything with r8/r16/r32/w8/w16/w32 taking a number address (see memory.js).
+
+import { decode, K, STR } from './decode.js';
+import {
+  out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divU128, ltU64, neg64,
+  bsf32, bsr32, bswap32, MASK, CF, PF, AF, ZF, SF, DF, OF, ARITH,
+} from './alu.js';
+
+const TWO32 = 4294967296;
+
+/** An exception the guest raised: vector 0 #DE, 6 #UD, 13 #GP (14 #PF comes from memory). */
+export class CpuFault extends Error {
+  constructor(vector, rip, why) {
+    super(`#${['DE', , , , , , 'UD', , , , , , , 'GP'][vector] || vector} at 0x${rip.toString(16)}${why ? ': ' + why : ''}`);
+    this.vector = vector; this.rip = rip;
+  }
+}
+
+export const REG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
+  'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
+
+export class CPU64 {
+  constructor(mem) {
+    this.mem = mem;
+    this.rl = new Int32Array(16);
+    this.rh = new Int32Array(16);
+    this.rip = 0;
+    this.flags = 0x202;
+    this.fsBase = 0; this.gsBase = 0;
+    this.h = 0;                          // high half of the last 64-bit read (getReg/getE/rd)
+    this.instret = 0;
+    this.onSyscall = null;               // (cpu) => void; SYSCALL is #UD without it
+    this.cache = new Map();              // decoded ops by address (see flushCode)
+    this.useCache = true;
+  }
+
+  // ---- register file ----
+
+  /** Get a whole register as a number (exact below 2^53; negative for the upper half). */
+  get64(n) { return this.rh[n] * TWO32 + (this.rl[n] >>> 0); }
+  /** Set a whole register from a number in [-2^63, 2^64), exact as a double. */
+  set64(n, v) { this.rl[n] = v % TWO32 | 0; this.rh[n] = Math.floor(v / TWO32) | 0; }
+
+  getReg(n, sz) {
+    switch (sz) {
+      case 64: this.h = this.rh[n]; return this.rl[n];
+      case 32: this.h = 0; return this.rl[n];
+      case 16: this.h = 0; return this.rl[n] & 0xffff;
+      default: this.h = 0; return n < 16 ? this.rl[n] & 0xff : (this.rl[n - 16] >> 8) & 0xff;
+    }
+  }
+  setReg(n, sz, lo, hi) {
+    switch (sz) {
+      case 64: this.rl[n] = lo; this.rh[n] = hi; return;
+      case 32: this.rl[n] = lo; this.rh[n] = 0; return;            // a 32-bit write zero-extends
+      case 16: this.rl[n] = (this.rl[n] & ~0xffff) | (lo & 0xffff); return;
+      default:
+        if (n < 16) this.rl[n] = (this.rl[n] & ~0xff) | (lo & 0xff);
+        else this.rl[n - 16] = (this.rl[n - 16] & ~0xff00) | ((lo & 0xff) << 8);
+    }
+  }
+
+  // ---- memory ----
+
+  rd(a, sz) {
+    const m = this.mem;
+    switch (sz) {
+      case 64: { const l = m.r32(a); this.h = m.r32(a + 4); return l; }
+      case 32: this.h = 0; return m.r32(a);
+      case 16: this.h = 0; return m.r16(a);
+      default: this.h = 0; return m.r8(a);
+    }
+  }
+  wr(a, sz, lo, hi) {
+    const m = this.mem;
+    switch (sz) {
+      case 64: m.w32(a, lo); m.w32(a + 4, hi); return;
+      case 32: m.w32(a, lo); return;
+      case 16: m.w16(a, lo); return;
+      default: m.w8(a, lo);
+    }
+  }
+
+  /** Effective address of op's memory operand, as a number (segment base included). */
+  ea(op) {
+    let a;
+    if (op.abs) a = op.disp;
+    else {
+      let s = op.disp >>> 0, h = op.disp >> 31;
+      if (op.base >= 0) { s += this.rl[op.base] >>> 0; h += this.rh[op.base]; }
+      if (op.idx >= 0) { const m = 1 << op.sc; s += (this.rl[op.idx] >>> 0) * m; h += this.rh[op.idx] * m; }
+      if (op.a32) a = s % TWO32;
+      else a = ((h + Math.floor(s / TWO32)) | 0) * TWO32 + (s % TWO32);
+    }
+    if (op.seg) a += op.seg === 4 ? this.fsBase : this.gsBase;
+    return a;
+  }
+  /** LEA: the effective address as a pair (lo returned, hi in this.h), no segment. */
+  eaPair(op) {
+    if (op.abs) { this.h = op.a32 ? 0 : Math.floor(op.disp / TWO32) | 0; return op.disp % TWO32 | 0; }
+    let s = op.disp >>> 0, h = op.disp >> 31;
+    if (op.base >= 0) { s += this.rl[op.base] >>> 0; h += this.rh[op.base]; }
+    if (op.idx >= 0) { const m = 1 << op.sc; s += (this.rl[op.idx] >>> 0) * m; h += this.rh[op.idx] * m; }
+    this.h = op.a32 ? 0 : (h + Math.floor(s / TWO32)) | 0;
+    return s % TWO32 | 0;
+  }
+
+  /** The r/m operand: register or memory at `a` (computed once by the caller for RMW). */
+  getE(op, a, sz) { return op.mem ? this.rd(a, sz) : this.getReg(op.rm, sz); }
+  setE(op, a, sz, lo, hi) { if (op.mem) this.wr(a, sz, lo, hi); else this.setReg(op.rm, sz, lo, hi); }
+
+  // ---- stack ----
+
+  push(sz, lo, hi) {
+    const n = sz >> 3;
+    const sp = this.get64(4) - n;
+    this.wr(sp, sz, lo, hi);
+    this.set64(4, sp);
+  }
+  pop(sz) {
+    const sp = this.get64(4);
+    const v = this.rd(sp, sz);
+    this.set64(4, sp + (sz >> 3));
+    return v;
+  }
+
+  // ---- flags ----
+
+  setArith(f) { this.flags = (this.flags & ~ARITH) | f; }
+  cond(cc) {
+    const f = this.flags;
+    let r;
+    switch (cc >> 1) {
+      case 0: r = f & OF; break;
+      case 1: r = f & CF; break;
+      case 2: r = f & ZF; break;
+      case 3: r = f & (CF | ZF); break;
+      case 4: r = f & SF; break;
+      case 5: r = f & PF; break;
+      case 6: r = !(f & SF) !== !(f & OF); break;
+      default: r = (f & ZF) || (!(f & SF) !== !(f & OF)); break;
+    }
+    return (cc & 1) ? !r : !!r;
+  }
+
+  // ---- execution ----
+
+  /** Forget decoded instructions (after the guest or a loader writes code). */
+  flushCode() { this.cache.clear(); }
+
+  fetch(a) {
+    if (!this.useCache) return decode(this.mem, a);
+    let op = this.cache.get(a);
+    if (op === undefined) { op = decode(this.mem, a); this.cache.set(a, op); }
+    return op;
+  }
+
+  step() {
+    const op = this.fetch(this.rip);
+    this.rip = this.exec(op);
+    this.instret++;
+  }
+
+  /** Run until RIP reaches `until` or `max` instructions have retired; returns the count. */
+  run(until, max = Infinity) {
+    let n = 0;
+    while (this.rip !== until && n < max) {
+      const op = this.fetch(this.rip);
+      this.rip = this.exec(op);
+      n++;
+    }
+    this.instret += n;
+    return n;
+  }
+
+  /** Execute one decoded instruction; returns the next RIP. A fault throws with RIP unchanged. */
+  exec(op) {
+    const sz = op.sz;
+    let next = op.next;
+    switch (op.k) {
+      case K.ALU_EG: {
+        const a = op.mem ? this.ea(op) : 0;
+        const dl = this.getE(op, a, sz), dh = this.h;
+        const sl = this.getReg(op.reg, sz), sh = this.h;
+        const r = alu(op.sub, sz, dl, dh, sl, sh, this.flags & CF);
+        this.setArith(out.f);
+        if (op.sub !== 7) this.setE(op, a, sz, r, out.h);
+        break;
+      }
+      case K.ALU_GE: {
+        const sl = this.getE(op, op.mem ? this.ea(op) : 0, sz), sh = this.h;
+        const dl = this.getReg(op.reg, sz), dh = this.h;
+        const r = alu(op.sub, sz, dl, dh, sl, sh, this.flags & CF);
+        this.setArith(out.f);
+        if (op.sub !== 7) this.setReg(op.reg, sz, r, out.h);
+        break;
+      }
+      case K.ALU_EI: {
+        const a = op.mem ? this.ea(op) : 0;
+        const dl = this.getE(op, a, sz), dh = this.h;
+        const r = alu(op.sub, sz, dl, dh, op.imm, op.immHi, this.flags & CF);
+        this.setArith(out.f);
+        if (op.sub !== 7) this.setE(op, a, sz, r, out.h);
+        break;
+      }
+      case K.TEST_EG: {
+        const dl = this.getE(op, op.mem ? this.ea(op) : 0, sz), dh = this.h;
+        const sl = this.getReg(op.reg, sz), sh = this.h;
+        alu(4, sz, dl, dh, sl, sh, 0);
+        this.setArith(out.f);
+        break;
+      }
+      case K.TEST_EI: {
+        const dl = this.getE(op, op.mem ? this.ea(op) : 0, sz), dh = this.h;
+        alu(4, sz, dl, dh, op.imm, op.immHi, 0);
+        this.setArith(out.f);
+        break;
+      }
+      case K.MOV_EG: {
+        const l = this.getReg(op.reg, sz), h = this.h;
+        this.setE(op, op.mem ? this.ea(op) : 0, sz, l, h);
+        break;
+      }
+      case K.MOV_GE: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, sz);
+        this.setReg(op.reg, sz, l, this.h);
+        break;
+      }
+      case K.MOV_EI:
+        this.setE(op, op.mem ? this.ea(op) : 0, sz, op.imm, op.immHi);
+        break;
+      case K.MOV_MOFFS: {
+        const a = this.ea(op);
+        if (op.sub === 0) { const l = this.rd(a, sz); this.setReg(0, sz, l, this.h); }
+        else { const l = this.getReg(0, sz); this.wr(a, sz, l, this.h); }
+        break;
+      }
+      case K.LEA: {
+        const l = this.eaPair(op);
+        this.setReg(op.reg, sz, l, this.h);
+        break;
+      }
+      case K.XCHG: {
+        const a = op.mem ? this.ea(op) : 0;
+        const el = this.getE(op, a, sz), eh = this.h;
+        const gl = this.getReg(op.reg, sz), gh = this.h;
+        this.setE(op, a, sz, gl, gh);
+        this.setReg(op.reg, sz, el, eh);
+        break;
+      }
+      case K.MOVZX: case K.MOVSX: case K.MOVSXD: {
+        const ss = op.k === K.MOVSXD ? Math.min(32, sz) : op.ssz;
+        let v = this.getE(op, op.mem ? this.ea(op) : 0, ss);
+        if (op.k !== K.MOVZX) v = ss === 8 ? (v << 24) >> 24 : ss === 16 ? (v << 16) >> 16 : v;
+        this.setReg(op.reg, sz, v, v >> 31);
+        break;
+      }
+      case K.PUSH_E: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, sz);
+        this.push(sz, l, this.h);
+        break;
+      }
+      case K.PUSH_I: this.push(sz, op.imm, op.immHi); break;
+      case K.POP_E: {
+        const l = this.pop(sz), h = this.h;
+        this.setE(op, op.mem ? this.ea(op) : 0, sz, l, h);    // the address is computed after RSP moved
+        break;
+      }
+      case K.INCDEC: {
+        const a = op.mem ? this.ea(op) : 0;
+        const l = this.getE(op, a, sz), h = this.h;
+        const r = op.sub === 0 ? add(sz, l, h, 1, 0, 0) : sub(sz, l, h, 1, 0, 0);
+        this.flags = (this.flags & ~ARITH) | (out.f & ~CF) | (this.flags & CF);
+        this.setE(op, a, sz, r, out.h);
+        break;
+      }
+      case K.NOT: {
+        const a = op.mem ? this.ea(op) : 0;
+        const l = this.getE(op, a, sz), h = this.h;
+        this.setE(op, a, sz, ~l, ~h);
+        break;
+      }
+      case K.NEG: {
+        const a = op.mem ? this.ea(op) : 0;
+        const l = this.getE(op, a, sz), h = this.h;
+        const r = sub(sz, 0, 0, l, h, 0);
+        this.setArith(out.f);
+        this.setE(op, a, sz, r, out.h);
+        break;
+      }
+      case K.MUL: case K.IMUL1: this.mul1(op, this.getE(op, op.mem ? this.ea(op) : 0, sz), this.h); break;
+      case K.DIV: case K.IDIV: this.div(op, this.getE(op, op.mem ? this.ea(op) : 0, sz), this.h); break;
+      case K.IMUL_GE: case K.IMUL_GEI: {
+        const sl = this.getE(op, op.mem ? this.ea(op) : 0, sz), sh = this.h;
+        let bl, bh;
+        if (op.k === K.IMUL_GEI) { bl = op.imm; bh = op.immHi; } else { bl = this.getReg(op.reg, sz); bh = this.h; }
+        this.imul2(op, sl, sh, bl, bh);
+        break;
+      }
+      case K.SHIFT: {
+        const a = op.mem ? this.ea(op) : 0;
+        const l = this.getE(op, a, sz), h = this.h;
+        const c = (op.cnt < 0 ? this.rl[1] : op.cnt) & (sz === 64 ? 63 : 31);
+        const r = shift(op.sub, sz, l, h, c, this.flags);
+        this.flags = out.f;
+        if (c !== 0) this.setE(op, a, sz, r, out.h);
+        break;
+      }
+      case K.SHLD: case K.SHRD: {
+        const a = op.mem ? this.ea(op) : 0;
+        const dl = this.getE(op, a, sz), dh = this.h;
+        const sl = this.getReg(op.reg, sz), sh = this.h;
+        const c = (op.cnt < 0 ? this.rl[1] : op.cnt) & (sz === 64 ? 63 : 31);
+        const r = shiftd(op.k === K.SHLD, sz, dl, dh, sl, sh, c, this.flags);
+        this.flags = out.f;
+        if (c !== 0) this.setE(op, a, sz, r, out.h);
+        break;
+      }
+      case K.JCC: if (this.cond(op.cc)) next = op.target; break;
+      case K.JMP: next = op.target; break;
+      case K.JMP_E: { const l = this.getE(op, op.mem ? this.ea(op) : 0, 64); next = this.h * TWO32 + (l >>> 0); break; }
+      case K.CALL: this.push(64, next % TWO32 | 0, Math.floor(next / TWO32)); next = op.target; break;
+      case K.CALL_E: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, 64), t = this.h * TWO32 + (l >>> 0);
+        this.push(64, next % TWO32 | 0, Math.floor(next / TWO32));
+        next = t;
+        break;
+      }
+      case K.RET: {
+        const l = this.pop(sz);
+        next = sz === 64 ? this.h * TWO32 + (l >>> 0) : l;
+        if (op.imm) this.set64(4, this.get64(4) + op.imm);
+        break;
+      }
+      case K.LOOP: {
+        let taken;
+        if (op.a32) {
+          if (op.sub === 3) taken = this.rl[1] === 0;
+          else { const c = (this.rl[1] - 1) | 0; this.rl[1] = c; this.rh[1] = 0; taken = c !== 0; }
+        } else if (op.sub === 3) taken = (this.rl[1] | this.rh[1]) === 0;
+        else {
+          if (this.rl[1] === 0) this.rh[1] = (this.rh[1] - 1) | 0;
+          this.rl[1] = (this.rl[1] - 1) | 0;
+          taken = (this.rl[1] | this.rh[1]) !== 0;
+        }
+        if (op.sub === 0) taken = taken && !(this.flags & ZF);
+        else if (op.sub === 1) taken = taken && !!(this.flags & ZF);
+        if (taken) next = op.target;
+        break;
+      }
+      case K.SETCC: this.setE(op, op.mem ? this.ea(op) : 0, 8, this.cond(op.cc) ? 1 : 0, 0); break;
+      case K.CMOVCC: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, sz), h = this.h;    // the source is read either way
+        if (this.cond(op.cc)) this.setReg(op.reg, sz, l, h);
+        else if (sz === 32) this.rh[op.reg] = 0;              // and a 32-bit CMOV zero-extends even when false
+        break;
+      }
+      case K.BT: this.bt(op); break;
+      case K.BSF: case K.BSR: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, sz), h = sz === 64 ? this.h : 0;
+        const v = sz === 16 ? l & 0xffff : l;
+        if (v === 0 && h === 0) { this.flags = (this.flags & ~ARITH) | ZF; break; }
+        let n;
+        if (op.k === K.BSF) n = v !== 0 ? bsf32(v) : 32 + bsf32(h);
+        else n = h !== 0 ? 32 + bsr32(h) : bsr32(v);
+        this.flags = this.flags & ~ARITH;
+        this.setReg(op.reg, sz, n, 0);
+        break;
+      }
+      case K.BSWAP: {
+        if (sz === 64) { const l = this.rl[op.rm]; this.rl[op.rm] = bswap32(this.rh[op.rm]); this.rh[op.rm] = bswap32(l); }
+        else if (sz === 32) { this.rl[op.rm] = bswap32(this.rl[op.rm]); this.rh[op.rm] = 0; }
+        else this.rl[op.rm] &= ~0xffff;                       // 16-bit BSWAP: undefined; zero, as silicon does
+        break;
+      }
+      case K.CBW: {
+        if (sz === 16) this.setReg(0, 16, (this.rl[0] << 24) >> 24, 0);
+        else if (sz === 32) this.setReg(0, 32, (this.rl[0] << 16) >> 16, 0);
+        else this.rh[0] = this.rl[0] >> 31;
+        break;
+      }
+      case K.CWD: {
+        if (sz === 16) this.setReg(2, 16, (this.rl[0] << 16) >> 31, 0);
+        else if (sz === 32) this.setReg(2, 32, this.rl[0] >> 31, 0);
+        else { const s = this.rh[0] >> 31; this.rl[2] = s; this.rh[2] = s; }
+        break;
+      }
+      case K.STR: this.str(op); break;
+      case K.FLAG:
+        switch (op.sub) {
+          case 0: this.flags ^= CF; break;
+          case 1: this.flags &= ~CF; break;
+          case 2: this.flags |= CF; break;
+          case 3: this.flags &= ~DF; break;
+          default: this.flags |= DF;
+        }
+        break;
+      case K.LAHF: this.rl[0] = (this.rl[0] & ~0xff00) | (((this.flags & 0xd5) | 2) << 8); break;
+      case K.SAHF: this.flags = (this.flags & ~0xd5) | ((this.rl[0] >> 8) & 0xd5); break;
+      case K.PUSHF: this.push(sz, this.flags & 0xfcffff, 0); break;
+      case K.POPF: { const v = this.pop(sz), m = sz === 16 ? 0x4dd5 : 0x254dd5; this.flags = (this.flags & ~m) | (v & m) | 2; break; }
+      case K.LEAVE: {
+        if (sz === 64) { this.rl[4] = this.rl[5]; this.rh[4] = this.rh[5]; }
+        else this.setReg(4, 16, this.rl[5], 0);
+        const l = this.pop(sz);
+        this.setReg(5, sz, l, this.h);
+        break;
+      }
+      case K.NOP: break;
+      case K.XADD: {
+        const a = op.mem ? this.ea(op) : 0;
+        const dl = this.getE(op, a, sz), dh = this.h;
+        const sl = this.getReg(op.reg, sz), sh = this.h;
+        const r = add(sz, dl, dh, sl, sh, 0), rh = out.h;
+        this.setArith(out.f);
+        this.setReg(op.reg, sz, dl, dh);
+        this.setE(op, a, sz, r, rh);
+        break;
+      }
+      case K.CMPXCHG: {
+        const a = op.mem ? this.ea(op) : 0;
+        const dl = this.getE(op, a, sz), dh = this.h;
+        const al = this.getReg(0, sz), ah = this.h;
+        sub(sz, al, ah, dl, dh, 0);
+        this.setArith(out.f);
+        if (out.f & ZF) { const sl = this.getReg(op.reg, sz); this.setE(op, a, sz, sl, this.h); }
+        else { this.setE(op, a, sz, dl, dh); this.setReg(0, sz, dl, dh); }   // the destination is written either way
+        break;
+      }
+      case K.SYSCALL:
+        if (!this.onSyscall) throw new CpuFault(6, op.addr, 'SYSCALL with no handler');
+        this.set64(1, next); this.rl[11] = this.flags; this.rh[11] = 0;
+        this.rip = next;
+        this.onSyscall(this);
+        next = this.rip;
+        break;
+      case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
+      default: throw new CpuFault(6, op.addr);
+    }
+    return next;
+  }
+
+  // ---- the longer instructions ----
+
+  mul1(op, sl, sh) {
+    const sz = op.sz, signed = op.k === K.IMUL1;
+    let ovf;
+    if (sz === 8) {
+      const a = this.rl[0] & 0xff;
+      const p = signed ? ((a << 24) >> 24) * ((sl << 24) >> 24) : a * sl;
+      this.setReg(0, 16, p, 0);
+      ovf = signed ? ((p << 24) >> 24) !== p : (p & 0xff00) !== 0;
+      this.setArith(szp(8, p, 0) | (ovf ? CF | OF : 0));
+    } else if (sz === 16) {
+      const a = this.rl[0] & 0xffff;
+      const p = signed ? ((a << 16) >> 16) * ((sl << 16) >> 16) : a * sl;
+      this.setReg(0, 16, p, 0); this.setReg(2, 16, p >> 16, 0);
+      ovf = signed ? ((p << 16) >> 16) !== p : (p >>> 16) !== 0;
+      this.setArith(szp(16, p, 0) | (ovf ? CF | OF : 0));
+    } else if (sz === 32) {
+      const lo = signed ? mulS32(this.rl[0], sl) : mulU32(this.rl[0], sl), hi = out.h;
+      this.setReg(0, 32, lo, 0); this.setReg(2, 32, hi, 0);
+      ovf = signed ? hi !== (lo >> 31) : hi !== 0;
+      this.setArith(szp(32, lo, 0) | (ovf ? CF | OF : 0));
+    } else {
+      const r0 = signed ? mulS64(this.rl[0], this.rh[0], sl, sh) : mulU64(this.rl[0], this.rh[0], sl, sh);
+      const r1 = out.h, r2 = out.w2, r3 = out.w3;
+      this.rl[0] = r0; this.rh[0] = r1; this.rl[2] = r2; this.rh[2] = r3;
+      ovf = signed ? !(r2 === r1 >> 31 && r3 === r1 >> 31) : (r2 | r3) !== 0;
+      this.setArith(szp(64, r0, r1) | (ovf ? CF | OF : 0));
+    }
+  }
+
+  imul2(op, al, ah, bl, bh) {
+    const sz = op.sz;
+    let lo, hi = 0, ovf;
+    if (sz === 16) {
+      const p = ((al << 16) >> 16) * ((bl << 16) >> 16);
+      lo = p & 0xffff; ovf = ((p << 16) >> 16) !== p;
+    } else if (sz === 32) {
+      lo = Math.imul(al, bl); ovf = al * bl !== lo;
+    } else {
+      lo = mulS64(al, ah, bl, bh); hi = out.h;
+      ovf = !(out.w2 === hi >> 31 && out.w3 === hi >> 31);
+    }
+    this.setReg(op.reg, sz, lo, hi);
+    this.setArith(szp(sz, lo, hi) | (ovf ? CF | OF : 0));
+  }
+
+  div(op, dl, dh) {
+    const sz = op.sz, signed = op.k === K.IDIV, de = () => new CpuFault(0, op.addr, 'divide error');
+    if (sz === 8 || sz === 16) {
+      const M = MASK[sz];
+      let n, d;
+      if (sz === 8) n = this.rl[0] & 0xffff; else n = ((this.rl[2] & 0xffff) * 65536 + (this.rl[0] & 0xffff));
+      d = dl & M;
+      if (signed) { n = sz === 8 ? (n << 16) >> 16 : n | 0; d = sz === 8 ? (d << 24) >> 24 : (d << 16) >> 16; }
+      if (d === 0) throw de();
+      const q = Math.trunc(n / d), r = n - q * d;
+      if (signed ? (q > (M >> 1) || q < -((M >> 1) + 1)) : q > M) throw de();
+      if (sz === 8) this.setReg(0, 16, (q & 0xff) | ((r & 0xff) << 8), 0);
+      else { this.setReg(0, 16, q, 0); this.setReg(2, 16, r, 0); }
+      return;
+    }
+    // 32: EDX:EAX / r32 — 64: RDX:RAX / r64, as 128/64 on limbs.
+    let n0, n1, n2, n3, vl, vh;
+    if (sz === 32) { n0 = this.rl[0]; n1 = this.rl[2]; n2 = 0; n3 = 0; vl = dl; vh = 0; }
+    else { n0 = this.rl[0]; n1 = this.rh[0]; n2 = this.rl[2]; n3 = this.rh[2]; vl = dl; vh = dh; }
+    if ((vl | vh) === 0) throw de();
+    let nneg = false, dneg = false;
+    if (signed) {
+      if (sz === 32) {
+        if (n1 < 0) { nneg = true; n0 = neg64(n0, n1); n1 = out.h; }
+        if (vl < 0) { dneg = true; vl = -vl | 0; }
+      } else {
+        if (n3 < 0) {                                         // negate the 128-bit dividend
+          nneg = true;
+          n0 = ~n0; n1 = ~n1; n2 = ~n2; n3 = ~n3;
+          let c = 1, t;
+          t = (n0 >>> 0) + c; n0 = t | 0; c = t >= TWO32 ? 1 : 0;
+          t = (n1 >>> 0) + c; n1 = t | 0; c = t >= TWO32 ? 1 : 0;
+          t = (n2 >>> 0) + c; n2 = t | 0; c = t >= TWO32 ? 1 : 0;
+          n3 = (n3 + c) | 0;
+        }
+        if (vh < 0) { dneg = true; vl = neg64(vl, vh); vh = out.h; }
+      }
+    }
+    // The quotient must fit: high half of the dividend below the divisor (unsigned).
+    if (sz === 32 ? !((n1 >>> 0) < (vl >>> 0) || signed) : !ltU64(n2, n3, vl, vh)) throw de();
+    divU128(n0, n1, n2, n3, vl, vh);
+    let ql = out.q, qh = out.qh, rl = out.r, rh = out.rh;
+    if (signed) {
+      const qneg = nneg !== dneg;
+      if (sz === 32) {
+        // q must fit in a signed 32: |q| <= 2^31 if negative, < 2^31 if positive
+        if (qh !== 0 || (qneg ? (ql >>> 0) > 0x80000000 : (ql >>> 0) > 0x7fffffff)) throw de();
+        if (qneg) ql = -ql | 0;
+        if (nneg) rl = -rl | 0;
+      } else {
+        if (qneg ? ((qh >>> 0) > 0x80000000 || (qh === (0x80000000 | 0) && ql !== 0)) : qh < 0) throw de();
+        if (qneg) { ql = neg64(ql, qh); qh = out.h; }
+        if (nneg) { rl = neg64(rl, rh); rh = out.h; }
+      }
+    }
+    if (sz === 32) { this.setReg(0, 32, ql, 0); this.setReg(2, 32, rl, 0); }
+    else { this.rl[0] = ql; this.rh[0] = qh; this.rl[2] = rl; this.rh[2] = rh; }
+  }
+
+  bt(op) {
+    const sz = op.sz;
+    let a = op.mem ? this.ea(op) : 0, bit;
+    if (op.cnt >= 0) bit = op.cnt & (sz - 1);
+    else {
+      const ol = this.getReg(op.reg, sz), oh = this.h;
+      if (!op.mem) bit = ol & (sz - 1);
+      else {
+        // A register bit offset on memory is a signed index into a bit string, not masked.
+        const off = sz === 64 ? oh * TWO32 + (ol >>> 0) : sz === 32 ? ol : (ol << 16) >> 16;
+        const unit = Math.floor(off / sz);
+        bit = off - unit * sz;
+        a += unit * (sz >> 3);
+      }
+    }
+    let l = this.getE(op, a, sz), h = this.h;
+    const inHi = bit >= 32, m = 1 << (bit & 31);
+    const cf = ((inHi ? h : l) & m) !== 0;
+    this.flags = (this.flags & ~CF) | (cf ? CF : 0);
+    if (op.sub === 0) return;
+    if (op.sub === 1) { if (inHi) h |= m; else l |= m; }
+    else if (op.sub === 2) { if (inHi) h &= ~m; else l &= ~m; }
+    else { if (inHi) h ^= m; else l ^= m; }
+    this.setE(op, a, sz, l, h);
+  }
+
+  /** String instructions, REP included: each iteration leaves the registers consistent, so a fault
+   *  in the middle restarts where it stopped (RIP stays on the instruction until the count is 0). */
+  str(op) {
+    const sz = op.sz, n = sz >> 3, a32 = op.a32, kind = op.sub;
+    const step = this.flags & DF ? -n : n;
+    const segS = op.seg === 4 ? this.fsBase : op.seg === 5 ? this.gsBase : 0;
+    const rd = (r) => a32 ? this.rl[r] >>> 0 : this.get64(r);
+    const wrr = (r, v) => { if (a32) { this.rl[r] = v % TWO32 | 0; this.rh[r] = 0; } else this.set64(r, v); };
+    const rep = op.rep;
+    for (;;) {
+      if (rep) { if (a32 ? this.rl[1] === 0 : (this.rl[1] | this.rh[1]) === 0) return; }
+      switch (kind) {
+        case STR.MOVS: {
+          const s = rd(6), d = rd(7);
+          const l = this.rd(segS + s, sz); this.wr(d, sz, l, this.h);
+          wrr(6, s + step); wrr(7, d + step);
+          break;
+        }
+        case STR.STOS: {
+          const d = rd(7);
+          this.wr(d, sz, this.rl[0], this.rh[0]);
+          wrr(7, d + step);
+          break;
+        }
+        case STR.LODS: {
+          const s = rd(6);
+          const l = this.rd(segS + s, sz); this.setReg(0, sz, l, this.h);
+          wrr(6, s + step);
+          break;
+        }
+        case STR.CMPS: {
+          const s = rd(6), d = rd(7);
+          const xl = this.rd(segS + s, sz), xh = this.h, yl = this.rd(d, sz), yh = this.h;
+          sub(sz, xl, xh, yl, yh, 0); this.setArith(out.f);
+          wrr(6, s + step); wrr(7, d + step);
+          break;
+        }
+        default: {                                            // SCAS
+          const d = rd(7);
+          const yl = this.rd(d, sz), yh = this.h;
+          const al = this.getReg(0, sz), ah = this.h;
+          sub(sz, al, ah, yl, yh, 0); this.setArith(out.f);
+          wrr(7, d + step);
+        }
+      }
+      if (!rep) return;
+      if (a32) { this.rl[1] = (this.rl[1] - 1) | 0; this.rh[1] = 0; }
+      else { if (this.rl[1] === 0) this.rh[1] = (this.rh[1] - 1) | 0; this.rl[1] = (this.rl[1] - 1) | 0; }
+      if (kind === STR.CMPS || kind === STR.SCAS) {
+        const z = (this.flags & ZF) !== 0;
+        if (rep === 1 ? !z : z) return;
+      }
+    }
+  }
+}

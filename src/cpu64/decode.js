@@ -1,0 +1,268 @@
+// cpu64/decode.js — the x86-64 (long mode, 64-bit code segment) instruction decoder.
+//
+// decode(mem, addr) reads one instruction and returns a small, flat op record: what to do (`k`, a
+// kind from K, with `sub` for the group's operation), at which size, on which operands. It carries
+// everything an executor needs and nothing about how to execute it, so the interpreter
+// (cpu.js) and a later recompiler can share it: the recompiler would turn the same records into
+// JavaScript source instead of switching on them.
+//
+// Register operands are numbers: 0..15 for RAX..R15. A byte-sized register operand is 0..15 for
+// AL, CL, DL, BL, SPL, BPL, SIL, DIL, R8B..R15B, or 16..19 for AH, CH, DH, BH — which of the two a
+// 4..7 encoding means depends on whether the instruction has a REX prefix, and that is resolved
+// here, once. A memory operand is base/index/scale/disp (base -1 = none); a RIP-relative one
+// carries its absolute target in `disp` with `rip` and `abs` set, since the instruction's end is
+// known (`abs` alone: MOV AL,[moffs]).
+
+export const K = {
+  UD: 0, ALU_EG: 1, ALU_GE: 2, ALU_EI: 3, TEST_EG: 4, TEST_EI: 5, MOV_EG: 6, MOV_GE: 7, MOV_EI: 8,
+  LEA: 9, XCHG: 10, MOVZX: 11, MOVSX: 12, MOVSXD: 13, PUSH_E: 14, PUSH_I: 15, POP_E: 16,
+  INCDEC: 17, NOT: 18, NEG: 19, MUL: 20, IMUL1: 21, DIV: 22, IDIV: 23, IMUL_GEI: 24, IMUL_GE: 25,
+  SHIFT: 26, SHLD: 27, SHRD: 28, JCC: 29, JMP: 30, JMP_E: 31, CALL: 32, CALL_E: 33, RET: 34,
+  LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
+  STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
+  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56,
+};
+export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
+
+/** String operations (K.STR's `sub`). */
+export const STR = { MOVS: 0, CMPS: 1, STOS: 2, LODS: 3, SCAS: 4 };
+
+class Op {
+  constructor(addr) {
+    this.addr = addr; this.len = 0; this.next = 0;
+    this.k = K.UD; this.sub = 0; this.sz = 32;
+    this.mem = false; this.rm = 0; this.reg = 0;            // ModRM operands
+    this.base = -1; this.idx = -1; this.sc = 0; this.disp = 0; this.rip = false; this.abs = false;
+    this.a32 = false; this.seg = 0;                         // 0x67; segment override: 0 none, 4 FS, 5 GS
+    this.imm = 0; this.immHi = 0; this.cnt = 0;             // immediate (pair), shift count (-1 = CL)
+    this.cc = 0; this.target = 0; this.rep = 0;             // condition, branch target, 1 = F3, 2 = F2
+    this.ssz = 0;                                           // source size (MOVZX/MOVSX)
+  }
+}
+
+const breg = (n, rex) => (!rex && n >= 4 && n < 8 ? n + 12 : n);
+
+/**
+ * Decode the instruction at `addr`. `mem` needs only r8. Throws nothing: an encoding we do not
+ * know comes back as K.UD (the executor raises #UD), so a decode can run ahead of execution.
+ */
+export function decode(mem, addr) {
+  const op = new Op(addr);
+  let p = addr;
+  const f8 = () => mem.r8(p++);
+  const s8 = () => (mem.r8(p++) << 24) >> 24;
+  const f16 = () => { const v = mem.r8(p) | (mem.r8(p + 1) << 8); p += 2; return v; };
+  const f32 = () => { const v = mem.r8(p) | (mem.r8(p + 1) << 8) | (mem.r8(p + 2) << 16) | (mem.r8(p + 3) << 24); p += 4; return v; };
+
+  // ---- prefixes ----
+  let p66 = false, rex = 0, b;
+  for (;;) {
+    b = f8();
+    if (b === 0x66) p66 = true;
+    else if (b === 0x67) op.a32 = true;
+    else if (b === 0xf3) op.rep = 1;
+    else if (b === 0xf2) op.rep = 2;
+    else if (b === 0x64) op.seg = 4;
+    else if (b === 0x65) op.seg = 5;
+    else if (b === 0xf0 || b === 0x2e || b === 0x36 || b === 0x3e || b === 0x26) { /* LOCK, null segments */ }
+    else if ((b & 0xf0) === 0x40) { rex = b; b = f8(); if ((b & 0xf0) === 0x40 || isLegacyPrefix(b)) { p--; rex = 0; continue; } break; }
+    else break;
+    if (p - addr > 14) { op.len = p - addr; op.next = p; return op; }
+    rex = 0;
+  }
+  const W = rex & 8, R = (rex & 4) << 1, X = (rex & 2) << 2, B = (rex & 1) << 3;
+  const vsz = W ? 64 : p66 ? 16 : 32;                        // operand size of a 'v' operand
+  const dsz = p66 && !W ? 16 : 64;                          // default-64 operations (stack, branches)
+
+  // ModRM: fills reg/rm or the memory operand. `byteRm`/`byteReg` resolve 8-bit register numbers.
+  const modrm = (byteReg, byteRm) => {
+    const m = f8(), mod = m >> 6;
+    const r = ((m >> 3) & 7) | R;
+    op.reg = byteReg ? breg(r, rex) : r;
+    op.sub = (m >> 3) & 7;
+    let rmf = m & 7;
+    if (mod === 3) { op.mem = false; op.rm = byteRm ? breg(rmf | B, rex) : rmf | B; return; }
+    op.mem = true;
+    if (rmf === 4) {
+      const sib = f8();
+      op.sc = sib >> 6;
+      const i = ((sib >> 3) & 7) | X; op.idx = i === 4 ? -1 : i;
+      const bb = sib & 7;
+      if (bb === 5 && mod === 0) { op.base = -1; op.disp = f32(); }
+      else op.base = bb | B;
+    } else if (rmf === 5 && mod === 0) { op.rip = true; op.disp = f32(); }
+    else op.base = rmf | B;
+    if (mod === 1) op.disp = s8(); else if (mod === 2) op.disp = f32();
+  };
+  const immZ = (sz) => { if (sz === 16) { op.imm = f16(); op.immHi = 0; } else { op.imm = f32(); op.immHi = op.imm >> 31; } };
+  const immB = () => { op.imm = s8(); op.immHi = op.imm >> 31; };
+
+  if (b !== 0x0f) {
+    switch (b) {
+      case 0x00: case 0x08: case 0x10: case 0x18: case 0x20: case 0x28: case 0x30: case 0x38:
+        op.k = K.ALU_EG; op.sz = 8; modrm(true, true); op.sub = b >> 3; break;
+      case 0x01: case 0x09: case 0x11: case 0x19: case 0x21: case 0x29: case 0x31: case 0x39:
+        op.k = K.ALU_EG; op.sz = vsz; modrm(false, false); op.sub = b >> 3; break;
+      case 0x02: case 0x0a: case 0x12: case 0x1a: case 0x22: case 0x2a: case 0x32: case 0x3a:
+        op.k = K.ALU_GE; op.sz = 8; modrm(true, true); op.sub = b >> 3; break;
+      case 0x03: case 0x0b: case 0x13: case 0x1b: case 0x23: case 0x2b: case 0x33: case 0x3b:
+        op.k = K.ALU_GE; op.sz = vsz; modrm(false, false); op.sub = b >> 3; break;
+      case 0x04: case 0x0c: case 0x14: case 0x1c: case 0x24: case 0x2c: case 0x34: case 0x3c:
+        op.k = K.ALU_EI; op.sz = 8; op.rm = 0; immB(); op.sub = b >> 3; break;
+      case 0x05: case 0x0d: case 0x15: case 0x1d: case 0x25: case 0x2d: case 0x35: case 0x3d:
+        op.k = K.ALU_EI; op.sz = vsz; op.rm = 0; immZ(vsz); op.sub = b >> 3; break;
+      case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
+        op.k = K.PUSH_E; op.sz = dsz; op.rm = (b & 7) | B; break;
+      case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
+        op.k = K.POP_E; op.sz = dsz; op.rm = (b & 7) | B; break;
+      case 0x63: op.k = K.MOVSXD; op.sz = vsz; op.ssz = 32; modrm(false, false); break;
+      case 0x68: op.k = K.PUSH_I; op.sz = dsz; immZ(dsz === 16 ? 16 : 32); break;
+      case 0x6a: op.k = K.PUSH_I; op.sz = dsz; immB(); break;
+      case 0x69: op.k = K.IMUL_GEI; op.sz = vsz; modrm(false, false); immZ(vsz); break;
+      case 0x6b: op.k = K.IMUL_GEI; op.sz = vsz; modrm(false, false); immB(); break;
+      case 0x80: op.k = K.ALU_EI; op.sz = 8; modrm(true, true); immB(); break;
+      case 0x81: op.k = K.ALU_EI; op.sz = vsz; modrm(false, false); immZ(vsz); break;
+      case 0x83: op.k = K.ALU_EI; op.sz = vsz; modrm(false, false); immB(); break;
+      case 0x84: op.k = K.TEST_EG; op.sz = 8; modrm(true, true); break;
+      case 0x85: op.k = K.TEST_EG; op.sz = vsz; modrm(false, false); break;
+      case 0x86: op.k = K.XCHG; op.sz = 8; modrm(true, true); break;
+      case 0x87: op.k = K.XCHG; op.sz = vsz; modrm(false, false); break;
+      case 0x88: op.k = K.MOV_EG; op.sz = 8; modrm(true, true); break;
+      case 0x89: op.k = K.MOV_EG; op.sz = vsz; modrm(false, false); break;
+      case 0x8a: op.k = K.MOV_GE; op.sz = 8; modrm(true, true); break;
+      case 0x8b: op.k = K.MOV_GE; op.sz = vsz; modrm(false, false); break;
+      case 0x8d: op.k = K.LEA; op.sz = vsz; modrm(false, false); if (!op.mem) op.k = K.UD; break;
+      case 0x8f: op.k = K.POP_E; op.sz = dsz; modrm(false, false); if (op.sub !== 0) op.k = K.UD; break;
+      case 0x90:
+        if (!B) { op.k = K.NOP; break; }                     // 90 is NOP (F3 90 PAUSE); REX.B 90 is XCHG R8
+        // fallthrough
+      case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
+        op.k = K.XCHG; op.sz = vsz; op.mem = false; op.rm = (b & 7) | B; op.reg = 0; break;
+      case 0x98: op.k = K.CBW; op.sz = vsz; break;
+      case 0x99: op.k = K.CWD; op.sz = vsz; break;
+      case 0x9c: op.k = K.PUSHF; op.sz = dsz; break;
+      case 0x9d: op.k = K.POPF; op.sz = dsz; break;
+      case 0x9e: op.k = K.SAHF; break;
+      case 0x9f: op.k = K.LAHF; break;
+      case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
+        op.k = K.MOV_MOFFS; op.sz = b & 1 ? vsz : 8; op.sub = (b >> 1) & 1;    // sub 0: load, 1: store
+        op.mem = true; op.base = -1; op.reg = 0;
+        op.abs = true;                                          // the address is the operand: 8 bytes, 4 with 0x67
+        if (op.a32) op.disp = f32() >>> 0; else { const lo = f32(), hi = f32(); op.disp = hi * 4294967296 + (lo >>> 0); }
+        break;
+      }
+      case 0xa4: case 0xa5: op.k = K.STR; op.sub = STR.MOVS; op.sz = b & 1 ? vsz : 8; break;
+      case 0xa6: case 0xa7: op.k = K.STR; op.sub = STR.CMPS; op.sz = b & 1 ? vsz : 8; break;
+      case 0xaa: case 0xab: op.k = K.STR; op.sub = STR.STOS; op.sz = b & 1 ? vsz : 8; break;
+      case 0xac: case 0xad: op.k = K.STR; op.sub = STR.LODS; op.sz = b & 1 ? vsz : 8; break;
+      case 0xae: case 0xaf: op.k = K.STR; op.sub = STR.SCAS; op.sz = b & 1 ? vsz : 8; break;
+      case 0xa8: op.k = K.TEST_EI; op.sz = 8; op.rm = 0; immB(); break;
+      case 0xa9: op.k = K.TEST_EI; op.sz = vsz; op.rm = 0; immZ(vsz); break;
+      case 0xb0: case 0xb1: case 0xb2: case 0xb3: case 0xb4: case 0xb5: case 0xb6: case 0xb7:
+        op.k = K.MOV_EI; op.sz = 8; op.rm = breg((b & 7) | B, rex); op.imm = f8(); break;
+      case 0xb8: case 0xb9: case 0xba: case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf:
+        op.k = K.MOV_EI; op.sz = vsz; op.rm = (b & 7) | B;
+        if (vsz === 64) { op.imm = f32(); op.immHi = f32(); } else if (vsz === 16) op.imm = f16(); else op.imm = f32();
+        break;
+      case 0xc0: op.k = K.SHIFT; op.sz = 8; modrm(true, true); op.cnt = f8(); break;
+      case 0xc1: op.k = K.SHIFT; op.sz = vsz; modrm(false, false); op.cnt = f8(); break;
+      case 0xd0: op.k = K.SHIFT; op.sz = 8; modrm(true, true); op.cnt = 1; break;
+      case 0xd1: op.k = K.SHIFT; op.sz = vsz; modrm(false, false); op.cnt = 1; break;
+      case 0xd2: op.k = K.SHIFT; op.sz = 8; modrm(true, true); op.cnt = -1; break;
+      case 0xd3: op.k = K.SHIFT; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xc2: op.k = K.RET; op.sz = dsz; op.imm = f16(); break;
+      case 0xc3: op.k = K.RET; op.sz = dsz; op.imm = 0; break;
+      case 0xc6: op.k = K.MOV_EI; op.sz = 8; modrm(true, true); op.imm = f8(); if (op.sub !== 0) op.k = K.UD; break;
+      case 0xc7: op.k = K.MOV_EI; op.sz = vsz; modrm(false, false); immZ(vsz); if (op.sub !== 0) op.k = K.UD; break;
+      case 0xc9: op.k = K.LEAVE; op.sz = dsz; break;
+      case 0xe0: case 0xe1: case 0xe2: case 0xe3: op.k = K.LOOP; op.sub = b & 3; op.target = s8(); break;
+      case 0xe8: op.k = K.CALL; op.sz = 64; op.target = f32(); break;
+      case 0xe9: op.k = K.JMP; op.target = f32(); break;
+      case 0xeb: op.k = K.JMP; op.target = s8(); break;
+      case 0xf4: op.k = K.HLT; break;
+      case 0xf5: op.k = K.FLAG; op.sub = 0; break;             // CMC
+      case 0xf8: op.k = K.FLAG; op.sub = 1; break;             // CLC
+      case 0xf9: op.k = K.FLAG; op.sub = 2; break;             // STC
+      case 0xfc: op.k = K.FLAG; op.sub = 3; break;             // CLD
+      case 0xfd: op.k = K.FLAG; op.sub = 4; break;             // STD
+      case 0xf6: case 0xf7: {
+        const sz = b === 0xf6 ? 8 : vsz;
+        op.sz = sz; modrm(sz === 8, sz === 8);
+        switch (op.sub) {
+          case 0: case 1: op.k = K.TEST_EI; if (sz === 8) immB(); else immZ(sz); break;
+          case 2: op.k = K.NOT; break;
+          case 3: op.k = K.NEG; break;
+          case 4: op.k = K.MUL; break;
+          case 5: op.k = K.IMUL1; break;
+          case 6: op.k = K.DIV; break;
+          case 7: op.k = K.IDIV; break;
+        }
+        break;
+      }
+      case 0xfe: op.sz = 8; modrm(true, true); op.k = op.sub < 2 ? K.INCDEC : K.UD; break;
+      case 0xff: {
+        modrm(false, false);
+        switch (op.sub) {
+          case 0: case 1: op.k = K.INCDEC; op.sz = vsz; break;
+          case 2: op.k = K.CALL_E; op.sz = 64; break;
+          case 4: op.k = K.JMP_E; op.sz = 64; break;
+          case 6: op.k = K.PUSH_E; op.sz = dsz; break;
+          default: op.k = K.UD;                                // 3/5: far CALL/JMP, 7: invalid
+        }
+        break;
+      }
+      default:
+        if (b >= 0x70 && b <= 0x7f) { op.k = K.JCC; op.cc = b & 15; op.target = s8(); }
+        else op.k = K.UD;                                       // includes the opcodes long mode removed
+    }
+  } else {
+    b = f8();
+    switch (b) {
+      case 0x05: op.k = K.SYSCALL; break;
+      case 0x0b: op.k = K.UD; break;
+      case 0x1f: op.k = K.NOP; modrm(false, false); break;
+      case 0xa3: op.k = K.BT; op.sub = 0; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xab: op.k = K.BT; op.sub = 1; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xb3: op.k = K.BT; op.sub = 2; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xbb: op.k = K.BT; op.sub = 3; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xba: op.sz = vsz; modrm(false, false); op.cnt = f8();
+        if (op.sub >= 4) { op.k = K.BT; op.sub -= 4; } else op.k = K.UD; break;
+      case 0xa4: op.k = K.SHLD; op.sz = vsz; modrm(false, false); op.cnt = f8(); break;
+      case 0xa5: op.k = K.SHLD; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xac: op.k = K.SHRD; op.sz = vsz; modrm(false, false); op.cnt = f8(); break;
+      case 0xad: op.k = K.SHRD; op.sz = vsz; modrm(false, false); op.cnt = -1; break;
+      case 0xaf: op.k = K.IMUL_GE; op.sz = vsz; modrm(false, false); break;
+      case 0xb0: op.k = K.CMPXCHG; op.sz = 8; modrm(true, true); break;
+      case 0xb1: op.k = K.CMPXCHG; op.sz = vsz; modrm(false, false); break;
+      case 0xb6: op.k = K.MOVZX; op.sz = vsz; op.ssz = 8; modrm(false, true); break;
+      case 0xb7: op.k = K.MOVZX; op.sz = vsz; op.ssz = 16; modrm(false, false); break;
+      case 0xbe: op.k = K.MOVSX; op.sz = vsz; op.ssz = 8; modrm(false, true); break;
+      case 0xbf: op.k = K.MOVSX; op.sz = vsz; op.ssz = 16; modrm(false, false); break;
+      case 0xbc: op.k = op.rep === 1 ? K.UD : K.BSF; op.sz = vsz; modrm(false, false); break;   // F3 BC is TZCNT
+      case 0xbd: op.k = op.rep === 1 ? K.UD : K.BSR; op.sz = vsz; modrm(false, false); break;   // F3 BD is LZCNT
+      case 0xc0: op.k = K.XADD; op.sz = 8; modrm(true, true); break;
+      case 0xc1: op.k = K.XADD; op.sz = vsz; modrm(false, false); break;
+      default:
+        if (b >= 0x40 && b <= 0x4f) { op.k = K.CMOVCC; op.cc = b & 15; op.sz = vsz; modrm(false, false); }
+        else if (b >= 0x80 && b <= 0x8f) { op.k = K.JCC; op.cc = b & 15; op.target = f32(); }
+        else if (b >= 0x90 && b <= 0x9f) { op.k = K.SETCC; op.cc = b & 15; op.sz = 8; modrm(true, true); }
+        else if (b >= 0xc8 && b <= 0xcf) { op.k = K.BSWAP; op.sz = vsz; op.rm = (b & 7) | B; }
+        else op.k = K.UD;
+    }
+  }
+  op.len = p - addr;
+  op.next = addr + op.len;
+  // Branch displacements become absolute targets now that the instruction's end is known.
+  if (op.k === K.JCC || op.k === K.JMP || op.k === K.CALL || op.k === K.LOOP) op.target = op.next + op.target;
+  if (op.rip) {
+    op.abs = true;
+    op.disp = op.next + op.disp;
+    if (op.a32) op.disp = op.disp % 4294967296;              // 0x67 with RIP-relative: EIP-relative
+  }
+  return op;
+}
+
+function isLegacyPrefix(b) {
+  return b === 0x66 || b === 0x67 || b === 0xf2 || b === 0xf3 || b === 0xf0 || b === 0x64 || b === 0x65 ||
+    b === 0x2e || b === 0x36 || b === 0x3e || b === 0x26;
+}
