@@ -56,7 +56,7 @@ export class Machine {
     // boot, "no appropriate CPU class available"). `hiFlags` are the bits above 17 a guest may own.
     this.cpu.acFlagMask = this.cpu.profile.cpuid ? 0x40000 : 0;
     this.cpu.hiFlags = this.cpu.idFlagMask | this.cpu.acFlagMask;
-    installFPU(this.cpu);                           // x87 coprocessor
+    installFPU(this.cpu, { x87: opts.x87 });        // x87 coprocessor ('exact': 80-bit, src/fpu.js)
     installMMX(this.cpu);                           // MMX register file (src/mmx.js)
     installSSE(this.cpu);                           // XMM register file + the SSE subset (src/sse.js)
     // FLDCW changing PRECISION CONTROL costs nothing here: the few blocks whose arithmetic has single
