@@ -33,6 +33,12 @@ export class CpuFault extends Error {
 export const REG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
   'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
 
+/**
+ * CPUID.1:EDX, and AT_HWCAP: only what cpu64 implements, by src/cpu.js's rule -- FPU (0), CMOV (15),
+ * MMX (23), SSE (25), SSE2 (26). No TSC (no RDTSC), no CX8 (no CMPXCHG8B/16B), no FXSR (no FXSAVE).
+ */
+export const CPUID1_EDX = 0x06808001;
+
 export class CPU64 {
   /**
    * `opts.x87`: 'double' (the default: registers are JavaScript doubles, as the 32-bit core's FPU,
@@ -502,6 +508,7 @@ export class CPU64 {
         break;
       case K.SSE: if (op.mmx) execMMX(this, op); else execSSE(this, op); break;
       case K.X87: this.execX87(this, op); break;
+      case K.CPUID: this.cpuid(); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
       default: throw new CpuFault(6, op.addr);
     }
@@ -553,6 +560,24 @@ export class CPU64 {
     }
     this.setReg(op.reg, sz, lo, hi);
     this.setArith(szp(sz, lo, hi) | (ovf ? CF | OF : 0));
+  }
+
+  /**
+   * CPUID: src/cpu.js's vendor ("MIRAGE      ") and its rule, a bit only for what is implemented.
+   * Basic leaves 0-1 and extended 0x80000000-1 (LM 29, SYSCALL 11); every other leaf answers zeros
+   * -- leaf 7 among them, so a program that probes it without checking the highest leaf (busybox's
+   * sha256 looks for SHA-NI there) finds no extension. Writes zero-extend, as a 32-bit write does.
+   */
+  cpuid() {
+    const leaf = this.rl[0] >>> 0, v = 'MIRAGE      ';
+    const w = (i) => v.charCodeAt(i) | (v.charCodeAt(i + 1) << 8) | (v.charCodeAt(i + 2) << 16) | (v.charCodeAt(i + 3) << 24);
+    let a = 0, b = 0, c = 0, d = 0;
+    if (leaf === 0) { a = 1; b = w(0); d = w(4); c = w(8); }
+    else if (leaf === 1) { a = 0x0600; d = CPUID1_EDX; }                  // family 6, model 0
+    else if (leaf === 0x80000000) a = 0x80000001;
+    else if (leaf === 0x80000001) d = (1 << 29) | (1 << 11);
+    this.rl[0] = a; this.rl[3] = b; this.rl[1] = c; this.rl[2] = d;
+    this.rh[0] = this.rh[3] = this.rh[1] = this.rh[2] = 0;
   }
 
   div(op, dl, dh) {

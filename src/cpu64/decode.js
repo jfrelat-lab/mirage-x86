@@ -20,7 +20,7 @@ export const K = {
   SHIFT: 26, SHLD: 27, SHRD: 28, JCC: 29, JMP: 30, JMP_E: 31, CALL: 32, CALL_E: 33, RET: 34,
   LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
   STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
-  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58,
+  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58, CPUID: 59,
 };
 export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
 
@@ -275,6 +275,7 @@ export function decode(mem, addr) {
     b = f8();
     switch (b) {
       case 0x05: op.k = K.SYSCALL; break;
+      case 0xa2: op.k = K.CPUID; break;
       case 0x0b: op.k = K.UD; break;
       case 0x1f: case 0x18: case 0x0d: op.k = K.NOP; modrm(false, false); break;   // NOP r/m, PREFETCHh, PREFETCHW
       case 0xa3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 0; op.cnt = -1; break;

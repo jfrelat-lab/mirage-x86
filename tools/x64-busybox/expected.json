@@ -1,0 +1,138 @@
+{
+ "echo": {
+  "stdout": "hello world\n",
+  "status": 0
+ },
+ "echo -n -e": {
+  "stdout": "a\tb\nA",
+  "status": 0
+ },
+ "cat": {
+  "stdout": "banana 3 yellow\napple 10 red\ncherry 7 dark red\ndate 1 brown\nelderberry 22 purple\nfig 5 green\none note\n",
+  "status": 0
+ },
+ "ls -l": {
+  "stdout": "-rw-r--r--    1 root     root            93 DATE data.txt\n-rw-r--r--    1 root     root             9 DATE sub/notes.txt\n",
+  "status": 0
+ },
+ "ls": {
+  "stdout": ".\n..\ndeeper\nnotes.txt\n",
+  "status": 0
+ },
+ "wc": {
+  "stdout": "        6        19        93 data.txt\n",
+  "status": 0
+ },
+ "sort": {
+  "stdout": "apple 10 red\nbanana 3 yellow\ncherry 7 dark red\ndate 1 brown\nelderberry 22 purple\nfig 5 green\n",
+  "status": 0
+ },
+ "sort -n -k2": {
+  "stdout": "date 1 brown\nbanana 3 yellow\nfig 5 green\ncherry 7 dark red\napple 10 red\nelderberry 22 purple\n",
+  "status": 0
+ },
+ "sort -r (stdin)": {
+  "stdout": "fig 5 green\nelderberry 22 purple\ndate 1 brown\ncherry 7 dark red\nbanana 3 yellow\napple 10 red\n",
+  "status": 0
+ },
+ "sed": {
+  "stdout": "banana 3 yEllow\napplE 10 rEd\ndatE 1 brown\nEldErbErry 22 purplE\nfig 5 grEEn\n",
+  "status": 0
+ },
+ "awk": {
+  "stdout": "1: banana 15\n2: apple 12\n3: cherry 17\n4: date 12\n5: elderberry 20\n6: fig 11\nsum 48 8\n",
+  "status": 0
+ },
+ "grep": {
+  "stdout": "1:banana 3 yellow\n",
+  "status": 0
+ },
+ "grep -c (no match: status 1)": {
+  "stdout": "0\n",
+  "status": 1
+ },
+ "grep -E": {
+  "stdout": "apple 10 red\n",
+  "status": 0
+ },
+ "sha256sum": {
+  "stdout": "8984e6664ad1bbeba3560c13a280af650630d585b971ca4748f571db0a5458f2  data.txt\n36092597d07d776e39b4e8a525c7481c577b0d07114fd95a0b5a8f5ed36d63ee  sub/notes.txt\n",
+  "status": 0
+ },
+ "md5sum": {
+  "stdout": "a8f769d16e8fd9052c34077bbff3cd50  data.txt\n",
+  "status": 0
+ },
+ "tr": {
+  "stdout": "BANANA 3 YELLOW\nAPPLE 10 RED\nCHERRY 7 DARK RED\nDATE 1 BROWN\nELDERBERRY 22 PURPLE\nFIG 5 GREEN\n",
+  "status": 0
+ },
+ "tr -d -s": {
+  "stdout": "a-lot-of-spaces\n",
+  "status": 0
+ },
+ "head": {
+  "stdout": "banana 3 yellow\napple 10 red\n",
+  "status": 0
+ },
+ "tail": {
+  "stdout": "elderberry 22 purple\nfig 5 green\n",
+  "status": 0
+ },
+ "tail -c": {
+  "stdout": "fig 5 green\n",
+  "status": 0
+ },
+ "expr": {
+  "stdout": "43\n",
+  "status": 0
+ },
+ "expr (false)": {
+  "stdout": "0\n",
+  "status": 1
+ },
+ "printf": {
+  "stdout": "00042|ab  |ff|3.142|z\n",
+  "status": 0
+ },
+ "seq": {
+  "stdout": "3\n7\n11\n15\n19\n",
+  "status": 0
+ },
+ "seq -s": {
+  "stdout": "08,09,10,11\n",
+  "status": 0
+ },
+ "cut": {
+  "stdout": "banana yellow\napple red\ncherry dark\ndate brown\nelderberry purple\nfig green\n",
+  "status": 0
+ },
+ "cut -c": {
+  "stdout": "ana\nppl\nher\nate\nlde\nig \n",
+  "status": 0
+ },
+ "find": {
+  "stdout": "sub/deeper/x.log\n",
+  "status": 0
+ },
+ "find -type d": {
+  "stdout": "sub\nsub/deeper\n",
+  "status": 0
+ },
+ "basename": {
+  "stdout": "c\n",
+  "status": 0
+ },
+ "dirname": {
+  "stdout": "/a/b\n",
+  "status": 0
+ },
+ "true": {
+  "stdout": "",
+  "status": 0
+ },
+ "false": {
+  "stdout": "",
+  "status": 1
+ }
+}

@@ -535,9 +535,9 @@ const KILL = [0x4d, 0x85, 0xdb];                                 // TEST R11,R11
       rec.cases++;
       const a = runRep(t, 'interp'), b = runRep(t, 'rec');
       const d = Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
-      if (t.want && a.rl[t.want[0]] !== t.want[1]) d.push(`r${t.want[0]} ${a.rl[t.want[0]]} (interpreter) want ${t.want[1]}`);
+      for (const [r, lo, hi] of t.wants || (t.want ? [t.want] : [])) if (a.rl[r] !== lo || (hi !== undefined && a.rh[r] !== hi)) d.push(`r${r} ${a.rh[r]}:${a.rl[r]} (interpreter) want ${hi ?? '*'}:${lo}`);
       if (!d.length) rec.same++;
-      else recFails.push(`rec hand: ${t.n}: ${d.map((k) => (k === 'mem' ? 'memory differs' : `${k}=${JSON.stringify(b[k]).slice(0, 80)} want ${JSON.stringify(a[k]).slice(0, 80)}`)).join(', ')}`);
+      else recFails.push(`rec hand: ${t.n}: ${d.map((k) => (k === 'mem' ? 'memory differs' : !(k in a) ? k : `${k}=${JSON.stringify(b[k]).slice(0, 80)} want ${JSON.stringify(a[k]).slice(0, 80)}`)).join(', ')}`);
     }
   }
   ran++;

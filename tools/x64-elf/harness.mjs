@@ -7,7 +7,8 @@ import { REG_NAMES } from '../../src/cpu64/cpu.js';
 import { ARITH } from '../../src/cpu64/alu.js';
 
 /**
- * Run `elf` with `argv` and `env` in /w (where `files`, a Map name -> bytes, are put).
+ * Run `elf` with `argv` and `env` in /w (where `files`, a Map name -> bytes, are put; a name starting
+ * with / is an absolute path). `stdin`: bytes for fd 0 (left out, empty).
  * `x87`: cpu64's x87 model ('double' or 'exact'; left out, CPU64's default, which is 'double').
  * `engine`: 'interp' or 'rec' (left out, CPU64's default).
  * Returns { status, signal, stdout (bytes), stderr, trace (syscall names), instret, fault, unimplemented }.
@@ -22,14 +23,15 @@ export function runElf64(elf, argv, opts = {}) {
 }
 
 /** A fresh MIRAGE-LINUX machine with `elf` loaded, not yet run: { k, lx, out }. */
-function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine } = {}) {
+function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, stdin = null } = {}) {
   const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' });
   const out = [[], [], []];
   const lx = installLinux(mc, { onOutput: (fd, b) => { out[fd === 2 ? 2 : 1].push(...b); if (onOutput) onOutput(fd, b); } });
   lx.mkdir('/w'); lx.mkdir('/tmp');
-  for (const [name, bytes] of files) lx.addFile('/w/' + name, bytes);
+  for (const [name, bytes] of files) lx.addFile(name.startsWith('/') ? name : '/w/' + name, bytes);
   lx.chdir('/w');
   lx.epoch = 1700000000;
+  if (stdin) { lx.stdin = stdin; lx.stdinPos = 0; }
   const k = installLinux64(lx, mc, { x87, engine });
   k.trace = [];
   k.load(elf, argv, env);

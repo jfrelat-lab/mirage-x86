@@ -3,7 +3,8 @@
 // interpreter's registers, flags, fault and memory, byte for byte (the interpreter is the one checked
 // against the oracles). Each case: `code` at BASE, `regs` (number or [lo, hi] by register number),
 // optional `size` (the memory's, BASE onward; default SIZE), `x0` (XMM0's dwords, low first, as int32),
-// `want` ([register, value] the interpreter must end with, so a case cannot pass vacuously).
+// `want` ([register, value] the interpreter must end with, so a case cannot pass vacuously), or `wants`
+// ([register, low, high] each, both halves).
 // The memory is patterned (i * 7 + (i >> 8)) & 0xff; FS base is D; flags start 0x202.
 
 export const REC_LAYOUT = { BASE: 0x10000, SIZE: 0x8000 };
@@ -11,6 +12,12 @@ const { BASE, SIZE } = REC_LAYOUT, D = BASE + 0x1000;
 const RAX = 0, RCX = 1, RSI = 6, RDI = 7, MIXP = [0x89abcdef, 0x01234567];
 const nops = (n) => new Array(n).fill(0x90);
 export const REC_CASES = [
+  // CPUID: cpu.js's answers, the four registers zero-extended (their high halves set first).
+  { n: 'CPUID leaf 0: highest leaf 1, "MIRAGE      "', code: [0x0f, 0xa2], regs: { [RAX]: [0, 7], [RCX]: [5, 5], 2: [5, 5], 3: [5, 5] },
+    wants: [[RAX, 1, 0], [3, 0x4152494d, 0], [2, 0x20204547, 0], [RCX, 0x20202020, 0]] },
+  { n: 'CPUID leaf 1: family 6, FPU CMOV MMX SSE SSE2', code: [0x0f, 0xa2], regs: { [RAX]: [1, 9] }, wants: [[RAX, 0x600, 0], [2, 0x06808001, 0], [3, 0, 0], [RCX, 0, 0]] },
+  { n: 'CPUID leaf 7: zeros (no SHA-NI)', code: [0x0f, 0xa2], regs: { [RAX]: 7, [RCX]: 0, 3: -1 }, wants: [[3, 0, 0], [RAX, 0, 0]] },
+  { n: 'CPUID 80000001h: LM and SYSCALL', code: [0x0f, 0xa2], regs: { [RAX]: [0x80000001 | 0, 3] }, wants: [[2, 0x20000800, 0], [RAX, 0, 0]] },
   { n: 'REP STOSQ over three pages, eight different bytes', code: [0xf3, 0x48, 0xab], regs: { [RDI]: D + 0x10, [RCX]: 1500, [RAX]: MIXP } },
   { n: 'REP STOSD, four different bytes', code: [0xf3, 0xab], regs: { [RDI]: D + 0x21, [RCX]: 2000, [RAX]: MIXP } },
   { n: 'REP STOSB of 0 over five pages', code: [0xf3, 0xaa], regs: { [RDI]: D + 3, [RCX]: 18000, [RAX]: [0x100, 0] } },

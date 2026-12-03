@@ -15,12 +15,12 @@
 // the machine's RAM), through a small TLB emptied after every system call, the only place mappings
 // change. A page fault in the stack's 8 MiB maps the page, as a kernel grows a stack.
 
-import { CPU64, CpuFault } from './cpu.js';
+import { CPU64, CpuFault, CPUID1_EDX } from './cpu.js';
 import { PageFault } from './memory.js';
 
 const PAGE = 0x1000, TWO32 = 4294967296;
 const STACK_TOP = 0xc0000000, STACK_SIZE = 0x40000, STACK_MAX = 8 << 20;
-const PIE_BASE = 0x56555000;                 // a static PIE: below 4 GB, where an i386 PIE would go
+const PIE_BASE = 0x10000000;                 // a static PIE: below the scratch page and mmap's start
 const SCRATCH = 0x3ff00000, SCRATCH_SIZE = 0x10000;   // the kernel side's own page, below mmap's start
 export const STOP = -1;                      // a RIP no instruction has: cpu.run's end
 const EFAULT = 14, ENOSYS = 38, EINVAL = 22;
@@ -75,7 +75,7 @@ export const SYSCALL_NAMES = {
   0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap',
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
   18: 'pwrite64', 19: 'readv', 20: 'writev', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise',
-  32: 'dup', 33: 'dup2', 35: 'nanosleep', 39: 'getpid', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 74: 'fsync',
+  32: 'dup', 33: 'dup2', 35: 'nanosleep', 39: 'getpid', 40: 'sendfile', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 74: 'fsync',
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
@@ -173,6 +173,15 @@ export function installLinux64(lx, machine, opts = {}) {
     24: () => 0,                                                                // sched_yield
     28: () => 0,                                                                // madvise
     32: (a) => call(41, a[0]), 33: (a) => call(63, a[0], a[1]),                // dup, dup2
+    40: (a) => {                                                                // sendfile: read then write, through the scratch page
+      const [out, inp, offp, cnt] = a, buf = SCRATCH + 0x1000, n = Math.min(cnt, SCRATCH_SIZE - 0x1000);
+      const off = offp ? rd64(offp) : 0;
+      const r = offp ? call(180, inp, buf, n, off % TWO32 >>> 0, Math.floor(off / TWO32)) : call(3, inp, buf, n);
+      if (r <= 0) return r;
+      const w = call(4, out, buf, r);
+      if (offp && w > 0) wr(offp, le(8, [off + w]));
+      return w;
+    },
     35: (a) => call(407, 1, 0, a[0], a[1]),                                     // nanosleep: a timespec64 already
     39: () => call(20), 110: () => call(64), 186: () => call(224),             // getpid, getppid, gettid
     60: (a) => call(1, a[0]),                                                   // exit
@@ -303,9 +312,9 @@ export function installLinux64(lx, machine, opts = {}) {
     const [platform] = pushStrs(['x86_64']);
     sp -= 16; const random = sp;
     put(random, Uint8Array.from({ length: 16 }, (_, i) => (i * 73 + 41) & 0xff));   // AT_RANDOM: fixed, so runs repeat
-    // AT_HWCAP is CPUID.1:EDX: what cpu64 models (FPU TSC CX8 CMOV MMX FXSR SSE SSE2).
+    // AT_HWCAP is CPUID.1:EDX (cpu.js's CPUID1_EDX): what cpu64 implements.
     const auxv = [[3, phdr], [4, phentsize], [5, phnum], [6, PAGE], [7, 0], [8, 0], [9, entry0 + bias], [11, 0], [12, 0],
-      [13, 0], [14, 0], [16, 0x07808151], [17, 100], [23, 0], [25, random], [26, 0], [31, execfn], [15, platform], [0, 0]];
+      [13, 0], [14, 0], [16, CPUID1_EDX], [17, 100], [23, 0], [25, random], [26, 0], [31, execfn], [15, platform], [0, 0]];
     const words = [argv.length, ...argAddrs, 0, ...envAddrs, 0, ...auxv.flat()];
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
