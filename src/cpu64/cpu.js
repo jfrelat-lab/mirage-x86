@@ -14,6 +14,7 @@ import { initXmm, execSSE } from './sse.js';
 import { execMMX } from './mmx.js';
 import { execX87 } from './x87.js';
 import { execX87Double } from './x87d.js';
+import { Rec64 } from './rec.js';
 import {
   out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divU128, ltU64, neg64,
   bsf32, bsr32, bswap32, MASK, CF, PF, AF, ZF, SF, DF, OF, ARITH,
@@ -37,6 +38,8 @@ export class CPU64 {
    * `opts.x87`: 'double' (the default: registers are JavaScript doubles, as the 32-bit core's FPU,
    * x87d.js) or 'exact' (80-bit extended precision in soft-float, x87.js). Chosen here, once: the
    * instruction calls whichever `execX87` this CPU was given.
+   * `opts.engine`: 'interp' (the default, this file) or 'rec' (rec.js: blocks compiled to JavaScript,
+   * the interpreter as their fallback). Chosen here, once: `run` is the one this CPU was given.
    */
   constructor(mem, opts = {}) {
     this.mem = mem;
@@ -58,6 +61,9 @@ export class CPU64 {
     this.codePages = new Map();          // page number -> addresses of the ops decoded in it
     this.codeLo = Infinity; this.codeHi = -Infinity;
     initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
+    this.engine = opts.engine === 'rec' ? 'rec' : 'interp';
+    this.rec = null;
+    if (this.engine === 'rec') { this.rec = new Rec64(this); this.run = (until, max) => this.rec.run(until, max); }
   }
 
   /** Raise an exception (used by sse.js). */
@@ -177,7 +183,7 @@ export class CPU64 {
 
   /** Forget every decoded instruction (after a loader writes code behind the CPU's back: the
    *  CPU's own stores are seen by smc()). */
-  flushCode() { this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; }
+  flushCode() { this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; if (this.rec) this.rec.reset(); }
 
   /** A store of n bytes at a hit the decoded range: drop the ops of the page(s) it touches. */
   smc(a, n) {
@@ -214,7 +220,8 @@ export class CPU64 {
     this.instret++;
   }
 
-  /** Run until RIP reaches `until` or `max` instructions have retired; returns the count. */
+  /** Run until RIP reaches `until` or `max` instructions have retired; returns the count. (With the
+   *  recompiler, `run` is rec.js's; this one stays as `interpRun`, its fallback.) */
   run(until, max = Infinity) {
     let n = 0;
     while (this.rip !== until && n < max) {
@@ -688,3 +695,4 @@ export class CPU64 {
     }
   }
 }
+CPU64.prototype.interpRun = CPU64.prototype.run;

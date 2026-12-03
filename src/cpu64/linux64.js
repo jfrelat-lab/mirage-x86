@@ -22,7 +22,7 @@ const PAGE = 0x1000, TWO32 = 4294967296;
 const STACK_TOP = 0xc0000000, STACK_SIZE = 0x40000, STACK_MAX = 8 << 20;
 const PIE_BASE = 0x56555000;                 // a static PIE: below 4 GB, where an i386 PIE would go
 const SCRATCH = 0x3ff00000, SCRATCH_SIZE = 0x10000;   // the kernel side's own page, below mmap's start
-const STOP = -1;                             // a RIP no instruction has: cpu.run's end
+export const STOP = -1;                      // a RIP no instruction has: cpu.run's end
 const EFAULT = 14, ENOSYS = 38, EINVAL = 22;
 
 /** cpu64's memory interface on lx's pages: virtual address -> mem.u8 offset, through a TLB. */
@@ -89,7 +89,7 @@ export const SYSCALL_NAMES = {
  * A static x86-64 program on MIRAGE-LINUX `lx` (installLinux's) over `machine`'s RAM.
  * Returns { load(elf, argv, envp), run(max) -> 'exit' | 'limit', cpu, trace }.
  */
-/** `opts.x87`: the CPU's x87 model, 'double' (the default) or 'exact' (CPU64's option). */
+/** `opts.x87`: the CPU's x87 model, 'double' (the default) or 'exact'; `opts.engine`: 'interp' or 'rec' (CPU64's options). */
 export function installLinux64(lx, machine, opts = {}) {
   const SYS = lx.SYS, u8 = machine.mem.u8;
   const mem = new LxMemory(lx, u8);
@@ -310,7 +310,7 @@ export function installLinux64(lx, machine, opts = {}) {
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
 
-    const c = k.cpu = new CPU64(mem, { x87: opts.x87 });
+    const c = k.cpu = new CPU64(mem, { x87: opts.x87, engine: opts.engine });
     c.set64(4, sp);
     c.rip = entry0 + bias;
     c.onSyscall = syscall;

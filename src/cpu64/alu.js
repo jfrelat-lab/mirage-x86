@@ -154,14 +154,14 @@ export function shift(op, sz, l, h, c, flags) {
       if (sz === 64) { rl = shl64(l, h, c); rh = out.h; cf = bit64(l, h, 64 - c); }
       else { rl = c < 32 ? ((l << c) & MASK[sz]) >>> 0 : 0; cf = c <= sz ? (l >>> (sz - c)) & 1 : 0; }
       of = msbOf(sz, rl, rh) ^ cf;
-      out.f = szp(sz, rl | 0, rh) | cf | (of ? OF : 0);
+      out.f = (flags & ~ARITH) | szp(sz, rl | 0, rh) | cf | (of ? OF : 0);
       break;
     }
     case 5: {                                                 // SHR
       if (sz === 64) { rl = shr64(l, h, c); rh = out.h; cf = bit64(l, h, c - 1); }
       else { rl = l >>> c; cf = (l >>> (c - 1)) & 1; }
       of = msbOf(sz, l, h);
-      out.f = szp(sz, rl | 0, rh) | cf | (of ? OF : 0);
+      out.f = (flags & ~ARITH) | szp(sz, rl | 0, rh) | cf | (of ? OF : 0);
       break;
     }
     case 7: {                                                 // SAR
@@ -170,7 +170,7 @@ export function shift(op, sz, l, h, c, flags) {
         const sl = (l << (32 - sz)) >> (32 - sz);
         rl = ((sl >> Math.min(c, 31)) & MASK[sz]) >>> 0; cf = (sl >> Math.min(c - 1, 31)) & 1;
       }
-      out.f = szp(sz, rl | 0, rh) | cf;
+      out.f = (flags & ~ARITH) | szp(sz, rl | 0, rh) | cf;
       break;
     }
   }
@@ -199,7 +199,7 @@ export function shiftd(left, sz, dl, dh, sl, sh, c, flags) {
   }
   const top = sz === 64 ? rh >>> 31 : ((rl >>> (sz - 1)) & 1);
   const dtop = sz === 64 ? dh >>> 31 : (((dl & MASK[sz]) >>> (sz - 1)) & 1);
-  out.f = szp(sz, rl | 0, rh) | cf | ((top ^ dtop) ? OF : 0);
+  out.f = (flags & ~ARITH) | szp(sz, rl | 0, rh) | cf | ((top ^ dtop) ? OF : 0);
   out.h = rh;
   return rl | 0;
 }

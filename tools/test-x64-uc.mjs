@@ -211,13 +211,13 @@ const f80Fields = (h) => [parseInt(h.slice(0, 1), 16) >> 3, parseInt(h.slice(0, 
 const f80Hex = ([s, e, hi, lo]) => ((s << 15) | e).toString(16).padStart(4, '0') + h32(hi) + h32(lo);
 
 /** Run a case in cpu64; `x87` the CPU's x87 model ('exact' for the oracle gate, 'double' for its own check). */
-function runMirage(c, x87 = 'exact') {
+function runMirage(c, x87 = 'exact', engine = 'interp') {
   for (let i = 0; i < L.SCRATCH_LEN; i++) mem.w8(L.SCRATCH + i, SCRATCH_PATTERN(i));
   for (const [o, h] of c.init || []) mem.write(L.SCRATCH + o, Buffer.from(h, 'hex'));
   for (let i = 0; i < L.STACK_LEN; i++) mem.w8(L.STACK_LO + i, STACK_PATTERN(i));
   mem.bytes(L.CODE, 256).fill(0);
   mem.write(L.CODE, c.code);
-  const cpu = new CPU64(mem, { x87 });
+  const cpu = new CPU64(mem, { x87, engine });
   for (let n = 0; n < 16; n++) {
     const s = c.regs[REG_NAMES[n]];
     if (s) { cpu.rl[n] = parseInt(s.slice(-8), 16) | 0; cpu.rh[n] = parseInt(s.slice(-16, -8), 16) | 0; }
@@ -482,6 +482,43 @@ if (!filter || 'x87 double'.includes(filter)) {
   if (!filter && stageMax >= 12) for (const k of Object.keys(DBL_DEVIATIONS)) if (!dbl.dev.get(k)) fails.push(`stale DBL_DEVIATIONS.${k}: no case needs it`);
 }
 
+// ---- the recompiler (src/cpu64/rec.js) against the interpreter, on every case ----
+// Each case again with engine 'rec': its end state must be the interpreter's, field for field (the
+// interpreter's is the one checked against the oracles above), a fault included (kind, message, RIP).
+// Then each case once more on both engines with TEST R11,R11 after it: the case's own flags are dead
+// there, so the recompiler takes its flag-free paths, which a case alone (flags live at its end) does not.
+const rec = { cases: 0, same: 0 }, recFails = [];
+const KILL = [0x4d, 0x85, 0xdb];                                 // TEST R11,R11: writes every arithmetic flag, reads none
+{
+  const key = (g) => JSON.stringify({ ...g, fault: g.fault && `${g.fault.constructor.name}: ${g.fault.message}` });
+  for (const c of CASES) {
+    if ((c.s || 1) > stageMax || (filter && !c.n.includes(filter))) continue;
+    for (const [cc, tag] of [[c, 'rec'], [{ ...c, code: [...c.code, ...KILL] }, 'rec, flags dead']]) {
+      rec.cases++;
+      const a = key(runMirage(cc)), b = key(runMirage(cc, 'exact', 'rec'));
+      if (a === b) { rec.same++; continue; }
+      const ga = JSON.parse(a), gb = JSON.parse(b), d = Object.keys(ga).filter((k) => JSON.stringify(ga[k]) !== JSON.stringify(gb[k]));
+      recFails.push(`${c.n} [${c.code.map((x) => x.toString(16).padStart(2, '0')).join(' ')}] (${tag}): ${d.map((k) => `${k}=${JSON.stringify(gb[k]).slice(0, 80)} want ${JSON.stringify(ga[k]).slice(0, 80)}`).join(', ')}`);
+    }
+  }
+  // Oracle-free: a block that chains to a block on the next page and rewrites it there, three turns
+  // (the chained exit must not reach the dropped block). EDX ends 3 + 2 + 1.
+  {
+    const le = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
+    const code = new Array(0x100f).fill(0);
+    [0xb9, 3, 0, 0, 0, 0x88, 0x0d, ...le(0x1001 - 11), 0xe9, ...le(0x1000 - 16)].forEach((b, i) => { code[i] = b; });
+    [0xb8, 0x10, 0, 0, 0, 0x01, 0xc2, 0xff, 0xc9, 0x0f, 0x85, ...le(5 - 0x100f)].forEach((b, i) => { code[0x1000 + i] = b; });
+    const c = { n: 'rec: a chained exit into a block a store on another page dropped', code, regs: {} };
+    rec.cases++;
+    const a = runMirage(c), b = runMirage(c, 'exact', 'rec');
+    if (key(a) === key(b) && a.regs.rdx === '0000000000000006') rec.same++;
+    else recFails.push(`${c.n}: rdx ${b.regs.rdx} want ${a.regs.rdx} (6)`);
+  }
+  ran++;
+  if (!recFails.length) pass++;
+  fails.push(...recFails);
+}
+
 // A Unicorn rule that no longer catches a disagreement is stale (only checked on a full stage-12 run).
 if (!filter && stageMax >= 12) for (const k of Object.keys(UC_X87_RULES)) if (!ucRuleHits.get(k)) fails.push(`stale UC_X87_RULES.${k}: Unicorn agrees with cpu64 on all ${ucRuleCases.get(k) || 0} of its cases`);
 
@@ -495,6 +532,7 @@ if (dbl.cases) {
   console.log(`\nThe double x87 model (x87d.js, the default) on ${dbl.cases} x87 cases with double operands, against Rosetta: ${dbl.exact} identical, ${dbl.ulp} within one double ulp, ${dblFails.length} failed`);
   for (const [k, n] of dbl.dev) console.log(`  ${String(n).padStart(5)}  ${DBL_DEVIATIONS[k]}`);
 }
+console.log(`\nThe recompiler (rec.js) against the interpreter: ${rec.same}/${rec.cases} runs end in the same state (each case alone, and with its flags dead)`);
 console.log('\nRosetta rules (x64-cases.mjs ROSETTA_RULES), applied:');
 for (const [rule, k] of ruleHits) console.log(`  ${String(k).padStart(5)}  ${rule.why} (${rule.ignore.join(', ')} not compared with Rosetta)`);
 const listAll = args.includes('--three-way');

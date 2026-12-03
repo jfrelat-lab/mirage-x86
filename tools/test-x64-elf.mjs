@@ -5,6 +5,10 @@
 //   node tools/test-x64-elf.mjs --build      # rebuild the binaries from tools/x64-elf/src (Docker)
 //   node tools/test-x64-elf.mjs --capture    # re-record stdout and exit codes on the oracle (Docker)
 //   node tools/test-x64-elf.mjs --lock       # re-record the system call sequences (MIRAGE's, see below)
+//   node tools/test-x64-elf.mjs --no-lockstep  # skip the recompiler/interpreter lockstep runs
+//
+// Every program runs on both of cpu64's engines, the interpreter and the recompiler (rec.js), each
+// against the oracle; then in lockstep, the two compared state for state after every block.
 //
 // The programs are ours (tools/x64-elf/src/*.c), built with Alpine's gcc + musl as
 // `gcc -static -no-pie -O2 -s` in the image tools/x64-elf/Dockerfile makes (mirage-oracle-x64).
@@ -21,7 +25,7 @@ import { readFileSync, writeFileSync, readdirSync } from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { runElf64 } from './x64-elf/harness.mjs';
+import { runElf64, lockstepElf64 } from './x64-elf/harness.mjs';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'x64-elf');
 const EXPECTED = join(DIR, 'expected.json');
@@ -84,13 +88,14 @@ if (flag('--capture')) {
 let pass = 0, fail = 0, hwUsed = 0;
 const t0 = performance.now();
 // The double model is run as CPU64's default (no option), so the gate also holds the default to 'double'.
-const RUNS = CASES.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87: 'exact' }] : [{ c, x87: 'double' }]));
-for (const { c, x87 } of RUNS) {
+const RUNS = CASES.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87: 'exact' }] : [{ c, x87: 'double' }]))
+  .flatMap((r) => [{ ...r, engine: 'interp' }, { ...r, engine: 'rec' }]);
+for (const { c, x87, engine } of RUNS) {
   const elf = new Uint8Array(readFileSync(join(DIR, 'bin', c.name)));
-  const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined });
+  const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, engine });
   const out = Buffer.from(r.stdout).toString('latin1');
-  const label = c.x87exact ? `${c.name} (${x87})` : c.name;
-  if (flag('--lock')) {
+  const label = (c.x87exact ? `${c.name} (${x87})` : c.name) + ` [${engine}]`;
+  if (flag('--lock') && engine === 'interp') {
     const e = expected[c.name] || (expected[c.name] = {});
     if (x87 === 'double') { e.syscalls = r.trace; e.syscallsFrom = 'mirage, reviewed by hand'; }
     if (c.x87exact && x87 === 'double') { e.stdoutDouble = out; e.stdoutDoubleFrom = 'mirage, the double x87 model; reviewed by hand'; }
@@ -121,6 +126,17 @@ for (const { c, x87 } of RUNS) {
   if (flag('-v')) process.stdout.write(out.replace(/^/gm, `    ${label}| `) + '\n');
 }
 if (flag('--lock')) writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + '\n');
+// Lockstep: the recompiler and the interpreter compared after every block the recompiler runs.
+let lsBlocks = 0;
+if (!flag('--no-lockstep')) {
+  for (const c of CASES) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
+    const elf = new Uint8Array(readFileSync(join(DIR, 'bin', c.name)));
+    const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined });
+    lsBlocks += r.blocks;
+    if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}) lockstep: ${r.diff}`); } else pass++;
+  }
+  console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter`);
+}
 if (hwUsed) for (const c of CASES.filter((k) => k.hw)) console.log(`  hw override (${c.name}): ${c.hwWhy}`);
 if (CASES.some((k) => k.x87exact)) console.log(`  floats in the double x87 model: musl's long double formatting differs from Linux (expected.json stdoutDouble); in the exact model it matches`);
 console.log(`x86-64 ELF programs vs Linux: ${pass}/${pass + fail} runs passed (${((performance.now() - t0) / 1000).toFixed(1)} s)`);

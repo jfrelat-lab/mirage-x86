@@ -75,6 +75,14 @@ export const CASES = [
   { s: 1, n: 'MOV qword [RBX],imm32 sign-extended', code: [0x48, 0xc7, 0x03, ...le32(0x80000001)], regs: { rbx: S(0x48) } },
   { s: 1, n: 'MOV EAX,[disp32] with 0x67 (zero-extended)', code: [0x67, 0x8b, 0x04, 0x25, ...le32(S(0x10))] },
   { s: 1, n: 'MOV RAX,[RBX+RCX*8-8] over the 4 GB line', code: [0x48, 0x8b, 0x44, 0xcb, 0xf8], regs: { rbx: 0x100000000, rcx: (S(0x28) - 0x100000000 + 8) / 8 } },
+  // The low halves of base and index carry past 4 GB while both high halves are 0 (the recompiler's
+  // address fast path must not take it).
+  { s: 1, n: 'MOV RAX,[RBX+RCX]: the low halves carry past 4 GB', code: [0x48, 0x8b, 0x04, 0x0b], regs: { rbx: '0x00000000fffffff0', rcx: '0x000000004000fe10' } },
+  { s: 1, n: 'MOV [RBX+RCX],RAX: the low halves carry past 4 GB', code: [0x48, 0x89, 0x04, 0x0b], regs: { rax: '0x0123456789abcdef', rbx: '0x00000000fffffff0', rcx: '0x000000004000fe10' } },
+  // A fault leaves RIP at the faulting instruction (not its block's first) and RSP as it was.
+  { s: 1, n: 'NOP then MOV RAX,[RBX] unmapped: #PF at the second', code: [0x90, 0x48, 0x8b, 0x03], regs: { rbx: 0x10 } },
+  { s: 1, n: 'PUSH RAX onto an unmapped stack: #PF, RSP kept', code: [0x50], regs: { rsp: '0x0000000000000010' } },
+  { s: 1, n: 'ADC EAX,ECX then TEST: the carry in, flags dead', code: [0xf9, 0x11, 0xc8], regs: { rax: 5, rcx: 7 } },
   { s: 1, n: 'MOV RAX,[RBX+RCX*1] negative index', code: [0x48, 0x8b, 0x04, 0x0b], regs: { rbx: S(0x100) + 0x1000, rcx: '0xfffffffffffff000' } },
   { s: 1, n: 'MOV EAX,[EBX] 0x67 ignores the high half', code: [0x67, 0x8b, 0x03], regs: { rbx: '0x12345678' + (S(0x30)).toString(16) } },
   { s: 1, n: 'MOV RAX,[R12] (SIB needed)', code: [0x49, 0x8b, 0x04, 0x24], regs: { r12: S(0x18) } },
@@ -191,6 +199,9 @@ export const CASES = [
   { s: 2, n: 'NOT word [RBX]', code: [0x66, 0xf7, 0x13], regs: { rbx: S(0x22) } },
 
   // ======== stage 3: SHL SHR SAR ROL ROR RCL RCR SHLD SHRD ========
+  // A shift writes the arithmetic flags only: DF (set by STD here) stays.
+  { s: 3, n: 'STD then SHL EAX,1 keeps DF', code: [0xfd, 0xd1, 0xe0], regs: { rax: 0x40000001 }, undef: 0x10 },
+  { s: 3, n: 'STD then SHLD EAX,ECX,4 keeps DF', code: [0xfd, 0x0f, 0xa4, 0xc8, 0x04], regs: { rax: 0x12345678, rcx: 0x9abcdef0 }, undef: 0x810 },   // OF: undefined past a count of 1
   { s: 3, n: 'SHL RAX,32', code: [0x48, 0xc1, 0xe0, 32], regs: { rax: '0x00000001ffffffff' }, undef: 0x810 },
   { s: 3, n: 'SHL RAX,33', code: [0x48, 0xc1, 0xe0, 33], regs: { rax: '0x00000001ffffffff' }, undef: 0x810 },
   { s: 3, n: 'SHL RAX,63', code: [0x48, 0xc1, 0xe0, 63], regs: { rax: 3 }, undef: 0x810 },
