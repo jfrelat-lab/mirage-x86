@@ -56,7 +56,13 @@ export class Machine {
     // boot, "no appropriate CPU class available"). `hiFlags` are the bits above 17 a guest may own.
     this.cpu.acFlagMask = this.cpu.profile.cpuid ? 0x40000 : 0;
     this.cpu.hiFlags = this.cpu.idFlagMask | this.cpu.acFlagMask;
-    installFPU(this.cpu, { x87: opts.x87 });        // x87 coprocessor ('exact': 80-bit, src/fpu.js)
+    installFPU(this.cpu);                           // x87 coprocessor
+    // x87: 'exact' (80-bit, src/fpu-exact.js) is installed by the function the caller passes as
+    // `fpuExact`, so a machine that does not ask for it never loads the 64-bit soft-float.
+    if (opts.x87 === 'exact') {
+      if (typeof opts.fpuExact !== 'function') throw new Error("x87: 'exact' needs fpuExact: installFPUExact from src/fpu-exact.js");
+      opts.fpuExact(this.cpu);
+    }
     installMMX(this.cpu);                           // MMX register file (src/mmx.js)
     installSSE(this.cpu);                           // XMM register file + the SSE subset (src/sse.js)
     // FLDCW changing PRECISION CONTROL costs nothing here: the few blocks whose arithmetic has single

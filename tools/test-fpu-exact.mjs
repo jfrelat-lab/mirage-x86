@@ -1,15 +1,23 @@
-// test-fpu-exact.mjs — the 32-bit core's x87 in its exact mode (src/fpu.js, installFPU's x87:
+// test-fpu-exact.mjs — the 32-bit core's x87 in its exact mode (src/fpu-exact.js, Machine's x87:
 // 'exact', which runs cpu64's exact executor over src/f80.js) against cpu64's exact x87 on every
 // x87 case of tools/test-x64-uc.mjs (stage 12). cpu64's exact mode is the one checked against
 // Unicorn and Rosetta there; this checks the 32-bit adapter carries it: the registers whole, TOP,
 // the tags, FSW, FCW, EFLAGS, AX and the scratch area, instruction by instruction.
 //
-//   MIRAGE_NOFPUINLINE=1 is set here: exact mode needs it (src/fpu.js installExact).
+//   MIRAGE_NOFPUINLINE=1 is set here: exact mode needs it (src/fpu-exact.js).
 //
 //   node tools/test-fpu-exact.mjs [-v]
 
 process.env.MIRAGE_NOFPUINLINE = '1';
+// First: a 32-bit machine in the default mode loads none of the 64-bit or exact-float code.
+import { registerHooks } from 'node:module';
+const loaded = [];
+registerHooks({ load(url, ctx, next) { loaded.push(url); return next(url, ctx); } });
 const { Machine } = await import('../src/machine.js');
+new Machine({ cpu: '686' });
+const stray = loaded.filter((u) => /\/src\/(cpu64\/|f80\.js|fpu-exact\.js)/.test(u)).map((u) => u.replace(/.*\/src\//, 'src/'));
+console.log(`a default 32-bit Machine loads ${loaded.filter((u) => u.includes('/src/')).length} src modules, none of cpu64/, f80.js, fpu-exact.js: ${stray.length ? 'NO (' + stray.join(' ') + ')' : 'yes'}`);
+const { installFPUExact } = await import('../src/fpu-exact.js');
 const { CPU64 } = await import('../src/cpu64/cpu.js');
 const { FlatMemory } = await import('../src/cpu64/memory.js');
 const { MM0 } = await import('../src/cpu64/sse.js');
@@ -58,7 +66,7 @@ function run64(c) {
     flags: cpu.flags & 0x8d5, ax: cpu.rl[0] & 0xffff, mem: hex(mem.u8.subarray(S64 - 0xffff0000, S64 - 0xffff0000 + LEN)) };
 }
 
-const mc = new Machine({ cpu: '686', x87: 'exact' });
+const mc = new Machine({ cpu: '686', x87: 'exact', fpuExact: installFPUExact });
 const cpu = mc.cpu, X = cpu.fpuExact;
 function run32(c) {
   const m = cpu.mem;
@@ -87,6 +95,6 @@ for (const c of CASES) {
   for (let p = 0; p < 8; p++) if (a.r[p] !== b.r[p]) d.push(`R${p}=${b.r[p]} want ${a.r[p]}`);
   if (d.length) fails.push(`${c.n}: ${d.join(', ')}`); else pass++;
 }
-console.log(`src/fpu.js exact mode vs cpu64's exact x87: ${pass}/${pass + fails.length} cases agree`);
+console.log(`src/fpu-exact.js (32-bit exact mode) vs cpu64's exact x87: ${pass}/${pass + fails.length} cases agree`);
 for (const f of verbose ? fails : fails.slice(0, 20)) console.log('  x ' + f);
-process.exitCode = fails.length ? 1 : 0;
+process.exitCode = fails.length || stray.length ? 1 : 0;
