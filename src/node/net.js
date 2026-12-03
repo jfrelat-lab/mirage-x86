@@ -159,6 +159,9 @@ export function net(N) {
       this._h = new Map(); this._hdr = null; this._sent = false; this.finished = false; this.writableEnded = false; this.writableFinished = false;
       this.sendDate = true; this._keep = keepAlive; this._chunked = false; this._head = req.method === 'HEAD'; this._out = [];
     }
+    // A response made apart and given its socket (@fastify/websocket routes an upgrade with one), as Node's.
+    assignSocket(socket) { this.socket = this.connection = socket; socket._httpMessage = this; this.emit('socket', socket); }
+    detachSocket(socket) { if (socket && socket._httpMessage === this) socket._httpMessage = null; this.socket = this.connection = null; }
     // As Node: the head is fixed by writeHead (_header, headersSent), written to the socket with the first bytes.
     get headersSent() { return !!this._hdr; }
     get _header() { return this._hdr; }

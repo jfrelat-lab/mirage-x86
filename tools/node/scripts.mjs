@@ -547,6 +547,38 @@ srv.listen(0, '127.0.0.1', async () => {
   srv.close();
 });
 ` } },
+  // What ws and @fastify/websocket ask of node's own objects: the streams' state (_readableState,
+  // _writableState) and a ServerResponse given its socket by hand (assignSocket) on an upgrade.
+  streamstate: { files: { 'main.js': `
+const { Readable, Writable, Duplex } = require('stream'), http = require('http'), net = require('net');
+const w = new Writable({ highWaterMark: 4, write(c, e, cb) { setTimeout(cb, 5); } });
+const ws = () => { const s = w._writableState; return [s.length, s.needDrain, s.finished, s.errorEmitted, s.objectMode, s.highWaterMark].join(); };
+console.log('w0', ws(), w.write('abcdef'), ws());
+w.end(() => { console.log('w1', ws()); readable(); });
+function readable() {
+const r = new Readable({ objectMode: true, read() {} }); r.push(1); r.push(2);
+const rs = () => { const s = r._readableState; return [s.length, s.endEmitted, s.objectMode, s.ended].join(); };
+console.log('r0', rs(), 'writable has no _readableState:', w._readableState === undefined);
+r.push(null); r.on('data', () => {}); r.on('end', () => setTimeout(() => { console.log('r1', rs()); serve(); }));
+}
+const d = new Duplex({ read() {}, write(c, e, cb) { cb(); } });
+console.log('duplex', typeof d._readableState, typeof d._writableState);
+const e = new Writable({ write(c, en, cb) { cb(new Error('no')); } }); e.on('error', () => console.log('errorEmitted', e._writableState.errorEmitted)); e.write('x');
+function serve() {
+const srv = http.createServer().on('upgrade', (q, sock, head) => {
+  const res = new http.ServerResponse(q);
+  res.on('socket', (s) => console.log('socket event', s === sock));
+  res.assignSocket(sock);
+  console.log('assigned', res.socket === sock, sock._httpMessage === res);
+  res.detachSocket(sock);
+  console.log('detached', res.socket, sock._httpMessage);
+  sock.end('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: x\\r\\nConnection: Upgrade\\r\\n\\r\\n'); srv.close();
+}).listen(0, '127.0.0.1', () => {
+  const c = net.connect(srv.address().port, '127.0.0.1', () => c.write('GET / HTTP/1.1\\r\\nHost: x\\r\\nConnection: Upgrade\\r\\nUpgrade: x\\r\\n\\r\\n'));
+  let b = ''; c.on('data', (x) => b += x).on('end', () => console.log(JSON.stringify(b)));
+});
+}
+` } },
   pbkdf2: { files: { 'main.js': `
 const crypto = require('crypto');
 console.log(crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1').toString('hex'));

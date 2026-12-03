@@ -123,6 +123,12 @@ export function stream(N) {
     };
   };
   R.toArray = async function () { const out = []; for await (const c of this) out.push(c); return out; };
+  // Node's own state objects, which packages read (ws: endEmitted, length, errorEmitted, finished): views of ours.
+  const view = (st, s, extra) => Object.defineProperties({}, Object.fromEntries([...Object.entries(extra), ...Object.keys(s).map((k) => [k, () => s[k]])]
+    .map(([k, f]) => [k, { get: f, enumerable: true }])));
+  Object.defineProperty(R, '_readableState', { get() {
+    return this._rs || (this._rs = view(this, this._r, { highWaterMark: () => this._r.hwm, destroyed: () => this.destroyed, errored: () => this._errored || null, errorEmitted: () => !!this._errored, closed: () => !!this.closed }));
+  } });
   Object.defineProperty(R, 'readableEnded', { get() { return this._r.endEmitted; } });
   Object.defineProperty(R, 'readableLength', { get() { return this._r.length; } });
   Object.defineProperty(R, 'readableObjectMode', { get() { return this._r.objectMode; } });
@@ -181,7 +187,7 @@ export function stream(N) {
         s.writing = false; s.length -= len;
         if (err) { if (cb) cb(err); st.destroy(err); return; }
         if (cb) cb();
-        if (s.needDrain && s.length === 0) { s.needDrain = false; st.emit('drain'); }
+        if (s.needDrain && s.length === 0 && !s.ending) { s.needDrain = false; st.emit('drain'); }   // not once ending (Node's afterWrite)
         doWrite(st);
       };
       if (sync) tick(after); else after();
@@ -205,6 +211,9 @@ export function stream(N) {
   };
   W.cork = function () {}; W.uncork = function () {};
   W.setDefaultEncoding = function (e) { this._w.enc = e; return this; };
+  Object.defineProperty(W, '_writableState', { get() {
+    return this._ws || (this._ws = view(this, this._w, { highWaterMark: () => this._w.hwm, destroyed: () => this.destroyed, errored: () => this._errored || null, errorEmitted: () => !!this._errored, closed: () => !!this.closed }));
+  } });
   Object.defineProperty(W, 'writableEnded', { get() { return this._w.ending; } });
   Object.defineProperty(W, 'writableFinished', { get() { return this._w.finished; } });
   Object.defineProperty(W, 'writableLength', { get() { return this._w.length; } });
