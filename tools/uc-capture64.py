@@ -24,6 +24,9 @@ REGS = [UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RBX, UC_X86_R
         UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11,
         UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15]
 
+import unicorn.x86_const as X
+XMM = [getattr(X, 'UC_X86_REG_XMM%d' % i) for i in range(16)]
+
 def scratch(i): return (i * 7 + 3) & 0xff
 def stackfill(i): return (i * 13 + 0x5a) & 0xff
 
@@ -32,6 +35,11 @@ def run(case):
     uc.mem_map(MEM_BASE, MEM_SIZE)
     uc.mem_write(SCRATCH, bytes(scratch(i) for i in range(SCRATCH_LEN)))
     uc.mem_write(STACK_LO, bytes(stackfill(i) for i in range(STACK_LEN)))
+    for off, hx in case.get('init', []):                     # case-specific scratch bytes (float operands)
+        uc.mem_write(SCRATCH + off, bytes.fromhex(hx))
+    for i, hx in case.get('xmm', {}).items():
+        uc.reg_write(XMM[int(i)], int(hx, 16))
+    uc.reg_write(UC_X86_REG_MXCSR, 0x1f80)                  # Unicorn starts at 0 (all exceptions unmasked)
     code = bytes(case['code'])
     uc.mem_write(CODE, code)
     regs = case.get('regs', {})
@@ -52,6 +60,7 @@ def run(case):
         return {'error': 'did not reach the end (RIP=%#x)' % rip}
     return {'regs': {n: '%016x' % uc.reg_read(r) for n, r in zip(NAMES, REGS)},
             'flags': uc.reg_read(UC_X86_REG_EFLAGS) & FLAGMASK,
+            'xmm': ['%032x' % uc.reg_read(r) for r in XMM],
             'mem': uc.mem_read(SCRATCH, SCRATCH_LEN).hex(),
             'stack': uc.mem_read(STACK_LO, STACK_LEN).hex()}
 

@@ -18,16 +18,16 @@ const GEN_COUNT = Number(process.env.X64_COUNT || 4000);
 const { SCRATCH, SCRATCH_LEN, CODE, RSP0 } = LAYOUT;
 const TWO32 = 4294967296;
 
-function rng(seed) {
+export function rng(seed) {
   let s = seed >>> 0 || 1;
   return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; };
 }
 
-const NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
+export const NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
 const hx = (n) => (n >>> 0).toString(16).padStart(8, '0');
 /** A number (possibly negative, |v| < 2^53) as a 64-bit two's-complement hex string. */
 export function hex64(v) { const hi = Math.floor(v / TWO32); return '0x' + hx(hi) + hx(v - hi * TWO32); }
-const pairHex = (hi, lo) => '0x' + hx(hi) + hx(lo);
+export const pairHex = (hi, lo) => '0x' + hx(hi) + hx(lo);
 
 const INTERESTING = [
   [0, 0], [0, 1], [0, 2], [0, 0x7f], [0, 0x80], [0, 0xff], [0, 0x100], [0, 0x7fff], [0, 0x8000], [0, 0xffff],
@@ -35,7 +35,7 @@ const INTERESTING = [
   [0xffffffff, 0xffffffff], [0xffffffff, 0x80000000], [1, 0xffffffff], [0x80000000, 1], [0xdeadbeef, 0xcafebabe],
   [0x12345678, 0x9abcdef0], [0xffffffff, 0xfffffffe], [0, 0x3f], [0, 0x40], [0, 0x20], [0, 0x21],
 ];
-const val = (r) => (r() % 4 === 0 ? pairHex(r(), r()) : pairHex(...INTERESTING[r() % INTERESTING.length]));
+export const val = (r) => (r() % 4 === 0 ? pairHex(r(), r()) : pairHex(...INTERESTING[r() % INTERESTING.length]));
 
 // Templates. `s` = stage. `enc(size)` returns opcode bytes for that operand size (8 for the byte
 // form), `sizes` the sizes it takes. `modrm`: has a ModRM; `regField`: fixed /digit choices;
@@ -124,7 +124,7 @@ function SHLD_UNDEF(sz, c) {
  * A memory operand aimed at SCRATCH+target. Returns { bytes, set: {reg: hex}, fix } where `fix`
  * (RIP-relative) asks the caller to patch the disp32 once the instruction's length is known.
  */
-function memOperand(r, regField, rexBits, a32, avoid, target, noRip) {
+export function memOperand(r, regField, rexBits, a32, avoid, target, noRip) {
   const R = (regField & 8) ? 4 : 0;
   const t = SCRATCH + target;
   const set = {};

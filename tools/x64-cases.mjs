@@ -4,7 +4,8 @@
 // RIP-relative operands count from the instruction's end, [disp32] is sign-extended, the stack is
 // 64 bits wide. The generated grid is tools/x64-gen.mjs.
 //
-// A case: { n, s (stage 1..7), code: [bytes], regs: { rax: number | '0x…' }, flags, undef, hw }.
+// A case: { n, s (stage 1..10), code: [bytes], regs: { rax: number | '0x…' }, xmm: { 0: '32 hex' },
+// init: [[scratch offset, 'hex bytes']], flags, undef, hw }.
 // Registers not given are 0 (RSP is LAYOUT.RSP0). `undef` masks flags the architecture leaves
 // undefined for that instruction, so Unicorn's choice is not held against us.
 // CF=1 PF=4 AF=0x10 ZF=0x40 SF=0x80 DF=0x400 OF=0x800.
@@ -36,6 +37,10 @@ const rip = (pre, post, target, at = 0) => {
   return [...pre, ...le32((target - next) | 0), ...post];
 };
 const ONES = '0xffffffffffffffff';
+/** An XMM value from four dwords, most significant (lane 3) first, as its 32 hex digits. */
+const X = (d3, d2, d1, d0) => [d3, d2, d1, d0].map((v) => (v >>> 0).toString(16).padStart(8, '0')).join('');
+/** A string's bytes in hex (for init, scratch bytes written before the case runs). */
+const str = (t) => Buffer.from(t, 'latin1').toString('hex');
 const MIX = '0x8123456789abcdef';
 
 export const CASES = [
@@ -328,4 +333,91 @@ export const CASES = [
   { s: 7, n: 'REPE SCASQ', code: [0xf3, 0x48, 0xaf], regs: { rdi: S(0x10), rcx: 4, rax: 0 } },
   { s: 7, n: 'CMPSQ', code: [0x48, 0xa7], regs: { rsi: S(0x10), rdi: S(0x18) } },
   { s: 7, n: 'REP MOVSB from FS:', code: [0x64, 0xf3, 0xa4], regs: { rsi: 0x20, rdi: S(0x100), rcx: 9 } },
+  // ======== self-modifying code (the decode cache must see the store) ========
+  { s: 5, n: 'SMC: a store rewrites the immediate of an instruction already run', code: [
+    0xb8, 1, 0, 0, 0, 0x48, 0x01, 0xc3, 0xc7, 0x05, ...le32(-17), 7, 0, 0, 0, 0xff, 0xc1, 0x83, 0xf9, 0x02, 0x75, 0xe7] },
+
+  // ======== stage 8: SSE moves and the packed integer of libc's string functions ========
+  { s: 8, n: 'strlen core: PXOR, PCMPEQB [RDI], PMOVMSKB, BSF', code: [0x66, 0x0f, 0xef, 0xc0, 0x66, 0x0f, 0x74, 0x07, 0x66, 0x0f, 0xd7, 0xc0, 0x0f, 0xbc, 0xc0],
+    regs: { rdi: S(0x40), rax: ONES }, init: [[0x40, str('hello, world\0abc')]], xmm: { 0: X(1, 2, 3, 4) }, undef: 0x895 },
+  { s: 8, n: 'memchr core: MOVD, PUNPCKLBW, PUNPCKLWD, PSHUFD 0, PCMPEQB, PMOVMSKB', code: [0x66, 0x0f, 0x6e, 0xce, 0x66, 0x0f, 0x60, 0xc9, 0x66, 0x0f, 0x61, 0xc9,
+    0x66, 0x0f, 0x70, 0xc9, 0x00, 0x66, 0x0f, 0x74, 0x0f, 0x66, 0x0f, 0xd7, 0xc1], regs: { rdi: S(0x40), rsi: 0x6f }, init: [[0x40, str('hello, world\0abc')]] },
+  { s: 8, n: 'strchr core: PMINUB of the match and the NUL masks', code: [0x66, 0x0f, 0x6f, 0x17, 0x66, 0x0f, 0x6f, 0xda, 0x66, 0x0f, 0x74, 0xd8, 0x66, 0x0f, 0xda, 0xd3],
+    regs: { rdi: S(0x40) }, init: [[0x40, str('abcdefgh\0xyzwvut')]], xmm: { 0: X(0x6c6c6c6c, 0x6c6c6c6c, 0x6c6c6c6c, 0x64646464) } },
+  { s: 8, n: 'MOVDQU from an odd address', code: [0xf3, 0x0f, 0x6f, 0x03], regs: { rbx: S(0x41) } },
+  { s: 8, n: 'MOVUPS store to an odd address', code: [0x0f, 0x11, 0x03], regs: { rbx: S(0x43) }, xmm: { 0: X(0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00) } },
+  // Silicon raises #GP for a misaligned m128 of MOVDQA/MOVAPS and of every legacy SSE arithmetic op;
+  // QEMU 5 never checks (it loads from the odd address). `hw.fault` asks for the fault.
+  { s: 8, n: 'MOVDQA from an odd address: #GP on silicon, not in Unicorn', code: [0x66, 0x0f, 0x6f, 0x03], regs: { rbx: S(0x41) }, hw: { fault: 13 } },
+  { s: 8, n: 'MOVAPS store to an odd address: #GP on silicon', code: [0x0f, 0x29, 0x03], regs: { rbx: S(0x48) }, hw: { fault: 13 } },
+  { s: 10, n: 'ADDPS with a misaligned m128: #GP on silicon', code: [0x0f, 0x58, 0x03], regs: { rbx: S(0x44) }, hw: { fault: 13 } },
+  { s: 8, n: 'MOVD EAX,XMM0 zero-extends RAX', code: [0x66, 0x0f, 0x7e, 0xc0], regs: { rax: ONES }, xmm: { 0: X(1, 2, 3, 0x80000004) } },
+  { s: 8, n: 'MOVQ RAX,XMM0', code: [0x66, 0x48, 0x0f, 0x7e, 0xc0], xmm: { 0: X(1, 2, 0x80000003, 4) } },
+  { s: 8, n: 'MOVQ XMM9,R10 zeroes the upper half', code: [0x66, 0x4d, 0x0f, 0x6e, 0xca], regs: { r10: MIX }, xmm: { 9: X(-1, -1, -1, -1) } },
+  { s: 8, n: 'MOVD XMM0,[RBX] zeroes the upper 96', code: [0x66, 0x0f, 0x6e, 0x03], regs: { rbx: S(0x10) }, xmm: { 0: X(-1, -1, -1, -1) } },
+  { s: 8, n: 'MOVQ XMM0,XMM1 (F3 7E) zeroes the upper half', code: [0xf3, 0x0f, 0x7e, 0xc1], xmm: { 0: X(-1, -1, -1, -1), 1: X(5, 6, 7, 8) } },
+  { s: 8, n: 'MOVQ XMM1,XMM0 (66 D6) zeroes the upper half', code: [0x66, 0x0f, 0xd6, 0xc1], xmm: { 1: X(-1, -1, -1, -1), 0: X(5, 6, 7, 8) } },
+  { s: 8, n: 'MOVHLPS, MOVLHPS', code: [0x0f, 0x12, 0xc1, 0x0f, 0x16, 0xd1], xmm: { 0: X(1, 2, 3, 4), 1: X(5, 6, 7, 8), 2: X(9, 10, 11, 12) } },
+  { s: 8, n: 'MOVSS reg keeps the upper lanes, MOVSS mem clears them', code: [0xf3, 0x0f, 0x10, 0xc1, 0xf3, 0x0f, 0x10, 0x13], regs: { rbx: S(0x20) },
+    xmm: { 0: X(1, 2, 3, 4), 1: X(5, 6, 7, 8), 2: X(9, 10, 11, 12) } },
+  { s: 8, n: 'PSRLDQ 16 clears, PSLLDQ 5', code: [0x66, 0x0f, 0x73, 0xd8, 16, 0x66, 0x0f, 0x73, 0xf9, 5], xmm: { 0: X(1, 2, 3, 4), 1: X(0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00) } },
+  { s: 8, n: 'STMXCSR (the default 0x1F80)', code: [0x0f, 0xae, 0x1b], regs: { rbx: S(0x20) } },
+  { s: 8, n: 'LDMXCSR then STMXCSR', code: [0x0f, 0xae, 0x13, 0x0f, 0xae, 0x5b, 0x04], regs: { rbx: S(0x20) }, init: [[0x20, '801f0000']] },
+  { s: 8, n: 'LDMXCSR with a reserved bit: #GP on silicon, not in Unicorn', code: [0x0f, 0xae, 0x13], regs: { rbx: S(0x20) }, init: [[0x20, '801f0100']], hw: { fault: 13 } },
+  { s: 8, n: 'PREFETCHT0, LFENCE, MFENCE, SFENCE', code: [0x0f, 0x18, 0x0b, 0x0f, 0xae, 0xe8, 0x0f, 0xae, 0xf0, 0x0f, 0xae, 0xf8], regs: { rbx: S(0x20) } },
+
+  // ======== stage 9: packed integer ========
+  { s: 9, n: 'PEXTRW EAX,XMM1,3 zero-extends; PINSRW XMM0,EAX,5', code: [0x66, 0x0f, 0xc5, 0xc1, 0x03, 0x66, 0x0f, 0xc4, 0xc0, 0x05], regs: { rax: ONES },
+    xmm: { 1: X(0x11112222, 0x33334444, 0x5555f666, 0x77778888) } },
+  { s: 9, n: 'PADDQ carries between the halves', code: [0x66, 0x0f, 0xd4, 0xc1], xmm: { 0: X(0, 0xffffffff, 0x7fffffff, 0xffffffff), 1: X(0, 1, 0, 1) } },
+  { s: 9, n: 'PSRAW by 200 (count above 15)', code: [0x66, 0x0f, 0xe1, 0xc1], xmm: { 0: X(0x80007fff, 0x12348765, 1, 2), 1: X(0, 0, 0, 200) } },
+  { s: 9, n: 'PSLLQ by a count with a high half', code: [0x66, 0x0f, 0xf3, 0xc1], xmm: { 0: X(-1, -1, -1, -1), 1: X(0, 0, 1, 3) } },
+
+  // ======== stage 10: floats ========
+  // NaN propagation: silicon's SSE returns the FIRST operand (quieted); QEMU 5's softfloat prefers a
+  // QNaN, then the larger significand (Unicorn, 2026-12-03: ADDSS 7f800001,7fc0beef -> 7fc0beef;
+  // 7fc00001,7fc0beef -> 7fc0beef; 7f800001,7fa00000 -> 7fe00000). Intel SDM vol. 1, table 4-7.
+  { s: 10, n: 'ADDSS sNaN,qNaN: the first operand, quieted', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7f800001), 1: X(0, 0, 0, 0x7fc0beef) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) } },
+  { s: 10, n: 'ADDSS qNaN,sNaN: the first operand', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7fc0beef), 1: X(0, 0, 0, 0x7f800001) } },
+  { s: 10, n: 'ADDSS qNaN,qNaN: the first operand', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x7fc00001), 1: X(0, 0, 0, 0x7fc0beef) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) } },
+  { s: 10, n: 'MULSS sNaN,sNaN: the first operand, quieted', code: [0xf3, 0x0f, 0x59, 0xc1], xmm: { 0: X(0, 0, 0, 0x7f800001), 1: X(0, 0, 0, 0x7fa00000) }, hw: { xmm0: X(0, 0, 0, 0x7fc00001) } },
+  { s: 10, n: 'SUBSD qNaN,qNaN: the first operand', code: [0xf2, 0x0f, 0x5c, 0xc1], xmm: { 0: X(0, 0, 0x7ff80000, 1), 1: X(0, 0, 0x7ff8dead, 0xbeef) }, hw: { xmm0: X(0, 0, 0x7ff80000, 1) } },
+  { s: 10, n: 'ADDSS x,sNaN: the source, quieted', code: [0xf3, 0x0f, 0x58, 0xc1], xmm: { 0: X(0, 0, 0, 0x3f800000), 1: X(0, 0, 0, 0xff800123) } },
+  { s: 10, n: 'DIVSS 0/0: QNaN indefinite', code: [0xf3, 0x0f, 0x5e, 0xc1], xmm: { 0: X(9, 9, 9, 0), 1: X(0, 0, 0, 0x80000000) } },
+  { s: 10, n: 'SUBPD inf-inf, 1-1 (+0)', code: [0x66, 0x0f, 0x5c, 0xc1], xmm: { 0: X(0x7ff00000, 0, 0x3ff00000, 0), 1: X(0x7ff00000, 0, 0x3ff00000, 0) } },
+  { s: 10, n: 'MULPS 0*inf, denormal*2^23', code: [0x0f, 0x59, 0xc1], xmm: { 0: X(0, 0x00000001, 0x7f800000, 3), 1: X(0, 0x4b000000, 0, 0x3f000000) } },
+  { s: 10, n: 'SQRTSD -1, SQRTPD -0 and a denormal', code: [0xf2, 0x0f, 0x51, 0xc1, 0x66, 0x0f, 0x51, 0xd3], xmm: { 1: X(0, 0, 0xbff00000, 0), 3: X(0x80000000, 0, 0, 1) } },
+  { s: 10, n: 'SQRTSS of 2 (rounding)', code: [0xf3, 0x0f, 0x51, 0xc1], xmm: { 1: X(0, 0, 0, 0x40000000) } },
+  { s: 10, n: 'MINSS NaN gives the source; +0,-0 gives the source', code: [0xf3, 0x0f, 0x5d, 0xc1, 0xf3, 0x0f, 0x5d, 0xd3],
+    xmm: { 0: X(0, 0, 0, 0x7fc00000), 1: X(0, 0, 0, 0x3f800000), 2: X(0, 0, 0, 0), 3: X(0, 0, 0, 0x80000000) } },
+  { s: 10, n: 'MAXPD NaN in the second operand gives it', code: [0x66, 0x0f, 0x5f, 0xc1], xmm: { 0: X(0x3ff00000, 0, 0x3ff00000, 0), 1: X(0x7ff40000, 0, 0, 0) } },
+  { s: 10, n: 'CVTTSD2SI RAX of 2^63: indefinite', code: [0xf2, 0x48, 0x0f, 0x2c, 0xc0], xmm: { 0: X(0, 0, 0x43e00000, 0) } },
+  { s: 10, n: 'CVTTSD2SI RAX of -2^63: exact', code: [0xf2, 0x48, 0x0f, 0x2c, 0xc0], xmm: { 0: X(0, 0, 0xc3e00000, 0) } },
+  { s: 10, n: 'CVTTSD2SI RAX of 2^63-1024', code: [0xf2, 0x48, 0x0f, 0x2c, 0xc0], xmm: { 0: X(0, 0, 0x43dfffff, 0xffffffff) } },
+  { s: 10, n: 'CVTTSD2SI RAX of NaN: indefinite', code: [0xf2, 0x48, 0x0f, 0x2c, 0xc0], xmm: { 0: X(0, 0, 0x7ff00000, 1) } },
+  { s: 10, n: 'CVTTSD2SI EAX of -2^31-0.5 truncates into range', code: [0xf2, 0x0f, 0x2c, 0xc0], regs: { rax: ONES }, xmm: { 0: X(0, 0, 0xc1e00000, 0x00100000) } },
+  { s: 10, n: 'CVTTSS2SI RAX of -1.5', code: [0xf3, 0x48, 0x0f, 0x2c, 0xc0], xmm: { 0: X(0, 0, 0, 0xbfc00000) } },
+  { s: 10, n: 'CVTSD2SI ties to even: 2.5', code: [0xf2, 0x0f, 0x2d, 0xc0], xmm: { 0: X(0, 0, 0x40040000, 0) } },
+  { s: 10, n: 'CVTSD2SI ties to even: -3.5', code: [0xf2, 0x48, 0x0f, 0x2d, 0xc0], xmm: { 0: X(0, 0, 0xc00c0000, 0) } },
+  { s: 10, n: 'CVTSS2SI ties to even: 0.5', code: [0xf3, 0x0f, 0x2d, 0xc0], xmm: { 0: X(0, 0, 0, 0x3f000000) } },
+  { s: 10, n: 'CVTSI2SS RAX of INT64_MAX', code: [0xf3, 0x48, 0x0f, 0x2a, 0xc0], regs: { rax: '0x7fffffffffffffff' } },
+  { s: 10, n: 'CVTSI2SS RAX: just above a float halfway (needs a single rounding)', code: [0xf3, 0x48, 0x0f, 0x2a, 0xc0], regs: { rax: '0x1000001000000001' } },
+  { s: 10, n: 'CVTSI2SS RAX: negative, just above a halfway', code: [0xf3, 0x48, 0x0f, 0x2a, 0xc0], regs: { rax: '0xefffffefffffffff' } },
+  { s: 10, n: 'CVTSI2SD RAX of 2^53+1 (ties to even)', code: [0xf2, 0x48, 0x0f, 0x2a, 0xc0], regs: { rax: '0x0020000000000001' } },
+  { s: 10, n: 'CVTSI2SD RAX of INT64_MIN', code: [0xf2, 0x48, 0x0f, 0x2a, 0xc0], regs: { rax: '0x8000000000000000' } },
+  { s: 10, n: 'CVTSI2SD XMM0,dword [RBX] keeps the upper half', code: [0xf2, 0x0f, 0x2a, 0x03], regs: { rbx: S(0x20) }, xmm: { 0: X(1, 2, 3, 4) }, init: [[0x20, 'ffffff7f']] },
+  { s: 10, n: 'CVTSS2SD of a signalling NaN keeps the payload, quieted', code: [0xf3, 0x0f, 0x5a, 0xc1], xmm: { 1: X(0, 0, 0, 0xff812345) } },
+  { s: 10, n: 'CVTSS2SD of a denormal', code: [0xf3, 0x0f, 0x5a, 0xc1], xmm: { 1: X(0, 0, 0, 0x00000003) } },
+  { s: 10, n: 'CVTSD2SS of a NaN with a payload', code: [0xf2, 0x0f, 0x5a, 0xc1], xmm: { 0: X(5, 6, 7, 8), 1: X(0, 0, 0x7ff0dead, 0xbeefcafe) } },
+  { s: 10, n: 'CVTSD2SS 2^-149 and 2^-150 (denormal rounding)', code: [0xf2, 0x0f, 0x5a, 0xc1, 0xf2, 0x0f, 0x5a, 0xd3], xmm: { 1: X(0, 0, 0x36a00000, 0), 3: X(0, 0, 0x36900000, 0) } },
+  { s: 10, n: 'CVTSD2SS overflow to inf', code: [0xf2, 0x0f, 0x5a, 0xc1], xmm: { 1: X(0, 0, 0x47f00000, 0) } },
+  { s: 10, n: 'UCOMISD NaN: ZF PF CF', code: [0x66, 0x0f, 0x2e, 0xc1], xmm: { 0: X(0, 0, 0x7ff80000, 0), 1: X(0, 0, 0x3ff00000, 0) }, flags: 0x8d5 },
+  { s: 10, n: 'COMISS less, equal', code: [0x0f, 0x2f, 0xc1, 0x0f, 0x92, 0xc0, 0x0f, 0x2f, 0xd3], xmm: { 0: X(0, 0, 0, 0xbf800000), 1: X(0, 0, 0, 0), 2: X(0, 0, 0, 0), 3: X(0, 0, 0, 0x80000000) } },
+  { s: 10, n: 'CMPPS imm 3 (unordered)', code: [0x0f, 0xc2, 0xc1, 0x03], xmm: { 0: X(0, 0x40000000, 0x7fc00000, 0x3f800000), 1: X(0, 0x7fc00000, 0x3f800000, 0x3f800000) } },
+  { s: 10, n: 'CMPPS imm 0x0B: silicon uses imm8[2:0] (UNORD); QEMU 5 raises #UD', code: [0x0f, 0xc2, 0xc1, 0x0b],
+    xmm: { 0: X(0, 0x40000000, 0x7fc00000, 0x3f800000), 1: X(0, 0x7fc00000, 0x3f800000, 0x3f800000) }, hw: { xmm0: X(0, -1, -1, 0) } },
+  { s: 10, n: 'SHUFPS with the same register', code: [0x0f, 0xc6, 0xc0, 0x1b], xmm: { 0: X(4, 3, 2, 1) } },
+  { s: 10, n: 'CVTPS2PD from the same register', code: [0x0f, 0x5a, 0xc0], xmm: { 0: X(0x40000000, 0x3f800000, 0x7f800001, 0xbf800000) } },
+  { s: 10, n: 'a dot product: MULPD, MOVAPD, UNPCKHPD, ADDSD', code: [0x66, 0x0f, 0x59, 0xc1, 0x66, 0x0f, 0x28, 0xd0, 0x66, 0x0f, 0x15, 0xd2, 0xf2, 0x0f, 0x58, 0xc2],
+    xmm: { 0: X(0x40080000, 0, 0x40000000, 0), 1: X(0x3fe00000, 0, 0x40100000, 0) } },
 ];
