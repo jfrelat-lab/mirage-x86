@@ -20,7 +20,7 @@ export const K = {
   SHIFT: 26, SHLD: 27, SHRD: 28, JCC: 29, JMP: 30, JMP_E: 31, CALL: 32, CALL_E: 33, RET: 34,
   LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
   STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
-  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57,
+  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58,
 };
 export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
 
@@ -233,6 +233,9 @@ export function decode(mem, addr) {
       case 0xe9: op.k = K.JMP; op.target = f32(); break;
       case 0xeb: op.k = K.JMP; op.target = s8(); break;
       case 0xf4: op.k = K.HLT; break;
+      // x87 escapes: `sub` is (opcode & 7) << 3 | ModRM.reg; a register form's ST(i) is rm & 7 (REX.B ignored)
+      case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf:
+        op.k = K.X87; modrm(false, false); op.sub = ((b & 7) << 3) | op.sub; break;
       case 0xf5: op.k = K.FLAG; op.sub = 0; break;             // CMC
       case 0xf8: op.k = K.FLAG; op.sub = 1; break;             // CLC
       case 0xf9: op.k = K.FLAG; op.sub = 2; break;             // STC

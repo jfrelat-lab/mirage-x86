@@ -12,6 +12,7 @@
 import { decode, K, STR } from './decode.js';
 import { initXmm, execSSE } from './sse.js';
 import { execMMX } from './mmx.js';
+import { execX87 } from './x87.js';
 import {
   out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divU128, ltU64, neg64,
   bsf32, bsr32, bswap32, MASK, CF, PF, AF, ZF, SF, DF, OF, ARITH,
@@ -484,6 +485,7 @@ export class CPU64 {
         next = this.rip;
         break;
       case K.SSE: if (op.mmx) execMMX(this, op); else execSSE(this, op); break;
+      case K.X87: execX87(this, op); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
       default: throw new CpuFault(6, op.addr);
     }
