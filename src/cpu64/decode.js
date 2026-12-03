@@ -38,6 +38,7 @@ class Op {
     this.cc = 0; this.target = 0; this.rep = 0;             // condition, branch target, 1 = F3, 2 = F2
     this.ssz = 0;                                           // source size (MOVZX/MOVSX)
     this.ext = 0; this.mw = 0; this.al = false;             // SSE: ModRM /digit, memory width, 16-byte alignment
+    this.mmx = false;                                       // an MMX form (mmx.js): MM registers, x87 state
   }
 }
 
@@ -45,12 +46,13 @@ class Op {
 // An SSE op's `sub` is its id: prefix << 8 | opcode, prefix 0 none, 1 = 66, 2 = F3, 3 = F2 (F2/F3
 // win over 66). The flags: memory width in bytes ('g' = the GPR size, 4 or 8), a = a memory
 // operand must be 16-byte aligned (#GP otherwise), i = an imm8 follows, r = register form only,
-// m = memory form only. sse.js holds what each one does.
+// m = memory form only, x = an MMX form (MM registers, executed by mmx.js; in 64-bit mode REX.R
+// and REX.B do not extend an MM register number). sse.js and mmx.js hold what each one does.
 export const SSE = new Map();
 {
   const put = (pf, op, spec) => {
-    const m = /^(\d+|g)?(a?)(i?)(r?)(m?)$/.exec(spec);
-    SSE.set((pf << 8) | op, { mw: m[1] === 'g' ? -1 : Number(m[1] || 0), al: !!m[2], imm: !!m[3], regOnly: !!m[4], memOnly: !!m[5] });
+    const m = /^(\d+|g)?(a?)(i?)(r?)(m?)(x?)$/.exec(spec);
+    SSE.set((pf << 8) | op, { mw: m[1] === 'g' ? -1 : Number(m[1] || 0), al: !!m[2], imm: !!m[3], regOnly: !!m[4], memOnly: !!m[5], mmx: !!m[6] });
   };
   const N = 0, P = 1, S = 2, D = 3;
   for (const op of [0x10, 0x11]) { put(N, op, '16'); put(P, op, '16'); put(S, op, '4'); put(D, op, '8'); }
@@ -75,6 +77,20 @@ export const SSE = new Map();
   put(P, 0xc4, '2i'); put(P, 0xc5, 'ir'); put(N, 0xc6, '16ai'); put(P, 0xc6, '16ai');
   for (let op = 0xd1; op <= 0xfe; op++) if (op !== 0xf7 && op !== 0xf0) put(P, op, '16a');
   put(P, 0xd6, '8'); put(P, 0xd7, 'r'); put(P, 0xe7, '16am'); put(S, 0xe6, '8'); put(D, 0xe6, '16a');
+  put(P, 0xf7, 'r');                                          // MASKMOVDQU
+  // MMX: the packed-integer block without a prefix (0F 77, EMMS, has no ModRM: decoded apart).
+  for (let op = 0x60; op <= 0x6b; op++) put(N, op, op <= 0x62 ? '4x' : '8x');   // PUNPCKL* read m32
+  put(N, 0x6e, 'gx'); put(N, 0x6f, '8x'); put(N, 0x70, '8ix');
+  for (const op of [0x71, 0x72, 0x73]) put(N, op, 'irx');
+  for (const op of [0x74, 0x75, 0x76]) put(N, op, '8x');
+  put(N, 0x7e, 'gx'); put(N, 0x7f, '8x');
+  for (let op = 0xd1; op <= 0xfe; op++) if (op !== 0xd6 && op !== 0xe6 && op !== 0xf0) put(N, op, '8x');
+  put(N, 0xd7, 'rx'); put(N, 0xe7, '8mx'); put(N, 0xf7, 'rx');
+  put(N, 0xc4, '2ix'); put(N, 0xc5, 'irx');
+  // Conversions and moves between MM and XMM.
+  put(N, 0x2a, '8x'); put(P, 0x2a, '8x');                     // CVTPI2PS, CVTPI2PD xmm, mm/m64
+  for (const op of [0x2c, 0x2d]) { put(N, op, '8x'); put(P, op, '16ax'); }   // CVT(T)PS2PI mm, xmm/m64; CVT(T)PD2PI mm, xmm/m128
+  put(S, 0xd6, 'rx'); put(D, 0xd6, 'rx');                     // MOVQ2DQ xmm, mm; MOVDQ2Q mm, xmm
 }
 
 const breg = (n, rex) => (!rex && n >= 4 && n < 8 ? n + 12 : n);
@@ -284,13 +300,15 @@ export function decode(mem, addr) {
         else if (b >= 0x80 && b <= 0x8f) { op.k = K.JCC; op.cc = b & 15; op.target = f32(); }
         else if (b >= 0x90 && b <= 0x9f) { op.k = K.SETCC; op.cc = b & 15; op.sz = 8; modrm(true, true); }
         else if (b >= 0xc8 && b <= 0xcf) { op.k = K.BSWAP; op.sz = vsz; op.rm = (b & 7) | B; }
-        else {
+        else if (b === 0x77) {                                // EMMS (no ModRM); VZEROUPPER is VEX only
+          if (op.rep || p66) op.k = K.UD; else { op.k = K.SSE; op.sub = 0x077; op.mmx = true; }
+        } else {
           const id = ((op.rep === 1 ? 2 : op.rep === 2 ? 3 : p66 ? 1 : 0) << 8) | b, t = SSE.get(id);
           if (t === undefined) { op.k = K.UD; break; }
           op.k = K.SSE; op.sz = W ? 64 : 32;
           modrm(false, false);
           op.ext = op.sub; op.sub = id;
-          op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al;
+          op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al; op.mmx = t.mmx;
           if (t.imm) op.imm = f8();
           if ((t.regOnly && op.mem) || (t.memOnly && !op.mem)) op.k = K.UD;
           if (b === 0xae && !(op.mem ? op.ext === 2 || op.ext === 3 : op.ext >= 5)) op.k = K.UD;

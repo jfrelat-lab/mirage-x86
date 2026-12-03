@@ -1,6 +1,6 @@
 // cpu64/sse.js — SSE and SSE2 for the x86-64 CPU: XMM0-15, MXCSR, and the instructions compiled
 // x86-64 code and libc use (moves, packed integer, scalar and packed float, conversions,
-// shuffles). No MMX: the 0F opcodes without a 66 prefix that name MMX registers are #UD.
+// shuffles). The MMX forms (MM registers) are mmx.js's, on the same buffer and helpers.
 //
 // The 16 registers live in one ArrayBuffer (plus two scratch registers: T holds a memory source, U
 // a copy of a destination that is read while it is written), seen through every typed-array width.
@@ -16,28 +16,32 @@
 
 import { mulU32, neg64, shl64, shr64, out, CF, PF, ZF, ARITH } from './alu.js';
 
-const T = 16, U = 17;
+export const T = 16, U = 17, V = 26, MM0 = 18;          // temporaries; the x87 registers are slots 18-25
 const TWO32 = 4294967296;
 const QNAN32 = 0xffc00000 | 0, QNAN64H = 0xfff80000 | 0;
 
 export function initXmm(cpu) {
-  const b = new ArrayBuffer(18 * 16);
+  const b = new ArrayBuffer(27 * 16);
   cpu.x32 = new Int32Array(b); cpu.xu32 = new Uint32Array(b);
   cpu.xu8 = new Uint8Array(b); cpu.xi8 = new Int8Array(b);
   cpu.xu16 = new Uint16Array(b); cpu.xi16 = new Int16Array(b);
   cpu.xf32 = new Float32Array(b); cpu.xf64 = new Float64Array(b);
   cpu.mxcsr = 0x1f80;
+  // x87 state, as far as MMX needs it: FNINIT's (TOP 0, every register empty). Register i is slot
+  // MM0 + i: bytes 0-7 the significand (MMi), bytes 8-9 sign and exponent. ftw is the abridged tag
+  // word (bit i set = register i not empty), as FXSAVE stores it.
+  cpu.fcw = 0x37f; cpu.fsw = 0; cpu.ftw = 0;
 }
 
-const nan32 = (b) => (b & 0x7fffffff) > 0x7f800000;
+export const nan32 = (b) => (b & 0x7fffffff) > 0x7f800000;
 const nan64 = (l, h) => (h & 0x7fffffff) > 0x7ff00000 || ((h & 0x7fffffff) === 0x7ff00000 && l !== 0);
 
 // ---- operands ----
 
-function checkAlign(cpu, op, a) { if (op.al && a % 16 !== 0) cpu.fault(13, op, 'misaligned SSE operand'); }
+export function checkAlign(cpu, op, a) { if (op.al && a % 16 !== 0) cpu.fault(13, op, 'misaligned SSE operand'); }
 
 /** The r/m source as an XMM index: the register, or T loaded with op.mw bytes (rest zero). */
-function src(cpu, op) {
+export function src(cpu, op) {
   if (!op.mem) return op.rm;
   const a = cpu.ea(op), m = cpu.mem, x = cpu.x32, w = op.mw;
   checkAlign(cpu, op, a);
@@ -49,12 +53,12 @@ function src(cpu, op) {
   return T;
 }
 /** Store `n` bytes of XMM r at the r/m memory operand. */
-function store(cpu, op, r, n) {
+export function store(cpu, op, r, n) {
   const a = cpu.ea(op), x = cpu.x32, o = r * 4;
   checkAlign(cpu, op, a);
   for (let i = 0; i < n >> 2; i++) cpu.wr(a + 4 * i, 32, x[o + i], 0);
 }
-const copy = (x, d, s) => { const a = d * 4, b = s * 4; x[a] = x[b]; x[a + 1] = x[b + 1]; x[a + 2] = x[b + 2]; x[a + 3] = x[b + 3]; };
+export const copy = (x, d, s) => { const a = d * 4, b = s * 4; x[a] = x[b]; x[a + 1] = x[b + 1]; x[a + 2] = x[b + 2]; x[a + 3] = x[b + 3]; };
 
 // ---- float lanes (lane indexes are into x32 for singles, xf64 for doubles) ----
 
@@ -117,13 +121,13 @@ function lane(cpu, b, dbl, d, s) {
 // ---- conversions ----
 
 /** Round to nearest, ties to even (CVTSD2SI and friends under the default MXCSR). */
-function rint(v) {
+export function rint(v) {
   if (!(Math.abs(v) < 4503599627370496)) return v;
   const f = Math.floor(v), d = v - f;
   return d > 0.5 || (d === 0.5 && f % 2 !== 0) ? f + 1 : f;
 }
 /** A double already rounded or truncated to an integer, to int32 (0x80000000 when it does not fit). */
-const toI32 = (t) => (t === t && t >= -2147483648 && t <= 2147483647 ? t | 0 : 0x80000000 | 0);
+export const toI32 = (t) => (t === t && t >= -2147483648 && t <= 2147483647 ? t | 0 : 0x80000000 | 0);
 /** ... to int64 as a pair: low half returned, high in out.h; 0x8000000000000000 when it does not fit. */
 function toI64(t) {
   if (!(t === t && t >= -9223372036854775808 && t < 9223372036854775808)) { out.h = 0x80000000 | 0; return 0; }
@@ -161,15 +165,15 @@ const CB = new ArrayBuffer(16), I32 = new Int32Array(CB), F64 = new Float64Array
 
 // ---- packed integer helpers ----
 
-const s8 = (v) => (v > 127 ? 127 : v < -128 ? -128 : v);
-const u8 = (v) => (v > 255 ? 255 : v < 0 ? 0 : v);
-const s16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+export const s8 = (v) => (v > 127 ? 127 : v < -128 ? -128 : v);
+export const u8 = (v) => (v > 255 ? 255 : v < 0 ? 0 : v);
+export const s16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : v);
 const u16 = (v) => (v > 65535 ? 65535 : v < 0 ? 0 : v);
 
 /** Shift count from an XMM source: its low 64 bits, saturated to 255. */
-function countOf(cpu, s) { const x = cpu.x32; return x[s * 4 + 1] !== 0 || (x[s * 4] >>> 0) > 255 ? 255 : x[s * 4]; }
+export function countOf(cpu, s) { const x = cpu.x32; return x[s * 4 + 1] !== 0 || (x[s * 4] >>> 0) > 255 ? 255 : x[s * 4]; }
 
-function pshift(cpu, kind, size, d, c) {
+export function pshift(cpu, kind, size, d, c) {
   // kind: 0 logical right, 1 arithmetic right, 2 left
   const n = d * 16;
   if (size === 16) {
@@ -195,7 +199,7 @@ function pshift(cpu, kind, size, d, c) {
 }
 
 /** Integer lane ops of the 66 0F D1-FE block and 60-76 that work lane by lane. */
-function pint(cpu, b, d, s) {
+export function pint(cpu, b, d, s) {
   const u8a = cpu.xu8, i8a = cpu.xi8, u16a = cpu.xu16, i16a = cpu.xi16, x = cpu.x32;
   const B = d * 16, SB = s * 16, W = d * 8, SW = s * 8, D = d * 4, SD = s * 4;
   switch (b) {
@@ -271,6 +275,15 @@ function pack(cpu, b, d, s) {
   copy(cpu.x32, d, U);
 }
 
+/** MASKMOVDQU / MASKMOVQ: the bytes of slot `data` whose byte in slot `mask` has its top bit set
+ *  go to [RDI] (EDI under 0x67; an FS/GS override applies), one byte at a time. */
+export function maskmov(cpu, op, data, mask, n) {
+  const u = cpu.xu8;
+  let a = op.a32 ? cpu.rl[7] >>> 0 : cpu.get64(7);
+  if (op.seg) a += op.seg === 4 ? cpu.fsBase : cpu.gsBase;
+  for (let i = 0; i < n; i++) if (u[mask * 16 + i] & 0x80) cpu.wr(a + i, 8, u[data * 16 + i], 0);
+}
+
 // ---- the executor ----
 
 export function execSSE(cpu, op) {
@@ -330,6 +343,7 @@ export function execSSE(cpu, op) {
       cpu.xu16[d * 8 + (op.imm & 7)] = v; return;
     }
     case 0x1c5: cpu.setReg(d, 32, cpu.xu16[op.rm * 8 + (op.imm & 7)], 0); return;     // PEXTRW
+    case 0x1f7: maskmov(cpu, op, d, op.rm, 16); return;                                 // MASKMOVDQU
 
     // -------- float logic --------
     case 0x054: case 0x154: { const s = src(cpu, op); for (let i = 0; i < 4; i++) x[d * 4 + i] &= x[s * 4 + i]; return; }
