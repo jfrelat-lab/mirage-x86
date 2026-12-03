@@ -37,6 +37,12 @@ const CASES = [
   { name: 'args', args: ['one', 'two words', ''] },
   {
     name: 'floats', hw: ['inf -inf nan ', 'inf -inf -nan '],
+    // musl formats and parses through long double, the x87 at 64 bits: its printf rounds with
+    // `2/LDBL_EPSILON` (2^64) + small, its digit loop multiplies by 1e9 at 64 bits, strtod scales at
+    // 64 bits. The double model (cpu64's default) does those at 53, so the output differs. Run in the
+    // exact model it must print what Linux prints; in the double model, what expected.json's
+    // `stdoutDouble` locks (--lock), which must still differ from Linux.
+    x87exact: true,
     hwWhy: 'DIVSD 0/0 is the default NaN fff8000000000000 (SDM vol. 1, 4.8.3.7), so musl prints "-nan". Rosetta for Linux '
       + '(OrbStack) returns ARM\'s default NaN 7ff8000000000000; macOS Rosetta and Unicorn return fff8 (tools/x64-cases.mjs "DIVSS 0/0").',
   },
@@ -77,11 +83,18 @@ if (flag('--capture')) {
 
 let pass = 0, fail = 0, hwUsed = 0;
 const t0 = performance.now();
-for (const c of CASES) {
+// The double model is run as CPU64's default (no option), so the gate also holds the default to 'double'.
+const RUNS = CASES.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87: 'exact' }] : [{ c, x87: 'double' }]));
+for (const { c, x87 } of RUNS) {
   const elf = new Uint8Array(readFileSync(join(DIR, 'bin', c.name)));
-  const r = runElf64(elf, argvOf(c), { env: ENV });
+  const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined });
   const out = Buffer.from(r.stdout).toString('latin1');
-  if (flag('--lock')) { const e = expected[c.name] || (expected[c.name] = {}); e.syscalls = r.trace; e.syscallsFrom = 'mirage, reviewed by hand'; }
+  const label = c.x87exact ? `${c.name} (${x87})` : c.name;
+  if (flag('--lock')) {
+    const e = expected[c.name] || (expected[c.name] = {});
+    if (x87 === 'double') { e.syscalls = r.trace; e.syscallsFrom = 'mirage, reviewed by hand'; }
+    if (c.x87exact && x87 === 'double') { e.stdoutDouble = out; e.stdoutDoubleFrom = 'mirage, the double x87 model; reviewed by hand'; }
+  }
   const e = expected[c.name];
   if (!e) { console.log(`  ? ${c.name}: no expectation (--capture)`); fail++; continue; }
   const why = [];
@@ -89,6 +102,10 @@ for (const c of CASES) {
   if (c.hw) {
     if (!want.includes(c.hw[0])) why.push(`stale hw override: the oracle no longer prints ${JSON.stringify(c.hw[0])}`);
     want = want.replace(c.hw[0], c.hw[1]); hwUsed++;
+  }
+  if (c.x87exact && x87 === 'double') {
+    if (e.stdoutDouble === want) why.push('stale: the double model now prints what Linux prints');
+    want = e.stdoutDouble;
   }
   if (out !== want) {
     const a = out.split('\n'), b = want.split('\n'), i = a.findIndex((l, j) => l !== b[j]);
@@ -100,10 +117,11 @@ for (const c of CASES) {
     why.push(`syscall ${i + 1} is ${r.trace[i] || '(end)'}, want ${e.syscalls[i] || '(end)'} (${r.trace.length} calls, want ${e.syscalls.length})`);
   }
   if (r.unimplemented.size) why.push('unanswered: ' + [...r.unimplemented].map(([n, k]) => `${n}x${k}`).join(' '));
-  if (why.length) { fail++; console.log(`  x ${c.name}: ${why.join('; ')}`); } else pass++;
-  if (flag('-v')) process.stdout.write(out.replace(/^/gm, `    ${c.name}| `) + '\n');
+  if (why.length) { fail++; console.log(`  x ${label}: ${why.join('; ')}`); } else pass++;
+  if (flag('-v')) process.stdout.write(out.replace(/^/gm, `    ${label}| `) + '\n');
 }
 if (flag('--lock')) writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + '\n');
 if (hwUsed) for (const c of CASES.filter((k) => k.hw)) console.log(`  hw override (${c.name}): ${c.hwWhy}`);
-console.log(`x86-64 ELF programs vs Linux: ${pass}/${pass + fail} passed (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+if (CASES.some((k) => k.x87exact)) console.log(`  floats in the double x87 model: musl's long double formatting differs from Linux (expected.json stdoutDouble); in the exact model it matches`);
+console.log(`x86-64 ELF programs vs Linux: ${pass}/${pass + fail} runs passed (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
 process.exitCode = fail ? 1 : 0;

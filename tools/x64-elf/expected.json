@@ -50,7 +50,9 @@
    "writev",
    "exit_group"
   ],
-  "syscallsFrom": "mirage, reviewed by hand"
+  "syscallsFrom": "mirage, reviewed by hand",
+  "stdoutDouble": "0.333333 0.33333333333333331 6.022140e+23 2.5e-310\n-0.000 0x1.5555555555555p-2 1e+100 1.23456e+08\n0 1 2 0.0\ninf -inf -nan 0.1000000014\n0.10000000000000000555\nbasel 1.643934566681561 sqrt 3.140638056205994\nstrtod(3.14159) = 3.1415900000001784 rest ''\nstrtod(1e-5) = 9.9999999999995925e-06 rest ''\nstrtod(-2.5e+300) = -2.4999999999997708e+300 rest ''\nstrtod(0x1.8p1) = 3 rest ''\nstrtod(inf) = inf rest ''\nstrtod(nan) = nan rest ''\nstrtod(4.9e-324) = 0 rest ''\nstrtod(123abc) = 123 rest 'abc'\n16777216.0 1000000000000000000 -2 3000000000\n0.333333 0.6666666666666666296592325\n",
+  "stdoutDoubleFrom": "mirage, the double x87 model; reviewed by hand"
  },
  "malloc": {
   "argv": [

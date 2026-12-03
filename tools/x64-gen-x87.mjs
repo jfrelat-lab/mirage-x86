@@ -45,16 +45,37 @@ function value(r) {
     default: return f80(s, 0x3fff + (r() % 40) - 20, (0x80000000 | r()) >>> 0, r());   // an ordinary normal
   }
 }
+/**
+ * A value that is exactly a double (for the double model's check, test-x64-uc.mjs): a 53-bit
+ * significand, an exponent in double's normal range; ±0, ±∞ and NaNs whose payload a double holds.
+ */
+function valueD(r) {
+  const s = r() & 1, k = r() % 14, hi53 = () => (0x80000000 | r()) >>> 0, lo53 = () => (r() & ~0x7ff) >>> 0;
+  switch (k) {
+    case 0: return f80(s, 0, 0, 0);
+    case 1: return f80(s, 0x3fff, 0x80000000, 0);
+    case 2: return f80(s, 0x7fff, 0x80000000, 0);
+    case 3: return f80(s, 0x7fff, (0xc0000000 | (r() & 0x3ffff800)) >>> 0, 0);          // QNaN
+    case 4: return f80(s, 0x7fff, (0x80000000 | (r() & 0x3ffff800) | 0x800) >>> 0, 0);   // SNaN
+    case 5: return f80(s, 0x3fff + 1023 - (r() % 3), hi53(), lo53());                    // near double's largest
+    case 6: return f80(s, 0x3fff - 1022 + (r() % 3), hi53(), lo53());                    // near its smallest normal
+    case 7: return f80(s, 0x3fff + (r() % 40), hi53(), 0);                               // integer-ish, 32 bits
+    case 8: return f80(s, 0x3fff + (r() % 8) - 2, ((0x80000000 | r()) & ~0xff | 0x80) >>> 0, 0);   // halfway at 24 bits
+    case 9: return f80(s, 0x3fff + 52 + (r() % 12), hi53(), lo53());                     // around 2^53..2^64
+    case 10: return f80(s, 0x3fff + (r() % 600) - 300, hi53(), lo53());                  // a wide one
+    default: return f80(s, 0x3fff + (r() % 40) - 20, hi53(), lo53());                    // an ordinary one
+  }
+}
 /** A control word: every exception masked, PC extended mostly, RC nearest mostly. */
 function control(r) {
   const pc = [3, 3, 3, 2, 0][r() % 5], rc = r() % 4 === 0 ? r() % 4 : 0;
   return 0x7f | (pc << 8) | (rc << 10);
 }
-function memOperand(r, kind) {
+function memOperand(r, kind, val = value) {
   switch (kind) {
     case 'm32': return h8(lanes(r, 'f32')[0]).match(/../g).reverse().join('');
     case 'm64': { const d = lanes(r, 'f64'); return (h8(d[1]) + h8(d[0])).match(/../g).reverse().join(''); }
-    case 'm80': return f80Mem(value(r));
+    case 'm80': return f80Mem(val(r));
     case 'i16': return h8([0, 1, 0xffff, 0x7fff, 0x8000, r()][r() % 6]).slice(4).match(/../g).reverse().join('');
     case 'i32': return h8([0, 1, 0xffffffff, 0x7fffffff, 0x80000000, r(), 0x01000001][r() % 7]).match(/../g).reverse().join('');
     case 'i64': return (h8([0, 0xffffffff, 0x7fffffff, 0x80000000, r()][r() % 5]) + h8([0, 1, 0xffffffff, 0x80000000, r()][r() % 5])).match(/../g).reverse().join('');
@@ -119,19 +140,26 @@ export const UC_X87_RULES = {
     when: (c) => /^FLD(PI|L2E|L2T|LG2|LN2)$/.test(c.name) && ((c.cw >> 10) & 3) !== 0 },
   fscale: { why: 'FSCALE: QEMU 5.0 rounds the result to PC, and mishandles an SNaN operand',
     when: (c) => c.name === 'FSCALE' && (((c.cw >> 8) & 3) !== 3 || nan80(c.st[0]) || nan80(c.st[1])) },
+  fsqrtNeg: { why: 'FSQRT of a negative operand, -0 included: QEMU 5.0 sets C2 (undefined in the SDM; Rosetta leaves it clear)',
+    when: (c) => c.name === 'FSQRT' && (sx(c.st[0]) & 0x8000) !== 0 },
 };
 
-export function generateX87Cases(seed = X87_SEED, count = X87_COUNT) {
+/**
+ * The x87 cases. `doubles`: the second set, every value exactly a double ('dbl#n'), which the
+ * double model is also checked on.
+ */
+export function generateX87Cases(seed = X87_SEED, count = X87_COUNT, doubles = false) {
+  const val = doubles ? valueD : value;
   const r = rng(seed), out = [];
   for (let n = 0; n < count; n++) {
     const [name, bytes, kind, depth, usesI] = PICK[r() % PICK.length];
     const d = Math.min(8, depth + (r() % (9 - depth)));
-    const st = Array.from({ length: d }, () => value(r));
+    const st = Array.from({ length: d }, () => val(r));
     // FLD/FILD and the constants push: leave room unless the case is about a full stack.
     if (/^F(I?LD|LD)/.test(name) && st.length === 8 && r() % 4) st.pop();
     const i = r() % 8, code = bytes(i);
-    const c = { s: 12, n: `gen#${n} ${name}${kind ? '' : ' ' + i}`, code, regs: { rbx: RBX }, fpu: { cw: control(r), top: r() % 8, st } };
-    const m = kind && kind !== 'st' ? memOperand(r, kind) : '';
+    const c = { s: 12, n: `${doubles ? 'dbl' : 'gen'}#${n} ${name}${kind ? '' : ' ' + i}`, code, regs: { rbx: RBX }, fpu: { cw: control(r), top: r() % 8, st } };
+    const m = kind && kind !== 'st' ? memOperand(r, kind, val) : '';
     if (m) c.init = [[0x10, m]];
     if (/FCMOV/.test(name)) c.flags = [0, 1, 0x40, 0x41, 4, 0x45][r() % 6];
     // An empty ST(i) read or written, or a push onto a full stack: Unicorn ignores the tags there.

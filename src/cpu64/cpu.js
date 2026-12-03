@@ -13,6 +13,7 @@ import { decode, K, STR } from './decode.js';
 import { initXmm, execSSE } from './sse.js';
 import { execMMX } from './mmx.js';
 import { execX87 } from './x87.js';
+import { execX87Double } from './x87d.js';
 import {
   out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divU128, ltU64, neg64,
   bsf32, bsr32, bswap32, MASK, CF, PF, AF, ZF, SF, DF, OF, ARITH,
@@ -32,8 +33,16 @@ export const REG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'
   'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
 
 export class CPU64 {
-  constructor(mem) {
+  /**
+   * `opts.x87`: 'double' (the default: registers are JavaScript doubles, as the 32-bit core's FPU,
+   * x87d.js) or 'exact' (80-bit extended precision in soft-float, x87.js). Chosen here, once: the
+   * instruction calls whichever `execX87` this CPU was given.
+   */
+  constructor(mem, opts = {}) {
     this.mem = mem;
+    this.x87 = opts.x87 === 'exact' ? 'exact' : 'double';
+    this.execX87 = this.x87 === 'exact' ? execX87 : execX87Double;
+    this.fpr = new Float64Array(8);      // the double model's registers, physical order (unused when exact)
     this.rl = new Int32Array(16);
     this.rh = new Int32Array(16);
     this.rip = 0;
@@ -485,7 +494,7 @@ export class CPU64 {
         next = this.rip;
         break;
       case K.SSE: if (op.mmx) execMMX(this, op); else execSSE(this, op); break;
-      case K.X87: execX87(this, op); break;
+      case K.X87: this.execX87(this, op); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
       default: throw new CpuFault(6, op.addr);
     }

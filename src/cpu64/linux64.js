@@ -89,7 +89,8 @@ export const SYSCALL_NAMES = {
  * A static x86-64 program on MIRAGE-LINUX `lx` (installLinux's) over `machine`'s RAM.
  * Returns { load(elf, argv, envp), run(max) -> 'exit' | 'limit', cpu, trace }.
  */
-export function installLinux64(lx, machine) {
+/** `opts.x87`: the CPU's x87 model, 'double' (the default) or 'exact' (CPU64's option). */
+export function installLinux64(lx, machine, opts = {}) {
   const SYS = lx.SYS, u8 = machine.mem.u8;
   const mem = new LxMemory(lx, u8);
   const k = { cpu: null, mem, trace: null, unimplemented: new Map() };
@@ -309,7 +310,7 @@ export function installLinux64(lx, machine) {
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
 
-    const c = k.cpu = new CPU64(mem);
+    const c = k.cpu = new CPU64(mem, { x87: opts.x87 });
     c.set64(4, sp);
     c.rip = entry0 + bias;
     c.onSyscall = syscall;

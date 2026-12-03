@@ -6,9 +6,10 @@ import { installLinux64 } from '../../src/cpu64/linux64.js';
 
 /**
  * Run `elf` with `argv` and `env` in /w (where `files`, a Map name -> bytes, are put).
+ * `x87`: cpu64's x87 model ('double' or 'exact'; left out, CPU64's default, which is 'double').
  * Returns { status, signal, stdout (bytes), stderr, trace (syscall names), instret, fault, unimplemented }.
  */
-export function runElf64(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, max = 2e9 } = {}) {
+export function runElf64(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, max = 2e9, x87 } = {}) {
   const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' });
   const out = [[], [], []];
   const lx = installLinux(mc, { onOutput: (fd, b) => { out[fd === 2 ? 2 : 1].push(...b); if (onOutput) onOutput(fd, b); } });
@@ -16,7 +17,7 @@ export function runElf64(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin'
   for (const [name, bytes] of files) lx.addFile('/w/' + name, bytes);
   lx.chdir('/w');
   lx.epoch = 1700000000;
-  const k = installLinux64(lx, mc);
+  const k = installLinux64(lx, mc, { x87 });
   k.trace = [];
   k.load(elf, argv, env);
   const end = k.run(max);

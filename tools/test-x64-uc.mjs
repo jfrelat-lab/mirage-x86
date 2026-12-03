@@ -33,6 +33,7 @@ import { CPU64, CpuFault, REG_NAMES } from '../src/cpu64/cpu.js';
 import { FlatMemory, PageFault } from '../src/cpu64/memory.js';
 import { decode } from '../src/cpu64/decode.js';
 import { MM0 } from '../src/cpu64/sse.js';
+import { f80ToNumber, numberToF80 } from '../src/f80.js';
 import { CASES as HAND, LAYOUT, SCRATCH_PATTERN, STACK_PATTERN, ROSETTA_RULES } from './x64-cases.mjs';
 import { generateCases, hex64 } from './x64-gen.mjs';
 import { generateSseCases } from './x64-gen-sse.mjs';
@@ -57,7 +58,7 @@ const norm = (c) => {
   const mm = c.mm && Object.fromEntries(Object.entries(c.mm).map(([k, v]) => [k, hexN(v).slice(2)]));
   return { ...c, regs, ...(hw ? { hw } : {}), ...(xmm ? { xmm } : {}), ...(mm ? { mm } : {}) };
 };
-const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases(), ...generateX87Cases()].map(norm);
+const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases(), ...generateX87Cases(), ...generateX87Cases(0x3d87, 800, true)].map(norm);
 
 // The expectations are stored as differences from each case's initial state (registers that
 // changed, runs of scratch and stack bytes that changed), which keeps the committed files small.
@@ -205,13 +206,18 @@ const mem = new SplitMemory();
 const hexBytes = (a, n) => Buffer.from(mem.bytes(a, n)).toString('hex');
 const h32 = (v) => (v >>> 0).toString(16).padStart(8, '0');
 
-function runMirage(c) {
+/** A register's 20 hex digits as the 80-bit fields, and back. */
+const f80Fields = (h) => [parseInt(h.slice(0, 1), 16) >> 3, parseInt(h.slice(0, 4), 16) & 0x7fff, parseInt(h.slice(4, 12), 16), parseInt(h.slice(12), 16)];
+const f80Hex = ([s, e, hi, lo]) => ((s << 15) | e).toString(16).padStart(4, '0') + h32(hi) + h32(lo);
+
+/** Run a case in cpu64; `x87` the CPU's x87 model ('exact' for the oracle gate, 'double' for its own check). */
+function runMirage(c, x87 = 'exact') {
   for (let i = 0; i < L.SCRATCH_LEN; i++) mem.w8(L.SCRATCH + i, SCRATCH_PATTERN(i));
   for (const [o, h] of c.init || []) mem.write(L.SCRATCH + o, Buffer.from(h, 'hex'));
   for (let i = 0; i < L.STACK_LEN; i++) mem.w8(L.STACK_LO + i, STACK_PATTERN(i));
   mem.bytes(L.CODE, 256).fill(0);
   mem.write(L.CODE, c.code);
-  const cpu = new CPU64(mem);
+  const cpu = new CPU64(mem, { x87 });
   for (let n = 0; n < 16; n++) {
     const s = c.regs[REG_NAMES[n]];
     if (s) { cpu.rl[n] = parseInt(s.slice(-8), 16) | 0; cpu.rh[n] = parseInt(s.slice(-16, -8), 16) | 0; }
@@ -228,6 +234,7 @@ function runMirage(c) {
     const s = fpuState(c);
     for (let p = 0; p < 8; p++) { const o = (MM0 + p) * 4, h = s.r[p]; cpu.x32[o] = parseInt(h.slice(12), 16) | 0; cpu.x32[o + 1] = parseInt(h.slice(4, 12), 16) | 0; cpu.x32[o + 2] = parseInt(h.slice(0, 4), 16); }
     cpu.ftw = s.ftw; cpu.fsw = s.sw; cpu.fcw = s.cw;
+    if (x87 === 'double') for (let p = 0; p < 8; p++) cpu.fpr[p] = f80ToNumber(...f80Fields(s.r[p]));
   }
   cpu.rip = L.CODE;
   const end = L.CODE + c.code.length;
@@ -239,7 +246,7 @@ function runMirage(c) {
   const xmm = [], mm = [], exp = [];
   for (let i = 0; i < 16; i++) { let h = ''; for (let k = 3; k >= 0; k--) h += h32(cpu.x32[i * 4 + k]); xmm.push(h); }
   for (let i = 0; i < 8; i++) { const o = (MM0 + i) * 4; mm.push(h32(cpu.x32[o + 1]) + h32(cpu.x32[o])); exp.push(cpu.x32[o + 2] & 0xffff); }
-  const fp = mm.map((m, i) => exp[i].toString(16).padStart(4, '0') + m);
+  const fp = x87 === 'double' ? [...cpu.fpr].map((v) => f80Hex(numberToF80(v))) : mm.map((m, i) => exp[i].toString(16).padStart(4, '0') + m);
   return { fault, regs, xmm, mm, exp, fp, ftw: cpu.ftw, fsw: cpu.fsw, fcw: cpu.fcw, flags: cpu.flags & L.FLAGMASK, rip: cpu.rip, end,
     mem: hexBytes(L.SCRATCH, L.SCRATCH_LEN), stack: hexBytes(L.STACK_LO, L.STACK_LEN) };
 }
@@ -404,6 +411,77 @@ if (!filter || 'MMX x87 self-test'.includes(filter)) {
   selfTest('MMX x87 self-test', afterMovq[0] === 0xff && afterMovq[1] === 0 && cpu.ftw === 0, `MOVQ left ftw=${afterMovq[0].toString(16)} fsw=${afterMovq[1].toString(16)}, EMMS left ftw=${cpu.ftw.toString(16)}`);
 }
 
+// ---- the double x87 model (cpu64's default, x87d.js) against Rosetta ----
+// The x87 cases whose operands are all doubles (every stack value and an m80 operand exactly
+// representable, nothing empty) run again in the double model and are compared with Rosetta's end
+// state, as doubles: a register within one double ulp of the oracle's value rounded to the nearest
+// double; TOP, the tags, C0 C2 C3, ZE and EFLAGS exactly; the scratch area and the other registers
+// byte for byte. A difference beyond that must fall under one of DBL_DEVIATIONS, the deviations the
+// double model accepts (docs/notes/x86-64.md), or the gate fails; each must still be seen.
+const isDouble80 = (h) => {
+  const [, e, hi, lo] = f80Fields(h);
+  if (e === 0x7fff) return true;
+  if (e === 0) return !hi && !lo;
+  return e - 16383 >= -1022 && e - 16383 <= 1023 && (hi & 0x80000000) !== 0 && (lo & 0x7ff) === 0;
+};
+const DBL_DEVIATIONS = {
+  range: 'an intermediate beyond double\'s exponent range, which 80 bits still hold (∞ or 0 where silicon gets the value back)',
+  rc: 'RC is not applied to arithmetic or FST: round to nearest (the sign of an exact zero, a float store)',
+  nan: 'a NaN keeps the host\'s sign and payload (stored to memory)',
+};
+const dbl = { cases: 0, exact: 0, ulp: 0, dev: new Map() }, dblFails = [];
+if (!filter || 'x87 double'.includes(filter)) {
+  const dv = new DataView(new ArrayBuffer(8));
+  /** Distance in double ulps (same sign, finite), Infinity otherwise. */
+  const ulps = (a, b) => {
+    if (Math.sign(a) !== Math.sign(b) || !Number.isFinite(a) || !Number.isFinite(b)) return Infinity;
+    dv.setFloat64(0, Math.abs(a)); const ah = dv.getUint32(0), al = dv.getUint32(4);
+    dv.setFloat64(0, Math.abs(b)); return Math.abs((ah - dv.getUint32(0)) * 4294967296 + (al - dv.getUint32(4)));
+  };
+  const outOfRange = (h) => { const [, e, hi, lo] = f80Fields(h); return e !== 0x7fff && (e || hi || lo) && (e - 16383 < -1022 || e - 16383 > 1023); };
+  for (let i = 0; i < CASES.length; i++) {
+    const c = CASES[i];
+    if (c.s !== 12 || !c.fpu || c.emptyRegs || !c.fpu.st.every(isDouble80)) continue;
+    if (/^FLD m80/.test(c.n) && c.init && !isDouble80(c.init[0][1].match(/../g).reverse().join(''))) continue;
+    const r = unpack(c, wantR[i]);
+    if (r.skip || r.error) continue;
+    dbl.cases++;
+    const g = runMirage(c, 'double');
+    const diffs = [], kinds = new Set();
+    const rc = ((c.fpu.cw >> 10) & 3) !== 0, pc24 = ((c.fpu.cw >> 8) & 3) === 0;
+    let ulp = false;
+    for (let p = 0; p < 8; p++) {
+      if (!((r.ftw >> p) & 1)) continue;
+      const want = f80ToNumber(...f80Fields(r.fp[p])), got = g.fp[p] && f80ToNumber(...f80Fields(g.fp[p]));
+      if (Object.is(want, got) || (want !== want && got !== got)) continue;
+      if (outOfRange(r.fp[p]) || ((got === 0 || !Number.isFinite(got)) && got === got && want !== 0 && Number.isFinite(want))) { kinds.add('range'); diffs.push(`R${p}=${got} want ${want} (range)`); continue; }
+      else if (ulps(want, got) <= 1) { ulp = true; continue; }
+      if (rc && ((want === 0 && got === 0) || ulps(want, got) <= (pc24 ? 2 ** 29 : 1))) diffs.push(`~R${p}=${got} want ${want}`);   // a zero's sign, an ulp at PC
+      else diffs.push(`R${p}=${got} want ${want}`);
+    }
+    if (g.ftw !== r.ftw) diffs.push(`ftw=${g.ftw.toString(16)} want ${r.ftw.toString(16)}`);
+    if ((g.fsw & 0x7d04) !== (r.fsw & 0x7d04)) diffs.push(`fsw=${(g.fsw & 0x7d04).toString(16)} want ${(r.fsw & 0x7d04).toString(16)}`);
+    if (g.fcw !== r.fcw) diffs.push(`fcw=${g.fcw.toString(16)} want ${r.fcw.toString(16)}`);
+    if ((g.flags & L.FLAGMASK) !== (r.flags & L.FLAGMASK)) diffs.push(`flags=${g.flags.toString(16)} want ${r.flags.toString(16)}`);
+    for (const n of REG_NAMES) if (g.regs[n] !== r.regs[n]) { diffs.push(`${n}=${g.regs[n]} want ${r.regs[n]}`); kinds.add('regs'); }
+    const k = firstDiff(g.mem, r.mem);
+    if (k >= 0) { diffs.push(`scratch[+0x${k.toString(16)}]=${g.mem.slice(2 * k, 2 * k + 2)} want ${r.mem.slice(2 * k, 2 * k + 2)}`); kinds.add('mem'); }
+    if (!diffs.length && !kinds.size) { if (ulp) dbl.ulp++; else dbl.exact++; continue; }
+    // Which accepted deviation explains it (narrowly: a deviation excuses only what it causes).
+    const st0nan = f80Fields(c.fpu.st[0] || F80Z)[1] === 0x7fff && !/^(7fff|ffff)80000000000{8}$/.test(c.fpu.st[0]);
+    let dev = null;
+    if (kinds.has('range') || r.fp.some((h, p) => ((r.ftw >> p) & 1) && outOfRange(h))) dev = 'range';
+    else if (rc && diffs.every((d) => /^(scratch|~R)/.test(d))) dev = 'rc';
+    else if (st0nan && diffs.every((d) => /^scratch/.test(d))) dev = 'nan';
+    if (dev) dbl.dev.set(dev, (dbl.dev.get(dev) || 0) + 1);
+    else dblFails.push(`${c.n} [${c.code.map((b) => b.toString(16).padStart(2, '0')).join(' ')}] (double): ${diffs.join(', ')}`);
+  }
+  ran++;
+  if (!dblFails.length) pass++;
+  fails.push(...dblFails);
+  if (!filter && stageMax >= 12) for (const k of Object.keys(DBL_DEVIATIONS)) if (!dbl.dev.get(k)) fails.push(`stale DBL_DEVIATIONS.${k}: no case needs it`);
+}
+
 // A Unicorn rule that no longer catches a disagreement is stale (only checked on a full stage-12 run).
 if (!filter && stageMax >= 12) for (const k of Object.keys(UC_X87_RULES)) if (!ucRuleHits.get(k)) fails.push(`stale UC_X87_RULES.${k}: Unicorn agrees with cpu64 on all ${ucRuleCases.get(k) || 0} of its cases`);
 
@@ -413,6 +491,10 @@ console.log('\nThree-way agreement (raw results, before any override):');
 for (const k of CLASSES) console.log(`  ${String(three[k].length).padStart(5)}  ${k}`);
 console.log(`\nUnicorn not compared: ${ucTagCases} x87 cases on an empty register or a full stack (Unicorn ignores the tag word; Rosetta checked)`);
 for (const [k, n] of ucRuleCases) console.log(`  ${String(n).padStart(5)}  ${UC_X87_RULES[k].why} (Unicorn differs on ${ucRuleHits.get(k) || 0}; Rosetta checked)`);
+if (dbl.cases) {
+  console.log(`\nThe double x87 model (x87d.js, the default) on ${dbl.cases} x87 cases with double operands, against Rosetta: ${dbl.exact} identical, ${dbl.ulp} within one double ulp, ${dblFails.length} failed`);
+  for (const [k, n] of dbl.dev) console.log(`  ${String(n).padStart(5)}  ${DBL_DEVIATIONS[k]}`);
+}
 console.log('\nRosetta rules (x64-cases.mjs ROSETTA_RULES), applied:');
 for (const [rule, k] of ruleHits) console.log(`  ${String(k).padStart(5)}  ${rule.why} (${rule.ignore.join(', ')} not compared with Rosetta)`);
 const listAll = args.includes('--three-way');

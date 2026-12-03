@@ -498,6 +498,27 @@ export const CASES = [
   // Rounded to nearest at 64 bits: up to ...0001, not to the even ...0000.
   { s: 12, n: 'FDIV ST0,ST1: a tie broken past the guard word', code: [0xd8, 0xf1],
     fpu: { cw: 0x37f, top: 0, st: ['3fff8000000100000000', '3fff800000007fffffff'] } },
+  // 2^1000 squared, then divided by 2^1000: 80 bits hold 2^2000 between the two, a double does not
+  // (the double model's 'range' deviation: ∞ where silicon gives 2^1000 back).
+  { s: 12, n: 'FMUL then FDIV: 2^2000 between, beyond a double', code: [0xd8, 0xc9, 0xd8, 0xf1],
+    fpu: { cw: 0x37f, top: 0, st: ['43e78000000000000000', '43e78000000000000000'] } },
+  { s: 12, n: 'FSQRT of 2 at 64 bits', code: [0xd9, 0xfa], fpu: { cw: 0x37f, top: 0, st: ['40008000000000000000'] } },
+  { s: 12, n: 'FSQRT of 3 at PC 24, RC up', code: [0xd9, 0xfa], fpu: { cw: 0x87f, top: 0, st: ['4000c000000000000000'] } },
+  { s: 12, n: 'FSQRT of 1.5*2^-16400 (a denormal) at 53 bits, RC down', code: [0xd9, 0xfa], fpu: { cw: 0x67f, top: 0, st: ['0000c000000000000000'] } },
+  { s: 12, n: 'FSQRT of -1: the indefinite', code: [0xd9, 0xfa], ucWrong: 'fsqrtNeg', fpu: { cw: 0x37f, top: 0, st: ['bfff8000000000000000'] } },
+  { s: 12, n: 'FSQRT of -0 is -0', code: [0xd9, 0xfa], ucWrong: 'fsqrtNeg', fpu: { cw: 0x37f, top: 0, st: ['80000000000000000000'] } },
+  // From the SoftFloat comparison (tools/f80-vectors.mjs): tininess after rounding, FPREM1 to a
+  // denormal, and two QNaNs of one significand and opposite signs.
+  { s: 12, n: 'FMUL rounding up to the smallest normal: inexact, not tiny', code: [0xd8, 0xc9], fpu: { cw: 0x37f, top: 0, st: ['00007fffffffffffffff', '3fff8000000000000001'] } },
+  { s: 12, n: 'FMUL to just below the smallest normal: tiny and inexact', code: [0xd8, 0xc9], fpu: { cw: 0x37f, top: 0, st: ['00007fffffffffffffff', '3ffefffffffffffffffe'] } },
+  { s: 12, n: 'FPREM1 with a denormal remainder', code: [0xd9, 0xf5], ucWrong: 'fprem', fpu: { cw: 0x37f, top: 0, st: ['0001ffffffffffffffff', '00018000000000000000'] } },
+  { s: 12, n: 'FADD of -QNaN and +QNaN, one significand', code: [0xd8, 0xc1], fpu: { cw: 0x37f, top: 0, st: ['ffffc000000000000001', '7fffc000000000000001'] } },
+  // For the double model too (operands exact in a double): FIST's ties to even, ZE, FLDCW.
+  { s: 12, n: 'FISTP m32 of 2.5 to nearest: 2 (ties to even)', code: [0xdb, 0x5b, 0x00], regs: { rbx: S(0) }, fpu: { cw: 0x37f, top: 0, st: ['4000a000000000000000'] } },
+  { s: 12, n: 'FISTP m32 of -3.5 to nearest: -4 (ties to even)', code: [0xdb, 0x5b, 0x00], regs: { rbx: S(0) }, fpu: { cw: 0x37f, top: 0, st: ['c000e000000000000000'] } },
+  { s: 12, n: 'FDIV 1/0: ZE and +inf', code: [0xd8, 0xf1], fpu: { cw: 0x37f, top: 0, st: ['3fff8000000000000000', '00000000000000000000'] } },
+  { s: 12, n: 'FLDCW: RC down, PC 53', code: [0xd9, 0x6b, 0x00], regs: { rbx: S(0) }, init: [[0, '7f06']], fpu: { cw: 0x37f, top: 0, st: ['3fff8000000000000000'] } },
+  { s: 12, n: 'FADD of +QNaN and -QNaN, one significand', code: [0xd8, 0xc1], fpu: { cw: 0x37f, top: 0, st: ['7fffc000000000000001', 'ffffc000000000000001'] } },
 ];
 
 // Where Rosetta 2 (macOS 15.6, M1 Pro) is wrong, for every case, generated ones included: `op` picks
