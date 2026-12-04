@@ -30,7 +30,7 @@ export function main(N) {
   const run = () => {
     for (const p of opts.preload || []) N.Module.createRequire(proc.cwd() + '/[preload]')(p);
     if (opts.eval !== null) {
-      proc.argv = [proc.execPath, ...rest];
+      proc.argv = [proc.execPath, ...(N.bridge.thread ? ['[worker eval]'] : []), ...rest];   // a thread's code (src/node/threads.js), as Node names it
       const v = N.evalScript(opts.eval);
       if (opts.print) N.console.log(v);
     } else if (rest.length && rest[0] !== '-') {

@@ -197,7 +197,7 @@ sockets only, AF_INET answers EAFNOSUPPORT (src/linux.js). In the order they mat
 | ✅ (first step, 2026-12-01: oasis-live.html -- files, examples naming their image and command, Run and Stop, the output; an editor with colours, line numbers and indents; a server's preview in a tab of its own, its absolute paths kept in it) **A playground page** (OASIS Live, as PRISM's Live C; tomorrow C built by PRISM, and a `docker` command starting images on the same ports): an editor, a terminal and the preview side by side, with templates (Express, TypeScript, a Python script called from Node, a CLI from npm); a link carries the files | M |
 | **Developer documentation**: the API, the headers, examples to copy, the download size and start time as measured, the limits said plainly | S–M |
 | **A compatibility table, generated**: Node's modules and a list of npm tools run by our own tests (Vite's build, esbuild-wasm, Express, Vitest, Prettier, ESLint), so that it stays true | S, then each tool S–M |
-| **The gaps those tools will show**: the REPL (S), fork and IPC (M), worker_threads (L), Brotli and zstd (M), `npm audit` (a POST through FETCH, S), time spent in the script charged to the guest's clock (S) | S–L |
+| **The gaps those tools will show**: the REPL (S), fork and IPC (M), ✅ worker_threads (2026-12-04: a thread is another node process of the machine's, its JavaScript in a Worker beside the parent's, joined by a MessagePort -- shared memory, Atomics, transfers; pino's transports run; src/node/threads.js), Brotli and zstd (M), `npm audit` (a POST through FETCH, S), time spent in the script charged to the guest's clock (S) | S–L |
 
 ## The project
 

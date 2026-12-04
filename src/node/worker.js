@@ -17,6 +17,7 @@ import { fs } from './fs.js';
 import { crypto } from './crypto.js';
 import { process as proc } from './process.js';
 import { child } from './child.js';
+import { threads } from './threads.js';
 import { modules } from './modules.js';
 import { zlib } from './zlib.js';
 import { http } from './http.js';
@@ -25,7 +26,7 @@ import { fetchPart } from './fetch.js';
 import { esm } from './esm.js';
 import { main } from './main.js';
 
-const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, modules, zlib, http, net, fetchPart, esm, main];
+const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, threads, modules, zlib, http, net, fetchPart, esm, main];
 const ST = 0, RUN = 0, REQ = 1, DONE = 2, FAIL = 3;
 const inNode = typeof globalThis.process === 'object' && !!globalThis.process.versions?.node && typeof globalThis.WorkerGlobalScope === 'undefined';
 
@@ -45,6 +46,11 @@ function start(init, host) {
       for (;;) wait(ctrl, ST, DONE);                                       // the machine ends the thread
     },
     tick: host.tick, compile: host.compile, onRejection: host.onRejection,
+    // Worker threads (src/node/threads.js): this node's own end, if it is one (its port and setup), and
+    // a new one's -- a port whose other end goes to the host under the token, with the setup, for the
+    // child process that names it.
+    thread: init.thread ? host.adopt(init.thread) : null,
+    newThread: (token, setup, transfer) => { const ch = new host.MessageChannel(); host.toHost({ mirageThread: token, port: ch.port2, setup }, [ch.port2, ...transfer]); return host.adopt({ port: ch.port1 }).port; },
   };
   const fail = (e) => {
     const msg = new TextEncoder().encode(`node: MIRAGE's node failed: ${e && e.stack || e}\n`).subarray(0, init.size);
@@ -54,7 +60,7 @@ function start(init, host) {
 }
 
 if (inNode) {
-  const { workerData } = await import('node:worker_threads');
+  const { workerData, parentPort, MessageChannel, moveMessagePortToContext, receiveMessageOnPort } = await import('node:worker_threads');
   const vm = await import('node:vm');
   const ctx = vm.createContext({});
   const G = vm.runInContext('globalThis', ctx);
@@ -64,6 +70,15 @@ if (inNode) {
     tick: (cb) => setImmediate(cb),
     compile: (src, filename, params) => vm.compileFunction(src, params, { filename, parsingContext: ctx }),
     onRejection: (cb) => { onRejection = cb; },
+    MessageChannel, toHost: (m, t) => parentPort.postMessage(m, t),
+    // A thread's port and setup into the guest's realm: its messages are the guest's objects (an Error,
+    // a SharedArrayBuffer that Buffer.from takes), the setup cloned through a port moved there too.
+    adopt({ port, setup }) {
+      const into = (p) => { const q = moveMessagePortToContext(p, ctx); q.start(); return q; };
+      let s = setup;
+      if (setup !== undefined) { const ch = new MessageChannel(), q = moveMessagePortToContext(ch.port2, ctx); ch.port1.postMessage(setup); s = receiveMessageOnPort(q).message; ch.port1.close(); }
+      return { port: into(port), setup: s };
+    },
     run(bridge, fail) {
       const N = vm.runInContext('({})', ctx);
       N.bridge = bridge; N.global = G;
@@ -79,7 +94,7 @@ if (inNode) {
     tickPort.port1.onmessage = () => { const f = queue.shift(); if (f) f(); };
     let onRejection = null;
     self.addEventListener('unhandledrejection', (e) => { e.preventDefault(); if (onRejection) onRejection(e.reason); });
-    const post = tickPort.port2.postMessage.bind(tickPort.port2);
+    const post = tickPort.port2.postMessage.bind(tickPort.port2), Channel = MessageChannel, toHost = self.postMessage.bind(self);
     // What reaches outside the machine, taken away before the guest runs.
     for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'EventSource', 'WebTransport', 'importScripts', 'indexedDB', 'caches', 'Worker', 'SharedWorker',
       'BroadcastChannel', 'postMessage', 'close', 'onmessage', 'onmessageerror', 'navigator', 'location', 'FileReaderSync', 'cookieStore', 'storageBuckets', 'RTCPeerConnection', 'RTCDataChannel', 'MessageChannel', 'MessagePort']) {
@@ -90,6 +105,7 @@ if (inNode) {
       tick: (cb) => { queue.push(cb); post(0); },
       compile: (src, filename, params) => new Function(...params, `${src}\n//# sourceURL=${filename}`),
       onRejection: (cb) => { onRejection = cb; },
+      MessageChannel: Channel, toHost, adopt: (t) => t,
       run(bridge, fail) {
         const N = { bridge, global: G };
         let loop;

@@ -503,6 +503,27 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // kernel as any call does (BLOCK). In Node, the trap waits on Atomics itself a moment before pausing.
   // How long a page watches for a node's next call after serving one (the host's own `SPIN_US`, else 300 µs).
   const SPIN_MS = typeof window === 'undefined' ? 0 : (typeof window.SPIN_US === 'number' ? window.SPIN_US : 300) / 1000;
+  // Several nodes at once (a worker thread is one, src/node/threads.js): one that runs its JavaScript no
+  // longer holds the machine (PAUSE) -- it waits as a call that waits does (BLOCK), the others served
+  // meanwhile, and when every process waits the machine waits for any of them to call (lx.nodesBusy).
+  // Holding it, a parent spinning on Atomics.wait for its worker's progress (pino's thread-stream at its
+  // end) never let the worker's write through.
+  const nodes = () => [lx.wasm, ...lx.procs.map((p) => p.wasm)].filter((h) => h && h.ctrl);   // a node not started yet too: it is to run
+  const nodeCtrls = () => nodes().map((h) => h.ctrl()).filter(Boolean);
+  lx.nodesBusy = () => {
+    const busy = nodeCtrls().filter((c) => Atomics.load(c, 0) === NODE_RUN);
+    if (!busy.length) return null;
+    let timer = null;
+    const waits = busy.map((c) => { const r = Atomics.waitAsync(c, 0, NODE_RUN); return r.async ? r.value : Promise.resolve(); });
+    // ...or the first deadline: in real time when it comes (10 ms at most: input may come), on the
+    // guest's clock after a moment of the host's, the clock taken to it then.
+    const due = firstWake();
+    waits.push(new Promise((res) => { timer = setTimeout(() => {
+      if (!lx.realTime && due !== Infinity) { const at = Math.ceil(due * (machine.cyclesPerSecond || 1e8)); if (cpu.cycles < at) cpu.cycles = at; }
+      res();
+    }, lx.realTime ? Math.max(0, Math.min(10, due * 1000 - lx.mono() * 1000)) : 5); }));
+    return Promise.race(waits).finally(() => clearTimeout(timer));
+  };
   const loadNode = (argv, envp) => {
     prepareSpace();
     mapRange(WASM_CODE, WASM_CODE + PAGE, false);
@@ -528,6 +549,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       for (;;) {
         const s = Atomics.load(c, 0);
         if (s === NODE_RUN) {
+          if (nodes().length > 1) {                                   // other nodes: they run meanwhile
+            if (served) { const t = performance.now(); while (Atomics.load(c, 0) === NODE_RUN && performance.now() - t < 0.3); served = false; if (Atomics.load(c, 0) !== NODE_RUN) continue; }
+            return BLOCK;
+          }
           if (canBlock && Atomics.wait(c, 0, NODE_RUN, 50) !== 'timed-out') continue;
           // A page cannot block: a call served, it watches a moment for the next one (npm makes tens of
           // thousands, most within microseconds of the last) rather than give the thread back and be woken
@@ -561,6 +586,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       }
     };
     handler.end = () => { if (w) { w.end(); w = null; } };
+    handler.ctrl = () => (w ? w.ctrl : null);
     lx.wasm = handler;
     enterUser(WASM_CODE, STACK_TOP - 16);
     lx.exe = norm(argv[0] || '/usr/bin/node');
@@ -3015,6 +3041,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (lx.hostWait) { machine.pending = lx.hostWait; lx.hostWait = null; lx.blockRun = 0; cpu.tbudget = 0; return; }   // the host's fetch: awaited, the clock still
       if (lx.procs.length && ++lx.blockRun <= lx.procs.length) { yieldTo(); return; }
       lx.blockRun = 0;                                                   // every process waits
+      const busy = lx.nodesBusy();
+      if (busy) { machine.pending = busy; cpu.tbudget = 0; return; }       // ...but a node runs its JavaScript
       const w = firstWake();
       if (w !== Infinity && !lx.realTime) {                              // a deadline: the guest's clock goes to it
         const cps = machine.cyclesPerSecond || 1e8, at = Math.ceil(w * cps);

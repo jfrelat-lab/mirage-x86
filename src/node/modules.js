@@ -439,11 +439,12 @@ export function modules(N) {
     setInterval: async function* (ms, v) { for (;;) { await new Promise((r) => N.timers.setTimeout(r, ms)); yield v; } },
     scheduler: { wait: (ms) => new Promise((r) => N.timers.setTimeout(r, ms)), yield: () => new Promise((r) => N.timers.setImmediate(r)) },
   };
+  // promisify(setTimeout) and promisify(setImmediate) are timers/promises' (close-with-grace's sleep).
+  for (const k of ['setTimeout', 'setImmediate']) Object.defineProperty(N.timers[k], kCustomPromisify, { value: timersPromises[k], configurable: true });
   /*
-   * worker_threads' MessageChannel and MessagePort within one thread (the only one a MIRAGE node has): a
+   * worker_threads' MessageChannel and MessagePort within one thread (a Worker is src/node/threads.js): a
    * message structured-cloned and delivered on a later turn to the other port's 'message' listeners, held
-   * until one is added (or start()); receiveMessageOnPort takes the next one at once. Vite and its
-   * dependencies import them beside Worker, which still throws.
+   * until one is added (or start()); receiveMessageOnPort takes the next one at once.
    */
   const messaging = () => {
     class MessagePort extends N.EventEmitter {
@@ -470,7 +471,7 @@ export function modules(N) {
     timers: { ...N.timers, promises: timersPromises }, 'timers/promises': timersPromises, tty: { isatty: (fd) => N.scope(() => N.sys(54, fd, 0x5401, N.alloc(64)) >= 0), ReadStream: N.stream.Readable, WriteStream: N.stream.Writable },
     url, util, 'util/types': types, v8: { getHeapStatistics: () => ({ total_heap_size: 20e6, used_heap_size: 10e6, heap_size_limit: 2 ** 31 }), serialize: (v) => N.Buffer.from(JSON.stringify(v)), deserialize: (b) => JSON.parse(b.toString()) },
     vm: { runInThisContext: (code) => (0, eval)(code), runInNewContext: (code, ctx = {}) => Function(...Object.keys(ctx), `return eval(${JSON.stringify(String(code))})`)(...Object.values(ctx)), Script: class Script { constructor(c) { this.code = c; } runInThisContext() { return (0, eval)(this.code); } }, isContext: () => false, createContext: (o = {}) => o },
-    worker_threads: { ...messaging(), isMainThread: true, parentPort: null, workerData: null, threadId: 0, Worker: class Worker { constructor() { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'worker_threads is not available in MIRAGE yet'); } } },
+    worker_threads: { ...messaging(), ...N.workerThreads },
     zlib: notYet('zlib'), http: notYet('http'), https: notYet('https'), net: notYet('net'), dgram: notYet('dgram'), dns: notYet('dns'), tls: notYet('tls'), http2: notYet('http2'),
     // One process, the primary: no worker is forked (fork throws), but what a process manager sets up first is there (pm2's setupMaster).
     cluster: Object.assign(new N.EventEmitter(), { isPrimary: true, isMaster: true, isWorker: false, settings: {}, workers: {}, SCHED_NONE: 1, SCHED_RR: 2, schedulingPolicy: 2,

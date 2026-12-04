@@ -696,5 +696,84 @@ for (const a of ['sha512', 'sha256', 'sha1', 'md5']) {
   console.log(a, all.digest('hex'), c.createHash(a).update(big).digest('base64'), c.createHmac(a, 'k').update(big).digest('hex').slice(0, 16));
 }
 ` } },
+  workers: { files: { 'main.js': `
+// worker_threads: a thread that shares memory with its parent -- workerData, messages both ways, Atomics,
+// a parent spinning on Atomics.wait while its worker writes (pino's thread-stream at its end), an error.
+const { Worker, isMainThread, threadId } = require('worker_threads');
+const sab = new SharedArrayBuffer(16), ia = new Int32Array(sab);
+console.log('main', isMainThread, threadId);
+const w = new Worker('./w.js', { workerData: { sab, n: 5 } });
+let online = false; w.on('online', () => { online = true; });
+// at once, before the thread has run: a wait for it (pino's flush when a program ends as it starts)
+let first = 0; while (Atomics.load(ia, 3) !== 1 && first++ < 20) Atomics.wait(ia, 3, 0, 100);
+console.log('started', Atomics.load(ia, 3), first < 20);
+w.on('message', (m) => {
+  console.log('from worker', JSON.stringify(m));
+  if (m[0] === 'ready') { Atomics.store(ia, 1, 42); Atomics.notify(ia, 1); w.postMessage({ hi: 1 }); }
+  if (m && m.done) {
+    // spin as thread-stream's flushSync does: the worker moves ia[2]
+    w.postMessage('spin');
+    let spins = 0; while (Atomics.load(ia, 2) !== 7 && spins++ < 20) Atomics.wait(ia, 2, 0, 100);
+    console.log('spun', Atomics.load(ia, 2), spins < 20);
+  }
+});
+w.on('error', (e) => console.log('error', e.message, e instanceof Error));
+w.on('exit', (c) => console.log('exit', c, Atomics.load(ia, 0), online));
+`, 'w.js': `
+const { parentPort, workerData, isMainThread, threadId } = require('worker_threads');
+const ia = new Int32Array(workerData.sab);
+Atomics.store(ia, 3, 1); Atomics.notify(ia, 3);
+Atomics.add(ia, 0, workerData.n);
+parentPort.postMessage(['ready', isMainThread, threadId, workerData.n, typeof process.env.MIRAGE_NODE_THREAD, Buffer.from(workerData.sab).length]);   // its own output would race the parent's
+parentPort.on('message', (m) => {
+  if (m === 'spin') { setTimeout(() => { require('fs').writeSync(1, 'worker writes while parent spins\\n'); Atomics.store(ia, 2, 7); Atomics.notify(ia, 2); setTimeout(() => { throw new Error('boom'); }, 10); }, 30); return; }
+  parentPort.postMessage({ got: m, v: Atomics.load(ia, 1), done: true });
+});
+` } },
+  workerkinds: { files: { 'main.js': `
+// A worker from code (eval), one that exits with its code, one terminated, an ES module, an ArrayBuffer
+// transferred and back, a bad path, one unref()d that keeps nothing alive.
+const { Worker } = require('worker_threads');
+const path = require('path');
+const step = (i) => new Promise((res) => {
+  if (i === 0) { const w = new Worker(\`const { parentPort, workerData } = require('worker_threads'); parentPort.postMessage([workerData * 2, process.argv.length, typeof __filename]);\`, { eval: true, workerData: 21, argv: ['a', 'b'] });
+    w.on('message', (m) => console.log('eval', JSON.stringify(m))); w.on('exit', (c) => { console.log('eval exit', c); res(); }); }
+  if (i === 1) { const w = new Worker('./exit3.js'); w.on('exit', (c) => { console.log('exit3', c); res(); }); }
+  if (i === 2) { const w = new Worker('./forever.js'); w.on('online', () => w.terminate().then((c) => { console.log('terminated', c); res(); })); }
+  if (i === 3) { const w = new Worker(new URL('file://' + path.join(__dirname, 'esm.mjs'))); w.on('message', (m) => console.log('esm', m)); w.on('exit', (c) => { console.log('esm exit', c); res(); }); }
+  if (i === 4) { const ab = new ArrayBuffer(8); new Uint8Array(ab)[0] = 9; const w = new Worker('./echo.js'); w.postMessage(ab, [ab]); console.log('transferred', ab.byteLength);
+    w.once('message', (m) => { console.log('echo', new Uint8Array(m)[0]); w.terminate(); }); w.on('exit', () => res()); }
+  if (i === 5) { try { new Worker('w.js'); } catch (e) { console.log(e.code); } res(); }
+  if (i === 6) { const w = new Worker('./forever.js'); w.unref(); console.log('unref'); res(); }
+});
+(async () => { for (let i = 0; i < 7; i++) await step(i); console.log('end'); })();
+`, 'exit3.js': 'process.exit(3)\n', 'forever.js': 'setInterval(() => {}, 1000)\n',
+    'esm.mjs': `import { parentPort } from 'worker_threads'; parentPort.postMessage(import.meta.url.endsWith('esm.mjs'));
+`, 'echo.js': `require('worker_threads').parentPort.on('message', (m) => require('worker_threads').parentPort.postMessage(m, [m]))
+` } },
+  workerwait: { files: { 'main.js': `
+// A worker waiting with Atomics.waitAsync (thread-stream 3.x and later) for what its parent writes.
+const { Worker } = require('worker_threads');
+const ia = new Int32Array(new SharedArrayBuffer(8));
+const w = new Worker('./w.js', { workerData: ia });
+w.on('message', (m) => {
+  if (m === 'waiting') console.log('parent got waiting'), setTimeout(() => { Atomics.store(ia, 0, 1); console.log('notified', Atomics.notify(ia, 0)); }, 50);
+  else console.log('worker saw', m);
+});
+w.on('exit', (c) => console.log('exit', c));
+`, 'w.js': `
+const { parentPort, workerData: ia } = require('worker_threads');
+const keep = setInterval(() => {}, 3600000);                             // as thread-stream keeps its loop alive
+const r = Atomics.waitAsync(ia, 0, 0);
+r.value.then((v) => { parentPort.postMessage([v, Atomics.load(ia, 0)]); clearInterval(keep); });
+parentPort.postMessage('waiting');
+` } },
+  promisifytimers: { files: { 'main.js': `
+// promisify(setTimeout) is timers/promises' setTimeout (close-with-grace sleeps so): (ms, value), no callback.
+const { promisify } = require('util');
+const sleep = promisify(setTimeout), soon = promisify(setImmediate);
+sleep(20, 'slept').then((v) => console.log(v, sleep === require('timers/promises').setTimeout));
+soon('soon').then((v) => console.log(v));
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };

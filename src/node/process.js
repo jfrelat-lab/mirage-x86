@@ -116,6 +116,19 @@ export function process(N) {
     const batch = immediates.splice(0, immediates.length);
     for (const i of batch) { if (i._destroyed) continue; i._destroyed = true; invoke(i._onImmediate, i, i._argv); await settle(); }
   };
+  // Atomics.waitAsync's promise is the host's to settle, on a turn of its own loop -- which never comes
+  // while this one waits in the kernel. While one is pending the wait is short (1 ms, then doubled to
+  // 64 ms; again 1 ms once one settles): pino's thread-stream waits so for its parent's writes.
+  let asyncWaits = 0, asyncCap = 1;
+  const A = N.global.Atomics, hostWaitAsync = A && A.waitAsync;
+  if (typeof hostWaitAsync === 'function') {
+    const settled = () => { asyncWaits--; asyncCap = 1; };
+    Object.defineProperty(A, 'waitAsync', { configurable: true, writable: true, value: function waitAsync(...args) {
+      const r = Reflect.apply(hostWaitAsync, A, args);
+      if (r && r.async) { asyncWaits++; r.value.then(settled, settled); }
+      return r;
+    } });
+  }
   /** The loop: timers, what the kernel says is ready, immediates -- until nothing keeps it alive. */
   N.loop = async () => {
     await settle();
@@ -126,8 +139,10 @@ export function process(N) {
         if (!alive()) break;
       }
       const deadline = nextDeadline();
-      const ms = immediates.length || ticks.length ? 0 : deadline === Infinity ? -1 : Math.max(0, deadline - mono());
+      let ms = immediates.length || ticks.length ? 0 : deadline === Infinity ? -1 : Math.max(0, deadline - mono());
+      if (asyncWaits && ms !== 0) { ms = ms < 0 ? asyncCap : Math.min(ms, asyncCap); asyncCap = Math.min(64, asyncCap * 2); }
       for (const [w, rev] of wait(ms)) { if (watchers.has(w)) { try { w.ready(rev); } catch (e) { uncaught(e); } await settle(); } }
+      if (asyncWaits) await settle();                                    // a turn of the host's: where a waitAsync settles
       if (N.kids && N.reap) { N.reap(); await settle(); }
       await runImmediates();
     }
@@ -144,7 +159,7 @@ export function process(N) {
       try { proc.emit('uncaughtException', e, fromPromise ? 'unhandledRejection' : 'uncaughtException'); return; } catch (e2) { e = e2; dying = true; report(e2); exit(7); }
     }
     dying = true;
-    report(e, fromPromise);
+    if (N.workerUncaught) N.workerUncaught(e); else report(e, fromPromise);   // a thread's: its parent's 'error' (src/node/threads.js)
     exit(1);
   };
   N.uncaught = uncaught;
