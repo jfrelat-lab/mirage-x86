@@ -439,8 +439,22 @@ New stubs on the way:
 - `GetProcessAffinityMask` writing pointer-width masks (the SRW locks and the rest come from main's `mingw.js`);
 - ucrtbase's `__p__acmdln` and `_ismbblead`.
 
-`GetTickCount64` and `GetSystemTimePreciseAsFileTime` are still missing. The run then faults in
-sdl2.dll (a read at 0016215c00162130h): two 4-byte pointers read as one 8-byte pointer, so an HLE
-function still writes 32-bit pointers into a structure SDL reads on x64. That is the next thing to
-find. After it come stage 3 (windows, GDI, threads) and stage 4 (.pdata unwinding, which
-libgcc_s_seh needs for C++ and for `_Unwind_*`).
+The run then faulted in sdl2.dll, reading 0016215c00162130h: two 4-byte pointers read as one. They
+were SDL's argv from `CommandLineToArgvW`, which wrote 4-byte pointers; it now writes pointer-width
+ones. Also added:
+- `GetTickCount64`, returned in EDX:EAX (RAX on x64);
+- `GetSystemTimePreciseAsFileTime`.
+
+`mingw.c` checks all three at both widths.
+
+**ucrtbase borrows msvcrt's functions.** ucrtbase (and every api-ms-win-crt-* set) now takes every
+msvcrt.dll function it lacks: wcscpy, `_wstat64`, `_wfopen`, `_assert` and the like. A UCRT-built
+program imports only UCRT names, so this only affects calls that used to hit a missing stub. Data
+exports are not borrowed.
+
+Chocolate Doom x64 now runs to SDL's first `CreateThread`, which is stage 3: on win64 there is no
+`x.win.createThread` yet. About 125 imports across its DLLs are still not made; most are never
+called (the full list comes from the missing-imports script).
+
+After stage 3 comes stage 4 (.pdata unwinding, which libgcc_s_seh needs for C++ and for
+`_Unwind_*`).

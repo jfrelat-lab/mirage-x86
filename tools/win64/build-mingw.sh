@@ -19,7 +19,7 @@ docker run --rm -v "$here/src:/src:ro" -v "$out:/out" -w /tmp mirage-mingw sh -c
   for arch in x86_64 i686; do
     cc=$arch-w64-mingw32-gcc
     o=/out; [ $arch = i686 ] && o=/out/x86
-    $cc $flags -o $o/mingw.exe /src/mingw.c
+    $cc $flags -o $o/mingw.exe /src/mingw.c -lshell32
     $cc $flags -DPART_LIB -shared -o $o/mylib.dll /src/dlls.c -Wl,--out-implib,/tmp/libmylib-$arch.a
     $cc $flags -DPART_PLUGIN -shared -o $o/plugin.dll /src/dlls.c /tmp/libmylib-$arch.a
     $cc $flags -o $o/dlls.exe /src/dlls.c /tmp/libmylib-$arch.a

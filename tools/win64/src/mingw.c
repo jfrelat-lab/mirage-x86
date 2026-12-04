@@ -6,8 +6,12 @@
  *  - printf's family with 64-bit integers (%I64d, %lld), doubles, sprintf/snprintf, sscanf;
  *  - strtoll/strtoull to 64 bits, qsort and bsearch calling back, setjmp/longjmp out of nested calls;
  *  - stdio on a file: fopen, fprintf, fseek/ftell, fgets, getc (msvcrt's macro: _filbuf), fread;
- *  - a __thread variable (MinGW's emulated TLS or the TLS directory).
+ *  - a __thread variable (MinGW's emulated TLS or the TLS directory);
+ *  - CommandLineToArgvW's array of pointers, GetTickCount64's 64-bit result, the precise FILETIME.
  * No atexit handler: MIRAGE-WIN32's exit runs none (src/win32/ucrt.js), at either width. */
+#define _WIN32_WINNT 0x0602
+#include <windows.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,5 +76,27 @@ int main(int argc, char **argv) {
   tlsValue += 2;
   printf(" now %d\n", tlsValue);
   printf("getenv PATH: %s\n", getenv("PATH") ? "set" : "unset");
+
+  /* CommandLineToArgvW: an array of pointers (8 bytes each on x64), the strings after it. */
+  int wn = 0;
+  LPWSTR *wv = CommandLineToArgvW(GetCommandLineW(), &wn);
+  printf("argvw %d:", wn);
+  for (int i = 1; i < wn; i++) {
+    printf(" [");
+    for (const WCHAR *p = wv[i]; *p; p++) putchar((char)*p);
+    printf("]");
+  }
+  printf(" end %s\n", wv[wn] ? "set" : "null");
+  LocalFree(wv);
+
+  /* GetTickCount64 returns 64 bits (EDX:EAX on i386, RAX on x64): no more than GetTickCount's 32 here. */
+  ULONGLONG t64 = GetTickCount64();
+  DWORD t32 = GetTickCount();
+  printf("tick64: high %s, %s\n", (t64 >> 32) ? "set" : "zero", t32 - (DWORD)t64 < 1000 ? "as GetTickCount" : "apart");
+  FILETIME fta, ftb;
+  GetSystemTimeAsFileTime(&fta);
+  GetSystemTimePreciseAsFileTime(&ftb);
+  ULONGLONG fa = ((ULONGLONG)fta.dwHighDateTime << 32) | fta.dwLowDateTime, fb = ((ULONGLONG)ftb.dwHighDateTime << 32) | ftb.dwLowDateTime;
+  printf("filetime: precise %s\n", fb >= fa && fb - fa < 10000000ULL ? "within a second" : "off");
   return 9;
 }

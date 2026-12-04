@@ -328,6 +328,8 @@ export function classicApis({ st, wm }) {
       const t = BigInt(Math.floor((x.lx.epoch + x.lx.mono()) * 1e7)) + 116444736000000000n;
       x.w32(p, Number(t & 0xffffffffn)); x.w32(p + 4, Number(t >> 32n)); return 0;
     }],
+    // GetSystemTimePreciseAsFileTime: the same clock (the guest's is as precise as it gets).
+    GetSystemTimePreciseAsFileTime: ['p', (x, p) => kernel32.GetSystemTimeAsFileTime[1](x, p)],
     // Resources, from the image in memory.
     FindResourceA: ['ppp', (x, mod, name, type) => { const r = findResource(x, mod || x.win.base, resId(x, type), resId(x, name)); return r ? r.entry : 0; }],
     FindResourceExA: ['pppu', (x, mod, type, name, lang) => { const r = findResource(x, mod || x.win.base, resId(x, type), resId(x, name), lang || null); return r ? r.entry : 0; }],

@@ -427,10 +427,10 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     CommandLineToArgvW: ['pp', (x, line, pn) => {
       let s = ''; if (line) for (let a = line, c; (c = x.r16(a)); a += 2) s += String.fromCharCode(c);
       const words = s.trim() ? commandLineWords(s) : [x.win.path];
-      const size = 4 * (words.length + 1) + words.reduce((n, w) => n + 2 * (w.length + 1), 0), p = x.win.heapAlloc(size);
-      let at = p + 4 * (words.length + 1);
-      words.forEach((w, i) => { x.w32(p + 4 * i, at); for (const ch of w) { x.w16(at, ch.charCodeAt(0)); at += 2; } x.w16(at, 0); at += 2; });
-      x.w32(p + 4 * words.length, 0);
+      const k = x.abi.slot, size = k * (words.length + 1) + words.reduce((n, w) => n + 2 * (w.length + 1), 0), p = x.win.heapAlloc(size);
+      let at = p + k * (words.length + 1);
+      words.forEach((w, i) => { x.abi.wr(p + k * i, at); for (const ch of w) { x.w16(at, ch.charCodeAt(0)); at += 2; } x.w16(at, 0); at += 2; });
+      x.abi.wr(p + k * words.length, 0);
       if (pn) x.w32(pn, words.length);
       return p;
     }],

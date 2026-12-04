@@ -408,6 +408,8 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     ExitProcess: ['u', (x, code) => { x.lx.exitProcess(code); return 0; }],
     ExitThread: ['u', (x, code) => { if (st.threadWindowsGone) st.threadWindowsGone(x, x.lx.pid); x.lx.exitThread(code); return 0; }],
     GetTickCount: ['', (x) => ms(x)],
+    // GetTickCount64: the same milliseconds, not wrapping after 49.7 days (a ULONGLONG: EDX:EAX, RAX).
+    GetTickCount64: ['', (x) => { const t = ms(x); return { eax: t >>> 0, edx: Math.floor(t / 4294967296) }; }],
     // Sleep(0) gives the CPU to another thread, as Windows' does.
     Sleep: ['u', (x, n) => { if (n === 0) { x.lx.yieldAfter = true; return 0; } return x.sleep(n / 1000); }],
     QueryPerformanceFrequency: ['p', (x, p) => { x.w32(p, 3579545); x.w32(p + 4, 0); return 1; }],   // XP's ACPI PM timer
@@ -4275,10 +4277,11 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     ...hle.flatMap((make) => make({ st, user32, gdi32, target, formatC })),
   ];
   for (const [dll, fns] of Object.entries(modern.into)) { const t = tables.find((e) => e.dll === dll); for (const k in fns) if (!(k in t.fns)) t.fns[k] = fns[k]; }
-  // The Universal C Runtime has some of msvcrt's functions under the same names: msvcrt's (the command line,
-  // a lead byte of the code page). One object serves every api-ms-win-crt-* set and ucrtbase.dll.
+  // The Universal C Runtime has many of msvcrt's functions under the same names (the wide file calls, wcscpy,
+  // _assert, the command line...): msvcrt's, where ucrtbase has none of its own. A program built for the UCRT
+  // imports only the UCRT's names. One object serves every api-ms-win-crt-* set and ucrtbase.dll.
   { const ub = tables.find((e) => e.dll === 'ucrtbase.dll').fns, mv = tables.find((e) => e.dll === 'msvcrt.dll').fns;
-    for (const k of ['__p__acmdln', '_ismbblead']) if (!(k in ub) && mv[k]) ub[k] = mv[k]; }
+    for (const k in mv) if (!(k in ub) && !mv[k][2]?.data) ub[k] = mv[k]; }       // functions only: msvcrt's data stays its own
   /*
    * The visitor's input, as Windows posts it to the window: a key by its PC scancode (set 1; 0xE0-
    * prefixed keys `ext`) as WM_KEYDOWN / WM_KEYUP (Alt as WM_SYSKEY*), the scancode in lParam's bits

@@ -36,12 +36,14 @@ const PROGRAMS = [
       'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\n' },
   // A program as MinGW-w64's gcc makes it (tools/win64/build-mingw.sh): its own start-up and main(argc, argv),
   // its printf (MinGW's, through fputc and fwrite on &_iob[1] or __iob_func()), msvcrt's strtoll, qsort,
-  // setjmp/longjmp (x64's _JUMP_BUFFER), stdio on a file through getc's macro, a __thread variable.
+  // setjmp/longjmp (x64's _JUMP_BUFFER), stdio on a file through getc's macro, a __thread variable;
+  // CommandLineToArgvW's array of pointers, GetTickCount64's 64-bit result, GetSystemTimePreciseAsFileTime.
   { name: 'mingw', args: 'one "two words" a\\"q "tail\\\\"', status: 9,
     out: 'argc 5: [one] [two words] [a"q] [tail\\]\nint64: -1234567890123 18000000000000000000 123456789abc -42  3.14|ab    |z\n' +
       'snprintf: 0002.500/ff/s (13)\nsscanf: 3 17 apples 2.25\nstrtoll: -9007199254740993 rest \'xyz\' ffffffffffffffff\n' +
       'qsort: -100 -3 0 5 7 42 1099511627776 (42 at 5)\nlongjmp: 50 from depth 5\nfile: 20 bytes, \'one\' then \'l\' then 7 \'ine two\'\n' +
-      'tls: 40 now 42\ngetenv PATH: set\n' },
+      'tls: 40 now 42\ngetenv PATH: set\nargvw 5: [one] [two words] [a"q] [tail\\] end null\ntick64: high zero, as GetTickCount\n' +
+      'filetime: precise within a second\n' },
   // DLLs of the program's own (MinGW's): mylib.dll imported -- mapped, moved, its DllMain run before the entry
   // point --, plugin.dll loaded with LoadLibraryA (its DllMain then), importing mylib's function and variable.
   { name: 'dlls', dlls: ['mylib.dll', 'plugin.dll'], status: 5, err: 'mirage: GetProcAddress(plugin.dll, nothing): none\n',
