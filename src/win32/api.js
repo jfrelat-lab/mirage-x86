@@ -21,6 +21,7 @@ import { ddrawApis } from './ddraw.js';
 import { classicApis, loadString, decodeDib, findResource, resId, resourceLang } from './classic.js';
 import { modernApis } from './modern.js';
 import { mingwApis } from './mingw.js';
+import { iopermApis } from './ioperm.js';
 import { regionApis, combine } from './region.js';
 import { parseAvi, decodeFrame } from './avi.js';
 import { ucrtApis } from './ucrt.js';
@@ -3981,6 +3982,12 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   // A MinGW-w64 program's runtime (src/win32/mingw.js), under the names still not answered.
   const mingw = mingwApis({ st, kernel32, msvcrt, send });
   for (const [dll, t] of [[kernel32, mingw.kernel32], [msvcrt, mingw.msvcrt]]) for (const [k, v] of Object.entries(t || {})) if (!(k in dll)) dll[k] = v;
+  // The ioperm driver (src/win32/ioperm.js): its service, and its device before any file or other device.
+  const ioperm = iopermApis({ setError: (x, e) => kernel32.SetLastError[1](x, e) });
+  for (const [k, v] of Object.entries(ioperm.advapi32)) if (!(k in classic.advapi32)) classic.advapi32[k] = v;
+  { const open = kernel32.CreateFileA[1], ioctl = kernel32.DeviceIoControl[1];
+    kernel32.CreateFileA[1] = (x, p, ...a) => ioperm.open(x.str(p)) ?? open(x, p, ...a);
+    kernel32.DeviceIoControl[1] = (x, ...a) => ioperm.ioctl(x, ...a) ?? ioctl(x, ...a); }
   /*
    * StarCraft's calls (1998): the date and time as an English Windows writes them (the clock's, or the
    * SYSTEMTIME given), one drive with room on it, no other process to start (CreateProcess and LoadModule

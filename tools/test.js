@@ -5740,6 +5740,21 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: raw mouse input -- WM_INPUT and GetRawInputData for the moves and buttons, captured while clipped', got, 'true 40 40 0 0 5 -3 40 40 0 1 0 0 0 false');
+  // Chocolate Doom's OPL music on Windows NT: the ioperm driver installed as a service, its device opened, the
+  // AdLib's ports given to the process (eight at a time: 38Ah too, its OPL3 check) -- IN and OUT reach src/opl.js.
+  try { const { fn, x, mc } = await w32(), a = (n) => fn('advapi32.dll', n), k = (n) => fn('kernel32.dll', n);
+    const ws = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); for (let i = 0; i <= t.length; i++) x.w16(p + 2 * i, i < t.length ? t.charCodeAt(i) : 0); return p; };
+    const scm = a('OpenSCManagerW')(0, 0, 0xf003f), other = a('CreateServiceW')(scm, ws('beep'), 0, 0, 1, 2, 1, ws('C:\\beep.sys'), 0, 0, 0, 0, 0);
+    const svc = a('CreateServiceW')(scm, ws('ioperm'), ws('ioperm support'), 0xf01ff, 1, 2, 1, ws('C:\\ioperm.sys'), 0, 0, 0, 0, 0);
+    const before = k('CreateFileW')(ws('\\\\.\\ioperm'), 0x80000000, 0, 0, 3, 0x80, 0) | 0;
+    const started = [a('StartServiceW')(svc, 0, 0), a('StartServiceW')(svc, 0, 0), k('GetLastError')()];
+    const h = k('CreateFileW')(ws('\\\\.\\ioperm'), 0x80000000, 0, 0, 3, 0x80, 0), io = x.win.heapAlloc(12), ret = x.win.heapAlloc(4);
+    const denied = () => [0x388, 0x389, 0x38a, 0x390].map((p) => +mc.cpu.ioDenied(p, 1)).join('');
+    const was = denied(); x.w32(io, 0x388); x.w32(io + 4, 2); x.w32(io + 8, 1);
+    const r = k('DeviceIoControl')(h, 0x222800, io, 12, 0, 0, ret, 0);
+    got = [other, before, started.join(','), was, r, denied()].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the ioperm driver -- its service started, its device opening the AdLib\'s ports to IN and OUT', got, '0 -1 1,0,1056 1111 1 0001');
   // DirectMusic, as GameMaker 8 plays a sound: the loader and the performance made by CoCreateInstance, a
   // wave in memory loaded as a segment (DMUS_OBJ_MEMORY), played as a segment of its own, heard.
   try { const { fn, x, mc } = await w32(), co = fn('ole32.dll', 'CoCreateInstance'), dm = (n) => fn('dmusic.dll', n);

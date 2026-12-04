@@ -2955,6 +2955,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     },
   };
   lx.SYS = SYS;                    // the i386 calls by number: src/cpu64/linux64.js translates x86-64's onto them
+  // ioperm(2) for the whole process: the bitmap of each of its other threads too (a Windows driver's request,
+  // src/win32/ioperm.js -- a thread's bitmap is its own, kept as it is put aside).
+  lx.ioperm = (from, num, on) => {
+    const r = SYS[101](from, num, on);
+    if (r === 0) for (const q of lx.procs) if (q.vm === lx.vm && q.io) q.io = mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1);
+    return r;
+  };
 
   // A call that waits with a timeout (nanosleep, select, poll) runs again until what it waits for
   // comes or its deadline passes: `lx.wake`, the process's own (kept when it is put aside), set on
