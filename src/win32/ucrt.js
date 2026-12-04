@@ -261,7 +261,7 @@ export function ucrtApis({ st, send }) {
   };
   const fileOf = (x, F) => { const z = FL(x).size; return F && x.r32(F + z - 8) === 0x46494c45 ? st.crtFiles[x.r32(F + z - 4)] : null; };
   // stdin, stdout, stderr: three FILEs one after the other, msvcrt's _iob (&_iob[1] is stdout).
-  const stdFile = (x, i) => (st.crtStd ||= (() => { const z = FL(x).size, base = malloc(x, 3 * z); return [0, 1, 2].map((k) => fileBlock(x, { cons: k }, base + z * k)); })())[i];
+  const stdFile = (x, i) => (st.crtStd ||= (() => { const z = FL(x).size, base = st.iobAt || malloc(x, 3 * z); return [0, 1, 2].map((k) => fileBlock(x, { cons: k }, base + z * k)); })())[i];
   const open = (x, name, mode) => {
     const f0 = st.diskFile(name), rel = st.relPath(name), plus = mode.includes('+');
     let f = f0;
@@ -716,7 +716,8 @@ export function ucrtApis({ st, send }) {
   const classic = {
     printf: ['p', (x, fmt) => { const s = cprintf(x, x.str(fmt), va(x, 1)); out(x, fileOf(x, stdFile(x, 1)), enc(s)); return s.length; }, cd],
     vfprintf: ['ppp', (x, F, fmt, ap) => { const r = fileOf(x, F), s = cprintf(x, x.str(fmt), ap); if (r) out(x, r, enc(s)); return s.length; }, cd],
-    _iob: ['', (x) => stdFile(x, 0), { data: true }],                   // the three standard FILEs (MinGW-w64's stdout is &_iob[1])
+    // _iob, the three standard FILEs (MinGW-w64's stdout is &_iob[1]): an array where the import points, 3 x 48 bytes at most.
+    _iob: ['', (x, at) => { if (!st.crtStd) { st.iobAt = at; stdFile(x, 0); } return 0; }, { data: true, size: 144 }],
     __iob_func: ['', (x) => stdFile(x, 0), cd], __p__iob: ['', (x) => stdFile(x, 0), cd],
     _vscprintf: ['pp', (x, fmt, ap) => cprintf(x, x.str(fmt), ap).length, cd],
     // _ismbblead: a Shift-JIS lead byte on a code page 932 system; none on 1252's.

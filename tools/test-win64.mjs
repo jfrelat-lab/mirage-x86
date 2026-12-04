@@ -34,6 +34,14 @@ const PROGRAMS = [
     out: 'printf: -42 str 3000000000 beef z|    7|ab  |\ndoubles: 3.142 0.5 1.234568e+04\nint64: -1234567890123 18000000000000000000 123456789abc\n' +
       'many: 1 2 3 4 5 6 7 8\nsprintf: id-009-2.4 (10)\nqsort: -100 -3 -1 0 2 5 7 8 42 64 99 1099511627776 (compared, stack aligned)\n' +
       'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\n' },
+  // A program as MinGW-w64's gcc makes it (tools/win64/build-mingw.sh): its own start-up and main(argc, argv),
+  // its printf (MinGW's, through fputc and fwrite on &_iob[1] or __iob_func()), msvcrt's strtoll, qsort,
+  // setjmp/longjmp (x64's _JUMP_BUFFER), stdio on a file through getc's macro, a __thread variable.
+  { name: 'mingw', args: 'one "two words" a\\"q "tail\\\\"', status: 9,
+    out: 'argc 5: [one] [two words] [a"q] [tail\\]\nint64: -1234567890123 18000000000000000000 123456789abc -42  3.14|ab    |z\n' +
+      'snprintf: 0002.500/ff/s (13)\nsscanf: 3 17 apples 2.25\nstrtoll: -9007199254740993 rest \'xyz\' ffffffffffffffff\n' +
+      'qsort: -100 -3 0 5 7 42 1099511627776 (42 at 5)\nlongjmp: 50 from depth 5\nfile: 20 bytes, \'one\' then \'l\' then 7 \'ine two\'\n' +
+      'tls: 40 now 42\ngetenv PATH: set\n' },
 ];
 for (const engine of ['interp', 'rec']) {
   for (const p of PROGRAMS) {

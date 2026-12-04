@@ -39,6 +39,9 @@ export function makeDll(name, fns, base) {
   // to JavaScript) is laid out after the names, and exported there.
   const bodies = new Map();
   for (const [i, f] of withOrd.entries()) if (f.x86) { strs = (strs + 15) & ~15; const at = strs, code = f.x86((base + at) >>> 0, (base + stubs + i * STUB) >>> 0); bodies.set(i, { at, code }); strs += code.length; }
+  // A DATA export bigger than its stub (`size`: msvcrt's _iob, the array of the three standard FILEs) is
+  // laid out there too, zeroed, the loader's to fill.
+  for (const [i, f] of withOrd.entries()) if (f.data && f.size) { strs = (strs + 15) & ~15; bodies.set(i, { at: strs, code: new Uint8Array(f.size) }); strs += f.size; }
   const size = Math.ceil(strs / 0x1000) * 0x1000;
   const b = new Uint8Array(size), dv = new DataView(b.buffer);
   const put = (at, s) => b.set(enc.encode(s + '\0'), at);

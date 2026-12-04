@@ -6213,7 +6213,8 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   // screen's, centred in the work area above the taskbar; text TextOut'd into a window's DC reaches the
   // screen; a window made with WS_VISIBLE is due its first WM_PAINT.
   try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), c = (n) => fn('msvcrt.dll', n), r = [];
-    r.push(x.r32(c('__p__acmdln')()) === fn('kernel32.dll', 'GetCommandLineA')(), c('__acrt_iob_func')(1) - c('_iob')());
+    const iob = x.win.load('msvcrt.dll').exports.get('_iob');           // &_iob[1]: the array where the import points
+    r.push(x.r32(c('__p__acmdln')()) === fn('kernel32.dll', 'GetCommandLineA')(), c('__acrt_iob_func')(1) - iob);
     const tpl = x.win.heapAlloc(24); x.write(tpl, new Uint8Array(24)); x.w32(tpl, 0x80c808c0); x.w16(tpl + 14, 200); x.w16(tpl + 16, 100);
     u('CreateDialogIndirectParamA')(0, tpl, 0, 0, 0); const d = apis.windows()[0]; r.push(d.rect.slice(0, 2).join(','));
     const main = u('CreateWindowExA')(0, str('static'), 0, 0x90000000, 10, 10, 50, 50, 0, 0), pop = parseInt(apis.windows().at(-1).hwnd, 16), ur = x.win.heapAlloc(16);

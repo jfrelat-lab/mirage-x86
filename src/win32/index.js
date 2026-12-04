@@ -137,12 +137,12 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   const images = new Map();                                           // lower-case name -> { name, fns }
   const dataInits = []; let x = null;
   // A data export's value: a dword, or a double ({ f64 }: msvcrt's _HUGE) in its 10-byte slot.
-  const runDataInits = () => { for (const d of dataInits.splice(0)) { const v = d.fn(x); if (v && typeof v === 'object') wr(d.at, new Uint8Array(new Float64Array([v.f64]).buffer)); else w32(d.at, v >>> 0); } };
+  const runDataInits = () => { for (const d of dataInits.splice(0)) { if (d.inPlace) { d.fn(x, d.at); continue; } const v = d.fn(x); if (v && typeof v === 'object') wr(d.at, new Uint8Array(new Float64Array([v.f64]).buffer)); else w32(d.at, v >>> 0); } };
   for (const api of apis) {
     const key = api.dll.toLowerCase();
     const fns = Object.entries(api.fns).map(([name, [sig, fn, opt = {}]]) => {
       table.push({ name: `${api.dll}!${name}`, sig, fn });
-      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, pop: opt.cdecl ? null : argBytes(sig), data: !!opt.data, keepEax: !!opt.keepEax, x86: opt.x86 || null };
+      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, pop: opt.cdecl ? null : argBytes(sig), data: !!opt.data, size: opt.size || 0, keepEax: !!opt.keepEax, x86: opt.x86 || null };
     });
     images.set(key, { name: api.dll, fns });
   }
@@ -157,7 +157,8 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
     mapBytes(mb, d.bytes);
     // Its data exports: each function, given the API's context, gives the variable's value (once that
     // context exists: the DLLs the program imports are mapped before it is made).
-    for (const f of img.fns) if (f.data) dataInits.push({ at: (mb + 0x1000 + img.fns.indexOf(f) * 10) >>> 0, fn: table[f.id].fn });
+    // One with a size is filled in place (fn(x, at)); the others hold the value fn gives.
+    for (const f of img.fns) if (f.data) dataInits.push(f.size ? { at: d.exports.get(f.name), fn: table[f.id].fn, inPlace: true } : { at: (mb + 0x1000 + img.fns.indexOf(f) * 10) >>> 0, fn: table[f.id].fn });
     if (x) runDataInits();
     const mod = { name: img.name, base: mb, size: d.bytes.length, exports: d.exports, byOrdinal: d.byOrdinal };
     modules.set(key, mod);

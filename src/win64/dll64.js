@@ -36,6 +36,9 @@ export function makeDll64(name, fns, base) {
   let strs = ords + named.length * 2;
   const strAt = new Map(), nameRva = strs; strs += name.length + 1;
   for (const f of named) { strAt.set(f.name, strs); strs += f.name.length + 1; }
+  // A DATA export bigger than its stub (`size`: msvcrt's _iob) lies after the names, zeroed, the loader's to fill.
+  const sized = new Map();
+  for (const [i, f] of withOrd.entries()) if (f.data && f.size) { strs = (strs + 15) & ~15; sized.set(i, strs); strs += f.size; }
   const size = Math.ceil(strs / 0x1000) * 0x1000;
   const b = new Uint8Array(size), dv = new DataView(b.buffer);
   const put = (at, s) => { for (let i = 0; i < s.length; i++) b[at + i] = s.charCodeAt(i); b[at + s.length] = 0; };
@@ -61,7 +64,7 @@ export function makeDll64(name, fns, base) {
   dv.setUint32(sec + 36, 0xe0000020, true);                // code, execute, read, write (data exports)
   const exports = new Map(), byOrdinal = new Map();
   withOrd.forEach((f, i) => {
-    const o = stubs + i * STUB64, va = (base + o) >>> 0;
+    const o = sized.has(i) ? sized.get(i) : stubs + i * STUB64, va = (base + o) >>> 0;
     dv.setUint32(funcs + (f.ordinal - ordBase) * 4, o, true);
     if (f.name) exports.set(f.name, va);
     byOrdinal.set(f.ordinal, va);

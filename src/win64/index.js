@@ -111,7 +111,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     const fns = Object.entries(with64(api.dll, api.fns)).map(([name, [sig, fn, opt = {}]]) => {
       const [s64, f64] = adapt64(name, sig, fn);                       // its x64 argument list, where it differs (abi.js)
       table.push({ name: `${api.dll}!${name}`, sig: s64, fn: f64 });
-      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, data: !!opt.data, keepEax: !!opt.keepEax };
+      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, data: !!opt.data, size: opt.size || 0, keepEax: !!opt.keepEax };
     });
     images.set(api.dll.toLowerCase(), { name: api.dll, fns });
   }
@@ -125,7 +125,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     const mb = BASES[key] || (dllNext += 0x100000);
     const d = makeDll64(img.name, img.fns, mb);
     io.map(mb, d.bytes);
-    img.fns.forEach((f, i) => { if (f.data) dataInits.push({ at: mb + 0x1000 + i * 16, fn: table[f.id].fn }); });
+    img.fns.forEach((f, i) => { if (f.data) dataInits.push(f.size ? { at: d.exports.get(f.name), fn: table[f.id].fn, inPlace: true } : { at: mb + 0x1000 + i * 16, fn: table[f.id].fn }); });
     const mod = { name: img.name, base: mb, size: d.bytes.length, exports: d.exports, byOrdinal: d.byOrdinal };
     modules.set(key, mod);
     addEntry(mod, `C:\\WINDOWS\\system32\\${img.name}`, img.name);
@@ -174,7 +174,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   const x = hleDispatch(lx, machine.mem, machine.cpu, table, backend);
   x.win = win; x.cpu64 = c;
   x.abi = abi64(x, c, { teb: TEB });
-  for (const d of dataInits) { const v = d.fn(x); w64(d.at, typeof v === 'number' ? v >>> 0 : 0); }
+  for (const d of dataInits) { if (d.inPlace) { d.fn(x, d.at); continue; } const v = d.fn(x); w64(d.at, typeof v === 'number' ? v >>> 0 : 0); }   // sized ones filled in place
 
   let skew = 0;                                                        // guest time moved on while the thread waited
   const tick = () => { machine.cpu.cycles = c.instret + skew; };
