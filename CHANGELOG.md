@@ -13,6 +13,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Linux programs start sooner, and code that rotates and multiplies runs faster.
 - Node programs can start worker threads, so logging with pino and its pretty printer works.
 - 64-bit Linux programs built against glibc run, Debian's own shell and core tools included.
+- 64-bit Go programs run: goroutines, timers, signals, subprocesses and web servers included.
+- Docker's 64-bit Alpine, Debian and Go images start from the local Docker, in the page or the terminal, with an interactive shell.
 
 ## 2026-12-03
 
