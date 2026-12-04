@@ -80,7 +80,7 @@ export const SYSCALL_NAMES = {
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
-  158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
+  128: 'rt_sigtimedwait', 158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
   228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
   293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 332: 'statx', 334: 'rseq', 439: 'faccessat2',
@@ -141,7 +141,7 @@ export function installLinux64(lx, machine, opts = {}) {
    * sigcontext's fpstate pointer is 0.
    */
   const SIG_IGNORED = new Set([17, 18, 19, 20, 21, 22, 23, 28]);             // as linux.js: CHLD CONT, the stops, URG WINCH
-  const RESTARTS = new Set([0, 1, 2, 16, 17, 18, 19, 20, 61, 257]);          // read write open ioctl pread pwrite readv writev wait4 openat
+  const RESTARTS = new Set([0, 1, 2, 16, 17, 18, 19, 20, 61, 202, 257]);     // read write open ioctl pread pwrite readv writev wait4 futex openat
   const SA_RESTORER = 0x04000000, SA_RESTART = 0x10000000, SA_NODEFER = 0x40000000, SA_RESETHAND = 0x80000000;
   const KEEP = Symbol('keep RAX');                                            // rt_sigreturn: RAX is the frame's
   const blocked = (s) => s !== 9 && s !== 19 && (((s <= 32 ? lx.sigBlocked[0] >>> (s - 1) : lx.sigBlocked[1] >>> (s - 33)) & 1) === 1);
@@ -184,10 +184,79 @@ export function installLinux64(lx, machine, opts = {}) {
       const h = lx.sigHandlers[s] || 0;
       if (h === 1 || (h === 0 && SIG_IGNORED.has(s))) continue;
       if (h === 0) { lx.exit(0, s); return true; }
-      if (waiting !== undefined && !((lx.sigInfo[s] || { flags: 0 }).flags & SA_RESTART && RESTARTS.has(waiting))) { c.rip += 2; c.set64(0, -EINTR); }
+      if (waiting !== undefined) {
+        k.sigwaits.delete(lx.pid);
+        if (waiting === 202) endFutexWait();                                    // a restart is a new wait: the word read again
+        if (!((lx.sigInfo[s] || { flags: 0 }).flags & SA_RESTART && RESTARTS.has(waiting))) { c.rip += 2; c.set64(0, -EINTR); }
+      }
       sigFrame(c, s, h);
       return true;
     }
+  };
+  /*
+   * Threads: clone with CLONE_VM is linux.js's i386 cloneThread (its queue entry, tgid, CLONE_PARENT_SETTID,
+   * CLONE_CHILD_SETTID and CLONE_CHILD_CLEARTID: the word its exit clears and wakes), without CLONE_SETTLS,
+   * which for x86-64 is no descriptor but the new FS base. Its x86-64 registers are the caller's (it starts
+   * after the SYSCALL, as the caller returns), with RAX 0, RSP the new stack and FS its own; the CPU64 is
+   * the process's, shared, as a fork's child shares it: one runs at a time.
+   */
+  const thread = (a, s64) => {
+    const flags = a[0], tid = call(120, flags & ~0x80000, a[1], a[2], 0, a[3]);
+    if (typeof tid !== 'number' || tid < 0) return tid;
+    const st = lx.procs.find((q) => q.pid === tid).x64.st;                     // the caller's registers, saved for it alone
+    st.rl[0] = 0; st.rh[0] = 0;
+    const sp = s64(1);
+    if (sp) { st.rl[4] = sp % TWO32 >>> 0; st.rh[4] = Math.floor(sp / TWO32); }
+    if (flags & 0x80000) st.fsBase = s64(4);                                    // CLONE_SETTLS
+    return tid;
+  };
+  const inSet = (m, s) => (((s <= 32 ? m[0] >>> (s - 1) : m[1] >>> (s - 33)) & 1) === 1);
+  /**
+   * A signal to another thread of this process (`q`, in the queue). Ignored, it goes; blocked (or awaited
+   * in sigwait), or with a handler, it waits in that thread's pending set; unblocked with a default that
+   * ends, it ends the whole process (linux.js's kill would end that thread alone).
+   */
+  const postThread = (q, sig) => {
+    const h = q.sig[sig] || 0;
+    if (h === 1 || (h === 0 && SIG_IGNORED.has(sig) && !k.sigwaits.has(q.pid))) return 0;
+    if (h === 0 && !inSet(q.sigBlocked, sig) && !(k.sigwaits.has(q.pid) && inSet(k.sigwaits.get(q.pid), sig))) { lx.exit(0, sig); return 0; }
+    q.sigPend.add(sig); return 0;
+  };
+  /** tkill, tgkill: one thread -- this one (raise), or another of this process. ESRCH: no such thread here. */
+  const tkill = (tid, sig) => {
+    if (tid === lx.pid) return call(238, tid, sig);
+    const q = lx.procs.find((x) => x.pid === tid && x.vm === lx.vm);
+    return !q ? -3 : sig ? postThread(q, sig) : 0;
+  };
+  /**
+   * kill: to the process. One that names this process (its thread group) goes, as Linux sends it, to a
+   * thread that does not block it -- or that waits for it in sigwait -- this one first.
+   */
+  const kill = (pid, sig) => {
+    const me = lx.tgid ?? lx.pid;
+    if (pid !== me || !sig || !blocked(sig)) return call(37, pid === me ? lx.pid : pid, sig);
+    const q = lx.procs.find((x) => x.vm === lx.vm && (k.sigwaits.has(x.pid) ? inSet(k.sigwaits.get(x.pid), sig) : !inSet(x.sigBlocked, sig)));
+    return q ? postThread(q, sig) : call(238, lx.pid, sig);
+  };
+  /** rt_sigtimedwait without a timeout (sigwait): a signal of `set` pending, taken without its handler; else wait. */
+  k.sigwaits = new Map();
+  const sigwait = (set, info) => {
+    const m = [rd32(set) >>> 0, rd32(set + 4) >>> 0];
+    let s = 0; for (const x of lx.sigPend) if (inSet(m, x) && (!s || x < s)) s = x;
+    if (!s) { k.sigwaits.set(lx.pid, m); return lx.BLOCK; }
+    k.sigwaits.delete(lx.pid); lx.sigPend.delete(s);
+    if (info) wr(info, le(4, [s, 0, 0, ...new Array(29).fill(0)]));          // siginfo: signo errno code (SI_USER)
+    return s;
+  };
+  /**
+   * A futex wait that a signal ends: out of linux.js's queue (lx.fwait), or the thread's next wait, on any
+   * word, would be taken for this one. (A wake that came first never gets here: the retried call takes it.)
+   */
+  const endFutexWait = () => {
+    const w = lx.fwait; if (!w) return;
+    lx.fwait = null;
+    const q = lx.futexWaiters.get(w.addr);
+    if (q) { const i = q.indexOf(lx.pid); if (i >= 0) q.splice(i, 1); if (!q.length) lx.futexWaiters.delete(w.addr); }
   };
   /** A NULL-ended array of 8-byte pointers (all below 4 GB here) as an i386 one of 4-byte pointers at `at`. */
   const ptrs32 = (p, at) => {
@@ -254,6 +323,9 @@ export function installLinux64(lx, machine, opts = {}) {
       const [sig, act, oact] = a;
       if (act) wr(SCRATCH + 32, le(4, [rd32(act), rd32(act + 8), rd32(act + 16), rd32(act + 24), rd32(act + 28)]));
       const r = call(174, sig, act ? SCRATCH + 32 : 0, oact ? SCRATCH + 64 : 0);
+      // CLONE_SIGHAND: the threads of a process share one table. linux.js keeps a copy per thread; the
+      // others' copies follow this one.
+      if (act && r === 0) for (const q of lx.procs) if (q.vm === lx.vm) { q.sig = lx.sigHandlers.slice(); q.sigInfo = lx.sigInfo.slice(); }
       if (r < 0 || !oact) return r;
       const [h, fl, rest, m0, m1] = new Uint32Array(lx.rdBytes(SCRATCH + 64, 20).buffer.slice(0));
       wr(oact, le(4, [h, 0, fl, 0, rest, 0, m0, m1])); return 0;
@@ -286,12 +358,13 @@ export function installLinux64(lx, machine, opts = {}) {
     35: (a) => call(407, 1, 0, a[0], a[1]),                                     // nanosleep: a timespec64 already
     39: () => call(20), 110: () => call(64), 186: () => call(224),             // getpid, getppid, gettid
     60: (a) => call(1, a[0]),                                                   // exit
-    56: (a) => (a[0] & 0x100 ? -ENOSYS : forked(call(120, a[0], a[1], a[2], 0, a[3]))),   // clone: a process (CLONE_VM's threads: not yet)
+    56: (a, s64) => (a[0] & 0x100 ? thread(a, s64) : forked(call(120, a[0], a[1], a[2], 0, a[3]))),   // clone: a thread, or a process
     57: () => forked(call(2)), 58: () => forked(call(190)),                     // fork, vfork (a fork, as for i386)
     59: (a) => call(11, a[0], ptrs32(a[1], SCRATCH + 0x100), ptrs32(a[2], SCRATCH + 0x8100)),   // execve: the 8-byte pointer arrays as i386's
     61: (a) => { const r = call(114, a[0], a[1], a[2], 0); if (a[3] && typeof r === 'number' && r > 0) wr(a[3], new Uint8Array(144)); return r; },   // wait4: struct rusage zeroed, as for i386
-    62: (a) => call(37, a[0], a[1]),                                            // kill
-    200: (a) => call(238, a[0], a[1]), 234: (a) => call(270, a[0], a[1], a[2]),   // tkill, tgkill (raise)
+    62: (a) => kill(a[0] | 0, a[1]),                                            // kill
+    200: (a) => tkill(a[0], a[1]), 234: (a) => (a[0] === (lx.tgid ?? lx.pid) ? tkill(a[1], a[2]) : -3),   // tkill, tgkill: one thread (ESRCH: not ours)
+    128: (a) => sigwait(a[0], a[1]),                                           // rt_sigtimedwait (a timeout: not yet)
     63: (a) => {                                                                // uname: the same six 65-byte fields; this machine is x86_64
       const r = call(122, a[0]); if (r < 0) return r;
       const m = new TextEncoder().encode('x86_64\0'); wr(a[0] + 4 * 65, m); return 0;
@@ -333,7 +406,11 @@ export function installLinux64(lx, machine, opts = {}) {
       }
     },
     201: (a) => call(13, a[0]),                                                 // time (a 32-bit time_t is enough until 2106)
-    202: (a) => call(240, a[0], a[1], a[2], 0, a[4], a[5]),                     // futex (no timeout: one thread)
+    202: (a) => {                                                               // futex: linux.js's i386 one; a WAIT's timeout as an i386 timespec
+      const cmd = a[1] & 0x7f; let t = a[3];
+      if ((cmd === 0 || cmd === 9) && t) { wr(SCRATCH + 0x80, le(4, [rd32(t), rd32(t + 8)])); t = SCRATCH + 0x80; }
+      return call(240, a[0], a[1], a[2], t, a[4], a[5]);
+    },
     217: (a) => call(220, a[0], a[1], a[2]),                                    // getdents64: struct linux_dirent64, the same
     218: (a) => call(258, a[0]),                                                // set_tid_address
     228: (a) => call(403, a[0], a[1]),                                          // clock_gettime: timespec64
@@ -374,8 +451,11 @@ export function installLinux64(lx, machine, opts = {}) {
       k.blockRun = 0;                                                           // every process waits
       const w = lx.firstWake();
       if (w === Infinity || lx.realTime) throw new Error(`linux64: ${name} would wait, and nobody else can run`);
-      const at = Math.ceil(w * (machine.cyclesPerSecond || 1e8));              // a deadline: the guest's clock goes to it
+      const cps = machine.cyclesPerSecond || 1e8;
+      let at = Math.ceil(w * cps);                                              // a deadline: the guest's clock goes to it,
+      if (at / cps < w) at++;                                                   // where lx.mono() sees it passed (1.4 * 1e8 is not exact)
       if (machine.cpu.cycles < at) { k.skew += at - machine.cpu.cycles; machine.cpu.cycles = at; }
+      if (lx.mono() < w) throw new Error(`linux64: the clock moved to ${lx.mono()}, short of the deadline ${w}`);   // else they would all wait for ever
       return;
     }
     k.blockRun = 0; lx.wake = null; k.waiting.delete(lx.pid);                  // a wait's deadline is its own
@@ -456,7 +536,12 @@ export function installLinux64(lx, machine, opts = {}) {
   /** The clock's preemption, as linux.js's for i386: a process that computes without system calls gives
    *  way once its quantum is spent, between two instructions (here, two blocks). run calls it between
    *  slices; the lockstep harness after each block, on both machines. */
-  k.preempt = () => { if (lx.procs.length && !lx.done && k.cpu.rip !== STOP) { tick(k.cpu); machine.preempt(); } };
+  k.preempt = () => {
+    if (!lx.procs.length || lx.done || k.cpu.rip === STOP) return;
+    const sw = lx.switches;
+    tick(k.cpu); machine.preempt();
+    if (lx.switches !== sw) k.blockRun = 0;                                     // it was computing, not waiting: not everyone waits
+  };
 
   /** Run until the program exits or `max` instructions retire. A fault ends it with its signal. */
   k.run = (max = 1e10) => {

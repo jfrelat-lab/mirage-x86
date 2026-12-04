@@ -58,6 +58,11 @@ const CASES = [
   { name: 'auxv', args: ['x'] },
   { name: 'signals' },
   { name: 'clock' },
+  // Threads (stage 7): clone(CLONE_VM), futex, TLS by FS base, signals to threads. Each prints only after its
+  // joins. `untraced`: their system calls interleave where a quantum ends, which is an instruction for the
+  // interpreter and a block for the recompiler, so the sequence is not the same on both engines and is not
+  // locked (the lockstep runs them with the same switches on both).
+  ...['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex'].map((name) => ({ name, untraced: true })),
 ];
 
 const argvOf = (c) => ['/w/' + c.name, ...(c.args || [])];
@@ -99,7 +104,8 @@ for (const { c, x87, engine } of RUNS) {
   const label = (c.x87exact ? `${c.name} (${x87})` : c.name) + ` [${engine}]`;
   if (flag('--lock') && engine === 'interp') {
     const e = expected[c.name] || (expected[c.name] = {});
-    if (x87 === 'double') { e.syscalls = r.trace; e.syscallsFrom = 'mirage, reviewed by hand'; }
+    if (x87 === 'double' && c.untraced) { delete e.syscalls; delete e.syscallsFrom; }
+    else if (x87 === 'double') { e.syscalls = r.trace; e.syscallsFrom = 'mirage, reviewed by hand'; }
     if (c.x87exact && x87 === 'double') { e.stdoutDouble = out; e.stdoutDoubleFrom = 'mirage, the double x87 model; reviewed by hand'; }
   }
   const e = expected[c.name];

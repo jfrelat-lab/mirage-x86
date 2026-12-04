@@ -1192,5 +1192,61 @@
    "exit_group"
   ],
   "syscallsFrom": "mirage, reviewed by hand"
+ },
+ "thr_join": {
+  "argv": [
+   "/w/thr_join"
+  ],
+  "stdout": "thread 0: 89995\nthread 1: 90000\nthread 2: 90005\nthread 3: 90003\nthread 4: 90001\nthread 5: 90006\nthread 6: 90011\nthread 7: 90002\ntotal 720023, tids distinct from each other and the process: 1\nagain 720023\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "thr_cond": {
+  "argv": [
+   "/w/thr_cond"
+  ],
+  "stdout": "timedwait: ETIMEDOUT after 1\ntimedwait signalled: 0 1 early 1\nping-pong: 1000 and 1000 rounds, in turn 1\nconsumer: 5000 items, sum 12502500, in order 1\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "thr_atomic": {
+  "argv": [
+   "/w/thr_atomic"
+  ],
+  "stdout": "xadd 480000 cas 960000 spin 1440000 mutex 30000 wide 1000752f0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "thr_tls": {
+  "argv": [
+   "/w/thr_tls"
+  ],
+  "stdout": "thread0 1100 499500\nthread1 2100 1999000\nthread2 3100 4498500\nthread3 4100 7998000\nmain 100, addresses distinct 1\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "thr_cancel": {
+  "argv": [
+   "/w/thr_cancel"
+  ],
+  "stdout": "waiter cancelled, sleeper cancelled, cleanups 11\nstubborn returned 42\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "thr_signal": {
+  "argv": [
+   "/w/thr_signal"
+  ],
+  "stdout": "sleeper interrupted 1\nhandled 2: [thread 1, own tid 1] [thread 2, own tid 1] \nheld while blocked 1, taken on unblock 1\nsigwait got 12\na thread's SIGTERM ended its process: 15\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "thr_futex": {
+  "argv": [
+   "/w/thr_futex"
+  ],
+  "stdout": "EAGAIN: -11\ntimeout: -110\nwake nobody: 0\nwoken: 1 1 1 1 1\nwaits: 0 0 -4 0 0 0, handled 3\nbusy thread joined: 9695282871168363399\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
  }
 }
