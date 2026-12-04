@@ -150,7 +150,11 @@ const T2_HOT = 64;         // promote a block to a region after this many execut
 // on demand, the array went to V8's dictionary elements as soon as a guest's pages were far apart
 // (a Win32 program at 400000h, its DLLs at 7C800000h): every dispatch was a hash lookup.
 // It is allocated once per bank and keeps the pages it was given (`used`), which reset() empties.
-const pageDirectory = () => Object.assign(Array.from({ length: 1 << 20 }), { used: [] });
+// Filled, not built: Array.from({ length }) goes through the iterator protocol a slot at a time, about 26 ms
+// a directory in Node 26, one per machine and a second when paging goes on. That was 86 % of
+// tools/fuzz-flags.js (two machines a program) and 54 ms of a 381 ms i386 SHA-256 under MIRAGE-LINUX.
+// `new Array(n).fill()` takes under 2 ms and keeps fast elements (%HasDictionaryElements false).
+const pageDirectory = () => Object.assign(new Array(1 << 20).fill(undefined), { used: [] });
 const clearDirectory = (dir) => { for (const p of dir.used) dir[p] = undefined; dir.used.length = 0; return dir; };
 const T2_MAXBLK = 24;      // cap region size in blocks
 const T2_MAXINS = 384;     // cap region size in instructions
