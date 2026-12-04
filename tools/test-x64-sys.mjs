@@ -1,0 +1,293 @@
+// test-x64-sys.mjs — cpu64's system mode: the paged memory (src/cpu64/paging.js) first.
+//
+//   node tools/test-x64-sys.mjs [-v]
+//   node tools/test-x64-sys.mjs --build      # reassemble tools/x64-sys/kernel.bin (nasm)
+//   node tools/test-x64-sys.mjs --capture    # rewrite tools/x64-sys/expected.txt from QEMU (qemu-system-x86_64)
+//
+// Paging: page tables built by hand in RAM and walked (4 KiB, 2 MiB and 1 GiB pages, the upper half,
+// Accessed and Dirty bits, every #PF error code the walk gives, #GP on a non-canonical address,
+// CR0.WP, a stale TLB entry until a flush); a seeded random sweep of 8/16/32-bit accesses (page
+// crossings included) on a scrambled mapping against a FlatMemory holding the same bytes; the
+// self-modifying-code mark (a store through another mapping of a frame the CPU decoded from); a
+// device page; and both cpu64 engines running the same program over PagedMemory, at a user and at an
+// upper-half address, against FlatMemory.
+//
+// System mode: tools/x64-sys/kernel.asm, a small long-mode kernel (exceptions and their frames, #PF
+// error codes and CR2, IST, SYSCALL/SYSRET, IRETQ to CPL 3, faults at CPL 3, SWAPGS, INVLPG, CR3,
+// the upper half, code stored into through another mapping, the PIT's IRQ waking HLT), on the 64-bit
+// PC (src/cpu64/pc64.js) with each engine: its serial output must be QEMU's (expected.txt, captured
+// by --capture with `-cpu qemu64`). kernel.bin is committed: the gate needs neither nasm nor QEMU.
+
+import { PagedMemory, PF_P, PF_W, PF_U, PF_RSVD } from '../src/cpu64/paging.js';
+import { FlatMemory, PageFault } from '../src/cpu64/memory.js';
+import { CPU64, CpuFault } from '../src/cpu64/cpu.js';
+import { PC64 } from '../src/cpu64/pc64.js';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const KDIR = join(HERE, 'x64-sys');
+if (process.argv.includes('--build')) {
+  execFileSync('nasm', ['-f', 'bin', '-o', join(KDIR, 'kernel.bin'), join(KDIR, 'kernel.asm')], { stdio: 'inherit' });
+  console.log('tools/x64-sys/kernel.bin rebuilt');
+  process.exit(0);
+}
+if (process.argv.includes('--capture')) {
+  const out = join(mkdtempSync(join(tmpdir(), 'x64sys-')), 'serial.txt');
+  const q = spawn('qemu-system-x86_64', ['-M', 'pc', '-cpu', 'qemu64', '-m', '64', '-kernel', join(KDIR, 'kernel.bin'), '-display', 'none',
+    '-no-reboot', '-serial', `file:${out}`, '-monitor', 'none', '-device', 'isa-debug-exit,iobase=0xf4,iosize=4'], { stdio: 'ignore' });
+  const timer = setTimeout(() => q.kill(), 20000);
+  q.on('exit', () => {
+    clearTimeout(timer);
+    const text = readFileSync(out, 'latin1').replace(/\r/g, '');
+    if (!text.includes('DONE')) { console.log('QEMU did not finish:\n' + text); process.exit(1); }
+    writeFileSync(join(KDIR, 'expected.txt'), text);
+    console.log(`tools/x64-sys/expected.txt: ${text.split('\n').length - 1} lines from QEMU`);
+    process.exit(0);
+  });
+} else main();
+
+function main() {
+
+const verbose = process.argv.includes('-v');
+let pass = 0, fail = 0;
+const ok = (cond, name, detail = '') => {
+  if (cond) { pass++; if (verbose) console.log(`ok   ${name}`); }
+  else { fail++; console.log(`FAIL ${name}${detail ? ': ' + detail : ''}`); }
+};
+const hex = (v) => (v < 0 ? '-0x' + (-v).toString(16) : '0x' + v.toString(16));
+const TWO32 = 4294967296;
+
+/** A little page-table builder: allocates table frames from `next` up. */
+class Tables {
+  constructor(mem, at) { this.mem = mem; this.next = at; this.root = this.alloc(); }
+  alloc() { const a = this.next; this.next += 4096; this.mem.u8.fill(0, a, a + 4096); return a; }
+  w64(pa, lo, hi) { this.mem.pw32(pa, lo); this.mem.pw32(pa + 4, hi); }
+  r64(pa) { return [this.mem.pr32(pa), this.mem.pr32(pa + 4)]; }
+  idx(va) {
+    const hi = Math.floor(va / TWO32), lo = va - hi * TWO32;
+    return [(hi >>> 7) & 511, ((hi & 0x7f) << 2) | (lo >>> 30), (lo >>> 21) & 511, (lo >>> 12) & 511];
+  }
+  /** Map va -> pa with `flags` on the leaf (bits 0-11 and 63 as hi), size 4K/2M/1G; upper levels P|RW|US. */
+  map(va, pa, flags, size = 4096, upper = 7) {
+    const ix = this.idx(va), depth = size === 4096 ? 3 : size === 0x200000 ? 2 : 1;
+    let t = this.root;
+    for (let l = 0; l < depth; l++) {
+      const e = t + ix[l] * 8;
+      let [lo, hi] = this.r64(e);
+      if (!(lo & 1)) { const n = this.alloc(); lo = n | upper; hi = 0; this.w64(e, lo, hi); }
+      t = (lo & ~0xfff) >>> 0;
+    }
+    const e = t + ix[depth] * 8, ps = size === 4096 ? 0 : 0x80;
+    this.w64(e, (pa % TWO32) | flags | ps, Math.floor(pa / TWO32));
+    return e;
+  }
+}
+
+const expectPF = (fn, code, name) => {
+  try { fn(); ok(false, name, 'no fault'); } catch (e) {
+    ok(e instanceof PageFault && e.code === code, name, e instanceof PageFault ? `code ${e.code}, expected ${code}` : String(e));
+  }
+};
+
+// ---- the walk ----
+{
+  const m = new PagedMemory(16 << 20), t = new Tables(m, 0x100000);
+  m.cr3 = t.root; m.paging = true;
+  t.map(0x400000, 0x200000, 7);                                   // user RW 4K
+  t.map(0x401000, 0x201000, 5);                                   // user RO
+  t.map(0x402000, 0x202000, 3);                                   // supervisor RW
+  t.map(0x600000, 0x800000, 7, 0x200000);                         // a 2 MiB page
+  const K = -0x80000000;                                          // 0xffffffff80000000
+  t.map(K, 0x400000, 3, 0x200000);
+  t.map(0x40000000, 0, 3, 0x40000000);                            // a 1 GiB page onto RAM at 0
+  m.pw32(0x200010, 0x11223344); m.pw32(0x800000 + 0x12345, 0x55667788); m.pw32(0x400000 + 0x1234, 0x99aabbcc | 0);
+  ok(m.r32(0x400010) === 0x11223344, '4K read');
+  ok(m.r32(0x612345) === 0x55667788, '2M read');
+  ok(m.r32(K + 0x1234) === (0x99aabbcc | 0), 'upper-half 2M read');
+  ok(m.r32(0x40000000 + 0x200010) === 0x11223344, '1G read');
+  ok(m.translate(0x401abc, false) === 0x201abc, 'translate 4K');
+  ok(m.translate(K + 0x1fffff, false) === 0x5fffff, 'translate upper half, last byte of a 2M page');
+  // Accessed and Dirty
+  const pte = t.map(0x403000, 0x203000, 7);
+  m.r8(0x403000);
+  ok((m.pr32(pte) & 0x60) === 0x20, 'a read sets A only', hex(m.pr32(pte)));
+  m.w8(0x403000, 1);
+  ok((m.pr32(pte) & 0x60) === 0x60, 'a write sets D', hex(m.pr32(pte)));
+  const pml4e = t.root + t.idx(0x403000)[0] * 8;
+  ok((m.pr32(pml4e) & 0x20) !== 0, 'the walk sets A in the PML4 entry');
+  // Faults
+  expectPF(() => m.r8(0x404000), 0, 'not present, supervisor read: 0');
+  expectPF(() => m.w8(0x404000, 0), PF_W, 'not present, supervisor write: W');
+  m.setUser(true);
+  expectPF(() => m.r8(0x404000), PF_U, 'not present, user read: U');
+  expectPF(() => m.w8(0x401000, 0), PF_P | PF_W | PF_U, 'user write to read-only: P W U');
+  expectPF(() => m.r8(0x402000), PF_P | PF_U, 'user read of a supervisor page: P U');
+  ok(m.r8(0x401000) === 0, 'user read of a user read-only page');
+  m.setUser(false);
+  m.w8(0x401000, 0x5a);
+  ok(m.pr(0x201000, 1) === 0x5a, 'supervisor write to read-only with WP=0');
+  m.wp = true; m.flush();
+  expectPF(() => m.w8(0x401001, 0), PF_P | PF_W, 'supervisor write to read-only with WP=1: P W');
+  // Reserved: PS in a PML4 entry; bit 63 without NXE
+  const t2 = new Tables(m, 0x180000);
+  t2.w64(t2.root + 8, 0x200000 | 0x87, 0);                         // PML4[1] with PS
+  t2.map(0x400000, 0x200000, 7);
+  const e63 = t2.map(0x401000, 0x201000, 7);
+  t2.w64(e63, (0x201000 | 7), 0x80000000 | 0);
+  m.cr3 = t2.root; m.flush();
+  expectPF(() => m.r8(0x8000000000), PF_P | PF_RSVD, 'PS in a PML4 entry: P RSVD');
+  expectPF(() => m.r8(0x401000), PF_P | PF_RSVD, 'bit 63 with EFER.NXE=0: P RSVD');
+  m.nxe = true; m.flush();
+  ok(m.r8(0x401000) === 0x5a, 'bit 63 with EFER.NXE=1: a read is allowed');
+  m.cr3 = t.root; m.flush();
+  // Non-canonical
+  try { m.r8(0x800000000000); ok(false, 'non-canonical'); } catch (e) { ok(e instanceof CpuFault && e.vector === 13, 'non-canonical: #GP'); }
+  // The TLB keeps a translation until it is flushed.
+  m.r32(0x400000);
+  t.map(0x400000, 0x205000, 7);
+  m.pw32(0x205000, 0x0badf00d);
+  ok(m.r32(0x400000) !== 0x0badf00d, 'a changed PTE is not seen before a flush');
+  m.flush();
+  ok(m.r32(0x400000) === 0x0badf00d, 'and is after one');
+  // Slots that collide (page numbers 4096 apart) both work.
+  t.map(0x400000 + 4096 * 4096, 0x206000, 7);
+  m.pw32(0x206000, 0x13579bdf);
+  ok(m.r32(0x400000) === 0x0badf00d && m.r32(0x400000 + 4096 * 4096) === 0x13579bdf && m.r32(0x400000) === 0x0badf00d, 'colliding TLB slots');
+  // Paging off: identity.
+  m.paging = false; m.flush();
+  ok(m.r32(0x205000) === 0x0badf00d, 'paging off: linear is physical');
+}
+
+// ---- random accesses on a scrambled mapping, against FlatMemory ----
+{
+  const PAGES = 64, BASE = -0x7ff00000;                           // an upper-half window
+  const m = new PagedMemory(8 << 20), t = new Tables(m, 0x700000);
+  const flat = new FlatMemory(0, PAGES * 4096);
+  let seed = 12345;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed % n; };
+  const frames = [...Array(PAGES).keys()].map((i) => 0x100 + i * 3);   // frame numbers, scrambled below
+  for (let i = PAGES - 1; i > 0; i--) { const j = rnd(i + 1); [frames[i], frames[j]] = [frames[j], frames[i]]; }
+  for (let i = 0; i < PAGES; i++) t.map(BASE + i * 4096, frames[i] * 4096, 3);
+  m.cr3 = t.root; m.paging = true;
+  let bad = 0;
+  for (let n = 0; n < 200000 && bad < 5; n++) {
+    const sz = [1, 2, 4][rnd(3)];
+    const off = rnd(PAGES * 4096 - 4);
+    const near = rnd(4) === 0 ? (Math.floor(off / 4096) * 4096 + 4093 + rnd(3)) : off;   // often across a page
+    const o = Math.min(near, PAGES * 4096 - 4);
+    if (rnd(2)) {
+      const v = rnd(TWO32) | 0;
+      if (sz === 1) { m.w8(BASE + o, v); flat.w8(o, v); } else if (sz === 2) { m.w16(BASE + o, v); flat.w16(o, v); } else { m.w32(BASE + o, v); flat.w32(o, v); }
+    } else {
+      const a = sz === 1 ? m.r8(BASE + o) : sz === 2 ? m.r16(BASE + o) : m.r32(BASE + o);
+      const b = sz === 1 ? flat.r8(o) : sz === 2 ? flat.r16(o) : flat.r32(o);
+      if (a !== b) { bad++; console.log(`  r${sz * 8} at +${hex(o)}: ${hex(a)} vs ${hex(b)}`); }
+    }
+    if (rnd(5000) === 0) m.flush();
+  }
+  ok(bad === 0, 'random accesses on a scrambled mapping match FlatMemory');
+  let same = true;
+  for (let i = 0; i < PAGES && same; i++) for (let k = 0; k < 4096; k += 4) if (m.pr32(frames[i] * 4096 + k) !== flat.r32(i * 4096 + k)) { same = false; break; }
+  ok(same, 'and the frames hold what FlatMemory holds');
+}
+
+// ---- self-modifying code by frame, devices ----
+{
+  const m = new PagedMemory(4 << 20), t = new Tables(m, 0x100000);
+  t.map(0x400000, 0x200000, 3); t.map(0x800000, 0x200000, 3);     // two mappings of one frame
+  m.cr3 = t.root; m.paging = true;
+  const hits = [];
+  m.onCodeWrite = (f) => hits.push(f);
+  m.w8(0x400010, 1); m.w8(0x800010, 1);                           // both in the write TLB
+  ok(m.codePage(0x400000) === 0x200, 'codePage gives the frame');
+  m.w8(0x800020, 2);
+  ok(hits.length === 1 && hits[0] === 0x200, 'a store through another mapping reports the code frame', JSON.stringify(hits));
+  m.w8(0x400020, 3);
+  ok(hits.length === 1, 'once: the frame is unmarked until code is decoded from it again');
+  m.codePage(0x400000); m.p(0x800000, true);
+  ok(hits.length === 2, 'a bulk store (p) reports it too');
+  // A device page
+  const log = [];
+  m.map(0xfee00000, 0x1000, (off, n) => { log.push(['r', off, n]); return 0x1234; }, (off, n, v) => log.push(['w', off, n, v]));
+  t.map(0x900000, 0xfee00000, 3);
+  m.w32(0x900300, 0x4000); const v = m.r32(0x900030); m.r32(0x900030);
+  ok(v === 0x1234 && log.length === 3 && log[0][0] === 'w' && log[0][1] === 0x300 && log[2][1] === 0x30, 'a device page is never cached', JSON.stringify(log));
+}
+
+// ---- both engines over PagedMemory against FlatMemory ----
+{
+  // Sum and scatter: loops with loads, stores, pushes, a call, REP STOSB/MOVSB, across pages.
+  const prog = (base) => {
+    const le32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+    return [
+      0xb9, ...le32(5000),                       // mov ecx, 5000
+      0x48, 0x8d, 0x35, ...le32(0x3000 - 12),    // lea rsi, [rip + data]    (code at +0, data at +0x3000)
+      0x48, 0x01, 0xc8,                          // top: add rax, rcx
+      0x48, 0x31, 0xc2,                          // xor rdx, rax
+      0x49, 0x89, 0xc8,                          // mov r8, rcx
+      0x49, 0x81, 0xe0, 0xff, 0x03, 0, 0,        // and r8, 0x3ff
+      0x4a, 0x89, 0x54, 0xc6, 0x03,              // mov [rsi+r8*8+3], rdx  (straddles pages at times)
+      0x4a, 0x03, 0x5c, 0xc6, 0x05,              // add rbx, [rsi+r8*8+5]
+      0x52, 0x5f,                                // push rdx; pop rdi
+      0x48, 0xff, 0xc9,                          // dec rcx
+      0x75, 0x100 - 33,                          // jnz top
+      0x48, 0x89, 0xf7,                          // mov rdi, rsi
+      0xb9, ...le32(0x1800), 0xb0, 0x77,         // mov ecx, 0x1800; mov al, 0x77
+      0xf3, 0xaa,                                // rep stosb
+      0x48, 0x8d, 0xbe, ...le32(0x2000),         // lea rdi, [rsi+0x2000]
+      0xb9, ...le32(0x1000), 0xf3, 0xa4,         // mov ecx, 0x1000; rep movsb
+      0xf4,                                      // hlt (the end)
+    ];
+  };
+  const run = (mem, base, engine) => {
+    const cpu = new CPU64(mem, { engine });
+    const code = prog(base);
+    for (let i = 0; i < code.length; i++) mem.w8(base + i, code[i]);
+    cpu.rip = base; cpu.set64(4, base + 0x8000);
+    const end = base + code.length - 1;
+    cpu.run(end, 1e7);
+    const regs = []; for (let r = 0; r < 16; r++) regs.push(cpu.rl[r], cpu.rh[r]);
+    const data = []; for (let k = 0x3000; k < 0x7000; k += 4) data.push(mem.r32(base + k));
+    if (verbose) console.log(`  ${engine} at ${hex(base)}: ${cpu.instret} instructions, rip +${hex(cpu.rip - base)}`);
+    return { regs, data, rip: cpu.rip - base };
+  };
+  const flat = new FlatMemory(0x10000000, 0x10000);
+  const ref = run(flat, 0x10000000, 'interp');
+  for (const base of [0x10000000, -0x7fff0000]) {
+    for (const engine of ['interp', 'rec']) {
+      const m = new PagedMemory(4 << 20), t = new Tables(m, 0x100000);
+      for (let i = 0; i < 16; i++) t.map(base + i * 4096, 0x200000 + ((i * 5) % 16) * 4096, 3);
+      m.cr3 = t.root; m.paging = true;
+      const got = run(m, base, engine);
+      // Registers that hold addresses differ by the base: compare the others and the data.
+      const cmpRegs = [0, 1, 2, 3, 8].every((r) => got.regs[2 * r] === ref.regs[2 * r] && got.regs[2 * r + 1] === ref.regs[2 * r + 1]);
+      ok(cmpRegs && got.rip === ref.rip && got.data.every((v, i) => v === ref.data[i]), `program at ${hex(base)} on ${engine}`);
+    }
+  }
+}
+
+// ---- the test kernel, against QEMU ----
+{
+  const bin = new Uint8Array(readFileSync(join(KDIR, 'kernel.bin')));
+  const expected = readFileSync(join(KDIR, 'expected.txt'), 'latin1');
+  for (const engine of ['interp', 'rec']) {
+    const m = new PC64({ engine, ram: 64 << 20 });
+    m.loadFlat(bin);
+    const r = m.run(1e7);
+    const got = m.out;
+    let line = -1;
+    const a = got.split('\n'), b = expected.split('\n');
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) { line = i; break; }
+    ok(line < 0 && r === 'stop' && m.stopped === 'debug-exit 0', `test kernel on ${engine} prints what QEMU prints`,
+      line >= 0 ? `line ${line + 1}:\n  got      ${a[line]}\n  expected ${b[line]}` : `${r} ${m.stopped}`);
+    if (verbose) console.log(`  ${engine}: ${m.cpu.instret} instructions, ${m.stats.irqs} interrupts, ${m.stats.faults} faults, ${m.stats.halts} HLTs`);
+  }
+}
+
+console.log(`test-x64-sys: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
+}

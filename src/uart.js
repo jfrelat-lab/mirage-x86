@@ -24,7 +24,7 @@
 
 const RX_FIFO = 16;
 
-function makeUart(machine, base, irq) {
+export function makeUart(machine, base, irq) {
   const u = {
     base, irq, rx: [], out: [], onTx: null,
     ier: 0, lcr: 0, mcr: 0, scr: 0, dll: 0x0c, dlm: 0, fifo: false,

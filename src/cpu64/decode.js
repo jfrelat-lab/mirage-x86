@@ -21,8 +21,23 @@ export const K = {
   LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
   STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
   CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58, CPUID: 59, RDTSC: 60, CMPXCHG8B: 61,
+  SYS: 62, SYSX: 63,
 };
 export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
+
+/**
+ * System instructions (system.js executes them; in user mode they are #UD as before). K.SYS ends a
+ * block: RIP, CPL or the address space may change. K.SYSX does not. `sub` is one of these.
+ */
+export const SYS = {
+  // K.SYS
+  IRET: 1, LRET: 2, INT: 3, SYSRET: 4, MOV_CR_W: 5, WRMSR: 6, INVLPG: 7,
+  // K.SYSX
+  CLI: 20, STI: 21, IN: 22, OUT: 23, MOV_CR_R: 24, MOV_DR_R: 25, MOV_DR_W: 26, RDMSR: 27, SWAPGS: 28,
+  CLTS: 29, WBINVD: 30, LTR: 31, LLDT: 32, STR: 33, SLDT: 34, SGDT: 35, SIDT: 36, LGDT: 37, LIDT: 38,
+  SMSW: 39, LMSW: 40, MOV_SR_W: 41, MOV_SR_R: 42, VERR: 43, VERW: 44, LAR: 45, LSL: 46, RDTSCP: 47,
+  RDPMC: 48, CLFLUSH: 49,
+};
 
 /** String operations (K.STR's `sub`). */
 export const STR = { MOVS: 0, CMPS: 1, STOS: 2, LODS: 3, SCAS: 4 };
@@ -195,6 +210,7 @@ export function decode(mem, addr) {
       case 0x99: op.k = K.CWD; op.sz = vsz; break;
       case 0x9c: op.k = K.PUSHF; op.sz = dsz; break;
       case 0x9d: op.k = K.POPF; op.sz = dsz; break;
+      case 0x9b: op.k = K.NOP; break;                          // FWAIT: x87 exceptions are never pending (unmasked ones are not raised)
       case 0x9e: op.k = K.SAHF; break;
       case 0x9f: op.k = K.LAHF; break;
       case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
@@ -233,6 +249,20 @@ export function decode(mem, addr) {
       case 0xe9: op.k = K.JMP; op.target = f32(); break;
       case 0xeb: op.k = K.JMP; op.target = s8(); break;
       case 0xf4: op.k = K.HLT; break;
+      // System instructions (system.js). IN/OUT: `imm` the port, -1 for DX.
+      case 0xfa: op.k = K.SYSX; op.sub = SYS.CLI; break;
+      case 0xfb: op.k = K.SYSX; op.sub = SYS.STI; break;
+      case 0xe4: case 0xe5: case 0xe6: case 0xe7:
+        op.k = K.SYSX; op.sub = b & 2 ? SYS.OUT : SYS.IN; op.sz = b & 1 ? (p66 ? 16 : 32) : 8; op.imm = f8(); break;
+      case 0xec: case 0xed: case 0xee: case 0xef:
+        op.k = K.SYSX; op.sub = b & 2 ? SYS.OUT : SYS.IN; op.sz = b & 1 ? (p66 ? 16 : 32) : 8; op.imm = -1; break;
+      case 0xcc: op.k = K.SYS; op.sub = SYS.INT; op.imm = 3; op.cnt = 1; break;     // INT3 (cnt: the one-byte form)
+      case 0xcd: op.k = K.SYS; op.sub = SYS.INT; op.imm = f8(); break;
+      case 0xf1: op.k = K.SYS; op.sub = SYS.INT; op.imm = 1; op.cnt = 2; break;     // INT1 (ICEBP)
+      case 0xcf: op.k = K.SYS; op.sub = SYS.IRET; op.sz = W ? 64 : p66 ? 16 : 32; break;
+      case 0xca: case 0xcb: op.k = K.SYS; op.sub = SYS.LRET; op.sz = W ? 64 : p66 ? 16 : 32; op.imm = b === 0xca ? f16() : 0; break;
+      case 0x8c: op.k = K.SYSX; modrm(false, false); op.reg &= 7; op.sub = SYS.MOV_SR_R; op.sz = op.mem ? 16 : vsz; break;   // reg: ES CS SS DS FS GS
+      case 0x8e: op.k = K.SYSX; modrm(false, false); op.reg &= 7; op.sub = SYS.MOV_SR_W; op.sz = 16; break;
       // x87 escapes: `sub` is (opcode & 7) << 3 | ModRM.reg; a register form's ST(i) is rm & 7 (REX.B ignored)
       case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf:
         op.k = K.X87; modrm(false, false); op.sub = ((b & 7) << 3) | op.sub; break;
@@ -275,6 +305,45 @@ export function decode(mem, addr) {
     b = f8();
     switch (b) {
       case 0x05: op.k = K.SYSCALL; break;
+      case 0x07: op.k = K.SYS; op.sub = SYS.SYSRET; op.sz = W ? 64 : 32; break;
+      case 0x06: op.k = K.SYSX; op.sub = SYS.CLTS; break;
+      case 0x08: case 0x09: op.k = K.SYSX; op.sub = SYS.WBINVD; break;                // INVD, WBINVD: no caches to write back
+      case 0x30: op.k = K.SYS; op.sub = SYS.WRMSR; break;
+      case 0x32: op.k = K.SYSX; op.sub = SYS.RDMSR; break;
+      case 0x33: op.k = K.SYSX; op.sub = SYS.RDPMC; break;
+      case 0x20: case 0x21: case 0x22: case 0x23: {                                 // MOV r64, CRn / DRn and back: the mod field is ignored
+        const m = f8();
+        op.reg = ((m >> 3) & 7) | R; op.rm = (m & 7) | B; op.mem = false; op.sz = 64;
+        op.k = b === 0x22 || b === 0x23 ? K.SYS : K.SYSX;
+        op.sub = b === 0x20 ? SYS.MOV_CR_R : b === 0x22 ? SYS.MOV_CR_W : b === 0x21 ? SYS.MOV_DR_R : SYS.MOV_DR_W;
+        if (b === 0x23) op.k = K.SYSX;
+        break;
+      }
+      case 0x00: {
+        modrm(false, false); const r = op.sub; op.k = K.SYSX; op.sz = op.mem ? 16 : vsz;
+        op.sub = [SYS.SLDT, SYS.STR, SYS.LLDT, SYS.LTR, SYS.VERR, SYS.VERW][r] || 0;
+        if (!op.sub) op.k = K.UD;
+        break;
+      }
+      case 0x01: {
+        modrm(false, false); const r = op.sub; op.k = K.SYSX; op.sz = 16;
+        if (op.mem) {
+          op.sub = [SYS.SGDT, SYS.SIDT, SYS.LGDT, SYS.LIDT, SYS.SMSW, 0, SYS.LMSW, SYS.INVLPG][r];
+          if (op.sub === SYS.INVLPG) op.k = K.SYS;
+          if (!op.sub) op.k = K.UD;
+        } else {
+          const lo = op.rm & 7;
+          if (r === 4) { op.sub = SYS.SMSW; op.sz = vsz; }
+          else if (r === 6) op.sub = SYS.LMSW;
+          else if (r === 7 && lo === 0) op.sub = SYS.SWAPGS;
+          else if (r === 7 && lo === 1) op.sub = SYS.RDTSCP;
+          else op.k = K.UD;
+        }
+        break;
+      }
+      case 0x02: op.k = K.SYSX; modrm(false, false); op.sub = SYS.LAR; op.sz = vsz; break;
+      case 0x03: op.k = K.SYSX; modrm(false, false); op.sub = SYS.LSL; op.sz = vsz; break;
+      case 0xc3: op.k = K.MOV_EG; op.sz = vsz; modrm(false, false); if (!op.mem || vsz === 16) op.k = K.UD; break;   // MOVNTI m, r
       case 0xa2: op.k = K.CPUID; break;
       case 0x31: op.k = K.RDTSC; break;
       case 0xc7: modrm(false, false);                           // CMPXCHG8B m64, CMPXCHG16B m128 (REX.W): /1, memory only

@@ -9,9 +9,10 @@
 // the CPU lets through to its caller with RIP still at the faulting instruction.
 
 export class PageFault extends Error {
-  constructor(addr, write) {
+  /** `code`: the #PF error code (P W U RSVD I/D), given by a paged memory (paging.js); 0 otherwise. */
+  constructor(addr, write, code = 0) {
     super(`#PF at 0x${addr.toString(16)} (${write ? 'write' : 'read'})`);
-    this.addr = addr; this.write = write;
+    this.addr = addr; this.write = write; this.code = code;
   }
 }
 

@@ -39,7 +39,7 @@ const PAGE = 4096;
 const A = (s, h) => ((h + Math.floor(s / TWO32)) | 0) * TWO32 + (s - Math.floor(s / TWO32) * TWO32);
 
 // The kinds that end a block (after them, RIP is not op.next, or may not be).
-const ENDS = new Set([K.JCC, K.JMP, K.JMP_E, K.CALL, K.CALL_E, K.RET, K.LOOP, K.SYSCALL, K.UD, K.HLT]);
+const ENDS = new Set([K.JCC, K.JMP, K.JMP_E, K.CALL, K.CALL_E, K.RET, K.LOOP, K.SYSCALL, K.UD, K.HLT, K.SYS]);   // K.SYS: system.js
 
 /** The arithmetic flags an op writes outright (whatever they held), and those it reads. */
 function flagUse(op) {
