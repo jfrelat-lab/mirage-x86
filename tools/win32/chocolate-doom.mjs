@@ -4,9 +4,12 @@
 //   node tools/win32/chocolate-doom.mjs              the test: -timedemo demo1 to its end; its tic count must be
 //                                                    vanilla's, every frame the DOS one of the same tic
 //                                                    (tools/win32/chocolate-doom-frames.json), the sound
-//                                                    effects heard
-//   node tools/win32/chocolate-doom.mjs --capture    the DOS frames recorded into that file (DOS DOOM.EXE
-//                                                    -timedemo demo1 on MIRAGE's DOS)
+//                                                    effects heard, the music's notes DOS DOOM's (its OPL
+//                                                    on MIRAGE's), the start under START_MAX instructions
+//   node tools/win32/chocolate-doom.mjs --capture    the DOS frames and notes recorded into that file (DOS
+//                                                    DOOM.EXE -timedemo demo1 on MIRAGE's DOS; the notes from
+//                                                    the repository's shareware zip with SB music)
+//   --opl=FILE   Chocolate Doom's OPL registers written, as JSON
 //   node tools/win32/chocolate-doom.mjs --dos        both run now and compared, nothing read or written
 //   --frames=N   only the first N frames compared (the tic count not checked)
 //   --shots=DIR  the frames named by --at=1,200,... as PNGs, both games' side by side when --dos
@@ -37,7 +40,9 @@ const keep = (k) => AT.has(k) || (opt.dos && k <= LIMIT && LIMIT < 400);   // --
 // Two of the reference's frames differ from Chocolate Doom's by one short span segment on row 84 (6 pixels shifted
 // about 2 to the side): DOS DOOM draws its spans in assembly, Chocolate Doom in C; the other 5024 are the same.
 const KNOWN = new Set([273, 2329]);
-const VANILLA_TICS = 5026;                        // DOS DOOM 1.9's "timed 5026 gametics" for demo1 of DOOM1.WAD
+const VANILLA_TICS = 5026;
+const START_MAX = 0.4e9;                         // instructions before the first frame: ~0.15 G (1.09 G with the mixer at 44100 Hz)
+const MUSIC_NOTES = 2000;                         // DOS DOOM's first notes kept; Chocolate Doom's timedemo, shorter, plays ~1100                        // DOS DOOM 1.9's "timed 5026 gametics" for demo1 of DOOM1.WAD
 
 /** FNV-1a over the 6-bit RGB of `n` pixels, `px(i)` giving each [r, g, b] (0-63). */
 const hash6 = (n, px) => { let h = 0x811c9dc5; for (let i = 0; i < n; i++) for (const c of px(i)) h = Math.imul(h ^ c, 16777619); return (h >>> 0).toString(16).padStart(8, '0'); };
@@ -46,7 +51,7 @@ const hash6 = (n, px) => { let h = 0x811c9dc5; for (let i = 0; i < n; i++) for (
  * Chocolate Doom with `args`, until it ends (or `frames` frames): { out (its stdout), frames (hashes),
  * rgb (the frames of AT, 6-bit RGB), sound (the mean absolute sample of what DirectSound played), cycles }.
  */
-export async function runChocolate(args, { frames = Infinity, cfg = 'snd_musicdevice 0\n' } = {}) {
+export async function runChocolate(args, { frames = Infinity, cfg = '', ext = readFileSync(join(ROOT, 'oasis/files/chocolate-doom.cfg'), 'utf8') } = {}) {
   const { Machine } = await import('../../src/machine.js'), { installLinux } = await import('../../src/linux.js');
   const { installBIOS } = await import('../../src/bios.js'), { loadPE, win32Memory } = await import('../../src/win32/index.js');
   const { win32Apis } = await import('../../src/win32/api.js'), { traceBackend } = await import('../../src/hle/trace.js');
@@ -54,6 +59,7 @@ export async function runChocolate(args, { frames = Infinity, cfg = 'snd_musicde
   for (const n of readdirSync(CD)) if (statSync(join(CD, n)).isFile()) files[n] = new Uint8Array(readFileSync(join(CD, n)));
   files['DOOM1.WAD'] = new Uint8Array(readFileSync(join(DOS, 'DOOM1.WAD')));
   if (cfg) files['default.cfg'] = new TextEncoder().encode(cfg);
+  if (ext) files['chocolate-doom.cfg'] = new TextEncoder().encode(ext);   // the image's: its mixer at the sound effects' rate
   const exe = files['chocolate-doom.exe'];
   const mc = new Machine({ memSize: win32Memory(exe, 256), cpu: '686' });
   installBIOS(mc);
@@ -61,23 +67,33 @@ export async function runChocolate(args, { frames = Infinity, cfg = 'snd_musicde
   const lx = installLinux(mc, { onOutput: (fd, b) => { out += Buffer.from(b).toString('latin1'); } });
   lx.epoch = 946684800;
   const backend = traceBackend(), hashes = [], rgb = new Map();
-  let tex = null;
+  let tex = null, first = 0;                         // first: the instructions run before the first frame (the start)
   backend.textureCapture = (info, bytes) => {
     if (info.w !== 320 || info.h !== 200 || hashes.length >= frames) return;
-    if (tex === null) tex = info.texture;
+    if (tex === null) { tex = info.texture; first = mc.cpu.cycles; }
     if (info.texture !== tex) return;                // the same frame again: the staging texture's lock
     const px = (i) => [bytes[4 * i + 2] >> 2, bytes[4 * i + 1] >> 2, bytes[4 * i] >> 2];   // B, G, R, X
     hashes.push(hash6(64000, px));
     if (keep(hashes.length)) rgb.set(hashes.length, Uint8Array.from({ length: 192000 }, (_, k) => px(k / 3 | 0)[k % 3]));
   };
+  // The music: Chocolate Doom's OPL driver for Windows writes the AdLib's ports (src/win32/ioperm.js), each
+  // register written kept; the chip's output rendered (src/audio.js present, never pulled) and measured here.
+  const { installAudio } = await import('../../src/audio.js');
+  installAudio(mc);
+  mc.wallClockMs = () => lx.mono() * 1000;           // the chip's clock the program's, as a page's wall clock is both
+  const opl = [], reg = {};
+  for (const port of [0x388, 0x389]) { const h = mc.portWrite[port]; mc.portWrite[port] = (p, sz, v) => { if (p === 0x388) reg.i = v & 0xff; else opl.push(reg.i, v & 0xff); h(p, sz, v); }; }
   const apis = win32Apis({ files });
   loadPE(lx, mc.mem, mc.cpu, exe, { path: 'C:\\chocolate-doom.exe', args: args.join(' '), apis, backend });
-  let energy = 0, samples = 0;
-  const drain = () => { if (!mc.dsp) return; const { samples: s } = mc.dsp.drain(); for (const v of s) energy += Math.abs(v); samples += s.length; };
+  let energy = 0, samples = 0, music = 0, mSamples = 0;
+  const drain = () => {
+    if (mc.dsp) { const { samples: s } = mc.dsp.drain(); for (const v of s) energy += Math.abs(v); samples += s.length; }
+    mc.opl.render(); const { samples: m } = mc.opl.drain(); for (const v of m) music += Math.abs(v); mSamples += m.length;
+  };
   while (!lx.done && hashes.length < frames && mc.cpu.cycles < 3e10) { mc.runSlice(200000); drain(); }
   const cycles = mc.cpu.cycles;
   mc.rec.reset();                                    // one machine per process at a time (its blocks freed)
-  return { out, frames: hashes, rgb, sound: samples ? energy / samples : 0, cycles, done: lx.done, status: lx.status, fault: lx.signal ? lx.faultInfo : null };
+  return { out, frames: hashes, rgb, sound: samples ? energy / samples : 0, music: mSamples ? music / mSamples : 0, opl, cycles, first, done: lx.done, status: lx.status, fault: lx.signal ? lx.faultInfo : null };
 }
 
 /** DOS DOOM 1.9 with `args` on MIRAGE's DOS: { out (the text screen at the end), frames (hashes), rgb }. */
@@ -103,6 +119,30 @@ export async function runDos(args, { frames = Infinity } = {}) {
   for (let r = 0; r < 25; r++) { let l = ''; for (let c = 0; c < 80; c++) { const ch = mc.mem.u8[0xb8000 + 2 * (r * 80 + c)]; l += ch >= 32 && ch < 127 ? String.fromCharCode(ch) : ' '; } out += l.trimEnd() + '\n'; }
   mc.rec.reset();
   return { out, frames: hashes, rgb };
+}
+
+/**
+ * The notes an OPL register stream (index, value, index, value...) starts: each key-on's block and F-number,
+ * (block << 8 | fnum) -- what DOOM's GENMIDI and the song make of each note, whichever channel plays it.
+ */
+export function keyOns(regs) {
+  const fl = new Array(9).fill(0), on = new Array(9).fill(false), out = [];
+  for (let i = 0; i + 1 < regs.length; i += 2) {
+    const r = regs[i], v = regs[i + 1];
+    if (r >= 0xa0 && r <= 0xa8) fl[r - 0xa0] = v;
+    else if (r >= 0xb0 && r <= 0xb8) { const c = r - 0xb0, k = !!(v & 0x20); if (k && !on[c]) out.push(((v & 0x1f) << 8) | fl[c]); on[c] = k; }
+  }
+  return out;
+}
+
+/** DOS DOOM 1.9 shareware (the repository's zip) with SB music, -timedemo demo1: the OPL registers it wrote. */
+export async function runDosMusic() {
+  const { openEntry } = await import('../compat-entry.mjs');
+  const run = await openEntry({ zip: 'examples/games/doom19s.zip', add: ['examples/games/doom/DEFAULT.CFG'], exe: 'DOOM.EXE', args: '-timedemo demo1' }), { mc } = run;
+  const regs = [], reg = {};
+  for (const port of [0x388, 0x389]) { const h = mc.portWrite[port]; mc.portWrite[port] = (p, sz, v) => { if (p === 0x388) reg.i = v & 0xff; else regs.push(reg.i, v & 0xff); h(p, sz, v); }; }
+  for (let t = 10; !run.stopped() && t < 4000; t += 10) run.runTo(t);
+  return regs;
 }
 
 /**
@@ -137,7 +177,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const d = await runDos(['-timedemo', 'demo1'], { frames: LIMIT }), t = ticsOf(d.out);
     console.log(`DOS DOOM: ${d.frames.length} frames, ${t ? `timed ${t.tics} gametics` : 'no timedemo line'}`);
     if (opt.shots) for (const [k, v] of d.rgb) await writePng(`dos-${k}.png`, v);
-    if (opt.capture) { writeFileSync(BASE, JSON.stringify({ about: 'DOS DOOM 1.9 -timedemo demo1 (DOOM1.WAD) on MIRAGE: each frame shown, FNV-1a of its 6-bit RGB (tools/win32/chocolate-doom.mjs)', tics: t && t.tics, frames: d.frames.join('') }) + '\n'); console.log(`-> ${BASE}`); process.exit(0); }
+    if (opt.capture) {
+      const notes = keyOns(await runDosMusic()).slice(0, MUSIC_NOTES);
+      writeFileSync(BASE, JSON.stringify({ about: 'DOS DOOM 1.9 -timedemo demo1 (DOOM1.WAD) on MIRAGE: each frame shown, FNV-1a of its 6-bit RGB; the first notes its music keyed on the OPL, block << 8 | F-number (tools/win32/chocolate-doom.mjs)', tics: t && t.tics, frames: d.frames.join(''), notes: notes.map((v) => v.toString(16).padStart(4, '0')).join('') }) + '\n');
+      console.log(`-> ${BASE} (${notes.length} notes)`); process.exit(0);
+    }
     opt.ref = d.frames; opt.refRgb = d.rgb;
   }
   const ref = opt.ref || (JSON.parse(readFileSync(BASE, 'utf8')).frames.match(/.{8}/g));
@@ -163,7 +207,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (al.diff.length) console.log(`  ${al.diff.length - odd.length} known (DOS DOOM's assembly spans), ${odd.length} not`);
   ok.push(al.from >= 0 && al.same > 0 && odd.length === 0 && al.from < 100);   // the demo starts within its first frames
   if (LIMIT === Infinity) { ok.push(!!t && t.tics === VANILLA_TICS); console.log(`tic count: ${t ? t.tics : 'none'} (vanilla ${VANILLA_TICS})`); }
+  // The start: SDL resamples every sound effect in x86 to the mixer's rate before the first frame -- at 44100 Hz
+  // about a billion instructions; at theirs (11025 Hz, chocolate-doom.cfg) none of that.
+  console.log(`start: ${(c.first / 1e9).toFixed(3)} G instructions before the first frame`); ok.push(c.first > 0 && c.first < START_MAX);
   console.log(`sound: mean level ${c.sound.toFixed(1)}`); ok.push(c.sound > 1);
+  // The music: its notes those DOS DOOM keyed, in the same order, as far as the shorter of the two goes.
+  const base = JSON.parse(readFileSync(BASE, 'utf8')), refNotes = (base.notes || '').match(/.{4}/g) || [], notes = keyOns(c.opl);
+  const m = Math.min(notes.length, refNotes.length); let same = 0; while (same < m && notes[same] === parseInt(refNotes[same], 16)) same++;
+  console.log(`music: ${c.opl.length / 2} OPL registers written, ${notes.length} notes, the first ${same} of ${m} DOS DOOM's; mean level ${c.music.toFixed(1)}`);
+  if (LIMIT === Infinity) ok.push(c.music > 1 && notes.length >= 500 && same === m);
+  if (opt.opl) writeFileSync(opt.opl, JSON.stringify(c.opl));
   if (c.fault) console.log('fault', c.fault);
   console.log(ok.every(Boolean) ? 'chocolate-doom: ok' : 'chocolate-doom: FAIL');
   process.exit(ok.every(Boolean) ? 0 : 1);

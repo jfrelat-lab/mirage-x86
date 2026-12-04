@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-04
 
+- Chocolate Doom's music plays on the same sound chip as DOS DOOM's, and the game starts several times sooner (tested locally).
 - 64-bit programs can use SSE3, SSSE3 and SSE4.1, so macOS programs built with Apple's default settings run.
 - Windows games built with MinGW and a recent SDL 2 run, their mouse aiming included: Chocolate Doom plays (tested locally).
 - Node has its interactive prompt: type `node` in a terminal for a REPL in colour, with history and top-level await.
