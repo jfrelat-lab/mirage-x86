@@ -153,6 +153,13 @@ export function modules(N) {
   N.util = util;
 
   // ---- os -----------------------------------------------------------------------------------------
+  // The machine's interfaces: its loopback, and eth0, its way out (the kernel's FETCH reaches npm's
+  // registry) -- as a VM's user network numbers it. yarn 1 calls a machine with loopback only offline.
+  const networkInterfaces = () => ({
+    lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' },
+      { address: '::1', netmask: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', family: 'IPv6', mac: '00:00:00:00:00:00', internal: true, cidr: '::1/128', scopeid: 0 }],
+    eth0: [{ address: '10.0.2.15', netmask: '255.255.255.0', family: 'IPv4', mac: '52:54:00:12:34:56', internal: false, cidr: '10.0.2.15/24' }],
+  });
   const uname = () => N.scope(() => { const va = N.alloc(390); N.sys(122, va); const f = (i) => N.cstr(va + i * 65); return { sysname: f(0), nodename: f(1), release: f(2), version: f(3), machine: f(4) }; });
   const os = {
     EOL: '\n', devNull: '/dev/null', platform: () => 'linux', type: () => uname().sysname, release: () => uname().release, version: () => uname().version, machine: () => uname().machine, arch: () => 'ia32',
@@ -161,7 +168,7 @@ export function modules(N) {
     totalmem: () => N.scope(() => { const va = N.alloc(64); N.sys(116, va); return N.u32(va + 16) * (N.u32(va + 52) || 1); }),
     freemem: () => N.scope(() => { const va = N.alloc(64); N.sys(116, va); return N.u32(va + 20) * (N.u32(va + 52) || 1); }),
     availableParallelism: () => 1, cpus: () => [{ model: 'MIRAGE x86', speed: 0, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } }],
-    loadavg: () => [0, 0, 0], networkInterfaces: () => ({}), getPriority: () => 0, setPriority: () => {},
+    loadavg: () => [0, 0, 0], networkInterfaces, getPriority: () => 0, setPriority: () => {},
     userInfo: () => { const uid = N.process.getuid(), gid = N.process.getgid(); let username = String(uid), homedir = os.homedir(), shell = null; try { for (const l of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) { const r = l.split(':'); if (+r[2] === uid) { username = r[0]; homedir = r[5]; shell = r[6] || null; break; } } } catch { /* none */ } return { uid, gid, username, homedir, shell }; },
     constants: { signals: N.signals, errno: Object.fromEntries(Object.entries(N.ERRORS).map(([n, [c]]) => [c, +n])), priority: { PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0, PRIORITY_ABOVE_NORMAL: -7, PRIORITY_HIGH: -14, PRIORITY_HIGHEST: -20 }, UV_UDP_REUSEADDR: 4, dlopen: {} },
   };

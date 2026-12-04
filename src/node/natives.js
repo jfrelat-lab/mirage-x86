@@ -48,7 +48,10 @@ export function natives(N) {
   });
   const answer = (res, bytes) => ({ ...res, headers: res.headers.filter(([k]) => k.toLowerCase() !== 'content-length').concat([['content-length', String(bytes.length)]]),
     body: (f) => { N.nextTick(() => { if (bytes.length) f(bytes); f(null); }); } });
+  // Yarn's registry (registry.yarnpkg.com, yarn 1's and 4's default) is npm's under another name: asked
+  // of npm's, which is the one host a machine reaches.
   N.fetch = (url, init, cb) => {
+    url = url.replace(/^https:\/\/registry\.yarnpkg\.com\//i, 'https://registry.npmjs.org/');
     const name = (init.method || 'GET').toUpperCase() === 'GET' && N.process.env.MIRAGE_WASM_SWAP !== '0' ? swapped(url) : null;
     if (!name) { fetch0(url, init, cb); return; }
     const wasmUrl = 'https://registry.npmjs.org/' + SWAPS[name].replace('/', '%2f');

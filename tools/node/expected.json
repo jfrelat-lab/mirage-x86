@@ -664,5 +664,34 @@
   "files": {
    "main.js": "\n// require('repl').start() in a program: its prompt, its commands, its eval, its context, its end\nconst repl = require('repl');\nconst r = repl.start({ prompt: 'my> ', input: process.stdin, output: process.stdout, ignoreUndefined: true });\nr.context.answer = 42;\nr.defineCommand('hello', { help: 'Say hello', action(name) { this.output.write('hello ' + name + '\\n'); this.displayPrompt(); } });\nr.on('exit', () => { console.log('bye', typeof r.eval, r.terminal, r.lines.length); });\nconst custom = repl.start({ prompt: '$ ', input: require('stream').Readable.from(['up\\n', 'down\\n']), output: process.stdout, eval: (cmd, ctx, file, cb) => cb(null, cmd.trim().toUpperCase()) });\ncustom.on('exit', () => console.log('custom done'));\n"
   }
+ },
+ "legacybinding": {
+  "out": "true false\ntrue number\nNo such module: nope\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// process.binding: the built-in modules' names (yarn 1 lists them, as below), buffer's limits; another, Node's error.\nconst names = Object.keys(process.binding('natives')).filter((x) => !/^_|^internal|\\//.test(x));\nconsole.log(['fs', 'path', 'http', 'zlib', 'worker_threads'].every((m) => names.includes(m)), names.includes('internal/util'));\nconsole.log(process.binding('buffer').kMaxLength === require('buffer').kMaxLength, typeof process.binding('constants').os.signals.SIGINT);\ntry { process.binding('nope'); } catch (e) { console.log(e.message); }\n"
+  }
+ },
+ "fsstreamclass": {
+  "out": "function function true true out.txt\ntrue hello streams 13 13 function\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// fs.ReadStream and fs.WriteStream: functions a stream is an instance of, callable on a new object (graceful-fs\n// does so), with their path, fd and counts.\nconst fs = require('fs');\nfunction Mine(p, o) { return fs.WriteStream.apply(this, arguments); }\nMine.prototype = Object.create(fs.WriteStream.prototype);\nconst w = new Mine('out.txt');\nconsole.log(typeof fs.ReadStream, typeof fs.WriteStream, w instanceof fs.WriteStream, w instanceof require('stream').Writable, w.path);\nw.end('hello streams', () => {\n  const r = fs.createReadStream('out.txt', { encoding: 'utf8' });\n  let s = '';\n  r.on('data', (c) => (s += c)).on('end', () => console.log(r instanceof fs.ReadStream, s, r.bytesRead, w.bytesWritten, typeof fs.ReadStream.prototype.close));\n});\n",
+   "out.txt": "hello streams"
+  }
+ },
+ "autodestroy": {
+  "out": "false true true\nab false\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// autoDestroy: false keeps a stream alive past its end (got 11's Request, under yarn 4, takes its destruction\n// for an abort); by default it is destroyed.\nconst { Readable, Duplex } = require('stream');\nconst keep = new Duplex({ autoDestroy: false, read() {}, write(c, e, cb) { cb(); } });\nconst dflt = new Readable({ read() {} });\nfor (const s of [keep, dflt]) { s.on('data', () => {}); s.push('x'); s.push(null); }\nsetTimeout(async () => {\n  console.log(keep.destroyed, dflt.destroyed, keep.readableEnded);\n  const it = new Readable({ autoDestroy: false, read() {} }); it.push('a'); it.push('b'); it.push(null);\n  let all = ''; for await (const c of it) all += c;\n  console.log(all, it.destroyed);\n}, 20);\n"
+  }
+ },
+ "netifaces": {
+  "out": "true true\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// os.networkInterfaces: a loopback, and a way out (yarn 1 calls a machine with loopback only offline).\nconst all = Object.values(require('os').networkInterfaces()).flat();\nconsole.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));\n"
+  }
  }
 }

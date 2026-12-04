@@ -806,6 +806,46 @@ const c = new MessageChannel(); c.port1.on('message', (m) => { console.log('c go
 setTimeout(() => c.port2.postMessage('later'), 80);
 process.on('exit', () => console.log('exit', b.port1.hasRef(), a.port1.hasRef()));
 ` } },
+  legacybinding: { files: { 'main.js': `
+// process.binding: the built-in modules' names (yarn 1 lists them, as below), buffer's limits; another, Node's error.
+const names = Object.keys(process.binding('natives')).filter((x) => !/^_|^internal|\\//.test(x));
+console.log(['fs', 'path', 'http', 'zlib', 'worker_threads'].every((m) => names.includes(m)), names.includes('internal/util'));
+console.log(process.binding('buffer').kMaxLength === require('buffer').kMaxLength, typeof process.binding('constants').os.signals.SIGINT);
+try { process.binding('nope'); } catch (e) { console.log(e.message); }
+` } },
+  fsstreamclass: { files: { 'main.js': `
+// fs.ReadStream and fs.WriteStream: functions a stream is an instance of, callable on a new object (graceful-fs
+// does so), with their path, fd and counts.
+const fs = require('fs');
+function Mine(p, o) { return fs.WriteStream.apply(this, arguments); }
+Mine.prototype = Object.create(fs.WriteStream.prototype);
+const w = new Mine('out.txt');
+console.log(typeof fs.ReadStream, typeof fs.WriteStream, w instanceof fs.WriteStream, w instanceof require('stream').Writable, w.path);
+w.end('hello streams', () => {
+  const r = fs.createReadStream('out.txt', { encoding: 'utf8' });
+  let s = '';
+  r.on('data', (c) => (s += c)).on('end', () => console.log(r instanceof fs.ReadStream, s, r.bytesRead, w.bytesWritten, typeof fs.ReadStream.prototype.close));
+});
+` } },
+  autodestroy: { files: { 'main.js': `
+// autoDestroy: false keeps a stream alive past its end (got 11's Request, under yarn 4, takes its destruction
+// for an abort); by default it is destroyed.
+const { Readable, Duplex } = require('stream');
+const keep = new Duplex({ autoDestroy: false, read() {}, write(c, e, cb) { cb(); } });
+const dflt = new Readable({ read() {} });
+for (const s of [keep, dflt]) { s.on('data', () => {}); s.push('x'); s.push(null); }
+setTimeout(async () => {
+  console.log(keep.destroyed, dflt.destroyed, keep.readableEnded);
+  const it = new Readable({ autoDestroy: false, read() {} }); it.push('a'); it.push('b'); it.push(null);
+  let all = ''; for await (const c of it) all += c;
+  console.log(all, it.destroyed);
+}, 20);
+` } },
+  netifaces: { files: { 'main.js': `
+// os.networkInterfaces: a loopback, and a way out (yarn 1 calls a machine with loopback only offline).
+const all = Object.values(require('os').networkInterfaces()).flat();
+console.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));
+` } },
   ttyproto: { files: { 'main.js': `
 // tty's WriteStream as a class, its prototype's methods (tsx asks WriteStream.prototype.hasColors()).
 const tty = require('tty'), P = tty.WriteStream.prototype;

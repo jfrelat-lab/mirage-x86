@@ -394,16 +394,19 @@ export function fs(N) {
   fsmod.FileHandle = FileHandle;
 
   // ---- streams ------------------------------------------------------------------------------------
-  fsmod.createReadStream = (p, opts) => {
+  // fs.ReadStream and fs.WriteStream, functions as Node's are (graceful-fs calls them with apply; got and
+  // yarn ask `instanceof fs.ReadStream`), over the node's Readable and Writable.
+  const { Readable, Writable } = N.stream;
+  function ReadStream(p, opts) {
+    if (!(this instanceof ReadStream)) return new ReadStream(p, opts);
     opts = optsOf(opts);
-    const { Readable } = N.stream;
     let fd = opts.fd ?? null, pos = opts.start ?? null;
-    const end = opts.end ?? Infinity, hwm = opts.highWaterMark ?? 65536;
-    const r = new Readable({
+    const end = opts.end ?? Infinity, hwm = opts.highWaterMark ?? 65536, r = this;
+    Readable.call(this, {
       highWaterMark: hwm, encoding: opts.encoding,
       read() {
         done(() => { try {
-          if (fd === null) { fd = openSync(p, opts.flags || 'r', opts.mode); this.emit('open', fd); this.emit('ready'); }
+          if (fd === null) { fd = openSync(p, opts.flags || 'r', opts.mode); r.fd = fd; this.emit('open', fd); this.emit('ready'); }
           const want = Math.min(hwm, end === Infinity ? hwm : end - (pos ?? 0) + 1);
           if (want <= 0) { this.push(null); return; }
           const b = Buffer.allocUnsafe(want), n = readSync(fd, b, 0, want, pos);
@@ -414,30 +417,38 @@ export function fs(N) {
       },
       destroy(err, cb) { if (fd !== null && opts.autoClose !== false) { try { closeSync(fd); } catch { /* closed */ } fd = null; } cb(err); },
     });
-    r.path = typeof p === 'string' ? p : undefined; r.bytesRead = 0; r.close = (cb) => r.destroy(null, cb);
-    return r;
-  };
-  fsmod.createWriteStream = (p, opts) => {
+    this.path = typeof p === 'string' ? p : undefined; this.fd = fd; this.flags = opts.flags || 'r'; this.mode = opts.mode ?? 0o666;
+    this.start = opts.start; this.end = end; this.bytesRead = 0; this.pending = fd === null;
+  }
+  Object.setPrototypeOf(ReadStream.prototype, Readable.prototype); Object.setPrototypeOf(ReadStream, Readable);
+  ReadStream.prototype.close = function (cb) { this.destroy(null, cb); };
+  function WriteStream(p, opts) {
+    if (!(this instanceof WriteStream)) return new WriteStream(p, opts);
     opts = optsOf(opts);
-    const { Writable } = N.stream;
     let fd = opts.fd ?? null, pos = opts.start ?? null;
-    const w = new Writable({
+    const w = this;
+    Writable.call(this, {
       decodeStrings: true, defaultEncoding: opts.encoding || 'utf8',
       write(chunk, enc, cb) {
         done(() => { try {
-          if (fd === null) { fd = openSync(p, opts.flags || 'w', opts.mode); w.emit('open', fd); w.emit('ready'); }
+          if (fd === null) { fd = openSync(p, opts.flags || 'w', opts.mode); w.fd = fd; w.emit('open', fd); w.emit('ready'); }
           const n = writeSync(fd, chunk, 0, chunk.length, pos);
           if (pos !== null) pos += n;
           w.bytesWritten += n; cb();
         } catch (e) { cb(e); } });
       },
-      final(cb) { try { if (fd === null) { fd = openSync(p, opts.flags || 'w', opts.mode); w.emit('open', fd); } } catch (e) { cb(e); return; } cb(); },
+      final(cb) { try { if (fd === null) { fd = openSync(p, opts.flags || 'w', opts.mode); w.fd = fd; w.emit('open', fd); } } catch (e) { cb(e); return; } cb(); },
       destroy(err, cb) { if (fd !== null && opts.autoClose !== false) { try { closeSync(fd); } catch { /* closed */ } fd = null; } cb(err); },
     });
-    w.path = typeof p === 'string' ? p : undefined; w.bytesWritten = 0; w.close = (cb) => { w.end(); if (cb) w.once('close', cb); };
-    w.on('finish', () => w.destroy());
-    return w;
-  };
+    this.path = typeof p === 'string' ? p : undefined; this.fd = fd; this.flags = opts.flags || 'w'; this.mode = opts.mode ?? 0o666;
+    this.start = opts.start; this.bytesWritten = 0; this.pending = fd === null;
+    this.on('finish', () => this.destroy());
+  }
+  Object.setPrototypeOf(WriteStream.prototype, Writable.prototype); Object.setPrototypeOf(WriteStream, Writable);
+  WriteStream.prototype.close = function (cb) { this.end(); if (cb) this.once('close', cb); };
+  fsmod.ReadStream = ReadStream; fsmod.WriteStream = WriteStream;
+  fsmod.createReadStream = (p, opts) => new ReadStream(p, opts);
+  fsmod.createWriteStream = (p, opts) => new WriteStream(p, opts);
 
   // ---- watching: by polling stat on the guest's clock, as libuv's fs_poll does for watchFile -------
   // (MIRAGE-LINUX has no inotify: fs.watch polls too, every 100 ms, a directory's entries and their stats)

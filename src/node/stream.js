@@ -29,6 +29,7 @@ export function stream(N) {
     if (typeof opts.destroy === 'function') this._destroy = opts.destroy;
     if (typeof opts.construct === 'function') opts.construct.call(this, (e) => { if (e) this.destroy(e); });
     this.destroyed = false; this.readable = true; this._emitClose = opts.emitClose !== false;
+    if (opts.autoDestroy === false) this._autoDestroy = false;      // not destroyed at its end (got's Request reads that as an abort)
     if (opts.signal) opts.signal.addEventListener?.('abort', () => this.destroy(new Error('The operation was aborted')));
   }
   Object.setPrototypeOf(Readable.prototype, Stream.prototype); Object.setPrototypeOf(Readable, Stream);
@@ -166,6 +167,7 @@ export function stream(N) {
     if (typeof opts.final === 'function') this._final = opts.final;
     if (typeof opts.destroy === 'function') this._destroy = opts.destroy;
     this.destroyed = false; this.writable = true; this._emitClose = opts.emitClose !== false;
+    if (opts.autoDestroy === false) this._autoDestroy = false;
   }
   Object.setPrototypeOf(Writable.prototype, Stream.prototype); Object.setPrototypeOf(Writable, Stream);
   Writable.prototype.pipe = function () { this.destroy(N.nodeError(Error, 'ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable')); };

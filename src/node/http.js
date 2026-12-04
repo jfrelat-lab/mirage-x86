@@ -67,6 +67,12 @@ export function http(N) {
     keepSocketAlive() { return false; } reuseSocket() {} destroy() {}
   }
   class HttpsAgent extends Agent { constructor(o) { super(o); this.defaultPort = 443; this.protocol = 'https:'; } }
+  /** The socket of an answer the kernel's FETCH carried: no descriptor of the machine's, but what a client
+   *  reads of one -- for https, a certificate the host's fetch checked (request, under yarn 1, asks). */
+  const fetchSocket = (tls, host, port) => Object.assign(new EE(), { encrypted: tls || undefined, authorized: tls || undefined, authorizationError: null, servername: tls ? host : undefined,
+    remoteAddress: undefined, remotePort: port, connecting: false, readable: true, writable: true, destroyed: false, bytesWritten: 0, bytesRead: 0,
+    setTimeout() { return this; }, setNoDelay() { return this; }, setKeepAlive() { return this; }, ref() { return this; }, unref() { return this; },
+    address: () => ({}), destroy() { this.destroyed = true; return this; }, end() { return this; }, getPeerCertificate: () => ({}) });
   class IncomingMessage extends Readable {
     constructor(socket) { super(); this.socket = socket || null; this.headers = {}; this.rawHeaders = []; this.trailers = {}; this.rawTrailers = []; this.httpVersion = '1.1'; this.httpVersionMajor = 1; this.httpVersionMinor = 1; this.complete = false; this.statusCode = null; this.statusMessage = null; this.aborted = false; }
     _read() {} setTimeout(ms, cb) { if (cb) this.once('timeout', cb); return this; }
@@ -101,7 +107,7 @@ export function http(N) {
       if (!N.fetch) { N.nextTick(() => this.emit('error', notFound(this.host))); return; }
       N.fetch(url, { method: this.method, headers: this.getHeaders(), body: this._body.length ? Buffer.concat(this._body) : null }, (err, res) => {
         if (err) { this.emit('error', err); return; }
-        const m = new IncomingMessage(null);
+        const m = new IncomingMessage(fetchSocket(this.protocol === 'https:', this.host, +this.port));   // the answer's socket: what a client asks of it
         m.statusCode = res.status; m.statusMessage = res.statusText || STATUS_CODES[res.status] || '';
         for (const [k, v] of res.headers) { m.rawHeaders.push(k, v); const l = k.toLowerCase(); m.headers[l] = l in m.headers ? (l === 'set-cookie' ? [].concat(m.headers[l], v) : `${m.headers[l]}, ${v}`) : (l === 'set-cookie' ? [v] : v); }
         this.res = m;

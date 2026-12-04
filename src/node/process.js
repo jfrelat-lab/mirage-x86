@@ -248,7 +248,14 @@ export function process(N) {
     if (env.NODE_NO_WARNINGS === '1' || proc.noDeprecation && name === 'DeprecationWarning') return;
     nextTick(() => { proc.emit('warning', w instanceof Error ? w : Object.assign(new Error(msg), { name })); stderrWrite(`(node:${proc.pid}) ${code ? `[${code}] ` : ''}${name}: ${msg}\n${proc._warned ? '' : '(Use `node --trace-warnings ...` to show where the warning was created)\n'}`); proc._warned = true; });
   };
-  proc.binding = () => { throw new Error('No such module'); };
+  // The few of Node's legacy bindings packages still read: 'natives' (the built-in modules' names, which
+  // yarn 1 lists), 'buffer' and 'constants'; any other is Node's error.
+  proc.binding = (name) => {
+    if (name === 'natives') return Object.fromEntries(N.Module.builtinModules.filter((m) => !m.startsWith('node:')).map((m) => [m, '']));
+    if (name === 'buffer') return { kMaxLength: N.bufferModule.kMaxLength, kStringMaxLength: N.bufferModule.kStringMaxLength };
+    if (name === 'constants') { const os = N.builtins.os, fs = N.builtins.fs; return { os: os.constants, fs: fs.constants, crypto: {}, zlib: {}, trace: {} }; }
+    throw new Error('No such module: ' + name);
+  };
   proc.setUncaughtExceptionCaptureCallback = () => {}; proc.hasUncaughtExceptionCaptureCallback = () => false;
   proc.report = { getReport: () => ({ header: { glibcVersionRuntime: '2.36' } }) };
   proc.allowedNodeEnvironmentFlags = new Set();
