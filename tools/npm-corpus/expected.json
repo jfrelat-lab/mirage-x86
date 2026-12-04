@@ -7,6 +7,30 @@
   "status": 0,
   "out": "true false [ '/n must be >= 1' ]\n"
  },
+ "archiver": {
+  "status": 0,
+  "out": "note.txt 13\ntree/a.txt 1000\ntree/deep/ dir\ntree/deep/b.txt 3\n"
+ },
+ "async": {
+  "status": 0,
+  "out": "waterfall 20\ntask a\nparallel { x: 1, y: 2 }\nseries [ 'one', 'two' ]\ntask b\ntask c\ndrained\nmapLimit null [ 3, 1, 2 ]\n"
+ },
+ "axios": {
+  "status": 0,
+  "out": "200 application/json { method: 'GET', url: '/get?q=1&s=a+b', body: '', type: null }\n{\n  method: 'POST',\n  url: '/post',\n  body: '{\"a\":[1,2]}',\n  type: 'application/json'\n}\nAxiosError Request failed with status code 404 404 nope\n"
+ },
+ "babel": {
+  "status": 0,
+  "out": "const _excluded = [\"x\"];\nfunction _defineProperty(r, t, o) { return (t = _toPropertyKey(t)) in r ? Object.defineProperty(r, t, { value: o, enumerable: !0, configurable: !0, writable: !0 }) : r[t] = o, r; }\nfunction _toPropertyKey(r) { var o = _toPrimitive(r, \"string\"); return \"symbol\" == typeof o ? o : o + \"\"; }\nfunction _toPrimitive(t, e) { if (\"object\" != typeof t || !t) return t; var r; if (\"undefined\" != typeof Symbol && void 0 !== (r = t[Symbol.toPrimitive])) { var i = r.call(t, e || \"default\"); if (\"object\" != typeof i) return i; throw new TypeError(\"@@toPrimitive must return a primitive value.\"); } return (\"string\" === e ? String : Number)(t); }\nfunction _classPrivateFieldInitSpec(t, i, a) { _checkPrivateRedeclaration(t, i), i.set(t, a); }\nfunction _checkPrivateRedeclaration(e, t) { if (t.has(e)) throw new TypeError(\"Cannot initialize the same private elements twice on an object\"); }\nfunction _classPrivateFieldGet(e, r) { return e.get(_assertClassBrand(e, r)); }\nfunction _assertClassBrand(e, t, n) { if (\"function\" == typeof e ? e === t : e.has(t)) return arguments.length < 3 ? t : n; throw new TypeError(\"Private element is not present on this object\"); }\nfunction _objectWithoutProperties(t, r) { if (null == t) return {}; var o, n, i = _objectWithoutPropertiesLoose(t, r); if (Object.getOwnPropertySymbols) { var l = Object.getOwnPropertySymbols(t); for (n = 0; n < l.length; n++) o = l[n], -1 === r.indexOf(o) && {}.propertyIsEnumerable.call(t, o) && (i[o] = t[o]); } return i; }\nfunction _objectWithoutPropertiesLoose(r, e) { if (null == r) return {}; var t = {}; for (var n in r) if ({}.hasOwnProperty.call(r, n)) { if (-1 !== e.indexOf(n)) continue; t[n] = r[n]; } return t; }\nfunction asyncGeneratorStep(n, t, e, r, o, a, c) { try { var i = n[a](c), u = i.value; } catch (n) { return void e(n); } i.done ? t(u) : Promise.resolve(u).then(r, o); }\nfunction _asyncToGenerator(n) { return function () { var t = this, e = arguments; return new Promise(function (r, o) { var a = n.apply(t, e); function _next(n) { asyncGeneratorStep(a, r, o, _next, _throw, \"next\", n); } function _throw(n) { asyncGeneratorStep(a, r, o, _next, _throw, \"throw\", n); } _next(void 0); }); }; }\nconst f = /*#__PURE__*/function () {\n  var _f = _asyncToGenerator(function* (a = 1, ...r) {\n    const x = a.x,\n      y = _objectWithoutProperties(a, _excluded);\n    return [...r, x !== null && x !== void 0 ? x : 2, a === null || a === void 0 ? void 0 : a.b];\n  });\n  function f() {\n    return _f.apply(this, arguments);\n  }\n  return f;\n}();\nvar _p = /*#__PURE__*/new WeakMap();\nclass C {\n  constructor() {\n    _classPrivateFieldInitSpec(this, _p, 1);\n  }\n  get p() {\n    return _classPrivateFieldGet(_p, this);\n  }\n}\n_defineProperty(C, \"s\", 2);\nBinaryExpression\n"
+ },
+ "bcryptjs": {
+  "status": 0,
+  "out": "$2b$06$abcdefghijklmnopqrstuud/5IuQmqhVO0kfNEbHJM.fJkPiliBzC\ntrue false 6\nasync true\n"
+ },
+ "bluebird": {
+  "status": 0,
+  "out": "props { a: 1, b: 2 }\ntry RangeError\ncaught typed\nfinally\nreduce 16\npromisified true\nmap [ 6, 2, 4 ]\n"
+ },
  "boxen": {
   "status": 0,
   "out": "╔═══ npm ════╗\n║            ║\n║   MIRAGE   ║\n║            ║\n╚════════════╝\n"
@@ -19,13 +43,37 @@
   "status": 0,
   "out": "[ 'ONE', 'two' ] <ul id=\"l\"><li class=\"a first\">ONE</li><li>two</li></ul>\n"
  },
+ "chokidar": {
+  "status": 0,
+  "out": "ready [ '.', 'watched' ]\n[ 'addDir watched', 'add watched/old.txt', 'add watched/new.txt' ]\n"
+ },
+ "cli-table3": {
+  "status": 0,
+  "out": "┌────────────┬────────┐\n│ Name       │ Width  │\n├────────────┼────────┤\n│ abc        │ 3      │\n├────────────┼────────┤\n│ 日本語     │ 6      │\n├────────────┼────────┤\n│ é          │ 1      │\n├────────────┼────────┤\n│ 😀x        │ 3      │\n├────────────┴────────┤\n│      spanning       │\n└─────────────────────┘\nred\n"
+ },
  "commander": {
   "status": 0,
   "out": "{ name: 'MIRAGE', verbose: true } [ 'a.txt', 'b.txt' ]\nUsage: demo [options] [files...]\n\nOptions:\n  -n, --name <name>  who (default: \"world\")\n  -v, --verbose\n  -h, --help         display help for command\n\n"
  },
+ "compress": {
+  "status": 0,
+  "out": "45 34 234 1407 Uint8Array(7) [\n  116, 104, 101,\n   32, 101, 110,\n  100\n]\n1407 1407 [ 'a.txt', 'dir/b.txt' ]\nfalse true\n"
+ },
  "cowsay": {
   "status": 0,
   "out": " _________________\n< MIRAGE runs npm >\n -----------------\n        \\   ^__^\n         \\  (oo)\\_______\n            (__)\\       )\\/\\\n                ||----w |\n                ||     ||\n _____\n( moo )\n -----\n   o\n    o\n        .--.\n       |o_o |\n       |:_/ |\n      //   \\ \\\n     (|     | )\n    /'\\_   _/`\\\n    \\___)=(___/\n\n"
+ },
+ "cron-parser": {
+  "status": 0,
+  "out": "[\n  '2024-02-29T16:45:00.000Z',\n  '2024-02-29T17:00:00.000Z',\n  '2024-02-29T17:15:00.000Z',\n  '2024-02-29T17:30:00.000Z'\n]\n2024-02-29T00:00:00.000Z\n"
+ },
+ "crypto-js": {
+  "status": 0,
+  "out": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad 900150983cd24fb0d6963f7d28e17f72 HktVuSXMwo7ZDZ0Y/COT/L4WTA2E5n4XPMWqSGt6/BBmM8Zr3DCQdvX42f27tiRW+JTywjN3+8wS9KspQOttcA==\nwozntlopHK0Dy6ppjkBKiQ== secret text\n2abfac6a729e5abcc10c42850d51f912\n"
+ },
+ "csv-parse": {
+  "status": 0,
+  "out": "[\n  { name: 'Ada', age: 36, note: 'likes \"quotes\"' },\n  { name: 'Alan', age: 41, note: 'multi\\nline' }\n] \"name\",\"age\",\"note\"\n\"Ada\",36,\"likes \"\"quotes\"\"\"\n\"Alan\",41,\"multi\nline\"\n\nstream [ [ 'a', 'b' ], [ '1', '2' ] ]\n"
  },
  "date-fns": {
   "status": 0,
@@ -34,6 +82,22 @@
  "dayjs": {
   "status": 0,
   "out": "2024-02-29 12:34:56 Thursday 2025-02-28 2024-02-01T00:00:00.000Z\n2 months ago 1520 true false\n"
+ },
+ "debug": {
+  "status": 0,
+  "out": "DATE app:a starting { n: 1 }\nDATE app:b number 42\ntrue false\n"
+ },
+ "decimal.js": {
+  "status": 0,
+  "out": "0.30000000000000004 0.3 1.414213562373095048800000000000 3.1415926535897932384626433832795028841971693993751\n3.3 0.3333333333333333333300000 1e-30 0xff\n"
+ },
+ "diff": {
+  "status": 0,
+  "out": "===================================================================\n--- a.txt\told\n+++ b.txt\tnew\n@@ -1,3 +1,4 @@\n one\n-two\n+TWO\n three\n+four\n\n[ '=the ', '-quick', '+slow', '= brown ', '-fox', '+dog' ]\na\nc\n\n"
+ },
+ "dotenv": {
+  "status": 0,
+  "out": "{\n  GREETING: 'hello from .env',\n  EMPTY: '',\n  QUOTED: 'a # not a comment',\n  MULTI: 'line1\\nline2',\n  EXPORTED: 'yes'\n} hello from .env 2\n{ A: '1', B: 'two words', C: 'single' }\n"
  },
  "ejs": {
   "status": 0,
@@ -47,9 +111,21 @@
   "status": 0,
   "out": "[\n  [ 'no-var', 1, 1, 'Unexpected var, use let or const instead.' ],\n  [ 'eqeqeq', 1, 18, \"Expected '===' and instead saw '=='.\" ],\n  [ 'no-undef', 1, 26, \"'y' is not defined.\" ]\n]\n"
  },
+ "eventemitter3": {
+  "status": 0,
+  "out": "x 1 ctx\nonce 1\nx 2 ctx\ntrue true 1 [ 'x' ] false\n"
+ },
+ "execa": {
+  "status": 0,
+  "out": "child 1 | to stderr 0 node -e console.log(\"child\", process.argv.length); console.error(\"to stderr\")\n3 true Command failed with exit code 3: node -e 'process.exit(3)'\npiped in\nnode child [ 'x' ] [ { hi: 1 } ]\nExecaError 2 Command failed with exit code 2: node -e 'process.exit(2)'\n"
+ },
  "express": {
   "status": 0,
   "out": "200 application/json; charset=utf-8 {\"hi\":\"mirage\",\"q\":{\"x\":\"1\"}}\n"
+ },
+ "fast-xml-parser": {
+  "status": 0,
+  "out": "{\"?xml\":{\"@version\":\"1.0\"},\"catalog\":{\"book\":[{\"title\":\"MIRAGE & you\",\"price\":9.5,\"@id\":\"b1\",\"@lang\":\"en\"},{\"title\":\"Two\",\"price\":10,\"@id\":\"b2\"}]}}\n<?xml version=\"1.0\"?>\n<catalog>\n  <book id=\"b1\" lang=\"en\">\n    <title>MIRAGE &amp; you</title>\n    <price>9.5</price>\n  </book>\n  <book id=\"b2\">\n    <title>Two</title>\n    <price>10</price>\n  </book>\n</catalog>\n\n{\n  err: {\n    code: 'InvalidTag',\n    msg: \"Expected closing tag 'b' (opened in line 1, col 4) instead of closing tag 'a'.\",\n    line: 1,\n    col: 7\n  }\n}\n"
  },
  "fastify": {
   "status": 0,
@@ -59,6 +135,18 @@
   "status": 0,
   "out": "  __  __ ___ ____      _    ____ _____\n |  \\/  |_ _|  _ \\    / \\  / ___| ____|\n | |\\/| || || |_) |  / _ \\| |  _|  _|\n | |  | || ||  _ <  / ___ \\ |_| | |___\n |_|  |_|___|_| \\_\\/_/   \\_\\____|_____|\n\n\n   ____  ____  ____ ___\n  / __ \\/ __ \\/ __ `__ \\\n / / / / /_/ / / / / / /\n/_/ /_/ .___/_/ /_/ /_/\n     /_/\n"
  },
+ "glob": {
+  "status": 0,
+  "out": "[ 'src/a.js', 'src/lib/c.js', 'test/a.test.js' ]\n[ 'src/a.js', 'src/b.ts', 'src/lib/.hidden.js', 'src/lib/c.js' ] [ 'node_modules/', 'src/', 'test/' ]\n[ 'a.js', 'b.ts', 'lib/' ]\n"
+ },
+ "got": {
+  "status": 0,
+  "out": "{ method: 'GET', url: '/get?x=1', body: '', type: null }\n{\n  method: 'POST',\n  url: '/post',\n  body: '{\"a\":1}',\n  type: 'application/json'\n}\nHTTPError Request failed with status code 404 (Not Found): GET http://127.0.0.1:PORT/404 404\n"
+ },
+ "graphql": {
+  "status": 0,
+  "out": "{\"data\":{\"hello\":\"Hello MIRAGE\",\"list\":[1,2,3],\"user\":{\"id\":\"7\",\"name\":\"user7\"}}}\n{\"errors\":[{\"message\":\"Cannot query field \\\"nope\\\" on type \\\"Query\\\".\",\"locations\":[{\"line\":1,\"column\":3}]}]}\nquery Q($a: Int) {\n  a: hello\n  list\n} 0\n"
+ },
  "handlebars": {
   "status": 0,
   "out": "<li>ADA (36)</li><li>ALAN (41)</li>\n"
@@ -67,61 +155,217 @@
   "status": 0,
   "out": "Failed to find Response internal state key\n/ 200 Hello Hono!\n/json/21 200 {\"n\":42}\n/nope 404 404 Not Found\n"
  },
+ "iconv": {
+  "status": 0,
+  "out": "<Buffer 47 72 fc df 65 20 80> Grüße € あ true\nf0d2c9d7c5d4 日本 <Buffer 68 00 69 00>\n"
+ },
+ "immer": {
+  "status": 0,
+  "out": "draft? true\n{\n  todos: [\n    { id: 1, done: true },\n    { id: 2, done: false },\n    { id: 3, done: false }\n  ],\n  tags: [ 'a' ]\n} false true true\n[\n  { op: 'add', path: [ 'b', 'c', 1 ], value: 2 },\n  { op: 'replace', path: [ 'a' ], value: 2 }\n] [\n  { op: 'remove', path: [ 'b', 'c', 1 ] },\n  { op: 'replace', path: [ 'a' ], value: 1 }\n] { z: 1 }\n"
+ },
+ "inquirer": {
+  "status": 0,
+  "out": "? Name?? Name? A? Name? Ad? Name? Ada? Name? Ada✔ Name? Ada\n{\"name\":\"Ada\"}\n"
+ },
  "jest": {
   "status": 0,
-  "out": "PASS ./sum.test.js\n  ✓ adds (T)\n  ✓ objects (T)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime: T\nRan all test suites.\n"
+  "out": "PASS ./sum.test.js\n  ✓ adds\n  ✓ objects\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime: T\nRan all test suites.\n"
+ },
+ "joi": {
+  "status": 0,
+  "out": "{ value: { name: 'Ada', age: 3 } } [\n  '\"name\" length must be at least 2 characters long',\n  '\"age\" must be greater than or equal to 0',\n  '\"x\" is not allowed'\n]\n{ age: 5, name: 'x' }\nValidationError [ 'name is a required field', 'age must be a positive number' ]\n"
  },
  "js-yaml": {
   "status": 0,
   "out": "{ name: 'mirage', list: [ 1, 2, 3 ], nested: { a: true, b: null } } a: 1\nb:\n  - x\n  - c: 'y'\n\n"
  },
+ "jsdom": {
+  "status": 0,
+  "out": "set by script ?q=1 2 [ 'one', 'two' ]\nclicked LI\n<!DOCTYPE html><html><head><title>set by script</title></head><body><ul id=\"l\"><li>one</li><li class=\"new\">two</li></ul><script>document.title = \"set by script\"</script></body></html>\nlist-item\n"
+ },
+ "jsonwebtoken": {
+  "status": 0,
+  "out": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhZGEiLCJhZG1pbiI6dHJ1ZX0.N-OXjwdZPoSWFyyYh5pZYBF33MjbQjXo0vBe9g7FBMw\n{ sub: 'ada', admin: true } { alg: 'HS256', typ: 'JWT', kid: 'k1' }\nJsonWebTokenError invalid signature\nTokenExpiredError jwt expired 1970-01-01T00:16:40.000Z\n"
+ },
+ "jszip": {
+  "status": 0,
+  "out": "330\nhello.txt false Hello MIRAGE\n\nsub/ true\nsub/data.json false {\"a\":[1,2]}\n"
+ },
+ "knex": {
+  "status": 0,
+  "out": "pg select \"id\", \"name\" from \"users\" where \"active\" = true and \"id\" in (1, 2) order by \"name\" desc limit 10\npg insert into \"users\" (\"n\", \"name\") values (1, 'O''Brien') returning \"id\"\npg create table \"t\" (\"id\" serial primary key, \"name\" varchar(80) not null, \"created_at\" timestamptz, \"updated_at\" timestamptz)\nmysql select `id`, `name` from `users` where `active` = true and `id` in (1, 2) order by `name` desc limit 10\n.returning() is not supported by mysql and will not have any effect.\nmysql insert into `users` (`n`, `name`) values (1, 'O\\'Brien')\nmysql create table `t` (`id` int unsigned not null auto_increment primary key, `name` varchar(80) not null, `created_at` datetime, `updated_at` datetime)\nsqlite3 select `id`, `name` from `users` where `active` = true and `id` in (1, 2) order by `name` desc limit 10\nsqlite3 insert into `users` (`n`, `name`) values (1, 'O''Brien') returning `id`\nsqlite3 create table `t` (`id` integer not null primary key autoincrement, `name` varchar(80) not null, `created_at` datetime, `updated_at` datetime)\n"
+ },
  "koa": {
   "status": 0,
   "out": "200 yes {\"id\":\"7\"}\n"
+ },
+ "less": {
+  "status": 0,
+  "out": "#header {\n  color: #4d926f;\n  border-radius: 4px;\n  width: 25px;\n}\n#header h1 {\n  font-size: 26px;\n}\n\nName variable @nope is undefined\n"
+ },
+ "listr2": {
+  "status": 0,
+  "out": "❯ First\n✔ First\n❯ Nested\n❯ Inner A\n✔ Inner A\n❯ Inner B\n↓ Inner B [SKIPPED: not needed]\n✔ Nested\n❯ Output\n› some output\n✔ Output\n{ n: 1 }\n"
  },
  "lodash": {
   "status": 0,
   "out": "[ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] { '3': [ 'one', 'two' ], '5': [ 'three' ] }\nhello MIRAGE! fooBarBaz true\n{ a: [ { b: 2, c: 3 } ] } [ 'a', 'b' ]\n"
  },
+ "lru-cache": {
+  "status": 0,
+  "out": "dispose b evict\n[ 'd', 'a', 'c' ] false 3 3\n[ [ 'z', 'cc' ], [ 'y', 'bbbbbb' ] ] 8\n"
+ },
+ "luxon": {
+  "status": 0,
+  "out": "2024-02-29T12:34:56.000Z 2024 Feb 29, 12:34 Thursday 2025-03-01 2024-02-26T00:00:00.000Z\n2024-02-29T07:34:56.000-05:00 GMT+9 29 février 2024\n2.5 hours 10 { years: 4, months: 1.983595146871009 }\n2023-12-31 unparsable\n"
+ },
+ "markdown-it": {
+  "status": 0,
+  "out": "<h1>Title</h1>\n<p>“Quotes” – and © www.example.com</p>\n<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<pre><code class=\"language-js\"><span class=\"hljs-keyword\">const</span> x = <span class=\"hljs-number\">1</span>; <span class=\"hljs-comment\">// hi</span>\n</code></pre>\n\nn1ql\n"
+ },
  "marked": {
   "status": 0,
   "out": "<h1>MIRAGE</h1>\n<p>Runs <strong>npm</strong> and <code>node</code>.</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n\n"
+ },
+ "mathjs": {
+  "status": 0,
+  "out": "5 5 inch -2\n4 * x 3 * x ^ 2 + cos(x) 1/2\n[ [ 17 ], [ 39 ] ] 5 + i 0.3\n"
  },
  "minimist": {
   "status": 0,
   "out": "{ _: [ 'rest', '-y' ], x: 3, name: 'mirage', color: false }\n"
  },
+ "mobx": {
+  "status": 0,
+  "out": "total 0 count 0\ntotal 4 count 1\nlength 0 -> 1\ntotal 15 count 3\nover 10\nlength 1 -> 3\ndouble 2\ndouble 10\n"
+ },
  "mocha": {
   "status": 1,
   "out": "\n\n  .!,\n\n  1 passing (T)\n  1 pending\n  1 failing\n\n  1) math\n       fails:\n\n      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   a: 1\n-   a: 2\n  }\n\n      + expected - actual\n\n       {\n      -  \"a\": 1\n      +  \"a\": 2\n       }\n\n\n\n\n"
+ },
+ "moment": {
+  "status": 0,
+  "out": "2024-02-29T12:34:56Z Thursday, February 29th 2024, 12:34:56 pm 2024-03-29 2024-02-26T00:00:00.000Z\n2 hours 3 months ago 59 false\nThursday, February 29, 2024 12:34 PM\n"
+ },
+ "ms": {
+  "status": 0,
+  "out": "172800000 1m 1 day 1.5KB 1572864 1.34 kB 931 GiB\n{ a: { b: { c: '1' } }, d: [ 'x', 'y' ], e: ' ' } a[b][0]=1&a[b][1]=2 image/webp json\n"
+ },
+ "msgpackr": {
+  "status": 0,
+  "out": "78 de0009a3696e7401a36e6567d1ff38a5666c6f6174cb3ff8000000000000a3737472a668c3a96c6c6fa361727292019102a362696ec4020102a36e696cc0a174c3a3626967cb4270000000000000\n{\n  int: 1,\n  neg: -200,\n  float: 1.5,\n  str: 'héllo',\n  arr: [ 1, [ 2 ] ],\n  bin: <Buffer 01 02>,\n  nil: null,\n  t: true,\n  big: 1099511627776\n}\n{ m: { '1': 'one' }, s: Set(1) { 'a' }, d: 1970-01-01T00:00:00.000Z }\n"
+ },
+ "mustache": {
+  "status": 0,
+  "out": "Hello MIRAGE! <1><2> none <b> &lt;i&gt; [partial MIRAGE]\n"
+ },
+ "nanoid": {
+  "status": 0,
+  "out": "true 100 8 64\ntrue\n"
+ },
+ "node-fetch": {
+  "status": 0,
+  "out": "true 200 { method: 'GET', url: '/get?n=1', body: '', type: null }\n{\n  method: 'POST',\n  url: '/post',\n  body: 'a=1&b=x+y',\n  type: 'application/x-www-form-urlencoded;charset=UTF-8'\n}\nfalse 404 Not Found nope\n"
+ },
+ "nunjucks": {
+  "status": 0,
+  "out": "<title>MIRAGE</title><li>1 a 1.5</li><li>2 &lt;b&gt; 2</li>\nHI no 1,2\n"
+ },
+ "ora": {
+  "status": 0,
+  "out": "- Loading\n✔ Loaded\n- Second\n✖ Failed\nℹ Info\n⚠ warn\nenabled false\n"
+ },
+ "p-limit": {
+  "status": 0,
+  "out": "[ 1, 2, 3, 4 ] [\n  'start 1 active 2',\n  'start 2 active 2',\n  'start 3 active 2',\n  'start 4 active 2'\n]\n[ 'low', 'high', 'async' ] 0 0\n"
+ },
+ "pino": {
+  "status": 0,
+  "out": "{\"level\":\"info\",\"time\":T,\"app\":\"mirage\",\"x\":1,\"msg\":\"sync dest\"}\n{\"level\":30,\"msg\":\"hello\"}\n{\"level\":20,\"n\":1,\"nested\":{\"a\":[1,2]},\"msg\":\"with object\"}\n{\"level\":40,\"module\":\"db\",\"msg\":\"from the child\"}\n{\"level\":50,\"module\":\"db\",\"msg\":\"boom\"}\n"
+ },
+ "postcss": {
+  "status": 0,
+  "out": "a { display: -webkit-flex; display: -moz-box; display: flex; -webkit-user-select: none; -moz-user-select: none; user-select: none; transition: -webkit-transform 1s; transition: transform 1s; transition: transform 1s, -webkit-transform 1s; } ::-webkit-input-placeholder { color: gray; } ::-moz-placeholder { color: gray; } ::placeholder { color: gray; }\n0\nb { c: D; e: F } 2\n"
+ },
+ "preact": {
+  "status": 0,
+  "out": "<h1 style=\"color:blue;\">Preact</h1><button class=\"c\">count: 3</button><p><b>raw</b></p>\n"
  },
  "prettier": {
   "status": 0,
   "out": "const x = { a: 1, b: [1, 2, 3] };\nfunction f(a) {\n  return a + 1;\n}\n\na {\n  color: red;\n  margin: 0 auto;\n}\n\n"
  },
+ "protobufjs": {
+  "status": 0,
+  "out": "null\n0a034164611096011a01781a017920012a080a046d6174681063\n{\n  name: 'Ada',\n  id: 150,\n  tags: [ 'x', 'y' ],\n  kind: 'B',\n  scores: { math: '99' }\n} {\"name\":\"Ada\",\"id\":150,\"tags\":[\"x\",\"y\"],\"kind\":\"B\",\"scores\":{\"math\":\"99\"}}\n"
+ },
  "pug": {
   "status": 0,
   "out": "\n<ul>\n  <li class=\"item\">1</li>\n  <li class=\"item\">2</li>\n</ul>\n<p>Hello MIRAGE</p>\n"
+ },
+ "react-dom": {
+  "status": 0,
+  "out": "<main><h1 style=\"color:red;font-size:12px\">Hello <!-- -->MIRAGE</h1><ul class=\"list\" data-n=\"2\"><li>a<!-- --> &amp; more</li><li>b<!-- --> &amp; more</li></ul><input disabled=\"\" value=\"x\"/></main>\n<main><h1 style=\"color:red;font-size:12px\">Hello MIRAGE</h1><ul class=\"list\" data-n=\"2\"><li>a &amp; more</li><li>b &amp; more</li></ul><input disabled=\"\" value=\"x\"/></main>\nstream <!--$--><main><h1 style=\"color:red;font-size:12px\">Hello <!-- -->MIRAGE</h1><ul class=\"list\" data-n=\"2\"><li>a<!-- --> &amp; more</li><li>b<!-- --> &amp; more</li></ul><input disabled=\"\" value=\"x\"/></main><!--/$-->\n"
  },
  "rollup": {
   "status": 0,
   "out": "'use strict';\n\nconst twice = (n) => n * 2;\n\nconsole.log(twice(21));\n\n"
  },
+ "rxjs": {
+  "status": 0,
+  "out": "of 20\nof 40\nscan [ 1, 3, 6 ]\nsubject 1\nsubject 1.5\nsubject 2\nsubject 2.5\nsubject done\nbehavior first\nbehavior second\ninterval [ 0, 1, 2, 3 ]\ndelay late\ntimer race [ 'fast', 'slow' ]\nerror caught bad\n"
+ },
+ "sass": {
+  "status": 0,
+  "out": "WARNING: mixed-decls deprecation is obsolete. If you were previously silencing it, your code may now behave in unexpected ways.\n\n.a {\n  color: #f00;\n}\n.a .b {\n  width: 2.5px;\n}\n.a .b:hover {\n  color: #cc0000;\n}\n\n.c {\n  margin: 2px;\n}\nUndefined variable.\n"
+ },
  "semver": {
   "status": 0,
   "out": "true 1.2.3 1.2.3-beta.2 SemVer {\n  options: {},\n  loose: false,\n  includePrerelease: false,\n  raw: '2.0.0',\n  major: 2,\n  minor: 0,\n  patch: 0,\n  prerelease: [],\n  build: [],\n  version: '2.0.0'\n}\n"
+ },
+ "smol-toml": {
+  "status": 0,
+  "out": "TOML 1979-05-27T07:32:00.000Z [\n  [Object: null prototype] { name: 'Hammer', sku: 738594937 },\n  [Object: null prototype] { name: 'Nail', colors: [ 'red', 'blue' ] }\n]\na = 1\n\n[b]\nc = [ 1, 2 ]\nd = \"x\"\n\nError Invalid TOML document: invalid value\n"
+ },
+ "socket.io": {
+  "status": 0,
+  "out": "server: connection mirage\nclient: welcome { n: 1, list: [ 1, 2 ] }\nclient: ack { hi: 'mirage', rooms: 1 }\nclosed\n"
  },
  "sql.js": {
   "status": 0,
   "out": "[{\"columns\":[\"id\",\"upper(name)\"],\"values\":[[1,\"ADA\"],[2,\"ALAN\"],[3,\"GRACE\"]]}]\n"
  },
+ "superjson": {
+  "status": 0,
+  "out": "{\"d\":\"2024-02-29T00:00:00.000Z\",\"m\":[[\"k\",\"1\"]],\"s\":[1,2],\"u\":null,\"r\":\"/ab+c/gi\",\"n\":\"NaN\",\"i\":\"-Infinity\",\"e\":{\"name\":\"Error\",\"message\":\"err\"}} {\"values\":{\"d\":[\"Date\"],\"m\":[\"map\",{\"0.1\":[\"bigint\"]}],\"s\":[\"set\"],\"u\":[\"undefined\"],\"r\":[\"regexp\"],\"n\":[\"number\"],\"i\":[\"number\"],\"e\":[\"Error\"]},\"v\":1}\ntrue 1n [ 1, 2 ] true gi err\n"
+ },
+ "svelte": {
+  "status": 0,
+  "out": "0 string\n<h1 class=\"t svelte-n50uah\">Hello MIRAGE!</h1> <i>1</i><i>2</i> <p>2 x 2 = 4</p>\n"
+ },
+ "swc": {
+  "status": 0,
+  "out": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", {\n    value: true\n});\nObject.defineProperty(exports, \"f\", {\n    enumerable: true,\n    get: function() {\n        return f;\n    }\n});\nconst f = (p)=>{\n    var _p_a;\n    return (_p_a = p.a) !== null && _p_a !== void 0 ? _p_a : 1;\n};\nvar E = /*#__PURE__*/ function(E) {\n    E[E[\"A\"] = 0] = \"A\";\n    E[E[\"B\"] = 1] = \"B\";\n    return E;\n}(E || {});\n\nfunction add(d,n){return d+n}console.log(add(1,2));\n"
+ },
+ "tar": {
+  "status": 0,
+  "out": "[ './ 0', './one.txt 4', './sub/ 0', './sub/two.txt 900' ]\n[ 'sub', 'sub/two.txt' ] 900\n[]\n"
+ },
  "terser": {
   "status": 0,
   "out": "console.log(1+2);\n"
  },
+ "ts-node": {
+  "status": 0,
+  "out": "[ 2, 1 ] DOWN a/b\n42\n"
+ },
  "typescript": {
   "status": 0,
   "out": "hello MIRAGE (1) Green\n"
+ },
+ "undici": {
+  "status": 0,
+  "out": "200 application/json { method: 'GET', url: '/get?u=1', body: '', type: null }\n200 { method: 'POST', url: '/post', body: 'text body', type: 'text/plain' }\n404 nope\n200\n"
  },
  "uuid": {
   "status": 0,
@@ -131,9 +375,29 @@
   "status": 0,
   "out": "\n RUN  v3.0.9 /w\n\n ✓ sum.test.mjs (2 tests) T\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n   Start at  HH:MM:SS\n   Duration  T (transform T, setup T, collect T, tests T, environment T, prepare T)\n\n"
  },
+ "vue": {
+  "status": 0,
+  "out": "<div class=\"big\"><h1>Hello Vue</h1><ul><!--[--><li>0: a</li><li>1: b</li><li>2: c</li><!--]--></ul><!----><span data-x=\"1\">child</span></div>\n"
+ },
  "webpack": {
   "status": 0,
   "out": "2 modules\nbundled 42\n"
+ },
+ "winston": {
+  "status": 0,
+  "out": "[mirage] info: hello world\n[mirage] debug: debugging {\"a\":1}\n{\"level\":\"warn\",\"list\":[1,2],\"message\":\"as json\",\"n\":1}\n{\"level\":\"error\"}\n"
+ },
+ "ws": {
+  "status": 0,
+  "out": "server connection /chat?x=1\nclient open\nclient got echo:hello\nclient got [ 1, 2, 3 ]\nserver closed\n[ 'client closed 1000 bye', 'server saw close 1000' ]\n"
+ },
+ "xml2js": {
+  "status": 0,
+  "out": "{\"root\":{\"$\":{\"a\":\"1\"},\"item\":[{\"_\":\"one\",\"$\":{\"id\":\"x\"}},{\"_\":\"two <raw> \",\"$\":{\"id\":\"y\"}}],\"empty\":[\"\"]}}\n<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<root a=\"1\">\n  <item id=\"x\">one</item>\n  <item id=\"y\">two &lt;raw&gt; </item>\n  <empty/>\n</root>\n{ a: { b: 'c', d: 'e' } }\n"
+ },
+ "yaml": {
+  "status": 0,
+  "out": "{\n  name: 'mirage',\n  list: [ 1, 'two' ],\n  anchor: { x: 1 },\n  ref: { x: 1 },\n  date: '2024-02-29'\n} mirage\n# top comment\nname: mirage # inline\nlist:\n  - 1\n  - two\nanchor: &a { x: 1 }\nref: *a\ndate: 2024-02-29\nadded:\n  - true\n  - null\n\na: |-\n  multi\n  line\nb:\n  - 1\n  - c: d\ne: \"\"\n\nYAMLParseError BAD_INDENT\n"
  },
  "yargs": {
   "status": 0,
@@ -142,5 +406,9 @@
  "zod": {
   "status": 0,
   "out": "{ name: 'Ada', age: 36 }\nfalse [\n  'name: String must contain at least 2 character(s)',\n  'age: Number must be greater than 0',\n  'email: Invalid email'\n]\n"
+ },
+ "zod4": {
+  "status": 0,
+  "out": "{ name: 'Ada', age: 36, tags: [] }\nfalse ✖ Too small: expected string to have >=2 characters\n  → at name\n✖ Invalid email address\n  → at email\n✖ Invalid input: expected int, received number\n  → at age\n{\n  errors: [],\n  properties: {\n    name: { errors: [Array] },\n    email: { errors: [Array] },\n    age: { errors: [Array] }\n  }\n}\n{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2},\"email\":{\"type\":\"string\",\"format\":\"email\",\"pattern\":\"^(?:[A-Za-z0-9_'+\\\\-]+\\\\.)*[A-Za-z0-9_'+\\\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\\\-]*\\\\.)+[A-Za-z]{2,}$\"},\"age\":{\"type\":\"integer\",\"exclusiveMinimum\":0,\"maximum\":9007199254740991},\"tags\":{\"default\":[],\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"name\",\"age\",\"tags\"],\"additionalProperties\":false}\n"
  }
 }
