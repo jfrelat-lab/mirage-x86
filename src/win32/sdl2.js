@@ -411,7 +411,7 @@ function makeDlls(lx, mem, { st, user32, target, formatC }, { sdl2, surface, ima
     SDL_memmove: ['ppu', (d, src, n) => { if (n) x.write(d, x.bytes(src, n)); return d; }],
     SDL_wcslen: ['p', (p) => wstr(p)],
     // SDL_SetError(fmt, ...): the message as printf makes it, kept for SDL_GetError; -1.
-    SDL_SetError: ['p', (fmt) => { const t = formatC(x, x.str(fmt, 1024), (x.cpu.reg[4] >>> 0) + 8).slice(0, 1023); sdl.state.error = M.mod.intern([...enc8.encode(t), 0]); return -1; }],
+    SDL_SetError: ['p', (fmt) => { const t = formatC(x, x.str(fmt, 1024), x.abi.argAt(1)).slice(0, 1023); sdl.state.error = M.mod.intern([...enc8.encode(t), 0]); return -1; }],
     SDL_vsnprintf: ['pupp', (buf, n, fmt, ap) => { const t = enc8.encode(formatC(x, x.str(fmt, 4096), ap)); if (n) { const k = Math.min(t.length, n - 1); x.write(buf, t.subarray(0, k)); x.w8(buf + k, 0); } return t.length; }],
     // SDL_iconv_string(to, from, in, bytes): the text in a new block (SDL_free), four zero bytes after it.
     SDL_iconv_string: ['pppu', (to, from, inp, n) => {

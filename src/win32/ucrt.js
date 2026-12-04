@@ -16,7 +16,9 @@ export const UCRT_SETS = ['conio', 'convert', 'environment', 'filesystem', 'heap
 /** C's printf, from `fmt` and the arguments at `ap` (cdecl's varargs: 4 bytes each, 8 for a double or a 64-bit integer). */
 export function cprintf(x, fmt, ap, wide = false) {
   let out = '';
-  const rd = (n) => { const v = n === 8 ? x.r32(ap) + x.r32(ap + 4) * 4294967296 : x.r32(ap); ap += n; return v; };
+  // An argument of 4 bytes takes a whole slot: 4 bytes on i386, 8 on x64 (x.abi.slot); 8-byte ones take 8 on both.
+  const S = x.abi ? x.abi.slot : 4;
+  const rd = (n) => { const v = n === 8 ? x.r32(ap) + x.r32(ap + 4) * 4294967296 : x.r32(ap); ap += n === 8 ? 8 : S; return v; };
   const rdI64 = (signed) => { const lo = BigInt(x.r32(ap)), hi = BigInt(x.r32(ap + 4)); ap += 8; const v = (hi << 32n) | lo; return signed ? BigInt.asIntN(64, v) : v; };
   for (let i = 0; i < fmt.length; i++) {
     if (fmt[i] !== '%') { out += fmt[i]; continue; }
@@ -80,7 +82,7 @@ const expo = (a, pr) => { const [m, e] = a.toExponential(Math.min(pr, 100)).spli
 /** C's scanf over the string `s`, storing through the pointers at `ap`; the fields assigned, or -1 at once at the end. */
 export function cscanf(x, s, fmt, ap) {
   let at = 0, n = 0;
-  const ptr = () => { const p = x.r32(ap); ap += 4; return p; };
+  const ptr = () => { const p = x.r32(ap); ap += x.abi ? x.abi.slot : 4; return p; };
   for (let i = 0; i < fmt.length; i++) {
     const f = fmt[i];
     if (/\s/.test(f)) { while (at < s.length && /\s/.test(s[at])) at++; continue; }
@@ -314,9 +316,9 @@ export function ucrtApis({ st, send }) {
   };
 
   const runtime = {
-    _initterm: ['pp', (x, a, b) => { const fns = []; for (let p = a; p < b; p += 4) { const f = x.r32(p); if (f) fns.push({ fn: f, args: [] }); } return send(x, fns, () => 0, null); }, cd],
+    _initterm: ['pp', (x, a, b) => { const fns = []; for (let p = a; p < b; p += x.abi.slot) { const f = x.r32(p); if (f) fns.push({ fn: f, args: [] }); } return send(x, fns, () => 0, null); }, cd],
     // The C initializers (each returns 0, or a code that stops the program -- none does here).
-    _initterm_e: ['pp', (x, a, b) => { const fns = []; for (let p = a; p < b; p += 4) { const f = x.r32(p); if (f) fns.push({ fn: f, args: [] }); } return send(x, fns, () => 0, null); }, cd],
+    _initterm_e: ['pp', (x, a, b) => { const fns = []; for (let p = a; p < b; p += x.abi.slot) { const f = x.r32(p); if (f) fns.push({ fn: f, args: [] }); } return send(x, fns, () => 0, null); }, cd],
     _initialize_onexit_table: ['p', (x, t) => { x.write(t, new Uint8Array(12)); st.onexit.set(t, []); return 0; }, cd],
     _register_onexit_function: ['pp', (x, t, f) => { if (!st.onexit.has(t)) st.onexit.set(t, []); st.onexit.get(t).push(f); return 0; }, cd],
     _execute_onexit_table: ['p', (x, t) => { const l = (st.onexit.get(t) || []).reverse(); st.onexit.set(t, []); return send(x, l.map((fn) => ({ fn, args: [] })), () => 0, null); }, cd],
@@ -616,7 +618,7 @@ export function ucrtApis({ st, send }) {
   // printf and scanf (the arguments on the stack after the fixed ones: esp + 4 is the first), its old wide
   // swprintf with no count, its character-class table (_pctype, a variable), _stat's 36 bytes.
   const W = (x, p, s) => { for (let i = 0; i < s.length; i++) x.w16(p + 2 * i, s.charCodeAt(i)); x.w16(p + 2 * s.length, 0); };
-  const va = (x, k) => (x.cpu.reg[4] >>> 0) + 4 + 4 * k;            // the k-th 4-byte argument's address
+  const va = (x, k) => x.abi.argAt(k);                              // the k-th argument's address (its slot: 4 bytes, 8 on x64)
   const clock = (x) => new Date((x.lx.now ? x.lx.now() : Math.floor(Date.now() / 1000)) * 1000), two = (v) => String(v).padStart(2, '0');
   const dateText = (x) => { const d = clock(x); return `${two(d.getUTCMonth() + 1)}/${two(d.getUTCDate())}/${two(d.getUTCFullYear() % 100)}`; };
   const timeText = (x) => { const d = clock(x); return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())}`; };

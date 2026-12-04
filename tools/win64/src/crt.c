@@ -1,0 +1,66 @@
+/* crt.c -- MIRAGE-WIN64's stage 2 (tools/test-win64.mjs): msvcrt.dll made in JavaScript, called from 64-bit code,
+ * and calls the other way.
+ *  - printf and sprintf: variadic arguments in RCX RDX R8 R9 then the stack, a double in an integer register
+ *    (the x64 rule for variadic calls), a 64-bit integer in one slot, more than four arguments;
+ *  - qsort: the comparison called by the HLE through the x64 frame (RCX, RDX, the shadow space, 16-aligned),
+ *    many times, its result read back;
+ *  - malloc: blocks aligned to two pointers, 16 bytes on x64 (MOVAPS-safe), 8 on i386, as Windows' heaps align them;
+ *  - __declspec(thread): the TLS directory (tools/win64/link.mjs makes it), gs:[58h], the index; a TLS
+ *    callback the loader calls before the entry point, with the module and DLL_PROCESS_ATTACH.
+ * link: --dll msvcrt.dll=printf,sprintf,qsort,malloc,free */
+typedef unsigned long DWORD;
+typedef __SIZE_TYPE__ size_t;
+#define WINAPI __stdcall
+__declspec(dllimport) void WINAPI ExitProcess(unsigned);
+__declspec(dllimport) int printf(const char *, ...);
+__declspec(dllimport) int sprintf(char *, const char *, ...);
+__declspec(dllimport) void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
+__declspec(dllimport) void *malloc(size_t);
+__declspec(dllimport) void free(void *);
+
+void *_AddressOfReturnAddress(void);                              /* an MSVC intrinsic: where the return address lies */
+static int calls, misaligned;
+static int cmp(const void *a, const void *b) {
+  calls++;
+  /* x64: RSP + 8 is 16-aligned at a function's entry (where its return address lies); i386 promises 4. */
+#ifdef _WIN64
+  if (((size_t)_AddressOfReturnAddress() + 8) & 15) misaligned++;
+#endif
+  long long x = *(const long long *)a, y = *(const long long *)b;
+  return x < y ? -1 : x > y;
+}
+
+__declspec(thread) int tlsCounter = 40;
+static void *seenModule;
+static DWORD seenReason;
+static int seenCounter;
+static void __stdcall onTls(void *module, DWORD reason, void *reserved) {
+  seenModule = module; seenReason = reason; seenCounter = tlsCounter; tlsCounter += 2;
+}
+#pragma section(".CRT$XLB", read)
+__declspec(allocate(".CRT$XLB")) void (__stdcall *const tlsCallback)(void *, DWORD, void *) = onTls;
+
+void start(void) {
+  printf("printf: %d %s %u %x %c|%5d|%-4s|\n", -42, "str", 3000000000u, 0xbeef, 'z', 7, "ab");
+  printf("doubles: %.3f %g %e\n", 3.14159, 0.5, 12345.678);
+  printf("int64: %lld %llu %I64x\n", -1234567890123LL, 18000000000000000000ULL, 0x123456789abcLL);
+  printf("many: %d %d %d %d %d %d %d %d\n", 1, 2, 3, 4, 5, 6, 7, 8);
+  char buf[64];
+  int n = sprintf(buf, "%s-%03d-%.1f", "id", 9, 2.4);
+  printf("sprintf: %s (%d)\n", buf, n);
+
+  long long v[12] = { 5, -3, 99, 0, 42, 7, -100, 8, 1LL << 40, 2, 64, -1 };
+  qsort(v, 12, sizeof v[0], cmp);
+  printf("qsort:");
+  for (int i = 0; i < 12; i++) printf(" %lld", v[i]);
+  printf(" (%s, %s)\n", calls > 11 ? "compared" : "not compared", misaligned ? "stack misaligned" : "stack aligned");
+
+  int aligned = 1;
+  void *p[8];
+  for (int i = 0; i < 8; i++) { p[i] = malloc(i * 24 + 1); if ((size_t)p[i] & (2 * sizeof(void *) - 1)) aligned = 0; }
+  for (int i = 0; i < 8; i++) free(p[i]);
+  printf("malloc: %s\n", aligned ? "aligned to two pointers" : "misaligned");
+
+  printf("tls: callback %s, reason %lu, saw %d, now %d\n", seenModule ? "called" : "not called", seenReason, seenCounter, tlsCounter);
+  ExitProcess(3);
+}

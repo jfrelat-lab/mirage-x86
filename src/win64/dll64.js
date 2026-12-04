@@ -11,10 +11,12 @@ import { HLE_BASE } from '../hle/elfso.js';
 
 export const STUB64 = 16;
 
-/** The 16 bytes of the stub that traps with `id`. */
-export function stub64(id) {
-  const v = (HLE_BASE + id) >>> 0;
-  return [0x49, 0x89, 0xca, 0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255, 0x0f, 0x05, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc];
+/** The 16 bytes of the stub that traps with `id`. `keepEax`: `push rax` first instead of keeping RCX -- user32's
+ *  return stub (api.js's mirageReturn), entered by a `ret` with what the program's procedure returned in RAX. */
+export function stub64(id, keepEax = false) {
+  const v = (HLE_BASE + id) >>> 0, imm = [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  if (keepEax) return [0x50, 0xb8, ...imm, 0x0f, 0x05, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc];
+  return [0x49, 0x89, 0xca, 0xb8, ...imm, 0x0f, 0x05, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc];
 }
 
 /**
@@ -63,7 +65,7 @@ export function makeDll64(name, fns, base) {
     dv.setUint32(funcs + (f.ordinal - ordBase) * 4, o, true);
     if (f.name) exports.set(f.name, va);
     byOrdinal.set(f.ordinal, va);
-    if (!f.data) b.set(stub64(f.id), o);                   // a variable: 0 until the loader sets it
+    if (!f.data) b.set(stub64(f.id, f.keepEax), o);                   // a variable: 0 until the loader sets it
   });
   dv.setUint32(dir + 12, nameRva, true); dv.setUint32(dir + 16, ordBase, true);
   dv.setUint32(dir + 20, nFuncs, true); dv.setUint32(dir + 24, named.length, true);

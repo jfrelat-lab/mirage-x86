@@ -12,6 +12,7 @@ import { installBIOS } from '../../src/bios.js';
 import { win32Apis } from '../../src/win32/api.js';
 import { traceBackend } from '../../src/hle/trace.js';
 import { loadPE64 } from '../../src/win64/index.js';
+import { loadPE } from '../../src/win32/index.js';
 
 /** Run `exe` (bytes); returns { status, ended, out, err, instret, calls }. */
 export function runWin64(exe, { path = 'C:\\hello.exe', args = '', engine = 'interp', max = 2e10, trace = false, echo = false } = {}) {
@@ -26,6 +27,19 @@ export function runWin64(exe, { path = 'C:\\hello.exe', args = '', engine = 'int
   const ended = p.run(max);
   const dec = (b) => new TextDecoder().decode(Uint8Array.from(b));
   return { status: lx.status, ended, out: dec(out), err: dec(err), instret: p.cpu.instret, calls };
+}
+
+/** The same for an i386 `exe` on MIRAGE-WIN32 (src/win32): the reference a 64-bit build of the same source meets. */
+export function runWin32(exe, { path = 'C:\\hello.exe', args = '', maxSlices = 500 } = {}) {
+  const mc = new Machine({ memSize: 128 << 20, cpu: '686' });
+  installBIOS(mc);
+  const out = [], err = [];
+  const lx = installLinux(mc, { onOutput: (fd, b) => (fd === 2 ? err : out).push(...b) });
+  lx.epoch = 0;
+  loadPE(lx, mc.mem, mc.cpu, exe, { path, args, apis: win32Apis(), backend: traceBackend() });
+  for (let i = 0; i < maxSlices && !lx.done; i++) mc.runSlice(20000);
+  const dec = (b) => new TextDecoder().decode(Uint8Array.from(b));
+  return { status: lx.status, ended: lx.done ? 'exit' : 'limit', out: dec(out), err: dec(err) };
 }
 
 if (process.argv[1] && import.meta.url.endsWith('/run.mjs') && process.argv[1].endsWith('run.mjs')) {

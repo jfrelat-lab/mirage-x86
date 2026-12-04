@@ -556,7 +556,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     GetDlgItemTextW: ['pipi', (x, dlg, id, buf, n) => intoW(x, buf, n, (t, k) => A(user32, 'GetDlgItemTextA')(x, dlg, id, t, k))],
     WinHelpW: ['ppuu', () => 1],
     // wsprintfW(buf, fmt, ...) (cdecl): at most 1024 characters, as Windows.
-    wsprintfW: ['pp', (x, buf, fmt) => { const out = cprintf(x, wstr(x, fmt), (x.cpu.reg[4] >>> 0) + 12, true).slice(0, 1023); x.write(buf, wbytes(out)); return out.length; }, { cdecl: true }],
+    wsprintfW: ['pp', (x, buf, fmt) => { const out = cprintf(x, wstr(x, fmt), x.abi.argAt(2), true).slice(0, 1023); x.write(buf, wbytes(out)); return out.length; }, { cdecl: true }],
   });
   Object.assign(g32, {
     TextOutW: ['piipi', (x, hdc, X, Y, w, n) => { const s = wstr(x, w, n), p = x.win.heapAlloc(n + 1); try { x.write(p, Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff)); return A(gdi32, 'TextOutA')(x, hdc, X, Y, p, n); } finally { x.win.heapFree(p); } }],

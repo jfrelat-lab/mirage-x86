@@ -3,7 +3,7 @@
 // committed) run on cpu64's interpreter and its recompiler, against the output and exit code they must give.
 //   node tools/test-win64.mjs
 import { readFileSync } from 'fs';
-import { runWin64 } from './win64/run.mjs';
+import { runWin64, runWin32 } from './win64/run.mjs';
 import { peHeader64 } from '../src/win64/pe64.js';
 import { parseCoff, link } from './win64/link.mjs';
 
@@ -26,14 +26,28 @@ const exe = (n) => new Uint8Array(readFileSync(new URL(`./win64/${n}.exe`, impor
 const PROGRAMS = [
   { name: 'hello', args: 'one two', status: 7,
     out: 'hello, win64\nimage: MZ\ncmd: "C:\\hello.exe" one two\none two three\n' },
-  { name: 'pebfile', status: 0,
+  { name: 'pebfile', status: 0, x64only: true,
     out: 'pebfile.exe ntdll.dll kernel32.dll \nlstrlenA: 16\nat 4: efg\n' },
+  // msvcrt.dll in JavaScript: printf's variadic slots (a double in an integer register), qsort's comparison called
+  // through the x64 frame, malloc's alignment, a TLS variable and a TLS callback before the entry point.
+  { name: 'crt', status: 3,
+    out: 'printf: -42 str 3000000000 beef z|    7|ab  |\ndoubles: 3.142 0.5 1.234568e+04\nint64: -1234567890123 18000000000000000000 123456789abc\n' +
+      'many: 1 2 3 4 5 6 7 8\nsprintf: id-009-2.4 (10)\nqsort: -100 -3 -1 0 2 5 7 8 42 64 99 1099511627776 (compared, stack aligned)\n' +
+      'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\n' },
 ];
 for (const engine of ['interp', 'rec']) {
   for (const p of PROGRAMS) {
     const r = runWin64(exe(p.name), { path: `C:\\${p.name}.exe`, args: p.args || '', engine, max: 1e7 });
     eq(`win64 ${engine}: ${p.name}.exe prints and exits as it must`, [r.ended, r.status, r.out, r.err], ['exit', p.status, p.out, '']);
   }
+}
+
+// The same sources built for i386 (tools/win64/x86, by the same clang and linker) on MIRAGE-WIN32: the reference.
+// What the 64-bit build prints, the 32-bit one must print too (and both what the test expects).
+for (const p of PROGRAMS.filter((q) => !q.x64only)) {
+  const x86 = new Uint8Array(readFileSync(new URL(`./win64/x86/${p.name}.exe`, import.meta.url)));
+  const r = runWin32(x86, { path: `C:\\${p.name}.exe`, args: p.args || '' });
+  eq(`win32: the i386 build of ${p.name}.c prints and exits as the x64 one must`, [r.ended, r.status, r.out, r.err], ['exit', p.status, p.out, '']);
 }
 
 // The linker on an object made here: a REL32 call to an import with no dllimport goes through a thunk

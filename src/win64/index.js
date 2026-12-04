@@ -25,7 +25,8 @@ import { hleDispatch } from '../hle/index.js';
 import { BASES } from '../win32/index.js';
 import { makeDll64 } from './dll64.js';
 import { peHeader64, mapImage64, relocate64, readImports64, readExports64 } from './pe64.js';
-import { X64 } from './abi.js';
+import { adapt64, abi64 } from './abi.js';
+import { makeHeap, HEAP_BASE } from '../win32/heap.js';
 
 const PAGE = 0x1000, TWO32 = 4294967296;
 export const STOP = -1;                                            // a RIP no instruction has: the run's end
@@ -33,7 +34,6 @@ const LOW_LIMIT = 0x7fff0000;                                       // what a po
 const REBASE = 0x00400000;                                          // where an image linked above that goes
 const TEB = 0x7ffdc000, PEB = 0x7ffdf000;                           // TEB64 is 1838h bytes: two pages
 const STACK_TOP = 0x130000, STACK_RESERVE = 0x100000;
-const HEAP = 0x20000000, HEAP_END = 0x3f000000;                     // below lx's own allocations (40000000h)
 
 /** Whether `b` is a 64-bit Windows program. */
 export const isWin64 = (b) => peHeader64(b) !== null;
@@ -64,22 +64,9 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   lx.lazy.push([base, base + h.sizeImage]);
   mapImage64(io, exe, h, base);
   relocate64(io, h, base);
-  if (base < HEAP_END && base + h.sizeImage > HEAP) throw new Error('mirage-win64: the image lies where the heap goes');
 
-  // ---- the heap: 16-byte aligned blocks (x64's HeapAlloc alignment), a 16-byte header holding the size ----
-  lx.lazy.push([HEAP, HEAP_END]);
-  let heapNext = HEAP;
-  const freeBySize = new Map();
-  const heapAlloc = (n) => {
-    const size = Math.ceil(Math.max(n, 1) / 16) * 16, free = freeBySize.get(size);
-    if (free && free.length) return free.pop();
-    if (heapNext + 16 + size > HEAP_END) throw new Error(`mirage-win64: the heap is full (${n} bytes asked)`);
-    const p = heapNext + 16; heapNext = p + size;
-    w32(p - 16, size);
-    return p;
-  };
-  const heapSize = (p) => (p ? rdU32(p - 16) : 0);
-  const heapFree = (p) => { if (!p) return; const s = heapSize(p); if (!freeBySize.has(s)) freeBySize.set(s, []); freeBySize.get(s).push(p); };
+  // ---- the heap: Win32's (src/win32/heap.js), its blocks 16-byte aligned as x64's HeapAlloc gives them ----
+  const { heapAlloc, heapFree, heapSize } = makeHeap(lx, base, h.sizeImage, { unit: 16, who: 'mirage-win64' });
   const ustr = (s) => { const p = heapAlloc(2 * s.length + 2); const b = new Uint8Array(2 * s.length + 2); for (let i = 0; i < s.length; i++) b[2 * i] = s.charCodeAt(i) & 255, b[2 * i + 1] = s.charCodeAt(i) >> 8; lx.wrBytes(p, b); return { p, len: 2 * s.length }; };
   const unicodeString = (at, s) => { const u = ustr(s); w16(at, u.len); w16(at + 2, u.len + 2); w64(at + 8, u.p); };   // UNICODE_STRING64
 
@@ -103,7 +90,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   unicodeString(params + 0x60, path);                                 // ImagePathName
   unicodeString(params + 0x70, `"${path}"${args ? ' ' + args : ''}`); // CommandLine
   w64(PEB + 0x20, params);
-  w64(PEB + 0x30, HEAP);                                              // ProcessHeap
+  w64(PEB + 0x30, HEAP_BASE);                                         // ProcessHeap
   w32(PEB + 0x118, 5); w32(PEB + 0x11c, 1); w16(PEB + 0x120, 2600);   // OSMajorVersion 5.1 (XP's, Win32's), build 2600
   w32(PEB + 0x124, 2);                                                // OSPlatformId: VER_PLATFORM_WIN32_NT
 
@@ -122,9 +109,9 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   const table = [], images = new Map(), dataInits = [];
   for (const api of apis) {
     const fns = Object.entries(api.fns).map(([name, [sig, fn, opt = {}]]) => {
-      const ad = X64[name];                                             // its x64 argument list, where it differs (abi.js)
-      table.push({ name: `${api.dll}!${name}`, sig: ad ? ad[0] : sig, fn: ad ? ad[1](fn) : fn });
-      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, data: !!opt.data };
+      const [s64, f64] = adapt64(name, sig, fn);                       // its x64 argument list, where it differs (abi.js)
+      table.push({ name: `${api.dll}!${name}`, sig: s64, fn: f64 });
+      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, data: !!opt.data, keepEax: !!opt.keepEax };
     });
     images.set(api.dll.toLowerCase(), { name: api.dll, fns });
   }
@@ -186,6 +173,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   };
   const x = hleDispatch(lx, machine.mem, machine.cpu, table, backend);
   x.win = win; x.cpu64 = c;
+  x.abi = abi64(x, c, { teb: TEB });
   for (const d of dataInits) { const v = d.fn(x); w64(d.at, typeof v === 'number' ? v >>> 0 : 0); }
 
   let skew = 0;                                                        // guest time moved on while the thread waited
@@ -195,6 +183,9 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     const id = (cpu.rl[0] >>> 0) - HLE_BASE, f = table[id];
     if (!f) throw new Error(`mirage-win64: SYSCALL ${cpu.rl[0] >>> 0} at ${(cpu.rip - 2).toString(16)}, not a stub's`);
     const sig = f.sig, rsp = cpu.get64(4), args = [];
+    // The four register arguments into the shadow space the caller left for them: a variadic function's
+    // arguments (printf's) then lie in memory one slot each, as x.abi.argAt reads them.
+    for (let i = 0; i < 4; i++) { x.w32(rsp + 8 + 8 * i, cpu.rl[ARG_REGS[i]]); x.w32(rsp + 12 + 8 * i, cpu.rh[ARG_REGS[i]]); }
     for (let i = 0; i < sig.length; i++) {
       const t = sig[i];
       if (i < 4) {
@@ -239,6 +230,36 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   c.set64(3, PEB); c.set64(1, PEB);                                    // RCX, RBX: the PEB, as RtlUserThreadStart's
   c.set64(2, base + h.entry);                                          // RDX: the entry point
   c.rip = base + h.entry;
+  // Static TLS (__declspec(thread)): IMAGE_TLS_DIRECTORY64 -- StartAddressOfRawData, EndAddressOfRawData,
+  // AddressOfIndex, AddressOfCallBacks (VAs, 8 bytes each), SizeOfZeroFill. The thread's copy of the template,
+  // its address in an array at TEB+58h (ThreadLocalStoragePointer) by index; the index (0: one module) written
+  // where the directory says. The callbacks, void cb(PVOID module, DWORD reason, PVOID), run before the entry
+  // point with DLL_PROCESS_ATTACH, as Windows' loader runs them: a stub of code made here makes the calls.
+  const tlsDir = h.dirs[9];
+  if (tlsDir && tlsDir.rva && tlsDir.size >= 40) {
+    const t = base + tlsDir.rva, r64 = (a) => rdU32(a) + rdU32(a + 4) * TWO32;
+    const start = r64(t), end = r64(t + 8), index = r64(t + 16), cbs = r64(t + 24), zero = rdU32(t + 32);
+    if (index) w32(index, 0);
+    const block = heapAlloc(Math.max(16, end - start + zero)), arr = heapAlloc(16);
+    if (end > start) lx.wrBytes(block, lx.rdBytes(start, end - start));
+    if (zero) lx.wrBytes(block + (end - start), new Uint8Array(zero));
+    w64(arr, block); w64(TEB + 0x58, arr);
+    const callbacks = [];
+    for (let a = cbs; a && r64(a); a += 8) callbacks.push(r64(a));
+    if (callbacks.length) {
+      const code = [0x48, 0x83, 0xec, 0x28];                                       // sub rsp, 28h: the shadow space, RSP 16-aligned
+      const imm64 = (v) => { for (let i = 0; i < 8; i++) code.push(Math.floor(v / 2 ** (8 * i)) & 255); };
+      for (const cb of callbacks) {
+        code.push(0x48, 0xb9); imm64(base);                                         // mov rcx, module
+        code.push(0xba, 1, 0, 0, 0, 0x45, 0x31, 0xc0);                              // mov edx, DLL_PROCESS_ATTACH; xor r8d, r8d
+        code.push(0x48, 0xb8); imm64(cb); code.push(0xff, 0xd0);                    // mov rax, cb; call rax
+      }
+      code.push(0x48, 0x83, 0xc4, 0x28, 0x48, 0xb8); imm64(base + h.entry); code.push(0xff, 0xe0);   // add rsp, 28h; jmp entry
+      const at = heapAlloc(code.length);
+      lx.wrBytes(at, Uint8Array.from(code));
+      c.rip = at;
+    }
+  }
   lx.done = false; lx.status = 0; lx.signal = 0;
   lx.exe = path;
 

@@ -816,12 +816,12 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     // them: HotSpot (the Java 2 Runtime's VM) reads its thread there with fs:[E10h + 4 * index] and stops
     // at start-up ("threadLocalStorage.cpp") when that is not what TlsGetValue answers.
     TlsSetValue: ['up', (x, i, v) => {
-      if (i < 64) { x.w32((x.cpu.base[4] + 0xe10 + 4 * i) >>> 0, v >>> 0); return 1; }
+      if (i < 64) { x.abi.wr(x.abi.tlsSlot(i), v); return 1; }
       st.tls ||= new Map(); const id = x.lx.pid; if (!st.tls.has(id)) st.tls.set(id, new Map()); st.tls.get(id).set(i, v >>> 0); return 1;
     }],
     // TlsGetValue clears the last error when it succeeds, as Windows does, so that a value of 0 tells from a
     // failure: Warcraft III reads its thread's table so, and took the 57h (ERROR_INVALID_PARAMETER) left there for one.
-    TlsGetValue: ['u', (x, i) => { setError(x, 0); if (i < 64) return x.r32((x.cpu.base[4] + 0xe10 + 4 * i) >>> 0); return (st.tls && st.tls.get(x.lx.pid) && st.tls.get(x.lx.pid).get(i)) || 0; }],
+    TlsGetValue: ['u', (x, i) => { setError(x, 0); if (i < 64) return x.abi.rd(x.abi.tlsSlot(i)); return (st.tls && st.tls.get(x.lx.pid) && st.tls.get(x.lx.pid).get(i)) || 0; }],
     // Interlocked: one CPU at a time runs here, so a read and a write are atomic; the new value returned.
     InterlockedIncrement: ['p', (x, p) => { const v = (x.r32(p) + 1) | 0; x.w32(p, v); return v; }],
     InterlockedDecrement: ['p', (x, p) => { const v = (x.r32(p) - 1) | 0; x.w32(p, v); return v; }],
@@ -900,9 +900,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       let v;
       if (c === '%') v = '%';
       else if (c === 'f' || c === 'g') { v = x.f64(ap).toFixed(prec === undefined ? 6 : +prec); ap += 8; }
-      else if (c === 's') { v = x.str(x.r32(ap)); if (prec !== undefined) v = v.slice(0, +prec); ap += 4; }
-      else if (c === 'c') { v = String.fromCharCode(x.r32(ap) & 255); ap += 4; }
-      else { const n = x.r32(ap); ap += 4; v = c === 'x' ? n.toString(16) : c === 'X' ? n.toString(16).toUpperCase() : c === 'u' ? String(n) : String(n | 0); if (prec !== undefined && c !== 'c') v = v.padStart(+prec, '0'); }
+      else if (c === 's') { v = x.str(x.r32(ap)); if (prec !== undefined) v = v.slice(0, +prec); ap += x.abi.slot; }
+      else if (c === 'c') { v = String.fromCharCode(x.r32(ap) & 255); ap += x.abi.slot; }
+      else { const n = x.r32(ap); ap += x.abi.slot; v = c === 'x' ? n.toString(16) : c === 'X' ? n.toString(16).toUpperCase() : c === 'u' ? String(n) : String(n | 0); if (prec !== undefined && c !== 'c') v = v.padStart(+prec, '0'); }
       if (width) v = flags.includes('-') ? v.padEnd(+width) : v.padStart(+width, flags.includes('0') && c !== 's' ? '0' : ' ');
       out += v;
     }
@@ -2065,39 +2065,37 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     const h = Array.isArray(m) ? (m[3] ?? st.hwnd) : 0;
     // An lParam given as a function is read when the message goes (CreateWindow's WM_SIZE: the size
     // its WM_CREATE may have changed).
-    const c = x.cpu, fn = Array.isArray(m) ? procOf(h) : m.fn, args = Array.isArray(m) ? [h, m[0], m[1], typeof m[2] === 'function' ? m[2]() : m[2]] : m.args;
+    const fn = Array.isArray(m) ? procOf(h) : m.fn, args = Array.isArray(m) ? [h, m[0], m[1], typeof m[2] === 'function' ? m[2]() : m[2]] : m.args;
     if (Array.isArray(m) && m[0] === 0x0f) ncPaint(x, h);
-    let sp = c.reg[4] >>> 0;
-    for (const v of [...args].reverse()) { sp -= 4; x.w32(sp, v >>> 0); }
-    sp -= 4; x.w32(sp, ret); c.reg[4] = sp; c.eip = fn;
+    x.abi.enter(fn, args, ret);                                       // stdcall's frame, or x64's (src/win64)
   };
   const back = (x) => x.win.proc(x.win.load('user32.dll'), 2600);
   const send = (x, msgs, result, pop) => {
     msgs = msgs.filter((m) => !Array.isArray(m) || procOf(m[3] ?? st.hwnd));
     if (!msgs.length) return result(0);
-    const esp0 = x.cpu.reg[4] >>> 0;                                  // the caller's return address, its arguments above
+    const esp0 = x.abi.sp();                                          // the caller's return address, its arguments above
     sendsOf(x).push({ msgs: msgs.slice(1), result, pop, esp0 });
     callProc(x, msgs[0], back(x));
     return 0;
   };
   const mirageReturn = (x) => {
-    const c = x.cpu, eax = x.r32(c.reg[4] >>> 0), sends = sendsOf(x);  // pushed by its stub
+    const abi = x.abi, eax = abi.rd(abi.sp()), sends = sendsOf(x);    // pushed by its stub
     // A call returns below the frame it was made from (its arguments, its return address, EAX pushed).
     // Calls whose frame is below this one were abandoned: an exception handler jumped out of them (seh).
-    while (sends.length > 1 && sends[sends.length - 1].esp0 < (c.reg[4] >>> 0)) sends.pop();
+    while (sends.length > 1 && sends[sends.length - 1].esp0 < abi.sp()) sends.pop();
     const f = sends[sends.length - 1];
-    if (f.msgs.length) { c.reg[4] = f.esp0; callProc(x, f.msgs.shift(), back(x)); return eax; }
+    if (f.msgs.length) { abi.setSp(f.esp0); callProc(x, f.msgs.shift(), back(x)); return eax; }
     // `result` runs on the API's own frame (its return address and arguments still on the stack): one
     // that sends again (DefDlgProc's FALSE going on to DefWindowProc, which sends WM_ERASEBKGND) starts
     // its sequence from that frame, and it is that sequence's end that returns to the caller. Run after
     // the frame was taken off, a nested send found no return address there, and the stack drifted.
     sends.pop();
-    const depth = sends.length, ret = x.r32(f.esp0);
-    c.reg[4] = f.esp0;
+    const depth = sends.length;
+    abi.setSp(f.esp0);
     const r = f.result(eax);
     if (st.resumed) { st.resumed = false; return r; }                // an exception's context resumed (seh)
     if (sends.length > depth) return r;                           // a new sequence: it returns, later
-    c.reg[4] = (f.esp0 + 4 + f.pop) >>> 0; c.eip = ret;
+    abi.leave(f.esp0, f.pop);                                         // the API's own return: past its arguments (stdcall)
     return r;
   };
   /*
@@ -2118,10 +2116,10 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     for (let i; (i = st.sent.findIndex((r) => r.tid === me)) >= 0;) {
       const r = st.sent.splice(i, 1)[0];
       if (!procOf(r.hwnd)) { r.result = 0; r.done = true; continue; }
-      const c = x.cpu, at = (c.eip - 2) >>> 0, n = c.reg[0];
+      const again = x.abi.again(), n = again.id;                     // the call made again, its arguments as they were
       // Answered, the sender runs next, as Windows wakes it: AWT's shutdown hook sent WM_AWT_QUIT and,
       // reading its answer only once the toolkit's thread had ended, found the toolkit gone and waited for ever.
-      return send(x, [[r.msg, r.wp, r.lp, r.hwnd]], (eax) => { r.result = eax; r.done = true; x.lx.runNext(r.from); c.eip = at; st.resumed = true; return n; }, 0);
+      return send(x, [[r.msg, r.wp, r.lp, r.hwnd]], (eax) => { r.result = eax; r.done = true; x.lx.runNext(r.from); again(); st.resumed = true; return n; }, 0);
     }
     return null;
   };
@@ -2537,7 +2535,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     }],
     LoadCursorA: ['pp', () => 0x10003], LoadIconA: ['pp', () => 0x10002], SetCursor: ['p', () => 0], AdjustWindowRect: ['pui', (x, r, style, menu) => user32.AdjustWindowRectEx[1](x, r, style, menu, 0)],
     // wsprintfA(buf, fmt, ...) (cdecl) and wvsprintfA(buf, fmt, va_list): at most 1024 characters, as Windows.
-    wsprintfA: ['pp', (x, buf, fmt) => { const out = formatC(x, x.str(fmt), (x.cpu.reg[4] >>> 0) + 12).slice(0, 1023); x.write(buf, ansi(out + '\0')); return out.length; }, { cdecl: true }],
+    wsprintfA: ['pp', (x, buf, fmt) => { const out = formatC(x, x.str(fmt), x.abi.argAt(2)).slice(0, 1023); x.write(buf, ansi(out + '\0')); return out.length; }, { cdecl: true }],
     wvsprintfA: ['ppp', (x, buf, fmt, ap) => { const out = formatC(x, x.str(fmt), ap).slice(0, 1023); x.write(buf, ansi(out + '\0')); return out.length; }],
     // A program's own windows beyond the first (WinQuake's start-up dialog, made from its resources and
     // destroyed once the game window is up): a handle of their own, never on the screen here.
@@ -3714,7 +3712,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       x.write(p, b); return p;
     }, cd],
     sprintf: ['pp', (x, buf, fmt) => {
-      const out = formatC(x, x.str(fmt), (x.cpu.reg[4] >>> 0) + 12);
+      const out = formatC(x, x.str(fmt), x.abi.argAt(2));
       x.write(buf, new TextEncoder().encode(out + '\0'));
       return out.length;
     }, cd],

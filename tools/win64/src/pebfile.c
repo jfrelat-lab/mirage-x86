@@ -4,7 +4,8 @@
  *    BaseDllName at +58h (UNICODE_STRING64). It names each module, then finds kernel32's export lstrlenA by
  *    walking the export directory, as a packed intro finds its imports, and calls it.
  *  - CreateFileA's seven arguments (three on the stack above the shadow space), WriteFile's five, and
- *    SetFilePointerEx's LARGE_INTEGER by value in one register (two stack words on i386). */
+ *    SetFilePointerEx's LARGE_INTEGER by value in one register (two stack words on i386).
+ * x64 only: the offsets are the 64-bit structures', so there is no i386 build of it. */
 typedef unsigned long DWORD;
 typedef unsigned short WORD;
 typedef int BOOL;

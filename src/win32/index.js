@@ -17,6 +17,7 @@
 // Oracles: Windows XP's structures as Wine and ReactOS document them (winternl.h, ntdll/loader.c);
 // the same .exe under Wine in Docker i386.
 import { makeDll } from './dll.js';
+import { makeHeap, HEAP_BASE } from './heap.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { hleDispatch, argBytes } from '../hle/index.js';
 
@@ -24,7 +25,6 @@ const PAGE = 0x1000;
 const TEB = 0x7ffde000, PEB = 0x7ffdf000, FS_SEL = 0x3b;           // GDT entry 7, RPL 3: XP's FS
 const STACK_TOP = 0x130000, STACK_RESERVE = 0x100000;
 const THREAD_STACKS = 0x02000000;                                  // the other threads' stacks, 1 MB each
-const HEAP = 0x00140000, HEAP_SIZE = 0x01000000;                   // the process heap: the loader's lists, HeapAlloc
 export const BASES = { 'ntdll.dll': 0x7c900000, 'kernel32.dll': 0x7c800000, 'user32.dll': 0x7e410000, 'gdi32.dll': 0x77f10000,
   'opengl32.dll': 0x5ed00000, 'glu32.dll': 0x68b20000, 'winmm.dll': 0x76b40000, 'lz32.dll': 0x71b20000, 'msvcrt.dll': 0x77c10000,
   'advapi32.dll': 0x77dd0000, 'd3d9.dll': 0x4fdd0000, 'dsound.dll': 0x73f10000, 'shell32.dll': 0x7c9c0000, 'ole32.dll': 0x774e0000 };
@@ -89,88 +89,8 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   };
   mapImage(exe, h, base);
 
-  // ---- the process heap, the stack, the TEB and the PEB -------------------------------------------
-  // The heap: blocks of 8-byte multiples, each after an 8-byte header holding its size, a block freed
-  // kept on a list by size and handed out again. Its first segment runs from 140000h to the image (as
-  // XP's does, below the program); then segments of 256 MiB from 10000000h. A program that frees what
-  // it allocates (.kkrieger's texture generator, megabytes at a time) stays in the memory it had; with
-  // no reuse and no bound the heap grew into the image at 400000h and overwrote the program.
-  // Blocks above XP's VirtualMemoryThreshold (7F000h, 508 KiB) have pages of their own, from 20000000h,
-  // as XP gives them: freed, the pages go back to the machine and the span joins its free neighbours, to
-  // be handed out again first fit. A GameMaker game loading a room allocates tens of megabytes of buffers
-  // of sizes that never repeat; kept on the lists by size, they ran the machine out of memory a minute
-  // into the Undertale demo. Smaller blocks stay readable once freed, as in XP's heap: Diablo reads one
-  // after freeing it (from 64 KiB, its pages read as zeros and it called address 4).
-  // A program whose image is in that range (Unreal Tournament's is at 10900000h) has the segment cut
-  // around it: grown into it, the heap -- Direct3D 7's textures, hundreds of mipmap levels -- wrote over
-  // the program's data, and its allocator's vtable read as zero.
-  const imageEnd = base + Math.ceil(h.sizeImage / PAGE) * PAGE;
-  const around = (a, b) => (base < b && imageEnd > a ? [[a, base], [imageEnd, b]].filter(([s, e]) => e - s >= 0x100000) : [[a, b]]);
-  const segments = [[HEAP, Math.min(HEAP + HEAP_SIZE, base > HEAP ? base : HEAP + HEAP_SIZE)], ...around(0x10000000, 0x20000000)];
-  const BIG = 0x7f000, BIG_BASE = 0x20000000, BIG_END = 0x30000000;
-  for (const [a, b] of [...segments, [BIG_BASE, BIG_END]]) lx.lazy.push([a, b]);
-  let seg = 0, heapNext = HEAP + 8;
-  const freeBySize = new Map();
-  const bigFree = [[BIG_BASE, BIG_END]];                             // free spans, by address
-  const hw32 = (va, v) => lx.wrBytes(va, Uint8Array.of(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255));
-  const hr32 = (va) => { const b = lx.rdBytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
-  const bigAlloc = (size) => {
-    const len = Math.ceil((size + 16) / PAGE) * PAGE, i = bigFree.findIndex(([a, b]) => b - a >= len);
-    if (i < 0) throw new Error(`mirage-win32: the heap is full (${size} bytes asked)`);
-    const a = bigFree[i][0];
-    if (bigFree[i][1] - a === len) bigFree.splice(i, 1); else bigFree[i][0] += len;
-    hw32(a + 8, size);
-    return a + 16;
-  };
-  const bigRelease = (p) => {
-    const a = p - 16, b = a + Math.ceil((heapSize(p) + 16) / PAGE) * PAGE;
-    lx.release(a, b, false);                                         // still reserved: touched again, zeros
-    let i = bigFree.findIndex(([s]) => s > a); if (i < 0) i = bigFree.length;
-    bigFree.splice(i, 0, [a, b]);
-    if (i + 1 < bigFree.length && bigFree[i + 1][0] === b) bigFree[i][1] = bigFree.splice(i + 1, 1)[0][1];
-    if (i > 0 && bigFree[i - 1][1] === a) bigFree[i - 1][1] = bigFree.splice(i, 1)[0][1];
-  };
-  // Freed blocks from 64 KiB up to the big ones', by address, joined with their free neighbours: one is
-  // handed out first fit, split when what is left is itself as large. GameMaker Studio 2's runner
-  // (Deltarune) allocates and frees hundreds of megabytes of 128-500 KiB buffers whose sizes never
-  // repeat while it loads; reused only at their own size, they filled the heap.
-  const MID = 0x10000, midFree = [];
-  const midPut = (p, size) => {
-    let i = midFree.findIndex(([q]) => q > p); if (i < 0) i = midFree.length;
-    midFree.splice(i, 0, [p, size]);
-    const join = (k) => { const [a, s] = midFree[k], [b, t] = midFree[k + 1]; if (a + s + 8 !== b) return false; midFree[k][1] = s + 8 + t; hw32(a - 8, s + 8 + t); midFree.splice(k + 1, 1); return true; };
-    if (i + 1 < midFree.length) join(i);
-    if (i > 0) join(i - 1);
-  };
-  const midTake = (size) => {
-    const i = midFree.findIndex(([, s]) => s >= size);
-    if (i < 0) return 0;
-    const [p, s] = midFree.splice(i, 1)[0];
-    if (s - size - 8 >= MID) { hw32(p - 8, size); hw32(p + size, s - size - 8); midPut(p + size + 8, s - size - 8); }
-    return p;
-  };
-  const heapAlloc = (n) => {
-    const size = Math.ceil(Math.max(n, 1) / 8) * 8, free = freeBySize.get(size);
-    if (size >= BIG) return bigAlloc(size);
-    if (size >= MID) { const p = midTake(size); if (p) return p; }
-    if (free && free.length) return free.pop();
-    while (heapNext + size > segments[seg][1]) {
-      if (++seg >= segments.length) throw new Error(`mirage-win32: the heap is full (${n} bytes asked)`);
-      heapNext = segments[seg][0] + 8;
-    }
-    const p = heapNext; heapNext += size + 8;
-    hw32(p - 8, size);
-    return p;
-  };
-  const heapSize = (p) => (p ? hr32(p - 8) : 0);
-  const heapFree = (p) => {
-    if (!p) return;
-    if (p >= BIG_BASE && p < BIG_END) { bigRelease(p); return; }
-    const size = heapSize(p);
-    if (size >= MID) { midPut(p, size); return; }
-    if (!freeBySize.has(size)) freeBySize.set(size, []);
-    freeBySize.get(size).push(p);
-  };
+  // ---- the process heap (src/win32/heap.js), the stack, the TEB and the PEB --------------------------
+  const { heapAlloc, heapFree, heapSize } = makeHeap(lx, base, h.sizeImage);
   lx.lazy.push([STACK_TOP - STACK_RESERVE, STACK_TOP]);
   lx.mapRange(STACK_TOP - 0x3000, STACK_TOP, true);
   lx.mapRange(TEB, PEB + PAGE, true);
@@ -183,7 +103,7 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   w32(TEB + 0x18, TEB); w32(TEB + 0x20, 0x100); w32(TEB + 0x24, lx.pid);
   w32(TEB + 0x30, PEB);
   w32(PEB + 0x08, base);                                              // ImageBaseAddress
-  w32(PEB + 0x18, HEAP);                                              // ProcessHeap
+  w32(PEB + 0x18, HEAP_BASE);                                         // ProcessHeap
   w32(PEB + 0xa4, 5); w32(PEB + 0xa8, 1); w16(PEB + 0xac, 2600); w32(PEB + 0xb0, 2);   // Windows XP, build 2600, NT
   w32(PEB + 0x64, 1);                                                 // NumberOfProcessors
   lx.setDesc(FS_SEL >> 3, TEB, 0xfff, 0xf2, 0x40);                    // data, DPL 3, byte-granular, 32-bit
@@ -426,6 +346,7 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
     say: (t) => { if (lx.onOutput) lx.onOutput(2, enc.encode(`mirage-win32: ${t}\n`)); },
   };
   x = hleDispatch(lx, mem, cpu, table, backend);
+  x.abi = abi32(x, cpu);
   x.win = win;
   runDataInits();
   // A thread starts with its return address on a stub of kernel32 that ends the process (XP's
@@ -463,4 +384,33 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   cpu.fcw = 0x027f;                                                   // a Win32 process starts at 53 bits, not FNINIT's 0x037F
   lx.exe = path;
   return { modules, x, win };
+}
+
+/**
+ * The calling convention as the HLE's functions see it (`x.abi`), for what they do to the program's stack and
+ * registers themselves: calls into the program (api.js's send), the variadic arguments, the TLS slots. This one is
+ * i386's stdcall on the 32-bit CPU; src/win64 gives x64's. At a stub's trap, the stack pointer is at the API's
+ * return address (or, in user32's return stub, at the EAX it pushed).
+ */
+export function abi32(x, cpu) {
+  return {
+    slot: 4,
+    sp: () => cpu.reg[4] >>> 0, setSp: (v) => { cpu.reg[4] = v >>> 0; },
+    /** A slot's value (an argument, a return address, a pushed register). */
+    rd: (a) => x.r32(a), wr: (a, v) => x.w32(a, v >>> 0),
+    /** The address of the API's `i`-th argument. */
+    argAt: (i) => ((cpu.reg[4] >>> 0) + 4 + 4 * i) >>> 0,
+    /** Enter `fn` with `args` (stdcall: pushed right to left), returning to `ret`. */
+    enter: (fn, args, ret) => {
+      let sp = cpu.reg[4] >>> 0;
+      for (const v of [...args].reverse()) { sp -= 4; x.w32(sp, v >>> 0); }
+      sp -= 4; x.w32(sp, ret); cpu.reg[4] = sp; cpu.eip = fn;
+    },
+    /** Return from the API whose frame is at `sp0`: its return address, its `pop` bytes of arguments taken. */
+    leave: (sp0, pop) => { const ret = x.r32(sp0); cpu.reg[4] = (sp0 + 4 + pop) >>> 0; cpu.eip = ret; },
+    /** The call being answered, to be made again later: a function that puts the CPU back on its trap. */
+    again: () => { const at = (cpu.eip - 2) >>> 0, id = cpu.reg[0]; const f = () => { cpu.eip = at; }; f.id = id; return f; },
+    /** TLS slot `i` of the running thread (TEB.TlsSlots, E10h). */
+    tlsSlot: (i) => (cpu.base[4] + 0xe10 + 4 * i) >>> 0,
+  };
 }
