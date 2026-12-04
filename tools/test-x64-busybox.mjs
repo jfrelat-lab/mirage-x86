@@ -89,6 +89,12 @@ export const CASES = [
     ['a signal ends it', 'kill -TERM $$; echo not reached'],
     ['trap EXIT', 'trap "echo bye" EXIT; /w/bin/echo x | /w/bin/tr x y'],
     ['kill a child', '/w/bin/sleep 5 & kill $!; wait $!; echo st=$?'],
+    // Stage 7: a signal ends a wait (EINTR), the clock goes to the next deadline when everyone waits, a
+    // process that makes no system call is preempted, a signal's default from another process ends the shell.
+    ['a signal from a child ends the shell', '(kill -USR1 $$) & wait'],
+    ['a trapped signal interrupts wait', 'trap "echo got" USR1; (/w/bin/sleep 1; kill -USR1 $$) & wait; echo st=$?'],
+    ['everyone waits on the clock', '/w/bin/sleep 2 & /w/bin/sleep 1; echo one; wait; echo two'],
+    ['a loop without system calls is preempted', 'while :; do :; done & /w/bin/sleep 0; kill $!; wait $!; echo st=$?'],
   ].map(([n, script]) => ({ n: 'sh: ' + n, a: ['sh', '-c', script] })),
 ];
 /** sh's commands: busybox under their own names in /w/bin. */

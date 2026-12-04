@@ -202,5 +202,21 @@
  "sh: kill a child": {
   "stdout": "st=143\n",
   "status": 0
+ },
+ "sh: a signal from a child ends the shell": {
+  "stdout": "",
+  "status": 138
+ },
+ "sh: a trapped signal interrupts wait": {
+  "stdout": "got\nst=138\n",
+  "status": 0
+ },
+ "sh: everyone waits on the clock": {
+  "stdout": "one\ntwo\n",
+  "status": 0
+ },
+ "sh: a loop without system calls is preempted": {
+  "stdout": "st=143\n",
+  "status": 0
  }
 }

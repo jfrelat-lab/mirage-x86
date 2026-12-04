@@ -24,6 +24,7 @@ const PIE_BASE = 0x10000000;                 // a static PIE: below the scratch 
 const SCRATCH = 0x3ff00000, SCRATCH_SIZE = 0x10000;   // the kernel side's own page, below mmap's start
 export const STOP = -1;                      // a RIP no instruction has: cpu.run's end
 const EFAULT = 14, ENOSYS = 38, EINVAL = 22, EINTR = 4;
+const QUANTUM_CHECK = 1e5;                   // instructions between two looks at the quantum (linux.js's: 20 ms of guest time)
 
 /** cpu64's memory interface on lx's pages: virtual address -> mem.u8 offset, through a TLB. */
 export class LxMemory {
@@ -74,7 +75,7 @@ export class LxMemory {
 export const SYSCALL_NAMES = {
   0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap',
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
-  18: 'pwrite64', 19: 'readv', 20: 'writev', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise',
+  18: 'pwrite64', 19: 'readv', 20: 'writev', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise', 34: 'pause', 127: 'rt_sigpending', 130: 'rt_sigsuspend',
   32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 74: 'fsync',
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
@@ -93,7 +94,13 @@ export const SYSCALL_NAMES = {
 export function installLinux64(lx, machine, opts = {}) {
   const SYS = lx.SYS, u8 = machine.mem.u8;
   const mem = new LxMemory(lx, u8);
-  const k = { cpu: null, mem, trace: null, unimplemented: new Map(), blockRun: 0 };
+  const k = { cpu: null, mem, trace: null, unimplemented: new Map(), blockRun: 0, skew: 0, waiting: new Map() };
+  /*
+   * The guest's clock is the retired-instruction count (lx.now and lx.mono read machine.cpu.cycles), plus
+   * `k.skew`: the time the clock was moved on while every process waited for a deadline (a sleep, a
+   * futex's timeout), as linux.js moves cpu.cycles for i386. Kept apart from instret, which run's budget counts.
+   */
+  const tick = (c) => { machine.cpu.cycles = c.instret + k.skew; };
 
   const dv = () => new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const rd32 = (a) => { const p = lx.phys(a); if (p < 0) throw EFAULT; return dv().getUint32(p, true); };
@@ -260,7 +267,10 @@ export function installLinux64(lx, machine, opts = {}) {
     20: (a) => iovIn(a[1], a[2]) || call(146, a[0], SCRATCH, a[2]),            // writev
     21: (a) => call(33, a[0], a[1]),                                            // access
     22: (a) => call(42, a[0]),                                                  // pipe: int[2], the same
-    24: () => 0,                                                                // sched_yield
+    24: () => { lx.yieldAfter = true; return 0; },                             // sched_yield: the next one runs
+    34: () => call(29),                                                         // pause
+    127: (a) => call(176, a[0]),                                                // rt_sigpending: the same 8-byte set
+    130: (a) => call(179, a[0]),                                                // rt_sigsuspend
     28: () => 0,                                                                // madvise
     32: (a) => call(41, a[0]), 33: (a) => call(63, a[0], a[1]),                // dup, dup2
     40: (a) => {                                                                // sendfile: read then write, through the scratch page
@@ -347,25 +357,33 @@ export function installLinux64(lx, machine, opts = {}) {
     const n = c.get64(0), regs = [7, 6, 2, 10, 8, 9];
     const a = regs.map((r) => c.rl[r] >>> 0), s64 = (i) => c.get64(regs[i]);
     const name = SYSCALL_NAMES[n] || `sys_${n}`, sw = lx.switches;
-    if (k.trace) k.trace.push(name);
-    machine.cpu.cycles = c.instret;                                             // the guest's clock (lx.now, lx.mono)
+    if (k.trace && k.waiting.get(lx.pid) !== c.rip - 2) k.trace.push(name);   // a call that waits is traced once, not at each try
+    tick(c);                                                                    // the guest's clock (lx.now, lx.mono)
     const f = X[n];
     let r;
     if (!f) { k.unimplemented.set(n, (k.unimplemented.get(n) || 0) + 1); r = -ENOSYS; } else r = f(a, s64);
     mem.flush();
+    if (lx.done) { k.cpu.rip = STOP; if (c !== k.cpu) c.rip = STOP; return; }   // the run loop stops there
+    if (lx.switches !== sw) { k.blockRun = 0; return; }                         // it ended this process: the next one's registers are in
     if (r === lx.BLOCK) {                                                       // SYSCALL again on its next turn; another runs meanwhile
-      if (!lx.procs.length || ++k.blockRun > 2 * lx.procs.length + 2) throw new Error(`linux64: ${name} would wait, and nobody else can run`);
       c.rip -= 2;                                                               // RAX still holds the number
-      if (lx.sigPend.size && takeSignals(c, n)) { k.blockRun = 0; if (lx.done) { k.cpu.rip = STOP; c.rip = STOP; } return; }   // a signal ends the wait (or it runs again after)
-      lx.yieldTo();
+      k.waiting.set(lx.pid, c.rip);
+      // A signal ends the wait: EINTR, or the call again after the handler (SA_RESTART) -- as linux.js's lx.syscall.
+      if (lx.sigPend.size && takeSignals(c, n)) { k.blockRun = 0; k.waiting.delete(lx.pid); if (lx.done) { k.cpu.rip = STOP; c.rip = STOP; } return; }
+      if (lx.procs.length && ++k.blockRun <= lx.procs.length) { lx.yieldTo(); return; }
+      k.blockRun = 0;                                                           // every process waits
+      const w = lx.firstWake();
+      if (w === Infinity || lx.realTime) throw new Error(`linux64: ${name} would wait, and nobody else can run`);
+      const at = Math.ceil(w * (machine.cyclesPerSecond || 1e8));              // a deadline: the guest's clock goes to it
+      if (machine.cpu.cycles < at) { k.skew += at - machine.cpu.cycles; machine.cpu.cycles = at; }
       return;
     }
-    k.blockRun = 0;
-    if (lx.done) { k.cpu.rip = STOP; if (c !== k.cpu) c.rip = STOP; return; }   // the run loop stops there
-    if (lx.switches !== sw) return;                                             // it ended this process: the next one's registers are in
+    k.blockRun = 0; lx.wake = null; k.waiting.delete(lx.pid);                  // a wait's deadline is its own
     if (c !== k.cpu) c.rip = STOP;                                              // execve: a new CPU64 runs from here
     if (r !== KEEP) k.cpu.set64(0, r ?? 0);
-    if (lx.sigPend.size && takeSignals(k.cpu) && lx.done) { k.cpu.rip = STOP; c.rip = STOP; }   // a signal's default: the end
+    if (lx.sigPend.size && takeSignals(k.cpu) && lx.done) { k.cpu.rip = STOP; c.rip = STOP; return; }   // a signal's default: the end
+    // A sleep of 0 or sched_yield gives way once its result is in (the quantum is k.run's business).
+    if (lx.yieldAfter) { lx.yieldAfter = false; if (lx.procs.length && !lx.done) lx.yieldTo(); }
   };
 
   /** Map an ELF64 x86-64 static program and build its initial stack (System V ABI, 3.4.1). */
@@ -435,12 +453,20 @@ export function installLinux64(lx, machine, opts = {}) {
     lx.done = false; lx.status = 0; lx.signal = 0;
   };
 
+  /** The clock's preemption, as linux.js's for i386: a process that computes without system calls gives
+   *  way once its quantum is spent, between two instructions (here, two blocks). run calls it between
+   *  slices; the lockstep harness after each block, on both machines. */
+  k.preempt = () => { if (lx.procs.length && !lx.done && k.cpu.rip !== STOP) { tick(k.cpu); machine.preempt(); } };
+
   /** Run until the program exits or `max` instructions retire. A fault ends it with its signal. */
   k.run = (max = 1e10) => {
     const end = k.cpu.instret + max;
     while (!lx.done && k.cpu.instret < end) {
       const c = k.cpu;                                                          // another process's after a switch or an execve
-      try { c.run(STOP, Math.min(1e6, end - c.instret)); } catch (e) {
+      try {
+        c.run(STOP, Math.min(QUANTUM_CHECK, end - c.instret));
+        k.preempt();
+      } catch (e) {
         const sig = e instanceof PageFault ? 11 : e instanceof CpuFault ? (e.vector === 0 ? 8 : e.vector === 6 ? 4 : 11) : 0;
         if (!sig) throw e;
         k.fault = { sig, rip: c.rip, what: e.message };

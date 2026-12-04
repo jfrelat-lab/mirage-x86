@@ -49,7 +49,8 @@ const SCRATCH_LANE = (i) => (i >> 2) === 16 || (i >> 2) === 17 || (i >> 2) === 2
 
 export function lockstepElf64(elf, argv, opts = {}) {
   const A = boot(elf, argv, { ...opts, engine: 'rec' }), B = boot(elf, argv, { ...opts, engine: 'interp' });
-  const a = A.k.cpu, b = B.k.cpu, max = opts.max ?? 2e9;
+  let a = A.k.cpu, b = B.k.cpu;
+  const max = opts.max ?? 2e9;
   const hx = (v) => (v >>> 0).toString(16);
   const state = (c) => {
     const s = { rip: c.rip, flags: c.flags & mask };
@@ -77,12 +78,15 @@ export function lockstepElf64(elf, argv, opts = {}) {
     blocks++;
     if (ea !== eb) { diff = `block at 0x${from.toString(16)}: fault ${ea} want ${eb}`; break; }
     if (ea) break;
+    A.k.preempt(); B.k.preempt();                                // the same instret on both: the same switch
+    a = A.k.cpu; b = B.k.cpu;                                    // an execve's new CPU64
     mask = ~ARITH | a.rec.liveIn(a.rip, STOP);
     if (same(a, b)) continue;
     const sa = state(a), sb = state(b);
     const d = Object.keys(sb).filter((k) => sa[k] !== sb[k]);
     { diff = `block at 0x${from.toString(16)} (${n} instructions): ${d.map((k) => `${k} ${String(sa[k]).slice(0, 60)} want ${String(sb[k]).slice(0, 60)}`).join('; ')}`; break; }
   }
+  if (!diff && !A.lx.done) diff = `not ended after ${a.instret} instructions`;
   if (!diff && Buffer.compare(Buffer.from(A.out[1]), Buffer.from(B.out[1]))) diff = 'stdout differs';
   return { blocks, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
 }

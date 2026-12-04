@@ -1601,6 +1601,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const endOther = (q, sig) => {
     const i = lx.procs.indexOf(q); if (i < 0) return;
     lx.procs.splice(i, 1);
+    if (q.pid === lx.rootPid) { lx.rootPid = lx.pid; exit(0, sig); return; }   // the first process: the run ends with its signal, as a container's does
     if (q.wasm && q.wasm.end) q.wasm.end();                              // an HLE node's Worker ends with it
     // Its frames only: the page directory holds the running process's mappings, not q's (clearing
     // q's addresses there took them from the killer — busybox timeout's watcher, after its kill).
