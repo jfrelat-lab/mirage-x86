@@ -70,14 +70,13 @@ export function lockstepElf64(elf, argv, opts = {}) {
     return true;
   };
   let blocks = 0, diff = null;
-  const step = (c, n) => { try { c.run(STOP, n); return null; } catch (e) { return e.message; } };
+  const step = (K, c, n) => { try { c.run(STOP, n); return null; } catch (e) { if (!K.k.faulted(e, c)) throw e; return e.message; } };
   while (!A.lx.done && a.instret < max && a.rip !== STOP) {
     const from = a.rip, before = a.instret;
-    const ea = step(a, 1), n = a.instret - before;
-    const eb = step(b, n);
+    const ea = step(A, a, 1), n = a.instret - before;
+    const eb = step(B, b, ea ? n + 1 : n);
     blocks++;
     if (ea !== eb) { diff = `block at 0x${from.toString(16)}: fault ${ea} want ${eb}`; break; }
-    if (ea) break;
     A.k.preempt(); B.k.preempt();                                // the same instret on both: the same switch
     a = A.k.cpu; b = B.k.cpu;                                    // an execve's new CPU64
     mask = ~ARITH | a.rec.liveIn(a.rip, STOP);

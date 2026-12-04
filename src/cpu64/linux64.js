@@ -83,7 +83,7 @@ export const SYSCALL_NAMES = {
   128: 'rt_sigtimedwait', 158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
   228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
-  293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 332: 'statx', 334: 'rseq', 439: 'faccessat2',
+  293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 324: 'membarrier', 332: 'statx', 334: 'rseq', 439: 'faccessat2',
 };
 
 /**
@@ -258,6 +258,8 @@ export function installLinux64(lx, machine, opts = {}) {
     const q = lx.futexWaiters.get(w.addr);
     if (q) { const i = q.indexOf(lx.pid); if (i >= 0) q.splice(i, 1); if (!q.length) lx.futexWaiters.delete(w.addr); }
   };
+  /** Mapped or unmapped behind the CPU's back (a library's code, MAP_FIXED over code run before): its decoded and translated blocks go. */
+  const dropCode = (a, n) => { const c = k.cpu; if (n > 0 && a < c.codeHi && a + n > c.codeLo) c.smc(a, n); };
   /** A NULL-ended array of 8-byte pointers (all below 4 GB here) as an i386 one of 4-byte pointers at `at`. */
   const ptrs32 = (p, at) => {
     if (!p) return 0;
@@ -314,10 +316,12 @@ export function installLinux64(lx, machine, opts = {}) {
     9: (a, s64) => {                                                            // mmap: a byte offset; mmap2 takes pages
       const off = s64(5);
       if (off % PAGE) return -EINVAL;
-      return call(192, a[0], a[1], a[2], a[3], a[4], off / PAGE);
+      const r = call(192, a[0], a[1], a[2], a[3], a[4], off / PAGE);
+      if (r > 0) dropCode(r, a[1]);
+      return r;
     },
     10: (a) => call(125, a[0], a[1], a[2]),                                     // mprotect
-    11: (a) => call(91, a[0], a[1]),                                            // munmap
+    11: (a) => { dropCode(a[0], a[1]); return call(91, a[0], a[1]); },         // munmap
     12: (a) => call(45, a[0]),                                                  // brk
     13: (a) => {                                                                // rt_sigaction: { handler, flags, restorer, mask } of 8 bytes each
       const [sig, act, oact] = a;
@@ -427,6 +431,10 @@ export function installLinux64(lx, machine, opts = {}) {
     292: (a) => call(330, a[0], a[1], a[2]), 293: (a) => call(331, a[0], a[1]),   // dup3, pipe2
     302: (a) => call(340, a[0], a[1], a[2], a[3]),                             // prlimit64: struct rlimit64, the same
     318: (a) => call(355, a[0], a[1], a[2]),                                    // getrandom
+    334: () => -ENOSYS,                                                         // rseq: glibc goes on without it
+    // membarrier: one thread runs at a time here, so every barrier holds already. QUERY answers GLOBAL,
+    // PRIVATE_EXPEDITED and its REGISTER (musl's ld.so registers at start-up, dlopen issues one).
+    324: (a) => (a[0] === 0 ? 1 | 8 | 16 : a[0] === 1 || a[0] === 8 || a[0] === 16 ? 0 : -EINVAL),
   };
 
   /** SYSCALL: RAX the number, RDI RSI RDX R10 R8 R9 the arguments; RCX and R11 were set by the CPU. */
@@ -466,37 +474,73 @@ export function installLinux64(lx, machine, opts = {}) {
     if (lx.yieldAfter) { lx.yieldAfter = false; if (lx.procs.length && !lx.done) lx.yieldTo(); }
   };
 
-  /** Map an ELF64 x86-64 static program and build its initial stack (System V ABI, 3.4.1). */
-  k.load = (elf, argv = ['a.out'], envp = []) => {
+  /** An ELF64 x86-64 file's header and program headers. */
+  const parseElf = (elf) => {
     const d = new DataView(elf.buffer, elf.byteOffset, elf.byteLength);
     if (elf.length < 64 || d.getUint32(0, false) !== 0x7f454c46) throw new Error('linux64: not an ELF file');
     if (elf[4] !== 2 || d.getUint16(18, true) !== 62) throw new Error('linux64: not an ELF64 x86-64 program');
     const type = d.getUint16(16, true);
     if (type !== 2 && type !== 3) throw new Error('linux64: neither an executable nor a PIE');
     const u64 = (o) => d.getUint32(o, true) + d.getUint32(o + 4, true) * TWO32;
-    const entry0 = u64(24), phoff = u64(32), phentsize = d.getUint16(54, true), phnum = d.getUint16(56, true);
-    const ph = [];
-    for (let i = 0; i < phnum; i++) {
-      const o = phoff + i * phentsize;
-      ph.push({ type: d.getUint32(o, true), flags: d.getUint32(o + 4, true), off: u64(o + 8), va: u64(o + 16), filesz: u64(o + 32), memsz: u64(o + 40) });
+    const h = { type, entry: u64(24), phoff: u64(32), phentsize: d.getUint16(54, true), phnum: d.getUint16(56, true), ph: [] };
+    for (let i = 0; i < h.phnum; i++) {
+      const o = h.phoff + i * h.phentsize;
+      h.ph.push({ type: d.getUint32(o, true), flags: d.getUint32(o + 4, true), off: u64(o + 8), va: u64(o + 16), filesz: u64(o + 32), memsz: u64(o + 40) });
     }
-    if (ph.some((p) => p.type === 3)) throw new Error('linux64: a dynamic program (PT_INTERP); static ones only so far');
-    const bias = type === 3 ? PIE_BASE : 0;
-    lx.prepareSpace();
+    return h;
+  };
+  /** The page-aligned span of an image's PT_LOAD segments: [lowest, end). */
+  const spanOf = (h) => {
+    const loads = h.ph.filter((p) => p.type === 1);
+    return [Math.floor(Math.min(...loads.map((p) => p.va)) / PAGE) * PAGE, Math.ceil(Math.max(...loads.map((p) => p.va + p.memsz)) / PAGE) * PAGE];
+  };
+  /**
+   * Map an image's PT_LOAD segments at `bias`, as fs/binfmt_elf.c maps them: the file by whole pages from
+   * p_offset - pageoff(p_vaddr); past p_filesz the rest of the page is cleared; the bss beyond it is fresh
+   * zero pages. Returns { phdr (where its program headers are mapped), top (its end) }.
+   */
+  const mapImage = (elf, h, bias) => {
     let top = 0, phdr = 0;
-    for (const p of ph) {
+    for (const p of h.ph) {
       if (p.type === 6) phdr = p.va + bias;                                     // PT_PHDR
       if (p.type !== 1) continue;                                               // PT_LOAD
-      const va = p.va + bias, w = (p.flags & 2) !== 0;
-      if (va + p.memsz > SCRATCH) throw new Error('linux64: a segment above 0x3ff00000');
-      // As fs/binfmt_elf.c maps it: the file by whole pages from p_offset - pageoff(p_vaddr); past
-      // p_filesz the rest of the page is cleared; the bss beyond it is fresh zero pages.
-      const po = va & 0xfff, end = va + p.memsz, fileEnd = va + p.filesz;
+      const va = p.va + bias, w = (p.flags & 2) !== 0, end = va + p.memsz;
+      if ((va < SCRATCH + SCRATCH_SIZE && end > SCRATCH) || end > STACK_TOP - STACK_MAX) throw new Error(`linux64: a segment at 0x${va.toString(16)} over the scratch page or the stack`);
+      const po = va & 0xfff, fileEnd = va + p.filesz;
       lx.mapRange(va - po, end, w);
       const pageEnd = Math.min(Math.ceil(end / PAGE) * PAGE, Math.ceil(fileEnd / PAGE) * PAGE);
       for (let x = va - po, o = p.off - po; x < pageEnd; x++, o++) u8[lx.phys(x)] = x < fileEnd && o < elf.length ? elf[o] : 0;
-      if (!phdr && p.off <= phoff && phoff < p.off + p.filesz) phdr = va + (phoff - p.off);
+      if (!phdr && p.off <= h.phoff && h.phoff < p.off + p.filesz) phdr = va + (h.phoff - p.off);
       top = Math.max(top, end);
+    }
+    return { phdr, top };
+  };
+
+  /**
+   * Map an ELF64 x86-64 program and build its initial stack (System V ABI, 3.4.1). A dynamic one (PT_INTERP)
+   * gets its interpreter too, read from the file system and mapped where mmap starts (lx.mmapNext, which
+   * then goes past it), as a kernel maps ld.so: the CPU starts at the interpreter's entry, AT_BASE says where
+   * the interpreter is and AT_ENTRY where the program starts; the interpreter maps the rest itself.
+   */
+  k.load = (elf, argv = ['a.out'], envp = []) => {
+    const h = parseElf(elf), interp = h.ph.find((p) => p.type === 3);
+    const bias = h.type === 3 ? PIE_BASE : 0;
+    let ib = null, ih = null, iname = '';
+    if (interp) {                                                               // read before the old image goes
+      iname = new TextDecoder().decode(elf.subarray(interp.off, interp.off + interp.filesz)).replace(/\0[^]*$/, '');
+      ib = lx.readFile(iname);
+      if (!ib) throw new Error(`linux64: the program's interpreter ${iname} is not in the file system`);
+      ih = parseElf(ib);
+      if (ih.type !== 3) throw new Error(`linux64: the interpreter ${iname} is not position-independent`);
+    }
+    lx.prepareSpace();
+    const { phdr, top } = mapImage(elf, h, bias);
+    let start = h.entry + bias, base = 0;
+    if (ih) {
+      const [lo, hi] = spanOf(ih);
+      base = lx.mmapNext - lo; lx.mmapNext += hi - lo;
+      mapImage(ib, ih, base);
+      start = ih.entry + base;
     }
     lx.mapRange(SCRATCH, SCRATCH + SCRATCH_SIZE, true);
     lx.brkStart = lx.brk = Math.ceil(top / PAGE) * PAGE;                        // x86-64: start_brk = ELF_PAGEALIGN(elf_brk)
@@ -517,8 +561,10 @@ export function installLinux64(lx, machine, opts = {}) {
     sp -= 16; const random = sp;
     put(random, Uint8Array.from({ length: 16 }, (_, i) => (i * 73 + 41) & 0xff));   // AT_RANDOM: fixed, so runs repeat
     // AT_HWCAP is CPUID.1:EDX (cpu.js's CPUID1_EDX): what cpu64 implements.
-    const auxv = [[3, phdr], [4, phentsize], [5, phnum], [6, PAGE], [7, 0], [8, 0], [9, entry0 + bias], [11, 0], [12, 0],
-      [13, 0], [14, 0], [16, CPUID1_EDX], [17, 100], [23, 0], [25, random], [26, 0], [31, execfn], [15, platform], [0, 0]];
+    // AT_HWCAP2 0; AT_SECURE 0; no AT_SYSINFO_EHDR (no vDSO: glibc and musl make the system calls);
+    // AT_MINSIGSTKSZ 2048, MINSIGSTKSZ of the x86 uapi headers (the frame this kernel builds takes 440 bytes).
+    const auxv = [[3, phdr], [4, h.phentsize], [5, h.phnum], [6, PAGE], [7, base], [8, 0], [9, h.entry + bias], [11, 0], [12, 0],
+      [13, 0], [14, 0], [16, CPUID1_EDX], [17, 100], [23, 0], [25, random], [26, 0], [31, execfn], [15, platform], [51, 2048], [0, 0]];
     const words = [argv.length, ...argAddrs, 0, ...envAddrs, 0, ...auxv.flat()];
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
@@ -527,7 +573,7 @@ export function installLinux64(lx, machine, opts = {}) {
     if (k.cpu) c.instret = k.cpu.instret;                                      // execve: the machine's count goes on
     k.cpu = c;
     c.set64(4, sp);
-    c.rip = entry0 + bias;
+    c.rip = start;
     c.onSyscall = syscall;
     mem.flush();
     lx.done = false; lx.status = 0; lx.signal = 0;
@@ -551,14 +597,22 @@ export function installLinux64(lx, machine, opts = {}) {
       try {
         c.run(STOP, Math.min(QUANTUM_CHECK, end - c.instret));
         k.preempt();
-      } catch (e) {
-        const sig = e instanceof PageFault ? 11 : e instanceof CpuFault ? (e.vector === 0 ? 8 : e.vector === 6 ? 4 : 11) : 0;
-        if (!sig) throw e;
-        k.fault = { sig, rip: c.rip, what: e.message };
-        lx.done = true; lx.signal = sig; lx.status = 128 + sig;
-      }
+      } catch (e) { if (!k.faulted(e, c)) throw e; }
     }
     return lx.done ? 'exit' : 'limit';
+  };
+  /**
+   * A fault (#PF, #UD, #DE...) ends its process with the signal, as the kernel's default: a child's end
+   * goes to its parent as a status, the others run on; the first process's ends the run (`k.fault` says
+   * where). False for an error that is no fault.
+   */
+  k.faulted = (e, c) => {
+    const sig = e instanceof PageFault ? 11 : e instanceof CpuFault ? (e.vector === 0 ? 8 : e.vector === 6 ? 4 : 11) : 0;
+    if (!sig) return false;
+    const at = { sig, rip: c.rip, what: e.message };
+    lx.exit(0, sig);
+    if (lx.done) k.fault = at;
+    return true;
   };
   return k;
 }

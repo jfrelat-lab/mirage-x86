@@ -36,6 +36,7 @@ const ENV = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root', 'MIRAGE_TEST=yes
  * The programs and how they are run. `hw`: where the oracle is wrong, [what it printed, what silicon
  * prints] and the evidence (`hwWhy`); the gate fails if the oracle's output no longer has it.
  */
+const THREADS = ['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex'];
 const CASES = [
   { name: 'hello' },
   { name: 'args', args: ['one', 'two words', ''] },
@@ -58,21 +59,38 @@ const CASES = [
   { name: 'auxv', args: ['x'] },
   { name: 'signals' },
   { name: 'clock' },
+  { name: 'mapcode' },
   // Threads (stage 7): clone(CLONE_VM), futex, TLS by FS base, signals to threads. Each prints only after its
   // joins. `untraced`: their system calls interleave where a quantum ends, which is an instruction for the
   // interpreter and a block for the recompiler, so the sequence is not the same on both engines and is not
   // locked (the lockstep runs them with the same switches on both).
-  ...['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex'].map((name) => ({ name, untraced: true })),
+  ...THREADS.map((name) => ({ name, untraced: true })),
+  // Dynamic (stage 7): tools/x64-dyn, built without -static. PT_INTERP names musl's ld.so,
+  // /lib/ld-musl-x86_64.so.1 (musl 1.2.6, MIT; its libc too), copied from the image into x64-dyn/lib.
+  // The container runs each with every file of x64-dyn/bin beside it, as MIRAGE does (dl opens plug.so).
+  { name: 'dyn hello', file: 'hello', dyn: true, args: ['a'] },
+  { name: 'dyn dl', file: 'dl', dyn: true },
+  ...THREADS.map((name) => ({ name: 'dyn ' + name, file: name, dyn: true, untraced: true })),
 ];
 
-const argvOf = (c) => ['/w/' + c.name, ...(c.args || [])];
+const DYN = join(dirname(fileURLToPath(import.meta.url)), 'x64-dyn'), LDSO = '/lib/ld-musl-x86_64.so.1';
+const fileOf = (c) => c.file || c.name;
+const binOf = (c) => join(c.dyn ? DYN : DIR, 'bin');
+const argvOf = (c) => ['/w/' + fileOf(c), ...(c.args || [])];
+/** What /w holds besides the program: for a dynamic one, ld.so in /lib and every file of x64-dyn/bin. */
+const filesOf = (c) => (c.dyn ? new Map([[LDSO, new Uint8Array(readFileSync(join(DYN, 'lib', 'ld-musl-x86_64.so.1')))],
+  ...readdirSync(join(DYN, 'bin')).map((f) => [f, new Uint8Array(readFileSync(join(DYN, 'bin', f)))])]) : new Map());
 const flag = (f) => process.argv.includes(f);
 
 if (flag('--build')) {
   const sh = 'for f in src/*.c; do gcc -static -no-pie -O2 -s -o bin/$(basename $f .c) $f -lm || exit 1; done';
   execFileSync('docker', ['build', '--platform', 'linux/amd64', '-q', '-t', IMAGE, DIR], { stdio: 'inherit' });
   execFileSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${DIR}:/w`, '-w', '/w', IMAGE, 'sh', '-c', sh], { stdio: 'inherit' });
-  console.log('built', readdirSync(join(DIR, 'bin')).join(' '));
+  // The dynamic ones: PIEs against musl's ld.so, plug.so for dl, the thread programs again; ld.so itself copied out.
+  const dyn = 'set -e; gcc -O2 -s -o bin/hello src/hello.c; gcc -O2 -s -shared -fPIC -o bin/plug.so src/plug.c; gcc -O2 -s -rdynamic -o bin/dl src/dl.c; '
+    + `for f in ${THREADS.join(' ')}; do gcc -O2 -s -o bin/$f ../x64-elf/src/$f.c; done; cp ${LDSO} lib/`;
+  execFileSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${join(DIR, '..')}:/t`, '-w', '/t/x64-dyn', IMAGE, 'sh', '-c', dyn], { stdio: 'inherit' });
+  console.log('built', readdirSync(join(DIR, 'bin')).join(' '), '|', readdirSync(join(DYN, 'bin')).join(' '));
   process.exit(0);
 }
 
@@ -80,9 +98,9 @@ const expected = (() => { try { return JSON.parse(readFileSync(EXPECTED, 'utf8')
 
 if (flag('--capture')) {
   // A fresh /w per program, the binary copied in, as MIRAGE runs it: /w the working directory.
-  const sh = 'mkdir -p /w && cp "/src/$0" /w/ && cd /w && exec env -i ' + ENV.map((e) => `'${e}'`).join(' ') + ' "/w/$0" "$@"';
+  const run = (copy) => `mkdir -p /w && cp ${copy} /w/ && cd /w && exec env -i ` + ENV.map((e) => `'${e}'`).join(' ') + ' "/w/$0" "$@"';
   for (const c of CASES) {
-    const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${join(DIR, 'bin')}:/src:ro`, IMAGE, 'sh', '-c', sh, c.name, ...(c.args || [])]);
+    const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${binOf(c)}:/src:ro`, IMAGE, 'sh', '-c', run(c.dyn ? '/src/*' : '"/src/$0"'), fileOf(c), ...(c.args || [])]);
     const e = expected[c.name] || (expected[c.name] = {});
     e.argv = argvOf(c); e.stdout = r.stdout.toString('latin1'); e.status = r.status;
     e.stdoutFrom = 'linux/amd64 alpine (OrbStack, Rosetta 2)';
@@ -98,8 +116,8 @@ const t0 = performance.now();
 const RUNS = CASES.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87: 'exact' }] : [{ c, x87: 'double' }]))
   .flatMap((r) => [{ ...r, engine: 'interp' }, { ...r, engine: 'rec' }]);
 for (const { c, x87, engine } of RUNS) {
-  const elf = new Uint8Array(readFileSync(join(DIR, 'bin', c.name)));
-  const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, engine });
+  const elf = new Uint8Array(readFileSync(join(binOf(c), fileOf(c))));
+  const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, engine, files: filesOf(c) });
   const out = Buffer.from(r.stdout).toString('latin1');
   const label = (c.x87exact ? `${c.name} (${x87})` : c.name) + ` [${engine}]`;
   if (flag('--lock') && engine === 'interp') {
@@ -138,8 +156,8 @@ if (flag('--lock')) writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + 
 let lsBlocks = 0;
 if (!flag('--no-lockstep')) {
   for (const c of CASES) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
-    const elf = new Uint8Array(readFileSync(join(DIR, 'bin', c.name)));
-    const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined });
+    const elf = new Uint8Array(readFileSync(join(binOf(c), fileOf(c))));
+    const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, files: filesOf(c) });
     lsBlocks += r.blocks;
     if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}) lockstep: ${r.diff}`); } else pass++;
   }
