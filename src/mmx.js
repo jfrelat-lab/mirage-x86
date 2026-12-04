@@ -24,6 +24,9 @@ export const MMX = {
   PSLLQ: 0xf3, PMADDWD: 0xf5, PSUBB: 0xf8, PSUBW: 0xf9, PSUBD: 0xfa, PADDB: 0xfc, PADDW: 0xfd, PADDD: 0xfe,
   // SSE's additions on the MMX registers (Pentium III): .kkrieger's texture generator uses PMAXSW and its kin.
   PMINUB: 0xda, PMAXUB: 0xde, PAVGB: 0xe0, PAVGW: 0xe3, PMULHUW: 0xe4, PMINSW: 0xea, PMAXSW: 0xee, PSADBW: 0xf6,
+  // SSE2's quadword operations on the MMX registers (Pentium 4): OpenSSL's 32-bit bignum code (bn-586's
+  // SSE2 path: bn_mul_words, bn_mul_add_words) multiplies and adds with them once the CPU says SSE2.
+  PADDQ: 0xd4, PSUBQ: 0xfb, PMULUDQ: 0xf4,
 };
 export const MMX_OPS = new Set(Object.values(MMX));
 
@@ -139,6 +142,13 @@ export function installMMX(cpu) {
       case MMX.PAVGB: for (let k = 0; k < 8; k++) u8[D + k] = (u8[D + k] + u8[S + k] + 1) >> 1; return;
       case MMX.PAVGW: for (let k = 0; k < 4; k++) u16[D2 + k] = (u16[D2 + k] + u16[S2 + k] + 1) >> 1; return;
       case MMX.PMULHUW: for (let k = 0; k < 4; k++) u16[D2 + k] = (u16[D2 + k] * u16[S2 + k]) >>> 16; return;
+      case MMX.PADDQ: { const lo = u32[D4] + u32[S4]; u32[D4 + 1] = u32[D4 + 1] + u32[S4 + 1] + (lo > 0xffffffff ? 1 : 0); u32[D4] = lo; return; }
+      case MMX.PSUBQ: { const lo = u32[D4] - u32[S4]; u32[D4 + 1] = u32[D4 + 1] - u32[S4 + 1] - (lo < 0 ? 1 : 0); u32[D4] = lo; return; }
+      case MMX.PMULUDQ: {                                    // the low doublewords' 64-bit product, exact: four 16 x 16 products
+        const a = u32[D4], b = u32[S4], al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
+        const mid = al * bh + ah * bl, lo = al * bl + (mid % 65536) * 65536;
+        u32[D4 + 1] = ah * bh + Math.floor(mid / 65536) + Math.floor(lo / 4294967296); u32[D4] = lo; return;
+      }
       case MMX.PSADBW: { let t = 0; for (let k = 0; k < 8; k++) t += Math.abs(u8[D + k] - u8[S + k]); u32[D4] = t; u32[D4 + 1] = 0; return; }
     }
     // Shifts: the count is the source register's whole quadword, or the immediate (imm >= 0).
