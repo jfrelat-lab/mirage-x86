@@ -360,3 +360,87 @@ OpenTyrian's x64/x86 zips and the MinGW packages; by the rules this agent works 
 download has to come from the user directly (or the permission system), not through another agent,
 so the request stands in the report. Stage 2 did not need MinGW: clang and link.mjs build the test
 programs at both widths.
+
+## Real programs at both widths: busybox-w32, MinGW, the program's own DLLs (2026-12-04)
+
+**Files.** The main session downloaded `busybox64.exe`, `busybox.exe` and OpenTyrian's two zips into
+`tools/win64/targets/` (ignored: `.gitignore`), and built the `mirage-mingw` Docker image
+(x86_64/i686-w64-mingw32-gcc 12). Chocolate Doom 3.1.0 lies in `games/chocolate-doom/win64` and
+`win32`. None of it is committed.
+
+**busybox-w32** (`tools/test-win64-busybox.mjs`; skipped when the targets are absent). 41
+commands, from text tools to `sh -c` scripts. Each one runs on the 64-bit build (on the interpreter
+and on rec) and must give what the 32-bit build gives on MIRAGE-WIN32. Some of them also have an
+absolute expectation, so that a fault common to both widths still fails.
+
+What it needed:
+- x64's data imports (`_environ`, `__argv`, `_fmode`, `_commode`, `_timezone`).
+- Pointer-width argv, environ, `localeconv` and end pointers.
+- `strtoll` and `_strtoi64` in BigInt; `_filbuf` and `_flsbuf`; `__iob_func`; stdin for `_read`,
+  `fgetc` and `fread`.
+- Crypt*/`SystemFunction036`, with a fixed seed; `FindFirstFileA` listing implied directories.
+
+Two bugs it found that were not width bugs:
+- In rec, an `addr32` operand with a segment lost the segment base, through operator precedence.
+- `x.str` decoded windows-1252, not bytes, which broke busybox's 82h shell marker.
+
+Against Linux busybox, 32 of 33 shared cases agree; `tr -d -s` differs at both widths.
+
+**MinGW programs** (`tools/win64/build-mingw.sh`, `-Wl,--no-insert-timestamp` for reproducible
+builds; the .exe and .dll files committed, both widths).
+
+`mingw.c` exercises:
+- MinGW's start-up and `__getmainargs` with quoting;
+- its own printf through `fputc`/`fwrite` on `&_iob[1]` (i386) or `__iob_func()` (x64);
+- `strtoll`, `sscanf` and `qsort`;
+- setjmp/longjmp on x64's `_JUMP_BUFFER`;
+- getc's macro on a file, and a `__thread` variable.
+
+`_iob` is now an array laid out in msvcrt's image (a sized data export), because MinGW's i386 code
+takes `&_iob[1]` from the import itself.
+
+**The program's own DLLs** (`dlls.c`, built three times: `dlls.exe`, `mylib.dll`, `plugin.dll`). `src/win64/index.js` loads a DLL the
+program brings from its disk:
+- mapped from 50000000h and moved (DIR64);
+- its imports bound, its exports read;
+- its TLS directory given its own index in TEB+58h's array.
+
+Before the entry point, the start-up stub runs each DLL's TLS callbacks and `DllMain(base, 1,
+non-null)` (static load), then the exe's TLS callbacks. LoadLibraryA of a DLL not yet loaded runs its
+DllMain at once (reserved 0). The gate checks that `mylib` was attached statically before `main`,
+that `plugin` sees `mylib` already there, and GetProcAddress, FreeLibrary and a missing export.
+Mutations that each fail the gate:
+- no DllMain;
+- the DLL not moved;
+- a static load reported as dynamic;
+- DllMain run twice.
+
+**Known gaps** (each is a difference from Windows a program could see):
+- Text-mode CRLF translation is not done on write, neither for `fopen(.., "w")` nor for stdout.
+  `mingw.c` uses binary mode.
+- `atexit` handlers are not run at exit (as on MIRAGE-WIN32).
+- A DLL loaded dynamically gets no TLS slot for its static TLS (as on Windows before Vista).
+- `longjmp` restores registers but does not unwind; there are no SEH frames yet (stage 4).
+
+**OpenTyrian: blocked on data.** The release zips carry no game data: OpenTyrian needs Tyrian 2.1's
+files (`tyrian21.zip`, https://www.camanis.net/tyrian/tyrian21.zip, freeware since 2004), which are
+not local and not approved. Even with the data, the x64 build is MSVC-made, and on x64:
+- it calls `RtlCaptureContext`, `RtlLookupFunctionEntry` and `RtlVirtualUnwind` (stage 4);
+- PRISM's SDL2 HLE is i386-only, so it would run the real SDL2.dll (x86-64), with stage 3's
+  user32/gdi32 structures under it.
+
+**Chocolate Doom x64: how far it gets.** It loads all 28 of its MinGW DLLs (SDL2, SDL2_mixer,
+fluidsynth, glib, libstdc++, libgcc_s_seh, ...) and runs their DllMains. In about 58,000
+instructions it reaches SDL2's start-up.
+
+New stubs on the way:
+- `rand_s`, `__p__fmode`, `_set_invalid_parameter_handler`;
+- vectored handlers (registered, never called);
+- SRW locks, `GetProcessAffinityMask`, `AttachConsole`;
+- ucrtbase's `__p__acmdln` and `_ismbblead`.
+
+`GetTickCount64` and `GetSystemTimePreciseAsFileTime` are still missing. The run then faults in
+sdl2.dll (a read at 0016215c00162130h): two 4-byte pointers read as one 8-byte pointer, so an HLE
+function still writes 32-bit pointers into a structure SDL reads on x64. That is the next thing to
+find. After it come stage 3 (windows, GDI, threads) and stage 4 (.pdata unwinding, which
+libgcc_s_seh needs for C++ and for `_Unwind_*`).
