@@ -356,7 +356,8 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
   // ---- exits ----
   let idx = 0;
   /** Leave the block at `nextExpr` having retired the ops up to idx (plus `extra`). */
-  const exit = (nextExpr, extra = 1) => `R.n = c + ${idx + extra}; WB; return ${nextExpr};`;
+  // Every exit goes through one epilogue (the registers written back once in the function, not at each exit).
+  const exit = (nextExpr, extra = 1) => `{ R.n = c + ${idx + extra}; nx = ${nextExpr}; break out; }`;
   const flushRegs = () => 'WB;';
   const reloadRegs = () => 'RL;';
   const cond = (cc) => {
@@ -858,9 +859,9 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
     }
   }
   // A block cut at MAXOPS (or before an undecodable op) falls through.
-  if (!ENDS.has(last.k)) body.push(`R.n = c + ${ops.length}; WB; return ${last.next};`);
+  if (!ENDS.has(last.k)) body.push(`R.n = c + ${ops.length}; nx = ${last.next}; break out;`);
 
-  function exitAt(rip) { return `R.n = c; WB; return ${rip};`; }
+  function exitAt(rip) { return `{ R.n = c; nx = ${rip}; break out; }`; }
 
   const regs = [...used].sort((x, y) => x - y);
   const decl = regs.length ? `let ${regs.map((n) => `L${n} = rl[${n}], H${n} = rh[${n}]`).join(', ')};` : '';
@@ -872,10 +873,13 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
 const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));
 return function block(budget, until) {
   ${decl}
-  let F = cpu.flags, i = 0, c = 0, q = 0;
+  let F = cpu.flags, i = 0, c = 0, q = 0, nx = 0;
   try {
     for (;;) {
+      out: {
 ${code}
+      }
+      ${wb} return nx;
     }
   } catch (e) {
     // A fault inside a call (the interpreter, strOp) leaves the registers and flags as the call left
