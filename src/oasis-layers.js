@@ -73,6 +73,14 @@ export function stripEntries(entries, n) {
   return entries.filter((e) => e.path.split('/').length > n).map((e) => (e.type === 'hard' ? { ...e, path: cut(e.path), link: cut(e.link) } : { ...e, path: cut(e.path) }));
 }
 
+/** Entries less those a layer's `skip` names (paths, or folders ending in '/'): a package's translations,
+ *  manuals, or programs the image has no use for. A hard link to a skipped file goes with it. */
+export function skipEntries(entries, skip) {
+  if (!skip || !skip.length) return entries;
+  const out = (p) => skip.some((s) => (s.endsWith('/') ? p.startsWith(s) || p + '/' === s : p === s));
+  return entries.filter((e) => !out(e.path) && !(e.type === 'hard' && out(e.link)));
+}
+
 /** Bytes checked against a layer's `integrity` (Subresource Integrity, as npm's registry gives it:
  *  sha512-<base64>, or sha256-/sha384-); none said, none checked. */
 export async function checkIntegrity(bytes, l, what) {
@@ -104,7 +112,7 @@ export function tarWrite(entries) {
   };
   for (const e of entries) {
     const data = e.type === 'file' ? e.data : new Uint8Array(0);
-    parts.push(header(e.path, data.length, e.type === 'dir' ? '5' : e.type === 'link' ? '2' : '0', e.mode ?? 0o644, e.mtime ?? 0, e.link || ''));
+    parts.push(header(e.path, data.length, e.type === 'dir' ? '5' : e.type === 'link' ? '2' : e.type === 'hard' ? '1' : '0', e.mode ?? 0o644, e.mtime ?? 0, e.link || ''));
     if (data.length) parts.push(data, new Uint8Array((512 - (data.length % 512)) % 512));
   }
   parts.push(new Uint8Array(1024));
@@ -113,7 +121,7 @@ export function tarWrite(entries) {
   return out;
 }
 
-/** A Debian package (`ar`): its data.tar(.gz). */
+/** A Debian package (`ar`): its data.tar(.gz, .xz). */
 export async function debData(buf) {
   if (latin1(buf, 0, 8) !== '!<arch>\n') throw new Error('oasis: not a .deb');
   let o = 8;
@@ -122,6 +130,7 @@ export async function debData(buf) {
     const data = buf.subarray(o + 60, o + 60 + size);
     if (name === 'data.tar.gz') return gunzip(data);
     if (name === 'data.tar') return data;
+    if (name === 'data.tar.xz') return (await import('./xz.js')).xzDecompress(data);
     if (name.startsWith('data.tar')) throw new Error(`oasis: ${name} in a .deb is not supported yet`);
     o += 60 + size + (size & 1);
   }
@@ -239,6 +248,22 @@ async function dockerLayers(tree, l, io, say) {
   }
 }
 
+/**
+ * A `deb` layer's entries: the package checked against its `integrity`, its data.tar unpacked (xz since
+ * Debian 7) less what `skip` names. The result is kept in io.cache as a plain tar, so a second visit
+ * neither fetches nor decompresses it.
+ */
+async function debEntries(l, get, io) {
+  const key = 'deb:' + await sha256(JSON.stringify([l.deb, l.integrity || '', l.skip || []]));
+  const hit = io.cache ? await io.cache.get(key) : null;
+  if (hit) return tarEntries(hit);
+  const b = await get(l.deb);
+  await checkIntegrity(b, l, l.deb);
+  const es = skipEntries(tarEntries(await debData(b)), l.skip);
+  if (io.cache) await io.cache.put(key, tarWrite(es));
+  return es;
+}
+
 const RUN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';   // Docker's default PATH for a RUN
 
 /**
@@ -257,7 +282,7 @@ export async function buildTree(img, io) {
   for (const l of withComponents(img.layers)) {
     chain = await sha256(chain + JSON.stringify(l));
     if (l.docker) await dockerLayers(tree, l, io, say);
-    else if (l.deb) tree.addEntries(tarEntries(await debData(await get(l.deb))), l.into || '');
+    else if (l.deb) tree.addEntries(await debEntries(l, get, io), l.into || '');
     else if (l.tar) { let b = await get(l.tar); await checkIntegrity(b, l, l.tar); if (isGzip(b)) b = await gunzip(b); tree.addEntries(stripEntries(tarEntries(b), l.strip || 0), l.into || ''); }
     else if (l.zip && l.files && !l.lha) {        // files of a ZIP, each put where `files` says
       const entries = await unzip(await get(l.zip));

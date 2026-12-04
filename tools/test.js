@@ -7999,6 +7999,34 @@ await (async () => { let got;
     got = `${bad.join(',') || 'all'} ${two.length === words.length + inputs[3].length}`;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('zstd: the page\'s decompressor gives libzstd\'s input back, every level, block type and window', got, 'all true'); })();
+// src/xz.js, the .xz decompressor (Debian's data.tar.xz), against the xz command: nothing, one byte, random
+// bytes (stored chunks), a run, text and MIRAGE's own source at presets 0, 6 and 9e, each check (none, CRC32,
+// CRC64, SHA-256), the x86 BCJ filter, and two streams one after the other. Then a .deb made of it read
+// as a deb layer reads it: its tree less what `skip` names (a hard link to a skipped file going with it),
+// and a hard link kept as one when the result is cached as a tar.
+await (async () => { let got;
+  try { const { xzDecompress } = await import('../src/xz.js'), cp = await import('child_process'), fsm = await import('fs');
+    const xz = (input, args) => { const r = cp.spawnSync('xz', ['-c', ...args], { input, maxBuffer: 1 << 28 }); if (r.status !== 0) throw new Error('xz: ' + (r.error ? r.error.message : r.stderr)); return new Uint8Array(r.stdout); };
+    let seed = 1; const rnd = (n) => Uint8Array.from({ length: n }, () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 24);
+    const words = new TextEncoder().encode(Array.from({ length: 30000 }, (_, i) => ['alpha', 'beta', 'gamma', 'delta'][(i * 7) % 4] + (i % 97)).join(' '));
+    const inputs = [new Uint8Array(0), Uint8Array.of(97), rnd(100000), new Uint8Array(300000).fill(120), words, new Uint8Array(fsm.readFileSync(new URL('../src/recompiler.js', import.meta.url)))];
+    const same = (a, b) => a.length === b.length && a.every((v, k) => v === b[k]), bad = [];
+    for (const [i, input] of inputs.entries()) for (const args of [['-0', '--check=none'], ['-6', '--check=crc32'], ['-9e', '--check=crc64'], ['--x86', '--lzma2=preset=6', '--check=sha256']]) {
+      if (!same(xzDecompress(xz(input, args)), input)) bad.push(`${i}@${args[0]}`);
+    }
+    const two = xzDecompress(Uint8Array.from([...xz(words, []), ...xz(inputs[3], [])]));
+    const { debData, tarEntries, tarWrite, skipEntries } = await import('../src/oasis-layers.js');
+    const f = (path, data) => ({ path, type: 'file', mode: 0o755, data: new TextEncoder().encode(data) });
+    const tar = tarWrite([{ path: 'usr/bin', type: 'dir', mode: 0o755 }, f('usr/bin/git', 'GIT'), { path: 'usr/lib/git-core/git', type: 'hard', link: 'usr/bin/git' },
+      f('usr/lib/git-core/git-daemon', 'D'), { path: 'usr/lib/git-core/git-d2', type: 'hard', link: 'usr/lib/git-core/git-daemon' }, f('usr/share/locale/fr/git.mo', 'FR')]);
+    const member = (name, data) => { const h = new TextEncoder().encode(name.padEnd(16) + '0'.padEnd(12) + '0'.padEnd(6) + '0'.padEnd(6) + '100644'.padEnd(8) + String(data.length).padEnd(10) + '`\n'); return [...h, ...data, ...(data.length & 1 ? [10] : [])]; };
+    const deb = Uint8Array.from([...new TextEncoder().encode('!<arch>\n'), ...member('debian-binary', new TextEncoder().encode('2.0\n')), ...member('data.tar.xz', xz(tar, []))]);
+    const es = skipEntries(tarEntries(await debData(deb)), ['usr/share/locale/', 'usr/lib/git-core/git-daemon']);
+    const again = tarEntries(tarWrite(es)).map((e) => e.path + ':' + e.type).join(',');
+    got = `${bad.join(',') || 'all'} ${same(two, Uint8Array.from([...words, ...inputs[3]]))} ${again}`;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('xz: the decompressor gives the xz command\'s input back, every preset, check and the x86 filter; a deb layer\'s skip', got,
+    'all true usr/bin:dir,usr/bin/git:file,usr/lib/git-core/git:hard'); })();
 // A home kept in the browser between visits (src/oasis-home.js): a visit's changes under $HOME -- a file made,
 // one of the image's changed, one removed, a link, and /tmp left out -- saved as a tar; laid over the image's
 // tree at the next visit, which then removes the saved file and adds another: the save is computed afresh

@@ -35,6 +35,7 @@ import { spawn, spawnSync } from 'child_process';
 import { createServer } from 'http';
 import { fileURLToPath } from 'url';
 import { withComponents, RENAMED } from '../src/oasis-components.js';
+import { xzDecompress } from '../src/xz.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** The user's name inside a Linux image: --user=<name>, else $OASIS_USER, else this computer's login. */
@@ -81,7 +82,7 @@ async function fetchBytes(src) {
 
 /** ustar / GNU tar, as `docker export` and Debian packages write it: files, directories, symbolic
  *  and hard links, long names. Device nodes and FIFOs are skipped (MIRAGE-LINUX provides /dev). */
-function untar(buf, dest, { whiteouts = false, strip = 0 } = {}) {
+function untar(buf, dest, { whiteouts = false, strip = 0, skip = null } = {}) {
   let o = 0, longName = null;
   const str = (a, n) => { let s = ''; for (let i = 0; i < n && buf[a + i]; i++) s += String.fromCharCode(buf[a + i]); return s; };
   const oct = (a, n) => parseInt(str(a, n).trim() || '0', 8);
@@ -100,6 +101,7 @@ function untar(buf, dest, { whiteouts = false, strip = 0 } = {}) {
     if (!name || name.split('/').includes('..')) continue;
     if (strip) { const parts = name.replace(/\/+$/, '').split('/'); if (parts.length <= strip) continue; name = parts.slice(strip).join('/'); }   // tar --strip-components
     if (whiteouts && /(^|\/)\.wh\./.test(name)) continue;            // a Docker layer's whiteouts: applied before (dockerLayer)
+    if (skip && skip.some((s) => (s.endsWith('/') ? (name + '/').startsWith(s) : name === s))) continue;   // a deb layer's `skip`
     const to = join(dest, name);
     if (type === '5') { mkdirSync(to, { recursive: true }); continue; }
     mkdirSync(dirname(to), { recursive: true });
@@ -115,14 +117,15 @@ function untar(buf, dest, { whiteouts = false, strip = 0 } = {}) {
 const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 /** A Debian package: an `ar` archive whose data.tar.{gz,xz} is the file tree. */
-function undeb(buf, dest) {
+function undeb(buf, dest, skip = null) {
   if (buf.toString('latin1', 0, 8) !== '!<arch>\n') throw new Error('oasis: not a .deb');
   let o = 8;
   while (o + 60 <= buf.length) {
     const name = buf.toString('latin1', o, o + 16).trim().replace(/\/$/, ''), size = parseInt(buf.toString('latin1', o + 48, o + 58), 10);
     const data = buf.subarray(o + 60, o + 60 + size);
-    if (name === 'data.tar.gz') { untar(gunzipSync(data), dest); return; }
-    if (name === 'data.tar') { untar(data, dest); return; }
+    if (name === 'data.tar.gz') { untar(gunzipSync(data), dest, { skip }); return; }
+    if (name === 'data.tar') { untar(data, dest, { skip }); return; }
+    if (name === 'data.tar.xz') { untar(Buffer.from(xzDecompress(data)), dest, { skip }); return; }
     if (name.startsWith('data.tar')) throw new Error(`oasis: ${name} in a .deb is not supported yet`);
     o += 60 + size + (size & 1);
   }
@@ -173,7 +176,7 @@ async function pullLayer(l) {
       process.stderr.write(`oasis: ${l.dockerLocal}: ${manifest[0].Layers.length} layers from the local Docker\n`);
       for (const p of manifest[0].Layers) await dockerLayer(Buffer.from(entries.get(p).data), dir);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
-  } else if (l.deb) undeb(await fetchBytes(l.deb), l.into ? join(dir, l.into) : dir);
+  } else if (l.deb) { const b = await fetchBytes(l.deb); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.deb); undeb(b, l.into ? join(dir, l.into) : dir, l.skip); }
   else if (l.tar) { const b = await fetchBytes(l.tar); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.tar); untar(/\.(tgz|gz)$/.test(l.tar) ? gunzipSync(b) : b, l.into ? join(dir, l.into) : dir, { strip: l.strip || 0 }); }
   else if (l.busybox) {                // a static busybox, and a link per applet as `busybox --install -s` makes
     const bin = join(dir, l.into || 'bin'); mkdirSync(bin, { recursive: true });
