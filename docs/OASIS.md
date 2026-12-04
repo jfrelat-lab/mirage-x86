@@ -25,12 +25,33 @@ send no CORS headers — and unpacked in the page, `busybox` and `run` layers ru
 archives and run layers' results kept in the browser's Cache Storage. The relay lets through only
 the hosts the images use (`src/oasis-hosts.js`): `functions/oasis-fetch.js` on Cloudflare Pages,
 `node tools/oasis.mjs serve --static` on a computer (the files and the relay only, as such a host
-serves them). A `docker` layer comes the same way: the relay's `?docker=<i386/repo>&manifest=|blob=`
-fetches Docker Hub's registry with an anonymous token, for its public `i386/` images only
-(`src/oasis-docker.js`). The OASIS page's **From Docker Hub** looks such an image up -- its platform, layers and their size,
-command, user, the digest that pins it -- and **Run** starts it on the Linux machine
-(`machines.html?m=linux&docker=i386/alpine`), which makes the image in the page itself: its linux/386
-manifest pinned, the image's own entry, its shell on the page's console. A Linux image's home directory ($HOME) is kept in the browser between visits
+serves them). A `docker` layer comes the same way: the relay's `?docker=<repo>&manifest=|blob=`
+fetches Docker Hub's registry -- AWS's public mirror of Docker's official images first
+(`public.ecr.aws/docker/library/<name>`, the same bytes under the same digests), Docker Hub when the mirror
+refuses -- with an anonymous token, for Docker Hub's official images only: `library/<name>` and their i386
+builds `i386/<name>`, never a user's repository, which anyone can push (`src/oasis-docker.js`). An image
+whose layers weigh over 64 MiB compressed is refused, by the page before it fetches a layer and by the
+relay (413, its manifest or any blob over it): the page unpacks every layer in its memory and the relay
+holds a layer whole. busybox (2.1 MiB), alpine (3.7), python:3-alpine (18.8), debian:bookworm-slim (26.9),
+ubuntu (40.2), debian:bookworm (46.3), node:alpine (60.1) pass; golang:alpine (71.8) runs on a computer
+(`node tools/oasis.mjs import docker://golang:alpine`, no cap on disk).
+
+The OASIS page's **From Docker Hub** looks such an image up -- its platform, layers and their size,
+command, user, the digest that pins it -- and **Run** starts it on the Linux machine, which makes the
+image in the page itself: the platform's manifest pinned, the image's own entry, its shell on the page's
+console. The link names the image as `docker run` does:
+
+| link | runs |
+|---|---|
+| `machines.html?m=linux&docker=alpine` | the official image's **linux/amd64** build, its x86-64 programs on cpu64 (`src/cpu64/linux64.js`, entered at the ELF64 entry); the machine's line says x86-64 |
+| `machines.html?m=linux&docker=debian:bookworm-slim`, `python:3-alpine`, `library/busybox` | the same: an official image, amd64 |
+| `machines.html?m=linux&docker=i386/alpine` | its **linux/386** build on the i686 machine, as every link made before amd64 did (they all named `i386/`, and still mean what they meant) |
+
+A bare name means amd64 because that is what it means to Docker on a computer today: `docker run alpine`
+runs the amd64 build, and `i386/` is how Docker Hub names the 32-bit one. Keep works on both: an amd64
+moment carries the running CPU's registers (`src/linuxrun.js` keepX64); a moment with a second process
+waiting (a job in the background) cannot be taken back yet, and the page says so and starts afresh.
+A Linux image's home directory ($HOME) is kept in the browser between visits
 (`src/oasis-home.js`): what the program made, changed or removed there, saved every few seconds and when
 the page is hidden, laid over the image's tree at the next start; the OASIS page lists what is kept and forgets it.
 
@@ -88,7 +109,7 @@ page's address without opening it (tests: `tools/chrome-perf.mjs` drives it head
 | `{ "deb": URL }` | a Debian package | its `data.tar` |
 | `{ "busybox": path or URL, "into": dir }` | a static busybox | `/bin/busybox` (or `into`) and a link per applet, as `busybox --install -s` makes them — the list is the binary's own `--list`, run on MIRAGE-LINUX at `pull` |
 | `{ "zip": path or URL, "lha": member, "into": dir, "files": { name: path } }` | an LHA archive inside a ZIP (an "LHA's SFX" self-extractor, as id's `quake106.zip` holds) — `-lh0-` and `-lh5-`, read by `src/lha.js` | the files `files` names, renamed (all of them without it), under `into` |
-| `{ "docker": image, "platform": "linux/386" }` | a Docker Hub image, `i386/<name>:<tag>` or `@sha256:<digest>` | its root file system: the manifest for the platform (an index resolved to linux/386), then each layer from the registry (tar, gzip or zstd: src/zstd.js in a page), every blob checked against its digest, laid in order with their whiteouts (`.wh.<name>`, `.wh..wh..opq`) — no Docker, in Node and in a page (`src/oasis-docker.js`) |
+| `{ "docker": image, "platform": "linux/amd64" }` | an official Docker Hub image, `library/<name>:<tag>` (linux/amd64 by default) or `i386/<name>:<tag>` (linux/386), or `@sha256:<digest>` | its root file system: the manifest for the platform (an index resolved to it), then each layer from the registry (tar, gzip or zstd: src/zstd.js in a page), every blob checked against its digest, laid in order with their whiteouts (`.wh.<name>`, `.wh..wh..opq`) — no Docker, in Node and in a page (`src/oasis-docker.js`) |
 | `{ "dir": path }` | a directory of the repository | used where it is |
 | `{ "links": { path: target } }` | symbolic links | — |
 | `{ "oasis": name }` | a component of MIRAGE's own (`src/oasis-components.js`), named as Docker names an image and the same in every world: `oasis/node` (node made in JavaScript, `src/node`), `oasis/python:3.15` (CPython 3.15 built for WASI) -- a component made of someone's release tagged with its version, MIRAGE's own (`oasis/node`) not; it stands for the component's own layers, below | `oasis/node`: /usr/local/bin/node (`to` moves it); `oasis/python:3.15`: /usr/local, its `python3` and `python` links |
@@ -144,7 +165,7 @@ renamed image keeps its old name as a redirect (`RENAMED` in `src/oasis-componen
 | `linux/oasis-typescript-6.0` | linux | TypeScript 6.0.3 from npm's registry (its tarball checked by its integrity), the last `tsc` written in JavaScript, laid as `npm -g` lays it over `oasis/node` and BusyBox: `tsc hello.ts && node hello.js`, `tsc --watch` |
 | `linux/oasis-npm-11.20` | linux | npm 11.20.0 from npm's registry (its tarball checked by its integrity), the npm Node.js 26.13.1 ships, over `oasis/node` and BusyBox: `npm install && npm start` in `/root/hello`, `npx`; npm reaches registry.npmjs.org itself (a guest's fetch: below) |
 | `linux/oasis-python-3.15` | linux | CPython 3.15 built for WASI by the CPython project (a release of `brettcannon/cpython-wasi-build`), in `/usr/local` over Docker Hub's BusyBox: each `python3` a WebAssembly process of MIRAGE-LINUX (src/wasi.js), started by the x86 shell, in its pipes; `python3` alone is the REPL on the page's console (its reads wait through JSPI: Chrome) |
-| `linux/local-docker-<name>-amd64` (local, never committed) | linux | made by `node tools/oasis.mjs import docker-local://alpine`, `docker-local://debian:bookworm-slim`, `docker-local://golang:1.25-bookworm`: an amd64 image of the local Docker (`docker image save`, nothing fetched by OASIS), its entry the image's own; its x86-64 programs run on cpu64 (src/cpu64/linux64.js), the shell interactive on the page's console (`--serve`) or `run ... --terminal`. Not on the static site, OASIS Live or the registry relay, which stay i386 |
+| `linux/local-docker-<name>-amd64` (local, never committed) | linux | made by `node tools/oasis.mjs import docker-local://alpine`, `docker-local://debian:bookworm-slim`, `docker-local://golang:1.25-bookworm`: an amd64 image of the local Docker (`docker image save`, nothing fetched by OASIS), its entry the image's own; its x86-64 programs run on cpu64 (src/cpu64/linux64.js), the shell interactive on the page's console (`--serve`) or `run ... --terminal`. The same images from the registry, with no local Docker: `machines.html?m=linux&docker=alpine` (above) |
 | `linux/docker-node-10-alpine` | linux | `docker://i386/node:10-alpine`, the last Node.js built for i386 (10.24.1, 2021): its REPL on the page's console, or `run ... --terminal -e "..."`; V8 wants SSE2, so Docker images run on the `pentium4` CPU with 256 MB (a fork copies the process: `child_process` in 64 MB ran out) |
 | `linux/clod-2008`, `laminator-2009`, `makeit4k-2005`, `metatunnel-2009`, `retrospection-2010`, `ribbon-2009`, `yellowrose-2003` | linux | the scene's Linux OpenGL intros of 2003-2010, their libSDL, libGL and libGLU made in JavaScript, drawn by PRISM's `gl.js` |
 | `win32/ribbon-2009`, `flow2-2007`, `chocolux-2008`, `retrospection-2010`, `paradistance-2009`, `hartverdrahtet-2012`, `absoluteterritory-2017` | win32 | the scene's Windows OpenGL intros, packed by Crinkler: the process laid out as Windows XP lays it out, opengl32 on PRISM's `gl.js`, the music through waveOut |

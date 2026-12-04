@@ -10,7 +10,8 @@ import { relayDocker } from '../src/oasis-docker.js';
 
 export async function onRequestGet({ request }) {
   const params = new URL(request.url).searchParams;
-  // Docker Hub's public i386/ images (src/oasis-docker.js): an anonymous token, a manifest or a blob, nothing else.
+  // Docker Hub's official images, library/<name> (amd64) and i386/<name>, none over 64 MiB of layers
+  // (src/oasis-docker.js relayDocker, shared with tools/oasis.mjs serve): an anonymous token, a manifest or a blob, nothing else.
   if (params.has('docker')) {
     // What a digest names never changes: kept at the edge, so Docker Hub and its mirror see it once.
     const fixed = params.has('blob') || /^sha256:/.test(params.get('manifest') || ''), key = new Request(request.url), cache = caches.default;
