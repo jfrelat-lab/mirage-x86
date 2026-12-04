@@ -78,6 +78,11 @@ function flagUse(op) {
   }
 }
 
+// The end of Rec64.run, out of its loop: code after a loop that V8 optimized on the stack (OSR) has no type
+// feedback there, and the cached OSR code was thrown away at every exit (254 deoptimizations in a 300 M
+// instruction run). A call to a module function needs none.
+function finish(r, rip, n) { const cpu = r.cpu; cpu.rip = rip; cpu.instret += n; return n; }
+
 export class Rec64 {
   constructor(cpu) {
     this.cpu = cpu;
@@ -117,24 +122,19 @@ export class Rec64 {
   run(until, max = Infinity) {
     const cpu = this.cpu;
     if (!cpu.useCache) return cpu.interpRun(until, max);
+    // The loop keeps to what every block exit takes; the rest (a lookup, a compile, the interpreter) is
+    // out of line, so that its first use does not throw the loop's optimized code away.
     let n = 0, rip = cpu.rip, prev = null;
     try {
       while (rip !== until && n < max) {
         let b;
         if (prev !== null && prev.t0 === rip && !prev.b0.dead) b = prev.b0;
         else if (prev !== null && prev.t1 === rip && !prev.b1.dead) b = prev.b1;
-        else {
-          b = this.blocks.get(rip);
-          if (b === undefined) b = this.compile(rip, until);
-          if (prev !== null && b !== null) {                  // remember this exit: two per block
-            if (prev.t0 === undefined || prev.b0.dead) { prev.t0 = rip; prev.b0 = b; } else { prev.t1 = rip; prev.b1 = b; }
-          }
-        }
+        else b = this.find(rip, until, prev);
         // No block (nothing decodable), or `until` inside it: the interpreter, one instruction.
         if (b === null || (until > rip && until < b.end)) {
-          this.n = 0; cpu.rip = rip;
-          rip = cpu.exec(cpu.fetch(rip));
-          n++; prev = null; this.stats.interpBlocks++;
+          rip = this.one(rip);
+          n++; prev = null;
           continue;
         }
         this.cur = b; this.stale = false; this.n = 0;
@@ -143,9 +143,23 @@ export class Rec64 {
         prev = b;
       }
     } catch (e) { cpu.instret += n + this.n; this.cur = null; throw e; }
-    this.cur = null;
-    cpu.rip = rip; cpu.instret += n;
-    return n;
+    return finish(this, rip, n);
+  }
+
+  /** The block at rip, compiled if need be, remembered as one of prev's two exits; null if none. */
+  find(rip, until, prev) {
+    let b = this.blocks.get(rip);
+    if (b === undefined) b = this.compile(rip, until);
+    if (prev !== null && b !== null) {                      // remember this exit: two per block
+      if (prev.b0 === null || prev.b0.dead) { prev.t0 = rip; prev.b0 = b; } else { prev.t1 = rip; prev.b1 = b; }
+    }
+    return b;
+  }
+  /** One instruction by the interpreter. */
+  one(rip) {
+    const cpu = this.cpu;
+    this.n = 0; cpu.rip = rip; this.stats.interpBlocks++;
+    return cpu.exec(cpu.fetch(rip));
   }
 
   /** Decode a block at `start` (ending before `until`) and compile it; null when its first op cannot be decoded. */
@@ -161,7 +175,7 @@ export class Rec64 {
       if (a === until) break;
     }
     const last = ops[ops.length - 1];
-    const b = { start, end: last.next, fn: null, dead: false, t0: undefined, b0: null, t1: undefined, b1: null, ops, src: '' };
+    const b = { start, end: last.next, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, src: '' };
     // The flags live at the block's end: those its successors may read, when they are known.
     const pages = new Set(), k = last.k;
     const liveOut = k === K.JCC ? this.liveIn(last.target, until, pages) | this.liveIn(last.next, until, pages)
