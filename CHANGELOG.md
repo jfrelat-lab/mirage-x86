@@ -7,6 +7,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - 64-bit programs can use SSE3, SSSE3 and SSE4.1, so macOS programs built with Apple's default settings run.
 - Windows games built with MinGW and a recent SDL 2 run, their mouse aiming included: Chocolate Doom plays (tested locally).
+- Node has its interactive prompt: type `node` in a terminal for a REPL in colour, with history and top-level await.
+- Many more npm packages give the same output as on Node: HTTP clients, loggers, jsdom, Babel, archives and terminal prompts among them.
 - Node programs can fork processes that message their parent, so Vitest and Jest run their tests.
 - Mocha's, Fastify's and Hono's examples, and sql.js, give the same output as on Node.
 - 64-bit macOS command-line programs written in C run from the command-line tool, their system library made anew (not in a page yet).
