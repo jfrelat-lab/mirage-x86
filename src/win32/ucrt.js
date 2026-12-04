@@ -9,6 +9,31 @@
 // runtime is here), so its 32 bytes only carry an index.
 
 const cd = { cdecl: true };
+// A pointer written where the program keeps one (an end pointer, an out parameter): 8 bytes on x64 (src/win64/abi.js).
+const wp = (x, a, v) => (x.abi ? x.abi.wr(a, v) : x.w32(a, v));
+
+/**
+ * The words of a command line as the C runtime's argv and CommandLineToArgvW split it: blanks between words,
+ * a quote opening and closing a quoted part, 2n backslashes before a quote n backslashes (the quote counting),
+ * 2n+1 n and a quote, other backslashes as they are; "" inside a quoted part a quote.
+ */
+export function commandLineWords(s) {
+  const out = []; let i = 0;
+  while (i < s.length) {
+    while (s[i] === ' ' || s[i] === '\t') i++;
+    if (i >= s.length) break;
+    let w = '', q = false;
+    for (; i < s.length && (q || (s[i] !== ' ' && s[i] !== '\t')); i++) {
+      if (s[i] === '\\') {
+        let n = 0; while (s[i] === '\\') { n++; i++; }
+        if (s[i] === '"') { w += '\\'.repeat(n >> 1); if (n & 1) w += '"'; else { i--; continue; } } else { w += '\\'.repeat(n); i--; }
+      } else if (s[i] === '"') { if (q && s[i + 1] === '"') { w += '"'; i++; } else q = !q; }
+      else w += s[i];
+    }
+    out.push(w);
+  }
+  return out;
+}
 
 /** The API-set names a program imports, each one a part of ucrtbase.dll. */
 export const UCRT_SETS = ['conio', 'convert', 'environment', 'filesystem', 'heap', 'locale', 'math', 'multibyte', 'private', 'process', 'runtime', 'stdio', 'string', 'time', 'utility'];
@@ -222,18 +247,21 @@ export function ucrtApis({ st, send }) {
   // through the runtime) and _flag follows the end of file and the errors (_IOERR 20h); the runtime's own
   // mark and index are in _bufsiz and _tmpfname. With the index in _cnt and no _flag, Winamp read its
   // playlist with fgets until feof, for ever.
+  // msvcrt's FILE: _ptr _cnt _base _flag _file _charbuf _bufsiz _tmpfname, 32 bytes on i386 and 48 on x64
+  // (pointers of 8, _flag at 24, _file at 28). Ours is marked in its last 8 bytes (_tmpfname): 'FILE', its record.
+  const FL = (x) => (x.abi && x.abi.slot === 8 ? { size: 48, flag: 24, file: 28 } : { size: 32, flag: 12, file: 16 });
   const fileBlock = (x, rec, at = 0) => {
-    const p = at || malloc(x, 32); x.write(p, new Uint8Array(32)); st.crtFiles.push(rec);
-    x.w32(p + 24, 0x46494c45); x.w32(p + 28, st.crtFiles.length - 1); x.w32(p + 16, 2 + st.crtFiles.length); rec.ptr = p;
+    const L = FL(x), p = at || malloc(x, L.size); x.write(p, new Uint8Array(L.size)); st.crtFiles.push(rec);
+    x.w32(p + L.size - 8, 0x46494c45); x.w32(p + L.size - 4, st.crtFiles.length - 1); x.w32(p + L.file, 2 + st.crtFiles.length); rec.ptr = p;
     let eof = !!rec.eof, err = !!rec.err;
-    const flag = () => x.w32(p + 12, (eof ? 0x10 : 0) | (err ? 0x20 : 0) | 1);
+    const flag = () => x.w32(p + L.flag, (eof ? 0x10 : 0) | (err ? 0x20 : 0) | 1);
     Object.defineProperty(rec, 'eof', { get: () => eof, set: (v) => { eof = !!v; flag(); }, configurable: true });
     Object.defineProperty(rec, 'err', { get: () => err, set: (v) => { err = !!v; flag(); }, configurable: true });
     flag(); return p;
   };
-  const fileOf = (x, F) => (F && x.r32(F + 24) === 0x46494c45 ? st.crtFiles[x.r32(F + 28)] : null);
+  const fileOf = (x, F) => { const z = FL(x).size; return F && x.r32(F + z - 8) === 0x46494c45 ? st.crtFiles[x.r32(F + z - 4)] : null; };
   // stdin, stdout, stderr: three FILEs one after the other, msvcrt's _iob (&_iob[1] is stdout).
-  const stdFile = (x, i) => (st.crtStd ||= (() => { const base = malloc(x, 96); return [0, 1, 2].map((k) => fileBlock(x, { cons: k }, base + 32 * k)); })())[i];
+  const stdFile = (x, i) => (st.crtStd ||= (() => { const z = FL(x).size, base = malloc(x, 3 * z); return [0, 1, 2].map((k) => fileBlock(x, { cons: k }, base + z * k)); })())[i];
   const open = (x, name, mode) => {
     const f0 = st.diskFile(name), rel = st.relPath(name), plus = mode.includes('+');
     let f = f0;
@@ -244,7 +272,7 @@ export function ucrtApis({ st, send }) {
     return 0x4000 + st.files.length - 1;
   };
   const hRead = (x, h, buf, n) => {
-    const o = st.files[h - 0x4000]; if (!o) return -1;
+    const o = h === 0x10 ? st.stdin : st.files[h - 0x4000]; if (!o) return -1;
     const k = Math.max(0, Math.min(n, o.f.size - o.pos));
     x.write(buf, o.f.bytes ? o.f.bytes.subarray(o.pos, o.pos + k) : new Uint8Array(k)); o.pos += k; return k;
   };
@@ -261,9 +289,9 @@ export function ucrtApis({ st, send }) {
   };
   const enc = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
   const fgetc = (x, F) => {
-    const r = fileOf(x, F); if (!r || r.cons !== undefined) { if (r) r.eof = true; return -1; }
+    const r = fileOf(x, F); if (!r || (r.cons !== undefined && r.cons !== 0)) { if (r) r.eof = true; return -1; }
     if (r.back !== undefined) { const c = r.back; r.back = undefined; return c; }
-    const o = st.files[r.h - 0x4000]; if (!o || o.pos >= o.f.size) { r.eof = true; return -1; }
+    const o = r.cons === 0 ? st.stdin : st.files[r.h - 0x4000]; if (!o || o.pos >= o.f.size) { r.eof = true; return -1; }
     const c = o.f.bytes ? o.f.bytes[o.pos++] : (o.pos++, 0);
     // Text mode (opened without 'b'): CR LF read as LF -- Winamp 2's playlist lines, else ending "\r".
     if (c === 13 && r.text && o.pos < o.f.size && o.f.bytes[o.pos] === 10) { o.pos++; return 10; }
@@ -280,12 +308,14 @@ export function ucrtApis({ st, send }) {
   // ---- argv and the environment ------------------------------------------------------------------------
   const args = (x) => {
     if (st.crtArgv) return st.crtArgv;
-    const words = [x.win.path, ...(x.win.args ? x.win.args.match(/"[^"]*"|\S+/g).map((w) => w.replace(/^"|"$/g, '')) : [])];
-    const argv = malloc(x, 4 * (words.length + 1));
-    words.forEach((w, i) => x.w32(argv + 4 * i, putStr(x, w))); x.w32(argv + 4 * words.length, 0);
-    const pargc = malloc(x, 4), pargv = malloc(x, 4), env = malloc(x, 8), penv = malloc(x, 4);
-    x.w32(pargc, words.length); x.w32(pargv, argv); x.w32(env, putStr(x, 'PATH=C:\\WINDOWS\\system32')); x.w32(env + 4, 0); x.w32(penv, env);
-    return (st.crtArgv = { pargc, pargv, penv, env });
+    const words = [x.win.path, ...commandLineWords(x.win.args || '')];
+    // Pointers of the program's width (x.abi.slot): argv and the environment are arrays of them on x64.
+    const P = x.abi ? x.abi.slot : 4, wp = (a, v) => { x.w32(a, v); if (P === 8) x.w32(a + 4, 0); };
+    const argv = malloc(x, P * (words.length + 1));
+    words.forEach((w, i) => wp(argv + P * i, putStr(x, w))); wp(argv + P * words.length, 0);
+    const pargc = malloc(x, 4), pargv = malloc(x, P), env = malloc(x, 2 * P), penv = malloc(x, P);
+    x.w32(pargc, words.length); wp(pargv, argv); wp(env, putStr(x, 'PATH=C:\\WINDOWS\\system32')); wp(env + P, 0); wp(penv, env);
+    return (st.crtArgv = { pargc, pargv, penv, env, argv });
   };
 
   const ctype = { alpha: /[A-Za-z]/, digit: /[0-9]/, xdigit: /[0-9A-Fa-f]/, space: /[ \t\n\v\f\r]/, upper: /[A-Z]/, lower: /[a-z]/,
@@ -299,12 +329,24 @@ export function ucrtApis({ st, send }) {
     if (base === 16 && m[2]) b = 16;
     for (; i < m[3].length && parseInt(m[3][i], 36) < b; i++) digits += m[3][i];
     const v = digits ? parseInt(digits, b) * (m[1] === '-' ? -1 : 1) : 0;
-    if (end) x.w32(end, digits ? p + m[0].length - (m[3].length - i) : p);
+    if (end) wp(x, end, digits ? p + m[0].length - (m[3].length - i) : p);
     return unsigned ? v >>> 0 : Math.max(-2147483648, Math.min(2147483647, v)) | 0;
+  };
+  // The same to 64 bits, exact (BigInt), saturating as the CRT does; the result in EDX:EAX (RAX on x64).
+  const strtoi64 = (x, p, end, base, unsigned) => {
+    const s = x.str(p, 256), m = /^\s*([-+]?)(0[xX](?=[0-9a-fA-F]))?([0-9a-zA-Z]*)/.exec(s);
+    const b = base || (m[2] ? 16 : /^0\d/.test(m[3]) ? 8 : 10);
+    let i = 0, v = 0n;
+    for (; i < m[3].length && parseInt(m[3][i], 36) < b; i++) v = v * BigInt(b) + BigInt(parseInt(m[3][i], 36));
+    if (end) wp(x, end, i ? p + m[0].length - (m[3].length - i) : p);
+    if (unsigned) { if (v > 0xffffffffffffffffn) v = 0xffffffffffffffffn; if (m[1] === '-') v = (1n << 64n) - v; }
+    else { if (m[1] === '-') v = -v; if (v > 0x7fffffffffffffffn) v = 0x7fffffffffffffffn; if (v < -0x8000000000000000n) v = -0x8000000000000000n; }
+    const u = BigInt.asUintN(64, v);
+    return { eax: Number(u & 0xffffffffn), edx: Number(u >> 32n) };
   };
   const strtod = (x, p, end) => {
     const s = x.str(p, 256), m = /^\s*[-+]?(inf(inity)?|nan|(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)/i.exec(s);
-    if (end) x.w32(end, m ? p + m[0].length : p);
+    if (end) wp(x, end, m ? p + m[0].length : p);
     return m ? parseFloat(m[0].replace(/inf(inity)?/i, 'Infinity')) : 0;
   };
   const time = (x) => Math.floor(x.lx.epoch + x.lx.mono());
@@ -408,10 +450,10 @@ export function ucrtApis({ st, send }) {
     fopen: ['pp', (x, name, mode) => { const m = x.str(mode), h = open(x, x.str(name), m); if (!h) { x.w32(errnoP(x), 2); return 0; } return fileBlock(x, { h, text: !m.includes('b') }); }, cd],   // ENOENT
     fclose: ['p', (x, F) => { const r = fileOf(x, F); if (!r) return -1; if (r.cons === undefined) free(x, F); return 0; }, cd],
     fread: ['puup', (x, buf, size, n, F) => {
-      const r = fileOf(x, F); if (!r || r.cons !== undefined || !size || !n) return 0;
+      const r = fileOf(x, F); if (!r || (r.cons !== undefined && r.cons !== 0) || !size || !n) return 0;
       let at = buf, want = size * n;
       if (r.back !== undefined) { x.w8(at++, r.back); r.back = undefined; want--; }
-      const o = st.files[r.h - 0x4000];
+      const o = r.cons === 0 ? st.stdin : st.files[r.h - 0x4000];
       if (r.text && o && o.f.bytes) {                                  // text mode: CR LF as LF
         const b = o.f.bytes, end = o.f.size, outb = [];
         while (outb.length < want && o.pos < end) { const c = b[o.pos++]; if (c === 13 && o.pos < end && b[o.pos] === 10) continue; outb.push(c); }
@@ -419,7 +461,7 @@ export function ucrtApis({ st, send }) {
         if (got < size * n) r.eof = true;
         return Math.floor(got / size);
       }
-      const k = hRead(x, r.h, at, want), got = (at - buf) + Math.max(0, k);
+      const k = hRead(x, r.cons === 0 ? 0x10 : r.h, at, want), got = (at - buf) + Math.max(0, k);
       if (got < size * n) r.eof = true;
       return Math.floor(got / size);
     }, cd],
@@ -428,6 +470,11 @@ export function ucrtApis({ st, send }) {
     fputs: ['pp', (x, s, F) => { const r = fileOf(x, F); if (r) out(x, r, x.bytes(s, x.str(s).length)); return 0; }, cd],
     puts: ['p', (x, s) => { out(x, fileOf(x, stdFile(x, 1)), enc(x.str(s) + '\n')); return 0; }, cd],
     getc: ['p', fgetc, cd], fgetc: ['p', fgetc, cd],
+    // _filbuf(F), _flsbuf(c, F): where msvcrt's getc and putc macros go when the buffer (_cnt, after _ptr) is spent --
+    // always here: no FILE of ours has a buffer, so _cnt goes back to 0 for the macro's next decrement.
+    _filbuf: ['p', (x, F) => { x.w32(F + (x.abi ? x.abi.slot : 4), 0); return fgetc(x, F); }, cd],
+    _flsbuf: ['ip', (x, c, F) => { x.w32(F + (x.abi ? x.abi.slot : 4), 0); const r = fileOf(x, F); if (r) out(x, r, Uint8Array.of(c & 0xff)); return c & 0xff; }, cd],
+    putchar: ['i', (x, c) => { out(x, fileOf(x, stdFile(x, 1)), Uint8Array.of(c & 0xff)); return c & 0xff; }, cd],
     ungetc: ['ip', (x, c, F) => { const r = fileOf(x, F); if (!r || c < 0) return -1; r.back = c & 0xff; r.eof = false; return c & 0xff; }, cd],
     fgets: ['pip', (x, buf, n, F) => {
       let s = '';
@@ -452,10 +499,15 @@ export function ucrtApis({ st, send }) {
       const h = open(x, x.str(name), mode); if (!h) { x.w32(errnoP(x), 2); return -1; }
       st.crtFds.push(h); return st.crtFds.length + 2;
     }, cd],
-    _read: ['ipu', (x, fd, buf, n) => (fdH(fd) ? hRead(x, fdH(fd), buf, n) : -1), cd],
+    _read: ['ipu', (x, fd, buf, n) => (fd === 0 ? hRead(x, 0x10, buf, n) : fdH(fd) ? hRead(x, fdH(fd), buf, n) : -1), cd],
     _write: ['ipu', (x, fd, buf, n) => (fd === 1 || fd === 2 ? (x.lx.onOutput && x.lx.onOutput(fd, x.bytes(buf, n)), n) : fdH(fd) ? hWrite(x, fdH(fd), x.bytes(buf, n)) : -1), cd],
     // _setmode(fd, mode): text or binary; the previous mode back (text). The Java VM sets its standard streams binary.
     _setmode: ['ii', () => 0x4000, cd],
+    // _isatty(fd): no descriptor is a console -- the standard streams are pipes, as under a test harness.
+    _isatty: ['i', () => 0, cd],
+    // _get_osfhandle(fd): the standard handles (GetStdHandle's 10h-12h) for 0-2, a file's handle after.
+    _get_osfhandle: ['i', (x, fd) => (fd >= 0 && fd < 3 ? 0x10 + fd : fdH(fd) ?? -1), cd],
+    __p__environ: ['', (x) => args(x).penv, cd],
     _getpid: ['', () => 0x100, cd],
     // _open_osfhandle(handle, flags): a descriptor for a handle (the Java VM wraps its files' handles so), in _fileno's table.
     _open_osfhandle: ['pi', (x, h) => { st.crtFds.push(h >>> 0); return st.crtFds.length + 2; }, cd],
@@ -502,7 +554,8 @@ export function ucrtApis({ st, send }) {
   const convert = {
     atoi: ['p', (x, p) => strtol(x, p, 0, 10, false), cd], atol: ['p', (x, p) => strtol(x, p, 0, 10, false), cd],
     strtol: ['ppi', (x, p, e, b) => strtol(x, p, e, b, false), cd], strtoul: ['ppi', (x, p, e, b) => strtol(x, p, e, b, true), cd],
-    strtoll: ['ppi', (x, p, e, b) => { const v = strtol(x, p, e, b, false); return { eax: v >>> 0, edx: v < 0 ? -1 : 0 }; }, cd],
+    strtoll: ['ppi', (x, p, e, b) => strtoi64(x, p, e, b, false), cd],
+    _strtoi64: ['ppi', (x, p, e, b) => strtoi64(x, p, e, b, false), cd], _strtoui64: ['ppi', (x, p, e, b) => strtoi64(x, p, e, b, true), cd],
     strtoull: ['ppi', (x, p, e, b) => ({ eax: strtol(x, p, e, b, true), edx: 0 }), cd],
     atof: ['p', (x, p) => ({ st0: strtod(x, p, 0) }), cd], strtod: ['pp', (x, p, e) => ({ st0: strtod(x, p, e) }), cd],
     strtof: ['pp', (x, p, e) => ({ st0: Math.fround(strtod(x, p, e)) }), cd],
@@ -584,7 +637,11 @@ export function ucrtApis({ st, send }) {
   };
   const locale = {
     setlocale: ['ip', (x) => (st.cLocale ||= putStr(x, 'C')), cd],
-    localeconv: ['', (x) => { if (!st.lconv) { st.lconv = malloc(x, 96); x.write(st.lconv, new Uint8Array(96)); x.w32(st.lconv, putStr(x, '.')); x.w32(st.lconv + 4, putStr(x, '')); x.w32(st.lconv + 8, putStr(x, '')); } return st.lconv; }, cd],
+    // localeconv: struct lconv, its ten pointers of the program's width first (decimal_point, thousands_sep, grouping).
+    localeconv: ['', (x) => {
+      if (!st.lconv) { const P = x.abi ? x.abi.slot : 4; st.lconv = malloc(x, 160); x.write(st.lconv, new Uint8Array(160)); x.w32(st.lconv, putStr(x, '.')); x.w32(st.lconv + P, putStr(x, '')); x.w32(st.lconv + 2 * P, putStr(x, '')); }
+      return st.lconv;
+    }, cd],
     ___lc_codepage_func: ['', () => 1252, cd], ___mb_cur_max_func: ['', () => 1, cd],
   };
   // ---- vcruntime140: the compiler's helpers ----------------------------------------------------------
@@ -660,15 +717,23 @@ export function ucrtApis({ st, send }) {
     printf: ['p', (x, fmt) => { const s = cprintf(x, x.str(fmt), va(x, 1)); out(x, fileOf(x, stdFile(x, 1)), enc(s)); return s.length; }, cd],
     vfprintf: ['ppp', (x, F, fmt, ap) => { const r = fileOf(x, F), s = cprintf(x, x.str(fmt), ap); if (r) out(x, r, enc(s)); return s.length; }, cd],
     _iob: ['', (x) => stdFile(x, 0), { data: true }],                   // the three standard FILEs (MinGW-w64's stdout is &_iob[1])
+    __iob_func: ['', (x) => stdFile(x, 0), cd], __p__iob: ['', (x) => stdFile(x, 0), cd],
+    _vscprintf: ['pp', (x, fmt, ap) => cprintf(x, x.str(fmt), ap).length, cd],
     // _ismbblead: a Shift-JIS lead byte on a code page 932 system; none on 1252's.
     _ismbblead: ['u', (x, c) => (st.acp === 932 && ((c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xfc)) ? 4 : 0), cd],
     _amsg_exit: ['i', (x, n) => { x.win.say(`_amsg_exit(${n}): the C runtime's fatal error`); x.lx.exitProcess(255); return 0; }, cd],
     fprintf: ['pp', (x, F, fmt) => { const r = fileOf(x, F), s = cprintf(x, x.str(fmt), va(x, 2)); if (r) out(x, r, enc(s)); return s.length; }, cd],
     sscanf: ['pp', (x, buf, fmt) => cscanf(x, x.str(buf), x.str(fmt), va(x, 2)), cd],
-    _vsnprintf: ['pupp', (x, buf, n, fmt, ap) => { const s = cprintf(x, x.str(fmt), ap); setStr(x, buf, s.slice(0, n)); return s.length > n ? -1 : s.length; }, cd],
+    // _vsnprintf: at most n characters, the NUL only when there is room for it; -1 when cut (the length for a null buffer).
+    _vsnprintf: ['pupp', (x, buf, n, fmt, ap) => {
+      const s = cprintf(x, x.str(fmt), ap);
+      if (!buf) return n ? -1 : s.length;
+      x.write(buf, Uint8Array.from(s.length < n ? s + '\0' : s.slice(0, n), (c) => c.charCodeAt(0) & 0xff));
+      return s.length > n ? -1 : s.length;
+    }, cd],
     // _beginthread(start, stack, arg): a thread, its handle (-1 when none could be made).
     _beginthread: ['pup', (x, fn, stack, arg) => 0x2000 + x.win.createThread(fn, arg), cd],
-    _snprintf: ['pup', (x, buf, n, fmt) => { const s = cprintf(x, x.str(fmt), va(x, 3)); setStr(x, buf, s.slice(0, n)); if (s.length >= n) { if (s.length > n) return -1; } return s.length; }, cd],
+    _snprintf: ['pup', (x, buf, n, fmt) => classic._vsnprintf[1](x, buf, n, fmt, va(x, 3)), cd],
     swprintf: ['pp', (x, buf, fmt) => { const s = cprintf(x, wstr(x, fmt), va(x, 2), true); W(x, buf, s); return s.length; }, cd],
     vswprintf: ['ppp', (x, buf, fmt, ap) => { const s = cprintf(x, wstr(x, fmt), ap, true); W(x, buf, s); return s.length; }, cd],
     // _vsnwprintf / _snwprintf: at most n characters; the terminator only when it fits, -1 when the text did not.
@@ -678,7 +743,7 @@ export function ucrtApis({ st, send }) {
     _wstrdate: ['p', (x, p) => { W(x, p, dateText(x)); return p; }, cd], _wstrtime: ['p', (x, p) => { W(x, p, timeText(x)); return p; }, cd],
     mktime: ['p', (x, tm) => { const f = (i) => x.r32(tm + 4 * i) | 0; return (Date.UTC(1900 + f(5), f(4), f(3), f(2), f(1), f(0)) / 1000) | 0; }, cd],
     difftime: ['ii', (x, a, b) => ({ st0: a - b }), cd],
-    wcstoul: ['ppi', (x, p, end, base) => { const s = wstr(x, p), m = /^\s*[-+]?(0x)?[0-9a-fA-F]*/.exec(s), v = parseInt(m[0], base || 10); if (end) x.w32(end, p + 2 * m[0].length); return Number.isNaN(v) ? 0 : v >>> 0; }, cd],
+    wcstoul: ['ppi', (x, p, end, base) => { const s = wstr(x, p), m = /^\s*[-+]?(0x)?[0-9a-fA-F]*/.exec(s), v = parseInt(m[0], base || 10); if (end) wp(x, end, p + 2 * m[0].length); return Number.isNaN(v) ? 0 : v >>> 0; }, cd],
     _wcsupr: ['p', (x, p) => { W(x, p, wstr(x, p).toUpperCase()); return p; }, cd], _wcslwr: ['p', (x, p) => { W(x, p, wstr(x, p).toLowerCase()); return p; }, cd],
     _wstat: ['pp', (x, name, buf) => statOf(x, wstr(x, name), buf), cd],
     wprintf: ['p', (x, fmt) => { const s = cprintf(x, wstr(x, fmt), va(x, 1), true); out(x, fileOf(x, stdFile(x, 1)), enc(s)); return s.length; }, cd],
@@ -703,6 +768,7 @@ export function ucrtApis({ st, send }) {
     _isctype: ['ii', (x, c, mask) => (c >= -1 && c < 256 ? x.r16(ctypeTable(x) + 2 * c) & mask : 0), cd],
     _pctype: ['', (x) => { const v = malloc(x, 4); x.w32(v, ctypeTable(x)); return x.r32(v); }, { data: true }],
     __mb_cur_max: ['', () => 1, { data: true }],
+    __p___mb_cur_max: ['', (x) => (st.mbCurMax ||= (() => { const q = malloc(x, 4); x.w32(q, 1); return q; })()), cd],
     _atoi64: ['p', (x, p) => { const m = /^\s*[-+]?\d+/.exec(x.str(p)); const v = BigInt.asUintN(64, BigInt(m ? m[0].trim() : 0)); return { eax: Number(v & 0xffffffffn), edx: Number(v >> 32n) }; }, cd],
     _i64toa: ['uuip', (x, lo, hi, buf, r) => { const v = BigInt.asIntN(64, (BigInt(hi) << 32n) | BigInt(lo >>> 0)); setStr(x, buf, (r === 10 ? v : BigInt.asUintN(64, v)).toString(r)); return buf; }, cd],
     _itow: ['ipi', (x, v, buf, r) => { W(x, buf, (r === 10 ? v | 0 : v >>> 0).toString(r)); return buf; }, cd],
@@ -713,7 +779,7 @@ export function ucrtApis({ st, send }) {
     wcsncpy: ['ppu', (x, d, s0, n) => { const s = wstr(x, s0).slice(0, n); for (let i = 0; i < n; i++) x.w16(d + 2 * i, i < s.length ? s.charCodeAt(i) : 0); return d; }, cd],
     wcscat: ['pp', (x, d, s0) => { W(x, d, wstr(x, d) + wstr(x, s0)); return d; }, cd],
     wcspbrk: ['pp', (x, p, set) => { const s = wstr(x, p), c = wstr(x, set); for (let i = 0; i < s.length; i++) if (c.includes(s[i])) return p + 2 * i; return 0; }, cd],
-    wcstol: ['ppi', (x, p, end, base) => { const s = wstr(x, p), m = /^\s*[-+]?(0x)?[0-9a-fA-F]*/.exec(s), v = parseInt(m[0], base || 10); if (end) x.w32(end, p + 2 * m[0].length); return Number.isNaN(v) ? 0 : v | 0; }, cd],
+    wcstol: ['ppi', (x, p, end, base) => { const s = wstr(x, p), m = /^\s*[-+]?(0x)?[0-9a-fA-F]*/.exec(s), v = parseInt(m[0], base || 10); if (end) wp(x, end, p + 2 * m[0].length); return Number.isNaN(v) ? 0 : v | 0; }, cd],
     iswalnum: ['i', (x, c) => (/[\p{L}\p{N}]/u.test(String.fromCharCode(c & 0xffff)) ? 1 : 0), cd],
     iswdigit: ['i', (x, c) => (c >= 48 && c <= 57 ? 1 : 0), cd],
     iswctype: ['ii', (x, c, mask) => (c < 256 ? x.r16(ctypeTable(x) + 2 * c) & mask : (mask & 0x103) && /\p{L}/u.test(String.fromCharCode(c)) ? mask & 0x103 : 0), cd],

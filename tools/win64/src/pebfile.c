@@ -44,6 +44,12 @@ void start(void) {
   }
   put("\n");
   if (!k32) ExitProcess(2);
+  /* The TEB's own address (TEB+30h), through gs with a 32-bit address too: MinGW-w64's start-up reads it so
+   * ("mov eax, 30h; mov rax, gs:[eax]"), and the recompiler once added the segment base inside the >>> 0. */
+  unsigned long long self1, self2;
+  __asm__("movq %%gs:0x30, %0" : "=r"(self1));
+  __asm__("movl $0x30, %%eax\n\tmovq %%gs:(%%eax), %0" : "=r"(self2) : : "rax");
+  put(self1 == self2 && self1 ? "teb: same both ways\n" : "teb: differs\n");
   /* kernel32's export directory: e_lfanew, then the PE32+ optional header's first data directory at 88h. */
   unsigned char *nt = k32 + *(DWORD *)(k32 + 0x3c);
   unsigned char *ex = k32 + *(DWORD *)(nt + 0x88);

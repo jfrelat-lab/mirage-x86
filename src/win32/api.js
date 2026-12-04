@@ -181,7 +181,7 @@ export function langIdOf(tag, codepage = 1252) {
 // (only the text's black shadow showed).
 export const WIN32_GL_EXTENSIONS = ['GL_ARB_multitexture'];
 
-export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 1252, desk = null, lang = 0x409, disk = null, hle = [] } = {}) {
+export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 1252, desk = null, lang = 0x409, disk = null, stdin = null, hle = [] } = {}) {
   const st = windowState(fonts);
   // The system's code page (GetACP): 1252, a Western Windows XP's, or 932, a Japanese one's -- what the
   // ANSI calls' bytes mean, Shift-JIS there (Cave Story's text, 2004). An image's `machine.codepage`.
@@ -319,6 +319,8 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   // The disk (C:): the files given; a child process's (CreateProcess) its parent's, the same map -- what the one
   // writes the other reads (Unreal Tournament's Detected.ini).
   st.disk = disk || new Map(Object.entries(files).map(([n, b]) => [relPath(n), { bytes: b, size: b.length }]));
+  // What the program reads from its standard input (handle 10h, descriptor 0): bytes given, as a file read once; else nothing.
+  st.stdin = { f: { bytes: stdin || new Uint8Array(0), size: stdin ? stdin.length : 0 }, pos: 0 };
   const diskFile = (p) => st.disk.get(relPath(p)) || [...st.disk].find(([k]) => baseName(k) === baseName(p))?.[1]
     || (baseName(p) === 'gm.dls' ? { bytes: null, size: GM_DLS_SIZE } : null);
   // A directory of the disk: its root, or a path some file lies under.
@@ -656,7 +658,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       return 1;
     }],
     ReadFile: ['ppupp', (x, h, buf, n, pRead) => {
-      const o = st.files[h - 0x4000];
+      const o = h === 0x10 ? st.stdin : st.files[h - 0x4000];
       if (!o) { if (pRead) x.w32(pRead, 0); return 0; }
       const k = Math.max(0, Math.min(n, o.f.size - o.pos));
       x.write(buf, o.f.bytes ? o.f.bytes.subarray(o.pos, o.pos + k) : new Uint8Array(k));
@@ -727,6 +729,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       // name anywhere, as the disk was before it had directories.
       const full = x.str(pPat), pat = baseName(full), dir = relPath(full.replace(/[^\\/]*$/, '')), re = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
       const inDir = [...st.disk.keys()].filter((n) => n.replace(/\/?[^/]*$/, '') === dir);
+      // ...and the directories in it, which the disk holds as the paths of the files under them.
+      const pre = dir ? dir + '/' : '';
+      for (const n of new Set([...st.disk.keys()].filter((k) => k.startsWith(pre) && k.indexOf('/', pre.length) > 0).map((k) => k.slice(0, k.indexOf('/', pre.length))))) inDir.push(n);
       // ...but a wildcard in a directory that is not there finds nothing (ERROR_PATH_NOT_FOUND): Warcraft III's
       // installer looks in its destination with *.* first, and was told it held the whole disk.
       if (!inDir.length && /[*?]/.test(pat) && /[\\/]/.test(full) && !diskDir(full.replace(/[^\\/]*$/, ''))) { setError(x, 3); return -1; }
@@ -882,9 +887,10 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   function putSystemTime(x, p, d) {
     [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDay(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()].forEach((v, i) => x.w16(p + 2 * i, v));
   }
-  // WIN32_FIND_DATAA for a file of the disk: archive, its size, its name.
+  // WIN32_FIND_DATAA for a file of the disk: archive, its size, its name; a directory's attribute 10h, no size.
   function findFill(x, fd, name) {
-    x.write(fd, new Uint8Array(320)); x.w32(fd, 0x20); x.w32(fd + 32, st.disk.has(name) ? st.disk.get(name).size : 0x10000);
+    const dir = !st.disk.has(name) && st.diskDir(name);
+    x.write(fd, new Uint8Array(320)); x.w32(fd, dir ? 0x10 : 0x20); x.w32(fd + 32, dir ? 0 : st.disk.has(name) ? st.disk.get(name).size : 0x10000);
     x.write(fd + 44, new TextEncoder().encode(baseName(name).slice(0, 259) + '\0'));
   }
   // printf's formatting, the arguments read from `ap` on: %d %i %u %x %X %c %s %f %g %%, with flags,
@@ -3633,7 +3639,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     __set_app_type: ['i', () => 0, cd], __setusermatherr: ub.__setusermatherr, _initterm: ub._initterm,
     __p__commode: ub.__p__commode, __p__fmode: ['', (x) => (st.fmode ||= (() => { const q = x.win.heapAlloc(4); x.w32(q, 0); return q; })()), cd],
     __getmainargs: ['pppip', (x, pc, pv, pe) => {
-      x.w32(pc, x.r32(ub.__p___argc[1](x))); x.w32(pv, x.r32(ub.__p___argv[1](x))); x.w32(pe, ub._get_initial_narrow_environment[1](x));
+      x.w32(pc, x.r32(ub.__p___argc[1](x))); x.abi.wr(pv, x.r32(ub.__p___argv[1](x))); x.abi.wr(pe, ub._get_initial_narrow_environment[1](x));
       return 0;
     }, cd],
     _controlfp: ['uu', () => 0x0009001f, cd], _exit: ub._exit,
@@ -3647,13 +3653,19 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     localtime: ['p', (x, p) => ucrt.find((t) => t.fns._localtime32).fns._localtime32[1](x, p), cd],
     gmtime: ['p', (x, p) => ucrt.find((t) => t.fns._gmtime64).fns._gmtime64[1](x, p), cd],
     // ctime(&t): "Wed Jan 02 02:03:55 1980\n", local time (the machine's: UTC), in a buffer kept for it.
-    ctime: ['p', (x, p) => {
-      const d = new Date((p ? x.r32(p) : 0) * 1000), D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], two = (v) => String(v).padStart(2, '0');
+    ctime: ['p', (x, p) => msvcrt._ctime64[1](x, p, true), cd],
+    // _ctime64(&t): the same of a 64-bit time_t (ctime's own on x64).
+    _ctime64: ['p', (x, p, t32) => {
+      const d = new Date((p ? (t32 ? x.r32(p) | 0 : x.r32(p) + (x.r32(p + 4) | 0) * 4294967296) : 0) * 1000), D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], two = (v) => String(v).padStart(2, '0');
       const s = `${D[d.getUTCDay()]} ${M[d.getUTCMonth()]} ${two(d.getUTCDate())} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())} ${d.getUTCFullYear()}\n`;
       const b = (st.ctimeBuf ||= x.win.heapAlloc(32)); x.write(b, Uint8Array.from(s + '\0', (c) => c.charCodeAt(0))); return b;
     }, cd],
     _acmdln: ['', (x) => kernel32.GetCommandLineA[1](x), { data: true }],
     __initenv: ['', (x) => ub._get_initial_narrow_environment[1](x), { data: true }],   // the environment (char **), MinGW-w64's
+    // The same as variables: _environ, __argv; _fmode and _commode (text mode, no commit), _timezone (UTC).
+    _environ: ['', (x) => ub._get_initial_narrow_environment[1](x), { data: true }],
+    __argv: ['', (x) => x.r32(ub.__p___argv[1](x)), { data: true }],
+    _fmode: ['', () => 0, { data: true }], _commode: ['', () => 0, { data: true }], _timezone: ['', () => 0, { data: true }],
     // __p__acmdln: where _acmdln is (char **) -- MinGW-w64's start-up reads the command line so.
     __p__acmdln: ['', (x) => (st.acmdlnCell ||= (() => { const q = x.win.heapAlloc(4); x.w32(q, kernel32.GetCommandLineA[1](x)); return q; })()), cd],
     // __p___initenv: where __initenv is (char ***) -- the Java 2 Runtime's java.exe (1.4) reads its environment so.

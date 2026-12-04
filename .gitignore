@@ -42,3 +42,6 @@ tools/x64-linux/out/
 # Go programs for tools/test-x64-elf.mjs (--build-go) and the build's cache, never committed
 tools/x64-go/bin/
 tools/x64-go/.cache/
+
+# Windows programs fetched for MIRAGE-WIN64 tests: never committed
+tools/win64/targets/

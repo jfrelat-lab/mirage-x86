@@ -35,8 +35,9 @@ export function guestMemory(lx, mem) {
   const tmp = new DataView(new ArrayBuffer(8));
   const f32 = (p) => { tmp.setUint32(0, r32(p), true); return tmp.getFloat32(0, true); };
   const f64 = (p) => { tmp.setUint32(0, r32(p), true); tmp.setUint32(4, r32(p + 4), true); return tmp.getFloat64(0, true); };
-  const dec = new TextDecoder('latin1');
-  const strN = (p, n) => dec.decode(bytes(p, n));
+  // One char per byte, 80h-9Fh too: TextDecoder's 'latin1' is windows-1252, whose 82h is U+201A -- written back
+  // a byte (charCodeAt & 0xff) it came out 1Ah, and busybox-w32's shell lost its markers (CTLVAR is 82h).
+  const strN = (p, n) => { const b = bytes(p, n); let s = ''; for (let i = 0; i < b.length; i += 0x2000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x2000)); return s; };
   const str = (p, max = 1 << 20) => { if (!p) return ''; let n = 0; while (n < max && r8(p + n)) n++; return strN(p, n); };
   return { r8, r16, r32, w8, w16, w32, f32, f64, bytes, write, str, strN, alloc: (n) => lx.alloc(n),
     floats: (p, n) => Array.from({ length: n }, (_, i) => f32(p + 4 * i)),

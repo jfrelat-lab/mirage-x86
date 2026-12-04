@@ -6,7 +6,7 @@
 // A W function is its A twin wherever one exists: the UTF-16 string is copied to the heap as the
 // program's code page has it (Latin-1, as `wide` in api.js) and the A function answers; a string it
 // gives back is widened into the caller's buffer.
-import { cprintf } from './ucrt.js';
+import { cprintf, commandLineWords } from './ucrt.js';
 
 /** UTF-16 at `p` (NUL-terminated, or `n` units) as a JavaScript string. */
 export const wstr = (x, p, n = -1) => {
@@ -409,32 +409,17 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     GetUserNameW: ['pp', (x, buf, pn) => { const n = x.r32(pn); x.w32(pn, 7); if (n < 7) return 0; putW(x, buf, n, 'mirage'); return 1; }],
     RegOpenKeyExW: ['ppuup', () => 2], RegQueryValueExW: ['pppppp', () => 2],
     RegQueryInfoKeyW: ['pppppppppppp', () => 2], RegDeleteKeyW: ['pp', () => 2],   // ERROR_FILE_NOT_FOUND, as the keys above
+    // Random bytes (CryptGenRandom, RtlGenRandom): from a fixed seed, so that a run is the same each time.
+    CryptAcquireContextA: ['ppuuu', (x, ph) => { x.w32(ph, 0x7c0001); if (x.abi.slot === 8) x.w32(ph + 4, 0); return 1; }],
+    CryptReleaseContext: ['pu', () => 1],
+    CryptGenRandom: ['pup', (x, h, n, p) => { randomBytes(x, p, n); return 1; }],
+    SystemFunction036: ['pu', (x, p, n) => { randomBytes(x, p, n); return 1; }],
   };
+  let rnd = 0x2545f491;
+  const randomBytes = (x, p, n) => { for (let i = 0; i < n; i++) { rnd ^= rnd << 13; rnd ^= rnd >>> 17; rnd ^= rnd << 5; x.w8(p + i, rnd & 255); } };
   // shell32: the folders a program keeps its settings in (CSIDL_APPDATA and the like), all on C:; no
   // icons in its executable to extract; files dropped on the window never.
   const APPDATA = 'C:' + String.fromCharCode(92) + 'APPDATA';
-/**
- * The words of a command line as CommandLineToArgvW splits it: blanks between words, a quote opening and
- * closing a quoted part, 2n backslashes before a quote n backslashes (the quote counting), 2n+1 n and a quote,
- * other backslashes as they are; "" inside a quoted part a quote.
- */
-  function commandLineWords(s) {
-  const out = []; let i = 0;
-  while (i < s.length) {
-    while (s[i] === ' ' || s[i] === '\t') i++;
-    if (i >= s.length) break;
-    let w = '', q = false;
-    for (; i < s.length && (q || (s[i] !== ' ' && s[i] !== '\t')); i++) {
-      if (s[i] === '\\') {
-        let n = 0; while (s[i] === '\\') { n++; i++; }
-        if (s[i] === '"') { w += '\\'.repeat(n >> 1); if (n & 1) w += '"'; else { i--; continue; } } else { w += '\\'.repeat(n); i--; }
-      } else if (s[i] === '"') { if (q && s[i + 1] === '"') { w += '"'; i++; } else q = !q; }
-      else w += s[i];
-    }
-    out.push(w);
-  }
-  return out;
-}
 
   const shell32 = {
     // CommandLineToArgvW: the words (commandLineWords) as an array of pointers and the strings after it, in

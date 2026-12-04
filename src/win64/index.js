@@ -25,7 +25,7 @@ import { hleDispatch } from '../hle/index.js';
 import { BASES } from '../win32/index.js';
 import { makeDll64 } from './dll64.js';
 import { peHeader64, mapImage64, relocate64, readImports64, readExports64 } from './pe64.js';
-import { adapt64, abi64 } from './abi.js';
+import { adapt64, abi64, with64 } from './abi.js';
 import { makeHeap, HEAP_BASE } from '../win32/heap.js';
 
 const PAGE = 0x1000, TWO32 = 4294967296;
@@ -108,7 +108,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   // ---- the DLLs made here: their functions, by id -------------------------------------------------------
   const table = [], images = new Map(), dataInits = [];
   for (const api of apis) {
-    const fns = Object.entries(api.fns).map(([name, [sig, fn, opt = {}]]) => {
+    const fns = Object.entries(with64(api.dll, api.fns)).map(([name, [sig, fn, opt = {}]]) => {
       const [s64, f64] = adapt64(name, sig, fn);                       // its x64 argument list, where it differs (abi.js)
       table.push({ name: `${api.dll}!${name}`, sig: s64, fn: f64 });
       return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, data: !!opt.data, keepEax: !!opt.keepEax };
@@ -163,7 +163,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   const c = new CPU64(mem, { engine, x87 });
   c.gsBase = TEB;
   const win = {
-    base, path, args, modules, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, x64: true,
+    base, path, args, modules, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, x64: true, loaded: [],          // loaded: DLLs of the program's own (none yet)
     made: (name) => images.has(name.toLowerCase().replace(/^.*[\\/]/, '')),
     proc: (mod, name) => (typeof name === 'number' ? mod.byOrdinal.get(name) : mod.exports.get(name)) || 0,
     moduleAt: (b) => [...modules.values()].find((m) => m.base === b) || null,

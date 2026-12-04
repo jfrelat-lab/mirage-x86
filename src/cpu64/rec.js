@@ -309,7 +309,7 @@ export function gen(ops, start, liveOut = ARITH) {
     if (op.idx >= 0) { const [l, hh] = reg(op.idx), m = 1 << op.sc; s.push(m === 1 ? `(${l} >>> 0)` : `(${l} >>> 0) * ${m}`); h.push(m === 1 ? hh : `${hh} * ${m}`); }
     if (op.disp) s.push(String(op.disp | 0));
     const se = s.length ? s.join(' + ') : '0';
-    if (op.a32) { body.push(`const ${v} = (${se}) >>> 0${seg(op)};`); return v; }
+    if (op.a32) { body.push(`const ${v} = ((${se}) >>> 0)${seg(op)};`); return v; }   // parenthesised: >>> binds looser than the segment base's +
     const sv = T(), hv = h.length ? h.join(' + ') : '0';
     body.push(`const ${sv} = ${se}, ${sv}h = ${hv};`,
       `const ${v} = (${sv}h === 0 && ${sv} >= 0 ? ${sv} : A(${sv}, ${sv}h))${seg(op)};`);

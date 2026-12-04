@@ -241,6 +241,9 @@ export function classicApis({ st, wm }) {
     // cache (nothing to flush: the recompiler sees code written).
     GetLogicalDrives: ['', () => 4], GetThreadPriority: ['p', () => 0], FlushInstructionCache: ['ppu', () => 1],
     GetProcessVersion: ['u', () => 0x00040000],                         // Windows 95's 4.0, for every process
+    AreFileApisANSI: ['', () => 1],                                     // the file functions' strings: the ANSI code page
+    // GetCompressedFileSizeA(name, &high): the size on disk -- a file's own, none compressed (INVALID_FILE_SIZE when there is none).
+    GetCompressedFileSizeA: ['pp', (x, p, hi) => { const f = st.diskFile(x.str(p)); if (hi) x.w32(hi, 0); return f ? f.size : -1; }],
     lstrlenA: ['p', (x, p) => (p ? x.str(p).length : 0)],
     lstrcpyA: ['pp', (x, d, s) => { const t = x.str(s); x.write(d, Uint8Array.from(t + '\0', (c) => c.charCodeAt(0) & 0xff)); return d; }],
     lstrcpynA: ['ppi', (x, d, s, n) => { if (n <= 0) return d; putStr(x, d, n, x.str(s)); return d; }],
@@ -641,7 +644,10 @@ export function classicApis({ st, wm }) {
       return 0;
     }],
     // Privileges (an installer's, to restart Windows): a token that holds none, and nothing to adjust.
-    OpenProcessToken: ['pup', (x, proc, acc, out) => { x.w32(out, st.newHandle('token', {})); return 1; }],
+    OpenProcessToken: ['pup', (x, proc, acc, out) => { x.abi.wr(out, st.newHandle('token', {})); return 1; }],
+    // GetTokenInformation: none to give (ERROR_INVALID_PARAMETER) -- busybox-w32 asks for the token's user and elevation.
+    DuplicateToken: ['pup', (x, t, lvl, out) => { x.abi.wr(out, st.newHandle('token', {})); return 1; }],
+    GetTokenInformation: ['puppp', (x, t, cls, buf, n, pret) => { if (pret) x.w32(pret, 0); (st.lastError ||= new Map()).set(x.lx.pid, 87); return 0; }],
     LookupPrivilegeValueA: ['ppp', (x, sys, name, luid) => { x.w32(luid, 0x13); x.w32(luid + 4, 0); return 1; }],
     AdjustTokenPrivileges: ['pipupp', () => 1],
   };

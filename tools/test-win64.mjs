@@ -27,7 +27,7 @@ const PROGRAMS = [
   { name: 'hello', args: 'one two', status: 7,
     out: 'hello, win64\nimage: MZ\ncmd: "C:\\hello.exe" one two\none two three\n' },
   { name: 'pebfile', status: 0, x64only: true,
-    out: 'pebfile.exe ntdll.dll kernel32.dll \nlstrlenA: 16\nat 4: efg\n' },
+    out: 'pebfile.exe ntdll.dll kernel32.dll \nteb: same both ways\nlstrlenA: 16\nat 4: efg\n' },
   // msvcrt.dll in JavaScript: printf's variadic slots (a double in an integer register), qsort's comparison called
   // through the x64 frame, malloc's alignment, a TLS variable and a TLS callback before the entry point.
   { name: 'crt', status: 3,
