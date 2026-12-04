@@ -358,6 +358,9 @@ export function ucrtApis({ st, send }) {
   };
 
   const runtime = {
+    // _set_invalid_parameter_handler, _get_invalid_parameter_handler: kept; the previous one back (none at first).
+    _set_invalid_parameter_handler: ['p', (x, f) => { const old = st.invalidParam || 0; st.invalidParam = f; return old; }, cd],
+    _get_invalid_parameter_handler: ['', () => st.invalidParam || 0, cd],
     _initterm: ['pp', (x, a, b) => { const fns = []; for (let p = a; p < b; p += x.abi.slot) { const f = x.r32(p); if (f) fns.push({ fn: f, args: [] }); } return send(x, fns, () => 0, null); }, cd],
     // The C initializers (each returns 0, or a code that stops the program -- none does here).
     _initterm_e: ['pp', (x, a, b) => { const fns = []; for (let p = a; p < b; p += x.abi.slot) { const f = x.r32(p); if (f) fns.push({ fn: f, args: [] }); } return send(x, fns, () => 0, null); }, cd],
@@ -431,6 +434,8 @@ export function ucrtApis({ st, send }) {
     _fdtest: ['p', () => -1, cd], _dtest: ['p', (x, p) => { const v = x.f64(p); return Number.isNaN(v) ? 2 : !Number.isFinite(v) ? 1 : v === 0 ? 0 : -1; }, cd],
   };
   const stdio = {
+    // __p__fmode: where _fmode is (the default text or binary mode, text: 0), msvcrt's cell too.
+    __p__fmode: ['', (x) => (st.fmode ||= (() => { const q = malloc(x, 4); x.w32(q, 0); return q; })()), cd],
     __acrt_iob_func: ['u', (x, i) => stdFile(x, i), cd],
     __p__commode: ['', (x) => (st.commode ||= malloc(x, 4)), cd], _set_fmode: ['i', () => 0, cd],
     // __stdio_common_vsprintf(options (64 bits), buffer, count, format, locale, va_list): C99's
@@ -584,6 +589,8 @@ export function ucrtApis({ st, send }) {
     abs: ['i', (x, v) => Math.abs(v | 0), cd], labs: ['i', (x, v) => Math.abs(v | 0), cd],
     rand: ['', () => { st.crtSeed = (Math.imul(st.crtSeed ?? 1, 214013) + 2531011) >>> 0; return (st.crtSeed >>> 16) & 0x7fff; }, cd],
     srand: ['u', (x, s) => { st.crtSeed = s >>> 0; return 0; }, cd],
+    // rand_s(&v): a "secure" random number -- from a fixed seed here, so that a run is the same each time.
+    rand_s: ['p', (x, p) => { st.randS = (Math.imul(st.randS ?? 0x9e3779b9, 1664525) + 1013904223) >>> 0; x.w32(p, st.randS); return 0; }, cd],
     /*
      * qsort and bsearch with the program's comparison function: each comparison a call into the program
      * (a send), the next step taken from its result -- a merge sort and a binary search. SDL 2 imports

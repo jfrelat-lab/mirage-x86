@@ -3667,7 +3667,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     __argv: ['', (x) => x.r32(ub.__p___argv[1](x)), { data: true }],
     _fmode: ['', () => 0, { data: true }], _commode: ['', () => 0, { data: true }], _timezone: ['', () => 0, { data: true }],
     // __p__acmdln: where _acmdln is (char **) -- MinGW-w64's start-up reads the command line so.
-    __p__acmdln: ['', (x) => (st.acmdlnCell ||= (() => { const q = x.win.heapAlloc(4); x.w32(q, kernel32.GetCommandLineA[1](x)); return q; })()), cd],
+    __p__acmdln: ['', (x) => (st.acmdlnCell ||= (() => { const q = x.win.heapAlloc(8); x.abi.wr(q, kernel32.GetCommandLineA[1](x)); return q; })()), cd],
     // __p___initenv: where __initenv is (char ***) -- the Java 2 Runtime's java.exe (1.4) reads its environment so.
     __p___initenv: ['', (x) => (st.initenvCell ||= (() => { const q = x.win.heapAlloc(4); x.w32(q, ub._get_initial_narrow_environment[1](x)); return q; })()), cd],
     _adjust_fdiv: ['', () => 0, { data: true }],
@@ -4275,6 +4275,10 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     ...hle.flatMap((make) => make({ st, user32, gdi32, target, formatC })),
   ];
   for (const [dll, fns] of Object.entries(modern.into)) { const t = tables.find((e) => e.dll === dll); for (const k in fns) if (!(k in t.fns)) t.fns[k] = fns[k]; }
+  // The Universal C Runtime has some of msvcrt's functions under the same names: msvcrt's (the command line,
+  // a lead byte of the code page). One object serves every api-ms-win-crt-* set and ucrtbase.dll.
+  { const ub = tables.find((e) => e.dll === 'ucrtbase.dll').fns, mv = tables.find((e) => e.dll === 'msvcrt.dll').fns;
+    for (const k of ['__p__acmdln', '_ismbblead']) if (!(k in ub) && mv[k]) ub[k] = mv[k]; }
   /*
    * The visitor's input, as Windows posts it to the window: a key by its PC scancode (set 1; 0xE0-
    * prefixed keys `ext`) as WM_KEYDOWN / WM_KEYUP (Alt as WM_SYSKEY*), the scancode in lParam's bits
