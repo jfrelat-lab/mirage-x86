@@ -28,7 +28,9 @@ if (!prog) { console.error('usage: node tools/linux/run.mjs <program> [args...]'
 const lxRam = (Number(process.env.MIRAGE_LXMEM) || 64) << 20;
 // A Cirrus (MIRAGE_VGA=cirrus) has its 32 MiB aperture above the RAM, as on a PCI bus (src/bios.js):
 // the address space twice the RAM (a power of two), 64 MiB at least: the aperture is 32 MiB-aligned.
-const mc = new Machine({ memSize: process.env.MIRAGE_VGA === 'cirrus' ? Math.max(lxRam * 2, 64 << 20) : lxRam, ramSize: lxRam, cpu: process.env.MIRAGE_CPU || '686' });
+// MIRAGE_X87=exact: the x87 in 80-bit precision (src/fpu-exact.js; an image's machine.x87).
+const x87 = process.env.MIRAGE_X87 === 'exact' ? { x87: 'exact', fpuExact: (await import('../../src/fpu-exact.js')).installFPUExact } : {};
+const mc = new Machine({ memSize: process.env.MIRAGE_VGA === 'cirrus' ? Math.max(lxRam * 2, 64 << 20) : lxRam, ramSize: lxRam, cpu: process.env.MIRAGE_CPU || '686', ...x87 });
 installBIOS(mc, vramFor(process.env.MIRAGE_LXFB) ? { vram: vramFor(process.env.MIRAGE_LXFB) } : {});   // the PC's devices: the VGA SVGAlib programs, the keyboard (more card for a large /dev/fb0)
 const lx = installLinux(mc, { realTime: !!process.env.MIRAGE_LXWALLCLOCK, onOutput: (fd, b) => (fd === 2 ? process.stderr : process.stdout).write(Buffer.from(b)) });
 const mount = (dir, at) => {

@@ -5,7 +5,11 @@
 // for. The caller imports this module and hands its installer to the machine:
 //
 //   import { installFPUExact } from './src/fpu-exact.js';
-//   new Machine({ cpu: '686', x87: 'exact', fpuExact: installFPUExact });   // MIRAGE_NOFPUINLINE=1
+//   new Machine({ cpu: '686', x87: 'exact', fpuExact: installFPUExact });
+//
+// That machine's recompiler then sends every x87 instruction to cpu.fpuMem/fpuReg (cpu.x87exact), as
+// MIRAGE_NOFPUINLINE=1 sends every machine's: an image's machine.x87 asks for it (a musl program: its
+// round() adds 2^63 to round, its strtod and dtoa expect the 64-bit significand Linux's x87 computes in).
 //
 // installFPUExact(cpu) runs right after installFPU(cpu) and wraps the cpu.fpuMem/fpuReg it installed.
 
@@ -17,7 +21,7 @@ import { f80ToNumber, numberToF80 } from './f80.js';
  * The exact mode: the 80-bit registers live in an adapter `X` that gives cpu64's executor what it
  * reads (fcw, fsw with TOP, ftw, flags, x32 register slots, mem, wr, ea, setReg, fault) over this
  * CPU. Every x87 instruction must reach cpu.fpuMem/fpuReg: the recompiler inlines x87 arithmetic on
- * cpu.fst's doubles unless MIRAGE_NOFPUINLINE=1, so exact mode requires it (and says so). After each
+ * cpu.fst's doubles unless told not to: cpu.x87exact, set here, tells this machine's. After each
  * instruction the CPU's own view is brought up to date -- ftop, fsw, focc, and cpu.fst holding each
  * register as the nearest double -- so what reads those (the tag word, a thread switch's save) sees
  * the state; a thread switch keeps only the doubles. The forms the exact executor does not model
@@ -25,9 +29,7 @@ import { f80ToNumber, numberToF80 } from './f80.js';
  * double results.
  */
 export function installFPUExact(cpu) {
-  if (!(typeof process !== 'undefined' && process.env && process.env.MIRAGE_NOFPUINLINE)) {
-    throw new Error("x87: 'exact' needs MIRAGE_NOFPUINLINE=1 (the recompiler inlines x87 arithmetic on doubles otherwise)");
-  }
+  cpu.x87exact = true;                 // the recompiler inlines x87 arithmetic on doubles otherwise
   const st = cpu.fst, fpuMemD = cpu.fpuMem, fpuRegD = cpu.fpuReg, mem = cpu.mem;
   const UNMODELLED = {};
   const X = {

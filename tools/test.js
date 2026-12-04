@@ -4784,6 +4784,35 @@ await (async () => { let got;
     got = [out.split('\n').length - 1, createHash('md5').update(out).digest('hex'), lx.signal].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('MMX with SSE2: PADDQ, PSUBQ and PMULUDQ as Docker i386 computes them', got, '90 6bc6b4ea2cc1aeb5ed6e47ccea08b3aa 0'); })();
+// tools/linux/x87ext.asm: what a musl program computes in the x87's 64-bit significand -- round() as musl's
+// i386 code does it (x + 2^63 - 2^63), FILD/FISTP of 2^62 + 1, 1/3 * 3 - 1 rounded once, log, log10 and log2
+// through FYL2X -- as Docker i386 prints them: all eight on a machine with x87: 'exact' (src/fpu-exact.js; the
+// recompiler must not inline x87 arithmetic on doubles there), the logarithms on the default one too. Ruby
+// (i386/ruby:3.4-alpine, musl) printed 2.5.round as 1 and 0.1 + 0.2 as 0.29999999999998295.
+await (async () => { const got = [];
+  const hex = (                                         // nasm -f bin tools/linux/x87ext.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '0000000001000000000000000080040800800408c8010000004000000700000000100000bf00a004089bdbe3dd057881' +
+    '0408dc0590810408dc2590810408e8ba000000dd0580810408dc0590810408dc2590810408e8a3000000dd0588810408' +
+    'dc0590810408dc2590810408e88c000000df2d98810408df3d00900408a104900408e895000000a100900408e88b0000' +
+    '00c6070a47d9e8dc35a0810408dc0da0810408dc25a8810408e84f000000d9eddd05b0810408d9f1e840000000d9ecdd' +
+    '05b8810408d9f1e831000000d9e8dd05c0810408d9f1e82200000089fa81ea00a00408b900a00408bb01000000b80400' +
+    '0000cd80b80100000031dbcd80dd1d00900408a104900408e80f000000a100900408e805000000c6070a47c3b9080000' +
+    '00c1c00489c283e20f8a9265810408881747e2edc3303132333435363738396162636465669090900000000000000440' +
+    '0000000000000c4000000000000004c0000000000000e04301000000000000400000000000000840000000000000f03f' +
+    '0000000000002440fca9f1d24d62503f0000000000009040');
+  const { installFPUExact } = await import('../src/fpu-exact.js');
+  for (const exact of [true, false]) {
+    try { let out = '';
+      const mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4', ...(exact ? { x87: 'exact', fpuExact: installFPUExact } : {}) });
+      const lx = installLinux(mc, { onOutput: (fd, b) => { out += new TextDecoder().decode(b); } });
+      lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/X87EXT']);
+      for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
+      got.push(exact ? createHash('md5').update(out).digest('hex') : out.split('\n').slice(5).join(' ').trim());
+    } catch (e) { got.push(e.message.slice(0, 80)); }
+  }
+  eq('x87 in 80 bits (machine.x87 exact): musl\'s round(), FYL2X\'s logarithms, as Docker i386 computes them', got.join(' | '),
+    'a608a7b1f81b4ba9974e51dd41892d82 | 40026bb1bbb55516 c008000000000000 4024000000000000'); })();
 // tools/linux/sse.asm: SSE and SSE2 on fixed operands -- arithmetic, logic, compares, conversions,
 // shuffles, unpacks, shifts and moves in single and double precision and on integers, with NaNs
 // (propagated quiet, the default one negative), signed zeros, ties to even and the integer

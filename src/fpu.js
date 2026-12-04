@@ -25,6 +25,7 @@ export function sig24(v) {
   return Math.fround(v * 2 ** -h * 2 ** -(k - h)) * 2 ** h * 2 ** (k - h);
 }
 
+const LG2 = Math.log10(2);                           // FLDLG2's value, as both pushes of it give
 export function installFPU(cpu) {
   const st = new Float64Array(8);
   cpu.fst = st;
@@ -366,6 +367,11 @@ export function installFPU(cpu) {
   /** log2(1+x). FYL2XP1 exists precisely because it is accurate for x near 0, so it goes through
    *  log1p rather than log2(1+x). It was absent entirely: the instruction left ST unchanged. */
   cpu.flog2p1 = (x) => Math.log1p(x) / Math.LN2;
+  /** y * log2(x). A C library's log, log10 and log2 are FLDLN2, FLDLG2 or FLD1 then FYL2X (musl's i386
+   *  ones, glibc's): the chip rounds the 64-bit product once, which a double y * log2(x) does not -- log(10)
+   *  came out an ulp off, Ruby's Math.log10(0.001) as -3.0000000000000475. Those three are Math's own,
+   *  correctly rounded as near as V8 rounds them; any other y is the product. */
+  cpu.fyl2x = (x, y) => (y === Math.LN2 ? Math.log(x) : y === LG2 ? Math.log10(x) : y === 1 ? Math.log2(x) : y * Math.log2(x));
 
   const setcc = (a, b) => {
     cpu.fsw &= ~0x4500;
@@ -455,7 +461,7 @@ export function installFPU(cpu) {
           case 0xed: push(Math.LN2); return;                // fldln2
           case 0xee: push(0); return;                       // fldz
           case 0xf0: setST(0, Math.expm1(ST(0) * Math.LN2)); return; // f2xm1: expm1, exact near 0 where 2^x-1 cancels
-          case 0xf1: setST(1, ST(1) * Math.log2(ST(0))); pop(); return; // fyl2x
+          case 0xf1: setST(1, cpu.fyl2x(ST(0), ST(1))); pop(); return; // fyl2x
           case 0xf2: { cpu.ftrigCC(ST(0)); const t = Math.tan(ST(0)); setST(0, t); push(1); return; } // fptan
           case 0xf3: { const r = Math.atan2(ST(1), ST(0)); setST(1, r); pop(); return; } // fpatan
           case 0xf4: cpu.fxtract(); return;                 // fxtract

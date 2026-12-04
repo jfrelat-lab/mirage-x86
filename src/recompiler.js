@@ -66,7 +66,7 @@ const NOREGLOCALS = typeof process !== 'undefined' && !!(process.env && process.
 const REG_PURE = new Set(['setAdd', 'setAdd8', 'setAdd16', 'setAdd32', 'setSub', 'setSub8', 'setSub16', 'setSub32', 'setLogic', 'setLogic8',
   'setLogic16', 'setLogic32', 'setInc32', 'setDec32', 'setAdc', 'setSbb', 'setShiftResult', 'setMul', 'imul16x', 'shl', 'shr', 'sar', 'rol',
   'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fi32', 'fi16', 'fdiv', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
-  'frem1', 'fxtract', 'flog2p1', 'ffree', 'emms', 'fldcw']);
+  'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw']);
 const CALL_RECEIVERS = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
 const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']);
 export const regLocalStats = { blocks: 0, local: 0, bail: {} };
@@ -2012,7 +2012,7 @@ export class Recompiler {
         // ---- x87 FPU (D8-DF): emit the specific op inline ----
         case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf: {
           const o = modrm();
-          if (NOFPUINLINE) {                          // A/B fallback: runtime dispatch
+          if (NOFPUINLINE || rec.cpu.x87exact) {       // A/B fallback, or the 80-bit x87 (src/fpu-exact.js): runtime dispatch
             if (o.isReg) P(`cpu.fpuReg(${op},${o.reg},${o.rm});`);
             else P(`cpu.fpuMem(${op},${o.reg},${memAddr(o)});`);
           } else {
@@ -2350,7 +2350,7 @@ export class Recompiler {
             case 0xed: return fpush('Math.LN2');                           // FLDLN2
             case 0xee: return fpush('0');                                  // FLDZ
             case 0xf0: return P(setSTe(0, `Math.expm1(${STe(0)}*Math.LN2)`));   // F2XM1 (expm1: no cancellation near 0)
-            case 0xf1: P(setSTe(1, `${STe(1)}*Math.log2(${STe(0)})`)); return P(FPOP()); // FYL2X
+            case 0xf1: P(setSTe(1, `cpu.fyl2x(${STe(0)},${STe(1)})`)); return P(FPOP()); // FYL2X (src/fpu.js: a C library's log, log10, log2)
             case 0xf2: P(`cpu.ftrigCC(${STe(0)});`); P(setSTe(0, `Math.tan(${STe(0)})`)); return fpush('1');         // FPTAN (C2: src/fpu.js ftrigCC)
             case 0xf3: P(setSTe(1, `Math.atan2(${STe(1)},${STe(0)})`)); return P(FPOP()); // FPATAN
             case 0xf4: P('cpu.fxtract();'); return fsync();                          // FXTRACT (exponent, then push significand)
