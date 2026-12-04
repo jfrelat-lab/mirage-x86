@@ -26,7 +26,7 @@ export function runWin64(exe, { path = 'C:\\hello.exe', args = '', files = {}, s
   const p = loadPE64(lx, mc, exe, { path, args, apis: win32Apis({ files, stdin }), backend, engine });
   const ended = p.run(max);
   const dec = (b) => new TextDecoder().decode(Uint8Array.from(b));
-  return { status: lx.status, ended, out: dec(out), err: dec(err), instret: p.cpu.instret, calls };
+  return { status: lx.status, ended, out: dec(out), err: dec(err), instret: p.cpu.instret, calls, modules: p.modules, cpu: p.cpu };
 }
 
 /** The same for an i386 `exe` on MIRAGE-WIN32 (src/win32): the reference a 64-bit build of the same source meets. */

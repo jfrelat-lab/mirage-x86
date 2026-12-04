@@ -44,11 +44,13 @@ export const isWin64 = (b) => peHeader64(b) !== null;
  * Returns { cpu, x, win, modules, run(max) }: run executes until the process ends or `max` instructions retire,
  * and answers 'exit' or 'limit'.
  */
-export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', apis = [], backend = {}, engine = 'interp', x87 } = {}) {
+export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', apis = [], backend = {}, engine = 'interp', x87, readFile = null } = {}) {
   const h = peHeader64(exe);
   if (!h) throw new Error('mirage-win64: not a PE32+ x86-64 executable');
   lx.prepareSpace();
   const enc = new TextEncoder();
+  const say = (t) => { if (lx.onOutput) lx.onOutput(2, enc.encode(`mirage-win64: ${t}\n`)); };
+  readFile = readFile || apis.readFile || null;                    // the program's own DLLs, from its disk
   const rdU32 = (va) => { const b = lx.rdBytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
   const w32 = (va, v) => lx.wrBytes(va, Uint8Array.of(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255));
   const w64 = (va, v) => { w32(va, v % TWO32); w32(va + 4, Math.floor(v / TWO32)); };
@@ -121,7 +123,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     if (!/\.[a-z0-9]+$/.test(key)) key += '.dll';
     if (modules.has(key)) return modules.get(key);
     const img = images.get(key);
-    if (!img) return null;                                            // a DLL of the program's own: stage 3
+    if (!img) return loadFile(key, /^[a-z]:\\/i.test(name) ? name : null);   // a DLL of the program's own, from its disk
     const mb = BASES[key] || (dllNext += 0x100000);
     const d = makeDll64(img.name, img.fns, mb);
     io.map(mb, d.bytes);
@@ -145,17 +147,72 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     lx.wrBytes(at, Uint8Array.of(0x49, 0x89, 0xca, 0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0x0f, 0x05, 0xc3));
     return at;
   };
-  const unresolved = [];
-  for (const { dll, fns } of readImports64(io, h, base)) {
-    const mod = load(dll);
-    if (!mod) { unresolved.push(`${dll} (the whole DLL)`); continue; }
-    for (const f of fns) {
-      const what = `${dll}!${f.name ?? '#' + f.ordinal}`;
-      const at = (f.name !== undefined ? mod.exports.get(f.name) : mod.byOrdinal.get(f.ordinal)) || missing(what);
-      w64(f.slot, at);
+  /** Bind the imports of the image at `at` (headers `ih`): each DLL loaded (made here, or the program's own). */
+  const bindImports = (at, ih) => {
+    const unresolved = [];
+    for (const { dll, fns } of readImports64(io, ih, at)) {
+      const mod = load(dll);
+      if (!mod) { unresolved.push(`${dll} (the whole DLL)`); continue; }
+      for (const f of fns) {
+        const what = `${dll}!${f.name ?? '#' + f.ordinal}`;
+        const to = (f.name !== undefined ? mod.exports.get(f.name) : mod.byOrdinal.get(f.ordinal)) || missing(what);
+        w64(f.slot, to);
+      }
     }
+    if (unresolved.length) throw new Error(`mirage-win64: not made here: ${unresolved.join(', ')}`);
+  };
+  /*
+   * A DLL of the program's own, from its disk (`readFile`): mapped below 2 GB from 50000000h (moved there by its
+   * base relocations), its exports read, its imports bound -- its own DLLs loaded first, so `loaded` holds them
+   * in the order their DllMains must run. A DLL whose imports are not all here does not load (null), as on
+   * Windows. Its TLS directory, if any, gets the next TLS index.
+   */
+  let ownNext = 0x50000000;
+  const loaded = [];
+  const loadFile = (key, full) => {
+    const img = readFile && readFile(key), ih = img && peHeader64(img);
+    if (!ih) return null;
+    const size = (ih.sizeImage + 0xffff) & ~0xffff, at = ownNext; ownNext += size;
+    lx.lazy.push([at, at + size]);
+    mapImage64(io, img, ih, at);
+    relocate64(io, ih, at);
+    const mod = { name: key, path: full || `C:\\${key}`, base: at, size, entry: ih.entry ? at + ih.entry : 0, ...readExports64(io, ih, at), file: true, init: !!ih.entry };
+    modules.set(key, mod);
+    addEntry(mod, mod.path, key);
+    try { bindImports(at, ih); } catch (e) {
+      modules.delete(key);
+      say(`${key} not loaded: ${e.message.replace(/^mirage-win64: /, '')}`);
+      return null;
+    }
+    mod.tls = addTls(at, ih);
+    loaded.push(mod);
+    return mod;
+  };
+  /*
+   * Static TLS (__declspec(thread)): IMAGE_TLS_DIRECTORY64 -- StartAddressOfRawData, EndAddressOfRawData,
+   * AddressOfIndex, AddressOfCallBacks (VAs, 8 bytes each), SizeOfZeroFill. Each module with one gets the next
+   * index (the program 0), written where its directory says, and the thread a copy of its template, whose
+   * address goes in the array at TEB+58h (ThreadLocalStoragePointer) by index. Its callbacks,
+   * void cb(PVOID module, DWORD reason, PVOID), run before the entry point (below).
+   */
+  const tlsMods = [];
+  const r64 = (a) => rdU32(a) + rdU32(a + 4) * TWO32;
+  function addTls(at, ih) {
+    const d = ih.dirs[9];
+    if (!d || !d.rva || d.size < 40) return null;
+    const t = at + d.rva, start = r64(t), end = r64(t + 8), index = r64(t + 16), cbs = r64(t + 24), zero = rdU32(t + 32);
+    if (index) w32(index, tlsMods.length);
+    const block = heapAlloc(Math.max(16, end - start + zero));
+    if (end > start) lx.wrBytes(block, lx.rdBytes(start, end - start));
+    if (zero) lx.wrBytes(block + (end - start), new Uint8Array(zero));
+    const callbacks = [];
+    for (let a = cbs; a && r64(a); a += 8) callbacks.push(r64(a));
+    const m = { base: at, block, callbacks };
+    tlsMods.push(m);
+    return m;
   }
-  if (unresolved.length) throw new Error(`mirage-win64: not made here: ${unresolved.join(', ')}`);
+  const exeTls = addTls(base, h);
+  bindImports(base, h);
   modules.set(exeMod.name.toLowerCase(), exeMod);
 
   // ---- the CPU, and the calls into JavaScript ------------------------------------------------------------
@@ -163,13 +220,13 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   const c = new CPU64(mem, { engine, x87 });
   c.gsBase = TEB;
   const win = {
-    base, path, args, modules, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, x64: true, loaded: [],          // loaded: DLLs of the program's own (none yet)
+    base, path, args, modules, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, x64: true, loaded,
     made: (name) => images.has(name.toLowerCase().replace(/^.*[\\/]/, '')),
     proc: (mod, name) => (typeof name === 'number' ? mod.byOrdinal.get(name) : mod.exports.get(name)) || 0,
     moduleAt: (b) => [...modules.values()].find((m) => m.base === b) || null,
     moduleHolding: (a) => [...modules.values()].find((m) => a >= m.base && a < m.base + m.size) || null,
     stackHolding: (a) => (a >= STACK_TOP - STACK_RESERVE && a < STACK_TOP ? { base: STACK_TOP - STACK_RESERVE, top: STACK_TOP } : null),
-    say: (t) => { if (lx.onOutput) lx.onOutput(2, enc.encode(`mirage-win64: ${t}\n`)); },
+    say,
   };
   const x = hleDispatch(lx, machine.mem, machine.cpu, table, backend);
   x.win = win; x.cpu64 = c;
@@ -230,35 +287,31 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   c.set64(3, PEB); c.set64(1, PEB);                                    // RCX, RBX: the PEB, as RtlUserThreadStart's
   c.set64(2, base + h.entry);                                          // RDX: the entry point
   c.rip = base + h.entry;
-  // Static TLS (__declspec(thread)): IMAGE_TLS_DIRECTORY64 -- StartAddressOfRawData, EndAddressOfRawData,
-  // AddressOfIndex, AddressOfCallBacks (VAs, 8 bytes each), SizeOfZeroFill. The thread's copy of the template,
-  // its address in an array at TEB+58h (ThreadLocalStoragePointer) by index; the index (0: one module) written
-  // where the directory says. The callbacks, void cb(PVOID module, DWORD reason, PVOID), run before the entry
-  // point with DLL_PROCESS_ATTACH, as Windows' loader runs them: a stub of code made here makes the calls.
-  const tlsDir = h.dirs[9];
-  if (tlsDir && tlsDir.rva && tlsDir.size >= 40) {
-    const t = base + tlsDir.rva, r64 = (a) => rdU32(a) + rdU32(a + 4) * TWO32;
-    const start = r64(t), end = r64(t + 8), index = r64(t + 16), cbs = r64(t + 24), zero = rdU32(t + 32);
-    if (index) w32(index, 0);
-    const block = heapAlloc(Math.max(16, end - start + zero)), arr = heapAlloc(16);
-    if (end > start) lx.wrBytes(block, lx.rdBytes(start, end - start));
-    if (zero) lx.wrBytes(block + (end - start), new Uint8Array(zero));
-    w64(arr, block); w64(TEB + 0x58, arr);
-    const callbacks = [];
-    for (let a = cbs; a && r64(a); a += 8) callbacks.push(r64(a));
-    if (callbacks.length) {
-      const code = [0x48, 0x83, 0xec, 0x28];                                       // sub rsp, 28h: the shadow space, RSP 16-aligned
-      const imm64 = (v) => { for (let i = 0; i < 8; i++) code.push(Math.floor(v / 2 ** (8 * i)) & 255); };
-      for (const cb of callbacks) {
-        code.push(0x48, 0xb9); imm64(base);                                         // mov rcx, module
-        code.push(0xba, 1, 0, 0, 0, 0x45, 0x31, 0xc0);                              // mov edx, DLL_PROCESS_ATTACH; xor r8d, r8d
-        code.push(0x48, 0xb8); imm64(cb); code.push(0xff, 0xd0);                    // mov rax, cb; call rax
-      }
-      code.push(0x48, 0x83, 0xc4, 0x28, 0x48, 0xb8); imm64(base + h.entry); code.push(0xff, 0xe0);   // add rsp, 28h; jmp entry
-      const at = heapAlloc(code.length);
-      lx.wrBytes(at, Uint8Array.from(code));
-      c.rip = at;
+  // Before the entry point, as Windows' loader: each DLL of the program's own, in `loaded`'s order, its TLS
+  // callbacks then its DllMain(module, DLL_PROCESS_ATTACH, non-null: loaded with the program); then the
+  // program's own TLS callbacks. A stub of code made here makes the calls, then jumps to the entry point.
+  const tlsArray = heapAlloc(8 * Math.max(2, tlsMods.length));
+  tlsMods.forEach((m, i) => w64(tlsArray + 8 * i, m.block));
+  w64(TEB + 0x58, tlsArray);
+  const calls = [];
+  for (const m of loaded) {
+    for (const cb of m.tls ? m.tls.callbacks : []) calls.push([cb, m.base, 0]);
+    if (m.entry) calls.push([m.entry, m.base, 1]);
+    m.init = false;
+  }
+  for (const cb of exeTls ? exeTls.callbacks : []) calls.push([cb, base, 0]);
+  if (calls.length) {
+    const code = [0x48, 0x83, 0xec, 0x28];                                       // sub rsp, 28h: the shadow space, RSP 16-aligned
+    const imm64 = (v) => { for (let i = 0; i < 8; i++) code.push(Math.floor(v / 2 ** (8 * i)) & 255); };
+    for (const [fn, mod, reserved] of calls) {
+      code.push(0x48, 0xb9); imm64(mod);                                          // mov rcx, module
+      code.push(0xba, 1, 0, 0, 0, 0x41, 0xb8, reserved, 0, 0, 0);                 // mov edx, DLL_PROCESS_ATTACH; mov r8d, reserved
+      code.push(0x48, 0xb8); imm64(fn); code.push(0xff, 0xd0);                    // mov rax, fn; call rax
     }
+    code.push(0x48, 0x83, 0xc4, 0x28, 0x48, 0xb8); imm64(base + h.entry); code.push(0xff, 0xe0);   // add rsp, 28h; jmp entry
+    const at = heapAlloc(code.length);
+    lx.wrBytes(at, Uint8Array.from(code));
+    c.rip = at;
   }
   lx.done = false; lx.status = 0; lx.signal = 0;
   lx.exe = path;

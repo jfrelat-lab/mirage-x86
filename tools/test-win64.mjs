@@ -42,20 +42,28 @@ const PROGRAMS = [
       'snprintf: 0002.500/ff/s (13)\nsscanf: 3 17 apples 2.25\nstrtoll: -9007199254740993 rest \'xyz\' ffffffffffffffff\n' +
       'qsort: -100 -3 0 5 7 42 1099511627776 (42 at 5)\nlongjmp: 50 from depth 5\nfile: 20 bytes, \'one\' then \'l\' then 7 \'ine two\'\n' +
       'tls: 40 now 42\ngetenv PATH: set\n' },
+  // DLLs of the program's own (MinGW's): mylib.dll imported -- mapped, moved, its DllMain run before the entry
+  // point --, plugin.dll loaded with LoadLibraryA (its DllMain then), importing mylib's function and variable.
+  { name: 'dlls', dlls: ['mylib.dll', 'plugin.dll'], status: 5, err: 'mirage: GetProcAddress(plugin.dll, nothing): none\n',
+    out: 'mylib: attach, loaded statically\nmain: add3 1006, mul64 21000000000, counter 101\nplugin: attach, mylib already there\n' +
+      'main: plugin C:\\plugin.dll, sum 1116, no such export 1\nmain: again the same 1, free 1 1\n' },
 ];
+// The program's disk: its DLLs (of its width), beside it. Its diagnostics on stderr, either loader's prefix as one.
+const disk = (dir, p) => Object.fromEntries((p.dlls || []).map((n) => [n, new Uint8Array(readFileSync(new URL(`./win64/${dir}${n}`, import.meta.url)))]));
+const norm = (s) => s.replace(/mirage-win(32|64): /g, 'mirage: ');
 for (const engine of ['interp', 'rec']) {
   for (const p of PROGRAMS) {
-    const r = runWin64(exe(p.name), { path: `C:\\${p.name}.exe`, args: p.args || '', engine, max: 1e7 });
-    eq(`win64 ${engine}: ${p.name}.exe prints and exits as it must`, [r.ended, r.status, r.out, r.err], ['exit', p.status, p.out, '']);
+    const r = runWin64(exe(p.name), { path: `C:\\${p.name}.exe`, args: p.args || '', files: disk('', p), engine, max: 1e7 });
+    eq(`win64 ${engine}: ${p.name}.exe prints and exits as it must`, [r.ended, r.status, r.out, norm(r.err)], ['exit', p.status, p.out, p.err || '']);
   }
 }
 
-// The same sources built for i386 (tools/win64/x86, by the same clang and linker) on MIRAGE-WIN32: the reference.
+// The same sources built for i386 (tools/win64/x86, by the same compilers) on MIRAGE-WIN32: the reference.
 // What the 64-bit build prints, the 32-bit one must print too (and both what the test expects).
 for (const p of PROGRAMS.filter((q) => !q.x64only)) {
   const x86 = new Uint8Array(readFileSync(new URL(`./win64/x86/${p.name}.exe`, import.meta.url)));
-  const r = runWin32(x86, { path: `C:\\${p.name}.exe`, args: p.args || '' });
-  eq(`win32: the i386 build of ${p.name}.c prints and exits as the x64 one must`, [r.ended, r.status, r.out, r.err], ['exit', p.status, p.out, '']);
+  const r = runWin32(x86, { path: `C:\\${p.name}.exe`, args: p.args || '', files: disk('x86/', p) });
+  eq(`win32: the i386 build of ${p.name}.c prints and exits as the x64 one must`, [r.ended, r.status, r.out, norm(r.err)], ['exit', p.status, p.out, p.err || '']);
 }
 
 // The linker on an object made here: a REL32 call to an import with no dllimport goes through a thunk
