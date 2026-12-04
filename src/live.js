@@ -131,7 +131,7 @@ const trees = new Map();                                             // image na
  */
 const fromExample = (k) => { const f = { example: k, auto: true, ...structuredClone(EXAMPLES[k]) }; f.saved = { ...f.files }; return f; };
 const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) { if (!s.saved) s.saved = { ...s.files }; return s; } } catch {} return fromExample('node/hello'); };
-const keep = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); } catch {} };
+const keep = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); return true; } catch { return false; } };
 /** Into the machine: `names` (all by default) saved, then written there; the tabs' dots follow. */
 const save = (names = Object.keys(files.files)) => {
   for (const n of names) if (n in files.files) files.saved[n] = files.files[n];
@@ -278,6 +278,56 @@ function defaultCommand() {
 const imageFor = () => (files.image === 'linux/oasis-node' ? 'linux/oasis-npm-11.20' : files.image);
 const follow = () => { if (files.auto) { files.run = defaultCommand(); $('cmd').value = files.run; } };
 
+/*
+ * OPENING. A folder of the visitor's (picked, or dropped on the page) in place of the files, its top
+ * directory taken off -- or files added to them. Text only, as the editor holds it: node_modules and .git
+ * are left out (npm install makes the one, the other is no file of the program), a binary file too, and
+ * what would not fit the page's storage.
+ */
+const SKIP = /(^|\/)(node_modules|\.git)(\/|$)|(^|\/)\.DS_Store$/;
+const OPEN_MAX = 4 << 20;
+async function textOf(file) {
+  const b = new Uint8Array(await file.arrayBuffer());
+  if (b.subarray(0, 8192).includes(0)) return null;                      // a NUL: not text
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return null; }
+}
+async function openFiles(list, replace) {
+  const top = replace && list.length && list.every((e) => e.path.includes('/') && e.path.split('/')[0] === list[0].path.split('/')[0]) ? list[0].path.split('/')[0].length + 1 : 0;
+  const got = {}, left = []; let bytes = 0;
+  for (const { path, file } of list) {
+    const n = path.slice(top);
+    if (!n || SKIP.test(n)) continue;
+    const t = bytes + file.size > OPEN_MAX ? null : await textOf(file);
+    if (t === null) { left.push(n); continue; }
+    got[n] = t; bytes += t.length;
+  }
+  const depth = (n) => n.split('/').length;                            // the top files first, then each folder's, by name
+  const sorted = Object.fromEntries(Object.entries(got).sort(([a], [b]) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0)));
+  if (!Object.keys(got).length) { status(left.length ? `Nothing opened: ${left.length} file(s) not text, or too large.` : 'Nothing to open.'); return; }
+  if (replace) {
+    if (running && !running.lx.done) { await interrupt(running); term.clear(); type(running, '\r'); }
+    files = { example: '', auto: true, image: files.image || 'linux/oasis-node', run: '', files: sorted, saved: {} };
+    $('example').value = '';
+    active = ['package.json', 'index.js', 'main.js', 'app.js', 'server.js'].find((k) => k in got) || Object.keys(got).sort()[0];
+  } else {
+    Object.assign(files.files, sorted); files.example = ''; $('example').value = ''; active = Object.keys(got)[0];
+  }
+  follow(); save(); showTabs();
+  const lost = keep() ? '' : ' Too large to be kept by the page: a reload loses it.';
+  status(`${Object.keys(got).length} file(s) opened${left.length ? `, ${left.length} left out (not text, or past ${OPEN_MAX >> 20} MB): ${left.slice(0, 3).join(', ')}${left.length > 3 ? '…' : ''}` : ''}.${lost}`);
+}
+/** What was dropped: files, and folders walked (webkitGetAsEntry). */
+async function dropped(items) {
+  const out = []; let folder = false;
+  const walk = async (en, base) => {
+    if (en.isFile) { out.push({ path: base + en.name, file: await new Promise((r, j) => en.file(r, j)) }); return; }
+    folder = true; const rd = en.createReader();
+    for (;;) { const batch = await new Promise((r, j) => rd.readEntries(r, j)); if (!batch.length) break; for (const c of batch) if (!SKIP.test(base + en.name + '/' + c.name)) await walk(c, base + en.name + '/'); }
+  };
+  for (const en of [...items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean)) await walk(en, '');
+  return { out, folder };
+}
+
 function fileActions() {
   const n = active, r = RUNNER(n);
   $('runFile').hidden = !r; $('runFile').textContent = `▶ ${n}`; $('runFile').title = `Run ${r} ${n}`;
@@ -311,6 +361,16 @@ export function startLive() {
   $('cmd').oninput = () => { files.auto = !$('cmd').value.trim(); files.run = $('cmd').value; keep(); };
   $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; follow(); save([n]); showTabs(); };
   $('run').onclick = run; $('stop').onclick = stop;
+  const picked = (el, replace) => { el.onchange = () => { const l = [...el.files].map((f) => ({ path: f.webkitRelativePath || f.name, file: f })); el.value = ''; openFiles(l, replace).catch((e) => status(String(e.message || e))); }; };
+  picked($('pickFolder'), true); picked($('pickFiles'), false);
+  $('openFolder').onclick = () => $('pickFolder').click(); $('openFiles').onclick = () => $('pickFiles').click();
+  document.addEventListener('dragover', (ev) => { if (ev.dataTransfer && [...ev.dataTransfer.types].includes('Files')) { ev.preventDefault(); document.body.classList.add('drop'); } });
+  document.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) document.body.classList.remove('drop'); });
+  document.addEventListener('drop', async (ev) => {
+    if (!ev.dataTransfer || ![...ev.dataTransfer.types].includes('Files')) return;
+    ev.preventDefault(); document.body.classList.remove('drop');
+    try { const { out, folder } = await dropped(ev.dataTransfer.items); await openFiles(out, folder); } catch (e) { status(String(e.message || e)); }
+  });
   document.addEventListener('keydown', (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); }
     if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 's') { ev.preventDefault(); save([active]); }   // the browser's Save Page, not wanted here

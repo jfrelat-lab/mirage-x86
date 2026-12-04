@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-04
+
+- OASIS Live opens a project's folder from your computer, picked or dropped on the page.
+
 ## 2026-12-03
 
 - A server's preview shows its answer as it comes, live event streams included.
