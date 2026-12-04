@@ -37,6 +37,12 @@ const PRODUCERS = [
   () => [0xc1, 0xf8 | (rnd() & 7), (rnd() & 7) + 1], () => [0xd1, 0xe0 | (rnd() & 7)],                  // SAR r16,imm / SHL r16,1
   () => [0xf7, 0xe0 | (rnd() & 7)], () => [0xf7, 0xe8 | (rnd() & 7)], () => [0xf7, 0xd8 | (rnd() & 7)], // MUL/IMUL/NEG r16
   () => [0xf9], () => [0xf8],                                                        // STC / CLC
+  // ROL/ROR by an immediate (CF and OF only, the others pass through; counts of 0 and of 16 or more
+  // included), and the 32-bit multiplies, all translated inline with strippable flags
+  () => [0xc1, 0xc0 | (rnd() & 7), rnd() & 31], () => [0xc1, 0xc8 | (rnd() & 7), rnd() & 31], // ROL/ROR r16,imm
+  () => [0xd1, 0xc0 | (rnd() & 7)], () => [0xd0, 0xc8 | (rnd() & 7)],                         // ROL r16,1 / ROR r8,1
+  () => [0x66, 0xf7, 0xe0 | (rnd() & 7)], () => [0x66, 0xf7, 0xe8 | (rnd() & 7)],             // MUL/IMUL r32
+  () => [0x6b, 0xc0 | (rnd() & 0x3f), r8()], () => [0x66, 0x0f, 0xaf, 0xc0 | (rnd() & 0x3f)], // IMUL r16,r/m16,imm8 / IMUL r32,r/m32
 ];
 const CONSUMERS = [
   () => [0x81, 0xd0 | (rnd() & 7), r8(), r8()],   // ADC r16,imm16 (reads CF)

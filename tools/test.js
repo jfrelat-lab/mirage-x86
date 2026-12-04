@@ -945,6 +945,68 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = m
   }
   eq('32-bit SHL/SHR/SAR by an immediate count: the helpers\' result and flags', bad.slice(0, 3).join(' | ') || 'same', 'same'); })();
 
+// ---- ROL/ROR by an immediate count and MUL/IMUL, translated inline: the helpers' results and flags ------
+// SHA-256 built for i386 spent a sixth of its time in cpu.rol/ror and their setShiftResult, and another
+// sixth in cpu.mul32 (BigInt) and cpu.imul16x. They are now JavaScript in the block, the flags a strippable
+// statement. Each form against the helper it replaced, from the same flags (none set, and all six set:
+// a rotate keeps SF ZF PF AF): ROL/ROR at 8, 16, 32 bits on a register and on memory, every count that
+// matters to the period and to OF; MUL and IMUL r/m32 (register and memory), IMUL Gv,Ev and Gv,Ev,imm
+// (0F AF, 69, 6B) at 16 and 32 bits, over values at the edges of both signs.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = mc.cpu, m = mc.mem;
+  const GDT = 0x8000; cpu.gdtr.base = GDT; cpu.gdtr.limit = 0xff;
+  const desc = (i, access) => { const a = GDT + i * 8; m.w16(a, 0xffff); m.w16(a + 2, 0); m.w8(a + 4, 0); m.w8(a + 5, access); m.w8(a + 6, 0xcf); m.w8(a + 7, 0); };
+  desc(1, 0x9a); desc(2, 0x92);
+  cpu.cr0 = 1; cpu.setSeg(CS, 0x08); cpu.setSeg(SS, 0x10); cpu.setSeg(DS, 0x10);
+  const ref = new Machine({ memSize: 1 << 16 }).cpu;
+  const le = (v, n) => Array.from({ length: n }, (_, i) => (v >>> (8 * i)) & 0xff);
+  const bad = [];
+  let at = 0x20000;                     // 7,280 cases of 32 bytes each, above the data at 3000h
+  // Runs `code` from fresh flags; returns [EAX, EDX, the dword at 3000h, the flags PUSHFD saw (in EBX)].
+  const go = (code, f0) => {
+    m.blit(at, Uint8Array.from([...code, 0x9c, 0x5b, 0xf4])); cpu.eip = at; cpu.halted = false; cpu.reg[4] = 0x9000; cpu.flags = f0;
+    for (let i = 0; i < 10 && !cpu.halted; i++) mc.runSlice(10);
+    at += 32;
+    return [cpu.reg[0] >>> 0, cpu.reg[2] >>> 0, m.r32(0x3000) >>> 0, cpu.reg[3] & 0x8d5];
+  };
+  const V = [0, 1, 0x7f, 0x80, 0xff, 0x8000, 0xffff, 0x10000, 0x7fffffff, 0x80000000, 0xffffffff, 0x12345678, 0xfffe0001, 0x80000001];
+  for (const f0 of [0x2, 0x8d7]) {
+    for (const size of [8, 16, 32]) for (const rot of [0, 1]) for (const c of [0, 1, 2, 7, 8, 9, 15, 16, 17, 31]) for (const v of V) for (const mem of [false, true]) {
+      const mask = size === 32 ? 0xffffffff : (1 << size) - 1, pre = size === 16 ? [0x66] : [], op = size === 8 ? 0xc0 : 0xc1;
+      const code = mem ? [0xc7, 0x05, 0, 0x30, 0, 0, ...le(v, 4), 0xbb, 0, 0x30, 0, 0, ...pre, op, 0x03 | (rot << 3), c]   // mov [3000h],v / mov ebx,3000h / rol|ror [ebx],c
+        : [0xb8, ...le(v, 4), ...pre, op, 0xc0 | (rot << 3), c];                                                               // mov eax,v / rol|ror eax,c
+      const [eax, , d, gf] = go(code, f0);
+      ref.flags = f0; const want = ref[rot ? 'ror' : 'rol'](v & mask, c, size) >>> 0, wf = ref.flags & 0x8d5;
+      const got = ((mem ? d : eax) & mask) >>> 0, high = ((mem ? d : eax) & ~mask) >>> 0;
+      if (got !== want || high !== ((v & ~mask) >>> 0) || gf !== wf) bad.push(`${rot ? 'ror' : 'rol'}${size}${mem ? ' mem' : ''} ${v.toString(16)},${c} f${f0.toString(16)}: ${got.toString(16)}/${gf.toString(16)} want ${want.toString(16)}/${wf.toString(16)}`);
+    }
+    for (const a of V) for (const b of V) {
+      for (const signed of [false, true]) for (const mem of [false, true]) {   // MUL/IMUL ECX, or dword [3000h]
+        const code = [0xb8, ...le(a, 4), 0xb9, ...le(b, 4), 0xc7, 0x05, 0, 0x30, 0, 0, ...le(b, 4), 0xf7, mem ? (signed ? 0x2d : 0x25) : (signed ? 0xe9 : 0xe1), ...(mem ? [0, 0x30, 0, 0] : [])];
+        const [eax, edx, , gf] = go(code, f0);
+        ref.flags = f0; ref.reg[0] = a; ref.reg[2] = 0; ref[signed ? 'imul32' : 'mul32'](b);
+        const w = [ref.reg[0] >>> 0, ref.reg[2] >>> 0, ref.flags & 0x8d5];
+        if (eax !== w[0] || edx !== w[1] || gf !== w[2]) bad.push(`${signed ? 'imul' : 'mul'}32${mem ? ' mem' : ''} ${a.toString(16)}*${b.toString(16)}: ${[eax, edx, gf].map((x) => x.toString(16))} want ${w.map((x) => x.toString(16))}`);
+      }
+      for (const size of [16, 32]) for (const form of ['0faf', '69', '6b']) {
+        const pre = size === 16 ? [0x66] : [], i8 = b & 0xff, imm = form === '6b' ? (i8 << 24 >> 24) : b;
+        const code = [0xb8, ...le(a, 4), 0xb9, ...le(b, 4), ...pre,
+          ...(form === '0faf' ? [0x0f, 0xaf, 0xc1] : form === '69' ? [0x69, 0xc1, ...le(b, size >> 3)] : [0x6b, 0xc1, i8])];   // imul eax,ecx[,imm]
+        const [eax, , , gf] = go(code, f0);
+        ref.flags = f0; ref.imul16x(form === '0faf' ? a : b, form === '0faf' ? b : imm, size);
+        const mask = size === 32 ? 0xffffffff : 0xffff, w = [(((a & ~mask) | (ref._mr & mask)) >>> 0), ref.flags & 0x8d5];
+        if (eax !== w[0] || gf !== w[1]) bad.push(`imul${size} ${form} ${a.toString(16)},${b.toString(16)}: ${eax.toString(16)}/${gf.toString(16)} want ${w.map((x) => x.toString(16))}`);
+      }
+    }
+  }
+  eq('ROL/ROR by an immediate count, MUL/IMUL r/m32, IMUL Gv,Ev[,imm]: the helpers\' results and flags', bad.slice(0, 3).join(' | ') || 'same', 'same');
+  // ...and no helper left in the block: `ror eax,7 / xor eax,ebx / mul ecx / imul edx,ecx,3 / xor eax,eax`.
+  // Every flag is overwritten by the next instruction, so neither the rotate's nor the multiplies' are computed.
+  mc.rec.keepSource = true;
+  m.blit(0x2e00, Uint8Array.from([0xc1, 0xc8, 7, 0x31, 0xd8, 0xf7, 0xe1, 0x6b, 0xd1, 3, 0x31, 0xc0, 0xf4]));
+  cpu.eip = 0x2e00; const body = mc.rec.translate(0x2e00, 0x2e00).body;
+  eq('...translated with no helper call, and their dead flags not computed',
+    ['cpu.ror(', 'cpu.mul32(', 'cpu.imul16x(', '&~0x801', 'setMul('].filter((s) => body.includes(s)).join(' ') || 'none', 'none'); })();
+
 // ---- paging off and on again keeps the blocks; code changed meanwhile is still caught -------------------
 // CWSDPMI returns to real mode for every interrupt: under FreeDOS, Kraptor toggled paging 2600 times a
 // second, each toggle dropped the whole cache, and the browser translated 128 000 blocks a second. Each

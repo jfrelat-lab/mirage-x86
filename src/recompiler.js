@@ -1727,8 +1727,8 @@ export class Recompiler {
 
         case 0x68: { const i = sz === 16 ? f16() : ((f16() | (f16() << 16)) >>> 0); if (inlineStack(sz)) { canFault = true; P(pushS(i)); break; } P(sz === 32 ? `cpu.push32(${i});` : `cpu.push16(${i & 0xffff});`); break; } // PUSH Iz
         case 0x6a: { const v = fs8(); if (inlineStack(sz)) { canFault = true; P(pushS(v >>> 0)); break; } P(sz === 32 ? `cpu.push32(${v >>> 0});` : `cpu.push16(${v & 0xffff});`); break; } // PUSH Ib (sign-extended to opsize)
-        case 0x69: { const o = modrm(); const s = rmR(o, sz); const i = sz === 16 ? f16() : (f16() | (f16() << 16)); P(`cpu.imul16x(${s},${i},${sz});`); P(rW(o.reg, sz, 'cpu._mr')); break; }
-        case 0x6b: { const o = modrm(); const s = rmR(o, sz); const i = fs8(); P(`cpu.imul16x(${s},${i},${sz});`); P(rW(o.reg, sz, 'cpu._mr')); break; }
+        case 0x69: { const o = modrm(); const s = rmR(o, sz); const i = sz === 16 ? f16() : (f16() | (f16() << 16)); imulX(o.reg, s, i, sz); break; }
+        case 0x6b: { const o = modrm(); const s = rmR(o, sz); const i = fs8(); imulX(o.reg, s, i, sz); break; }
         case 0x6c: emitStr('ins', 8); break;                                            // INSB
         case 0x6d: emitStr('ins', sz); break;                                           // INSW/D
         case 0x6e: emitStr('outs', 8); break;                                           // OUTSB
@@ -2442,7 +2442,7 @@ export class Recompiler {
       // with setShiftResult (def CF/OF/PF/ZF/SF, AF preserved), so a shift whose flags the next
       // instruction overwrites is a bare JavaScript shift. 32-bit too: `shl eax,3` in a flat 32-bit
       // program called the helper and computed every flag for an `add` to overwrite (Outline 2021's
-      // xorchitecture: 9% of its time). CL counts (runtime c==0 branch) and rotates keep the helper.
+      // xorchitecture: 9% of its time). CL counts (runtime c==0 branch) and RCL/RCR keep the helper; ROL/ROR below.
       const isShift = rot === 4 || rot === 5 || rot === 6 || rot === 7;
       // The inline fast path assumes the count is smaller than the operand — under the 8088 profile
       // it need not be, and JS's own shift operators mask to 5 bits, so a count of 32 would become 0.
@@ -2482,8 +2482,55 @@ export class Recompiler {
         PFLAG(`cpu.setShiftResult(${res},${size},!!(${cf}),!!(${of}));`, lC | lP | lZ | lS | lO);
         return;
       }
+      // ROL and ROR with a count known at translation, inline as cpu.rol/ror compute them: the count
+      // masked, then taken modulo the width; CF from the bit rotated in, OF for a count of 1 (0
+      // otherwise), the other flags left as they were. The flags are a strippable statement: in
+      // SHA-256's rounds every rotate is followed by an XOR that overwrites them, and the helper call
+      // with its setShiftResult was a sixth of the i386 build's time.
+      if ((rot === 0 || rot === 1) && litC >= 0) {
+        if (litC === 0) return;   // a zero count: value and flags unchanged, as the helper returns
+        const e = litC % size, v = NT(), res = NT();
+        P(`var ${v}=(${rmR(o, size)})${M(size)};`);
+        P(`var ${res}=${e === 0 ? v : rot === 0 ? `((${v}<<${e})|(${v}>>>${size - e}))${M(size)}` : `((${v}>>>${e})|(${v}<<${size - e}))${M(size)}`};`);
+        P(rmW(o, size, res));
+        const cf = rot === 0 ? `(${res}&1)` : `((${res}>>>${size - 1})&1)`;
+        const of = litC !== 1 ? '' : rot === 0 ? `|((((${res}>>>${size - 1})^${res})&1)<<11)` : `|((((${res}>>>${size - 1})^(${res}>>>${size - 2}))&1)<<11)`;
+        PFLAG(`cpu.flags=(cpu.flags&~0x801)|${cf}${of};`, lC | lO);
+        return;
+      }
       const ops = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'shl', 'sar'];
       P(rmW(o, size, `cpu.${ops[rot]}(${rmR(o, size)},${cnt},${size})`));
+    }
+
+    /*
+     * MUL and IMUL r/m32 (EDX:EAX = EAX * r/m32), inline. cpu.mul32/imul32 made the 64-bit product with
+     * BigInt and, writing EAX and EDX from cpu.js, had the block's registers written back around them.
+     * Here the low half is Math.imul, the high half the sum of the 16-bit partial products (each below
+     * 2^32, their sum exact in a double); a signed product's high half is the unsigned one less each
+     * operand where the other is negative. Flags as setMul: CF = OF = the high half is not the low
+     * half's extension (zero, or its sign), SF ZF PF of the low half, AF clear; strippable.
+     */
+    function mul32(o, signed) {
+      const s = NT(), a = NT(), lo = NT(), hi = NT(), ll = NT(), lh = NT(), hl = NT(), mid = NT();
+      P(`var ${s}=(${rmR(o, 32)})>>>0,${a}=r[0]>>>0,${lo}=Math.imul(${a},${s})>>>0;` +
+        `var ${ll}=(${a}&0xffff)*(${s}&0xffff),${lh}=(${a}&0xffff)*(${s}>>>16),${hl}=(${a}>>>16)*(${s}&0xffff);` +
+        `var ${mid}=(${ll}>>>16)+(${lh}&0xffff)+(${hl}&0xffff);` +
+        `var ${hi}=((${a}>>>16)*(${s}>>>16)+(${lh}>>>16)+(${hl}>>>16)+(${mid}>>>16)${signed ? `-((${a}|0)<0?${s}:0)-((${s}|0)<0?${a}:0)` : ''})>>>0;` +
+        `r[0]=${lo};r[2]=${hi};`);
+      PFLAG(`cpu.setMul(${lo},32,${signed ? `(${hi}|0)!==((${lo}|0)>>31)` : `${hi}!==0`});`, lALL);
+    }
+    // IMUL Gv,Ev and Gv,Ev,imm (0F AF, 69, 6B): cpu.imul16x's product and flags, inline and strippable.
+    function imulX(reg, x, y, sz) {
+      const a = NT(), b = NT(), p = NT();
+      if (sz === 16) {
+        P(`var ${a}=((${x})<<16)>>16,${b}=((${y})<<16)>>16,${p}=${a}*${b};`);
+        P(rW(reg, 16, `${p}&0xffff`));
+        PFLAG(`cpu.setMul(${p},16,(${p}<-32768||${p}>32767));`, lALL);
+      } else {
+        P(`var ${a}=(${x})|0,${b}=(${y})|0,${p}=Math.imul(${a},${b});`);
+        P(rW(reg, 32, p));
+        PFLAG(`cpu.setMul(${p}>>>0,32,${p}!==${a}*${b});`, lALL);
+      }
     }
 
     function emitGroup3(size, ipStart) {
@@ -2496,13 +2543,15 @@ export class Recompiler {
           if (size === 16) { const s = NT(), p = NT(), hi = NT();
             P(`var ${s}=(${rmR(o, 16)})&0xffff;var ${p}=(r[0]&0xffff)*${s};var ${hi}=(${p}/65536)&0xffff;r[0]=(r[0]&~0xffff)|(${p}&0xffff);r[2]=(r[2]&~0xffff)|${hi};`);
             PFLAG(`cpu.setMul(${p},16,${hi}!==0);`, lALL);
-          } else P(`cpu.${size === 8 ? 'mul8' : 'mul32'}(${rmR(o, size)});`);   // 8-bit or 32-bit (66h)
+          } else if (size === 32) mul32(o, false);
+          else P(`cpu.mul8(${rmR(o, size)});`);
           break;
         case 5:                                                                         // IMUL
           if (size === 16) { const s = NT(), a = NT(), p = NT();
             P(`var ${s}=((${rmR(o, 16)})<<16)>>16;var ${a}=((r[0]&0xffff)<<16)>>16;var ${p}=${a}*${s};r[0]=(r[0]&~0xffff)|(${p}&0xffff);r[2]=(r[2]&~0xffff)|((${p}>>16)&0xffff);`);
             PFLAG(`cpu.setMul(${p},16,(${p}<-32768||${p}>32767));`, lALL);
-          } else P(`cpu.${size === 8 ? 'imul8' : 'imul32'}(${rmR(o, size)});`);
+          } else if (size === 32) mul32(o, true);
+          else P(`cpu.imul8(${rmR(o, size)});`);
           break;
         // DIV/IDIV can raise #DE. The helper vectors the ISR and returns true; we must set eip to the
         // FAULTING instruction first (a #DE is a fault, so that is the pushed return address) and then
@@ -3035,7 +3084,7 @@ export class Recompiler {
         case 0xa5: { const o = modrm(); P(rmW(o, sz, `cpu.shld(${rmR(o, sz)},${rR(o.reg, sz)},(r[1]&0xff),${sz})`)); return; }              // SHLD CL
         case 0xac: { const o = modrm(); const c = f8(); P(rmW(o, sz, `cpu.shrd(${rmR(o, sz)},${rR(o.reg, sz)},${c & 31},${sz})`)); return; } // SHRD imm
         case 0xad: { const o = modrm(); P(rmW(o, sz, `cpu.shrd(${rmR(o, sz)},${rR(o.reg, sz)},(r[1]&0xff),${sz})`)); return; }              // SHRD CL
-        case 0xaf: { const o = modrm(); P(`cpu.imul16x(${rR(o.reg, sz)},${rmR(o, sz)},${sz});`); P(rW(o.reg, sz, 'cpu._mr')); return; } // IMUL Gv,Ev
+        case 0xaf: { const o = modrm(); imulX(o.reg, rR(o.reg, sz), rmR(o, sz), sz); return; } // IMUL Gv,Ev
         case 0xb0: case 0xb1: { const o = modrm(); const size = op2 === 0xb0 ? 8 : sz; const d = NT(), a = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${a}=${rR(0, size)};var ${rr}=(${a}-${d})${M(size)};cpu.setSub(${a},${d},${rr},${size});if(${a}===${d}){${rmW(o, size, rR(o.reg, size))}}else{${rW(0, size, d)}}`); return; } // CMPXCHG
         case 0xb6: { const o = modrm(); P(rW(o.reg, sz, `(${rmR(o, 8)}&0xff)`)); return; } // MOVZX r,Eb
         case 0xb7: { const o = modrm(); P(rW(o.reg, sz, `(${rmR(o, 16)}&0xffff)`)); return; } // MOVZX r,Ew
