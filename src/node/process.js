@@ -256,6 +256,22 @@ export function process(N) {
   proc.getActiveResourcesInfo = () => [...[...timers].map(() => 'Timeout'), ...immediates.map(() => 'Immediate')];
   proc.loadEnvFile = () => { throw N.nodeError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'process.loadEnvFile is not available in MIRAGE yet'); };
 
+  // How many colours a terminal has, as lib/internal/tty.js reads the environment (FORCE_COLOR, NO_COLOR,
+  // TERM, COLORTERM): OASIS Live's terminal says xterm-256color.
+  const TERM_ENVS = { eterm: 4, cons25: 4, console: 4, cygwin: 4, dtterm: 4, gnome: 4, hurd: 4, jfbterm: 4, konsole: 4, kterm: 4, mlterm: 4, mosh: 24, putty: 4, st: 4, 'rxvt-unicode-24bit': 24, terminator: 24, 'xterm-kitty': 24 };
+  const colorDepth = (env = proc.env) => {
+    if (env.FORCE_COLOR !== undefined) return { '': 4, 1: 4, true: 4, 2: 8, 3: 24 }[env.FORCE_COLOR] ?? 1;
+    if (env.NODE_DISABLE_COLORS !== undefined || env.NO_COLOR !== undefined || env.TERM === 'dumb') return 1;
+    if (env.TMUX) return 24;
+    if (env.COLORTERM === 'truecolor' || env.COLORTERM === '24bit') return 24;
+    if (env.TERM) {
+      if (/^xterm-256/.test(env.TERM)) return 8;
+      const t = env.TERM.toLowerCase();
+      if (TERM_ENVS[t]) return TERM_ENVS[t];
+      if ([/ansi/, /color/, /linux/, /^con[0-9]*x[0-9]/, /^rxvt/, /^screen/, /^xterm/, /^vt100/, /^vt220/].some((r) => r.test(t))) return 4;
+    }
+    return env.COLORTERM ? 4 : 1;
+  };
   // stdout and stderr: written at once, in order (a write(2) each), as Node writes to files and pipes.
   const output = (fd) => {
     const W = N.stream.Writable;
@@ -272,7 +288,7 @@ export function process(N) {
     s.fd = fd; s._type = isatty(fd) ? 'tty' : 'fs'; s.isTTY = s._type === 'tty' ? true : undefined;
     if (s.isTTY) {
       const ws = winsize(fd) || [80, 24]; s.columns = ws[0]; s.rows = ws[1];
-      s.getWindowSize = () => [s.columns, s.rows]; s.hasColors = () => false; s.getColorDepth = () => 1;
+      s.getWindowSize = () => [s.columns, s.rows]; s.getColorDepth = (env) => colorDepth(env); s.hasColors = (count, env) => { if (count === undefined || typeof count === 'object') { env = count; count = 16; } return count <= 2 ** colorDepth(env); };
       s.cursorTo = (x, y, cb) => { s.write(y === undefined || typeof y === 'function' ? `\x1b[${x + 1}G` : `\x1b[${y + 1};${x + 1}H`); if (typeof (cb || y) === 'function') (cb || y)(); return true; };
       s.moveCursor = (dx, dy) => { let o = ''; if (dx) o += dx > 0 ? `\x1b[${dx}C` : `\x1b[${-dx}D`; if (dy) o += dy > 0 ? `\x1b[${dy}B` : `\x1b[${-dy}A`; if (o) s.write(o); return true; };
       s.clearLine = (dir = 0) => { s.write(dir < 0 ? '\x1b[1K' : dir > 0 ? '\x1b[0K' : '\x1b[2K'); return true; };
@@ -340,7 +356,9 @@ export function process(N) {
     let indent = '';
     const counts = new Map(), times = new Map();
     const say = (stream, text) => { const s = indent ? text.split('\n').map((l) => indent + l).join('\n') : text; (typeof stream === 'function' ? stream() : stream).write(s + '\n'); };
-    const fmt = (args) => N.formatWithOptions(opts.inspectOptions || {}, ...args);
+    // colorMode 'auto', Node's: colours on a terminal that has them, for the stream written to.
+    const colorsFor = (s) => (opts.colorMode === undefined || opts.colorMode === 'auto' ? !!(s && s.isTTY && (typeof s.getColorDepth === 'function' ? s.getColorDepth() > 2 : true)) : !!opts.colorMode);
+    const fmt = (args, s) => N.formatWithOptions(colorsFor(s) ? { colors: true, ...opts.inspectOptions } : opts.inspectOptions || {}, ...args);
     const o = () => out, e = () => err;
     const formatTime = (ms) => {
       let hours = 0, minutes = 0, seconds = 0;
@@ -350,18 +368,18 @@ export function process(N) {
       return `${Number(ms.toFixed(3))}ms`;
     };
     const c = {
-      log: (...a) => say(o(), fmt(a)), info: (...a) => say(o(), fmt(a)), debug: (...a) => say(o(), fmt(a)),
-      error: (...a) => say(e(), fmt(a)), warn: (...a) => say(e(), fmt(a)),
+      log: (...a) => say(o(), fmt(a, o())), info: (...a) => say(o(), fmt(a, o())), debug: (...a) => say(o(), fmt(a, o())),
+      error: (...a) => say(e(), fmt(a, e())), warn: (...a) => say(e(), fmt(a, e())),
       dir: (v, options) => say(o(), N.inspect(v, { customInspect: false, ...(opts.inspectOptions || {}), ...options })),
-      dirxml: (...a) => say(o(), fmt(a)),
-      trace: (...a) => { const t = new Error(fmt(a)); t.name = 'Trace'; say(e(), String(t.stack).split('\n').filter((l, i) => i === 0 || !/node:internal|mirage-node/.test(l)).join('\n')); },
-      assert: (cond, ...a) => { if (!cond) { if (a.length && typeof a[0] === 'string') a[0] = `Assertion failed: ${a[0]}`; else a.unshift('Assertion failed'); say(e(), fmt(a)); } },
+      dirxml: (...a) => say(o(), fmt(a, o())),
+      trace: (...a) => { const t = new Error(fmt(a, e())); t.name = 'Trace'; say(e(), String(t.stack).split('\n').filter((l, i) => i === 0 || !/node:internal|mirage-node/.test(l)).join('\n')); },
+      assert: (cond, ...a) => { if (!cond) { if (a.length && typeof a[0] === 'string') a[0] = `Assertion failed: ${a[0]}`; else a.unshift('Assertion failed'); say(e(), fmt(a, e())); } },
       count: (label = 'default') => { label = `${label}`; const n = (counts.get(label) || 0) + 1; counts.set(label, n); say(o(), `${label}: ${n}`); },
       countReset: (label = 'default') => { if (!counts.has(`${label}`)) { proc.emitWarning(`Count for '${label}' does not exist`); return; } counts.delete(`${label}`); },
       time: (label = 'default') => { label = `${label}`; if (times.has(label)) { proc.emitWarning(`Label '${label}' already exists for console.time()`); return; } times.set(label, performance.now()); },
       timeEnd: (label = 'default') => { label = `${label}`; if (!times.has(label)) { proc.emitWarning(`No such label '${label}' for console.timeEnd()`); return; } say(o(), `${label}: ${formatTime(performance.now() - times.get(label))}`); times.delete(label); },
       timeLog: (label = 'default', ...a) => { label = `${label}`; if (!times.has(label)) { proc.emitWarning(`No such label '${label}' for console.timeLog()`); return; } say(o(), `${label}: ${formatTime(performance.now() - times.get(label))}${a.length ? ' ' + fmt(a) : ''}`); },
-      group: (...a) => { if (a.length) say(o(), fmt(a)); indent += '  '; },
+      group: (...a) => { if (a.length) say(o(), fmt(a, o())); indent += '  '; },
       groupEnd: () => { indent = indent.slice(0, -2); },
       table: (data, props) => { if (data === null || typeof data !== 'object') return c.log(data); say(o(), N.table(data, props)); },
       clear: () => {}, profile: () => {}, profileEnd: () => {}, timeStamp: () => {}, context: () => c,

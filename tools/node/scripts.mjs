@@ -1170,4 +1170,41 @@ const { execFileSync } = require('child_process');
 const out = execFileSync(process.execPath, ['-e', 'console.log(process.argv.slice(1), process.env.GREETING, "é€".length)', 'héllo', '日本', '😀'], { env: { ...process.env, GREETING: 'grüß' }, encoding: 'utf8' });
 console.log(out.trim());
 ` } },
+  inspectcolors: { files: { 'main.js': `
+// util.inspect's colours (a REPL's results on a terminal), a Console's colorMode, a terminal's colour depth by its environment
+const util = require('util'), { Console } = require('console'), { Writable, PassThrough } = require('stream');
+const show = (v, o) => JSON.stringify(util.inspect(v, { colors: true, ...o }));
+class K { constructor() { this.n = 1; } }
+const circ = { name: 'c' }; circ.self = circ;
+for (const v of [1, -0, 10n, 'str', true, null, undefined, Symbol('s'), /re/g, new Date(0), [1, , 3], { a: [1, 'b', { c: null }] }, new Map([[1, 'one']]), new Set(['x']),
+  function named() {}, class A {}, new K(), circ, new Uint8Array([1, 2]), Buffer.from('hi'), Object.create(null), { get g() { return 1; }, set s(v) {} }, new Error('e').message, [undefined, null], /(?<y>\\d{4})-[a-z\\]]+(?:x|y{2,})*?\\.$/giu, new WeakMap(), Object(5), Object('s')])
+  console.log(show(v));
+console.log(show({ a: 'x'.repeat(30), b: 'y'.repeat(30), c: 'z'.repeat(30) }), show([1, 2, 3].map(String), { breakLength: 10 }));
+console.log(show({ a: { b: { c: { d: 1 } } } }), show(new Array(30).fill(7)));
+console.log(Object.keys(util.inspect.colors).length, util.inspect.styles.number, util.inspect.styles.string);
+let out = ''; const sink = new Writable({ write(c, e, cb) { out += c; cb(); } });
+new Console({ stdout: sink, colorMode: true }).log({ x: 1 }, 'plain', 2); new Console({ stdout: sink }).log({ y: 2 });
+console.log(JSON.stringify(out));
+const r = require('repl').start({ input: new PassThrough(), output: sink, terminal: false, useColors: true, prompt: '' });
+out = ''; r.input.end('[1, "a", null]\\n');
+setTimeout(() => console.log(JSON.stringify(out)), 10);
+` } },
+  repl: { files: { 'main.js': '', 'lib.js': 'module.exports = { twice: (n) => n * 2 };\n' }, args: ['-i'], runFile: false, stdin: [
+    '1 + 1', 'let a = 5', 'a * 2', '_', '_ + 1', '"str"', "'it\\'s'", '[1, { a: 2 }, [3, [4, [5]]]]', 'function f(x) {', '  return x * 3', '}', 'f(4)',
+    'throw new Error("boom")', '_error.message', 'undefinedVar', 'const o = {', 'a: 1,', 'b: [1, 2]', '}', 'o', '{ a: 1 }', '{a:1}', 'console.log("hi")',
+    '', '   ', 'let a = 2', 'class K { constructor() { this.x = 1 } }', 'new K()', 'K', 'function g() { throw new TypeError("in g") }', 'g()',
+    'x = (', '.break', '.nope', 'require("./lib").twice(21)', 'path.basename("/a/b.js")', 'typeof module', 'throw 5', 'throw { a: 1 }',
+    '`multi', 'line`', 'var v = 1, w = 2; v + w', 'const { p, q: [r] } = { p: 1, q: [2] }; p + r', '_ = 7', '_', '9', '_', 'npm install x',
+    'new Map([[1, "one"]])', 'Symbol("s")', '10n ** 3n', 'null', 'undefined', '.help', '.exit', 'never'].join('\n') + '\n' },
+  replawait: { files: { 'main.js': '' }, args: ['-i'], runFile: false, stdin: 'const v = await Promise.resolve(41)\nawait new Promise((r) => setTimeout(r, 5, v + 1))\n' },
+  replstart: { files: { 'main.js': `
+// require('repl').start() in a program: its prompt, its commands, its eval, its context, its end
+const repl = require('repl');
+const r = repl.start({ prompt: 'my> ', input: process.stdin, output: process.stdout, ignoreUndefined: true });
+r.context.answer = 42;
+r.defineCommand('hello', { help: 'Say hello', action(name) { this.output.write('hello ' + name + '\\n'); this.displayPrompt(); } });
+r.on('exit', () => { console.log('bye', typeof r.eval, r.terminal, r.lines.length); });
+const custom = repl.start({ prompt: '$ ', input: require('stream').Readable.from(['up\\n', 'down\\n']), output: process.stdout, eval: (cmd, ctx, file, cb) => cb(null, cmd.trim().toUpperCase()) });
+custom.on('exit', () => console.log('custom done'));
+` }, stdin: 'answer + 1\nundefined\n.hello you\nlet z = 3\nz\n.exit\n' },
 };

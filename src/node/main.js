@@ -29,7 +29,13 @@ export function main(N) {
   proc.argv0 = argv[0];
   const run = () => {
     for (const p of opts.preload || []) N.Module.createRequire(proc.cwd() + '/[preload]')(p);
-    if (opts.eval !== null) {
+    // The REPL: asked for (-i, with -e's code run in it first), or no script with a terminal for its input.
+    const script = rest.length && rest[0] !== '-';
+    if (!script && !N.bridge.thread && (opts.interactive || (opts.eval === null && proc.stdin.isTTY))) {
+      proc.argv = [proc.execPath, ...rest];
+      N.startRepl();
+      if (opts.eval !== null) { const v = N.evalScript(opts.eval); if (opts.print) N.console.log(v); }
+    } else if (opts.eval !== null) {
       proc.argv = [proc.execPath, ...(N.bridge.thread ? ['[worker eval]'] : []), ...rest];   // a thread's code (src/node/threads.js), as Node names it
       const v = N.evalScript(opts.eval);
       if (opts.print) N.console.log(v);
@@ -40,10 +46,6 @@ export function main(N) {
       N.runMain(file);
     } else {
       proc.argv = [proc.execPath, ...rest.slice(1)];
-      if (!rest.length && proc.stdin.isTTY) {
-        N.write(2, `Welcome to Node.js ${proc.version}, in MIRAGE (HLE).\nThe REPL is not here yet: give node a script, -e or -p.\n`);
-        N.exit(1);
-      }
       const src = N.fs.readFileSync(0, 'utf8');
       N.evalScript(src, '[stdin]');
     }

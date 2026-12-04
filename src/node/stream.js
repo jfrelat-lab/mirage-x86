@@ -197,10 +197,13 @@ export function stream(N) {
     const { chunk, enc, cb, len } = s.queue.shift();
     s.writing = true;
     let sync = true;
+    // Done at once, as Node's onwrite: the next write may start now (a second console.log on a stream whose
+    // _write answers at once is written then, not a turn later); the callback and 'drain' come after.
     st._write(chunk, enc, (err) => {
+      s.writing = false; s.length -= len;
+      if (err) { const fail = () => { if (cb) cb(err); st.destroy(err); }; if (sync) tick(fail); else fail(); return; }
+      if (s.queue.length && !st.destroyed) doWrite(st);
       const after = () => {
-        s.writing = false; s.length -= len;
-        if (err) { if (cb) cb(err); st.destroy(err); return; }
         if (cb) cb();
         if (s.needDrain && s.length === 0 && !s.ending) { s.needDrain = false; st.emit('drain'); }   // not once ending (Node's afterWrite)
         doWrite(st);

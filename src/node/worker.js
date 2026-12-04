@@ -25,9 +25,10 @@ import { http } from './http.js';
 import { net } from './net.js';
 import { fetchPart } from './fetch.js';
 import { esm } from './esm.js';
+import { repl } from './repl.js';
 import { main } from './main.js';
 
-const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, threads, modules, zlib, http, net, fetchPart, esm, main];
+const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, threads, modules, zlib, http, net, fetchPart, esm, repl, main];
 const ST = 0, RUN = 0, REQ = 1, DONE = 2, FAIL = 3;
 const inNode = typeof globalThis.process === 'object' && !!globalThis.process.versions?.node && typeof globalThis.WorkerGlobalScope === 'undefined';
 
