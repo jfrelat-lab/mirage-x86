@@ -8,7 +8,8 @@
 //   node tools/npm-corpus.mjs --show name         MIRAGE's output and the host's, side by side
 //
 // Each side runs `npm install`, then the case's command with its output to a file, given back in base64
-// (the terminal wraps and expands what it shows). Env: MIRAGE_URL (http://localhost:8763), CORPUS_SECS (300).
+// (the terminal wraps and expands what it shows). Env: MIRAGE_URL (http://localhost:8763), CORPUS_SECS (300),
+// CORPUS_GOT (where MIRAGE's answers are kept; tmpdir/mirage-npm-corpus.json), CORPUS_PROFILE (Chrome's profile).
 import { spawn, execSync } from 'child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'fs';
 import { tmpdir } from 'os';
@@ -17,7 +18,7 @@ import { fileURLToPath } from 'url';
 import { CASES } from './npm-corpus/cases.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const EXPECTED = join(ROOT, 'tools/npm-corpus/expected.json'), GOT = join(tmpdir(), 'mirage-npm-corpus.json'), TABLE = join(ROOT, 'docs/npm-corpus.md');
+const EXPECTED = join(ROOT, 'tools/npm-corpus/expected.json'), GOT = process.env.CORPUS_GOT || join(tmpdir(), 'mirage-npm-corpus.json'), TABLE = join(ROOT, 'docs/npm-corpus.md');
 const args = process.argv.slice(2), record = args.includes('--record'), show = args.includes('--show');
 const names = args.filter((a) => !a.startsWith('--'));
 const pick = names.length ? names : Object.keys(CASES);
@@ -83,7 +84,7 @@ for (const n of pick) {
   await ev(`localStorage.setItem('oasis-live:files', ${JSON.stringify(JSON.stringify(state))}); location.reload(); 1`); await sleep(2500);
   await ev(`document.getElementById('run').click()`);
   let txt = '', done = false;
-  while (Date.now() - t0 < SECS * 1000) { await sleep(1000); txt = (await ev(`document.getElementById('term').innerText`)) || ''; if (/^@@E$/m.test(txt)) { done = true; break; } }
+  while (Date.now() - t0 < (c.secs || SECS) * 1000) { await sleep(1000); txt = (await ev(`document.getElementById('term').innerText`)) || ''; if (/^@@E$/m.test(txt)) { done = true; break; } }
   const secs = Math.round((Date.now() - t0) / 1000);
   if (!done) { got[n] = { status: -1, out: '', secs, note: 'timeout: ' + txt.split('\n').filter(Boolean).slice(-12).join(' | ') }; }
   else {

@@ -22,13 +22,14 @@ import { threads } from './threads.js';
 import { modules } from './modules.js';
 import { zlib } from './zlib.js';
 import { http } from './http.js';
+import { natives } from './natives.js';
 import { net } from './net.js';
 import { fetchPart } from './fetch.js';
 import { esm } from './esm.js';
 import { repl } from './repl.js';
 import { main } from './main.js';
 
-const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, threads, modules, zlib, http, net, fetchPart, esm, repl, main];
+const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, threads, modules, zlib, http, natives, net, fetchPart, esm, repl, main];
 const ST = 0, RUN = 0, REQ = 1, DONE = 2, FAIL = 3;
 const inNode = typeof globalThis.process === 'object' && !!globalThis.process.versions?.node && typeof globalThis.WorkerGlobalScope === 'undefined';
 

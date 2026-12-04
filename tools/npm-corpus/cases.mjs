@@ -178,6 +178,7 @@ const r = await esbuild.transform('const x: number = 1; export const f = (a: num
 console.log(r.code);
 const b = await esbuild.build({ entryPoints: ['src/a.js'], bundle: true, write: false, format: 'esm', minify: true });
 console.log(b.outputFiles[0].text);
+console.log(esbuild.transformSync('let a = <div/>', { loader: 'jsx' }).code, esbuild.version);
 `, 'src/a.js': "import { b } from './b.js'; console.log(b(2));", 'src/b.js': 'export const b = (n) => n * 21;' }, run: 'node main.mjs' },
   terser: { deps: { terser: '5.39.0' }, files: main(`
 require('terser').minify('function add(first, second) { var unused = 1; return first + second; }\\nconsole.log(add(1, 2));', { toplevel: true }).then((r) => console.log(r.code));
@@ -195,9 +196,9 @@ webpack({ mode: 'production', entry: './src/index.js', output: { path: __dirname
   require('./dist/out.js');
 });
 `, 'src/index.js': "import { twice } from './lib.js'; console.log('bundled', twice(21));", 'src/lib.js': 'export const twice = (n) => n * 2;' } },
-  // Rollup's native build is a .node addon, which MIRAGE cannot load: its WebAssembly build, as Rollup itself advises
-  // on a platform it has no binary for (here and for vitest, through vite).
-  rollup: { deps: { rollup: 'npm:@rollup/wasm-node@4.37.0' }, files: { 'main.mjs': `
+  // Rollup's native build is a .node addon, which MIRAGE cannot load: npm on MIRAGE installs its WebAssembly
+  // build in its place (src/node/natives.js), here and for vitest, through vite.
+  rollup: { deps: { rollup: '4.37.0' }, files: { 'main.mjs': `
 import { rollup } from 'rollup';
 const b = await rollup({ input: 'src/index.js' });
 const { output } = await b.generate({ format: 'cjs' });
@@ -213,7 +214,7 @@ describe('math', () => { it('adds', () => assert.strictEqual(1 + 1, 2)); it('fai
 test('adds', () => expect(1 + 2).toBe(3));
 test('objects', () => expect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 2 }] }));
 ` }, run: 'npx jest --ci 2>&1', norm: [['Time:.*', 'Time: T'], [' \\(\\d+ m?s\\)', '']] },
-  vitest: { deps: { vitest: '3.0.9' }, pkg: { overrides: { rollup: 'npm:@rollup/wasm-node@4.37.0' } }, files: { 'sum.test.mjs': `
+  vitest: { deps: { vitest: '3.0.9' }, files: { 'sum.test.mjs': `
 import { test, expect } from 'vitest';
 test('adds', () => expect(1 + 2).toBe(3));
 test('snapshot-free', () => expect([1, 2]).toContain(2));

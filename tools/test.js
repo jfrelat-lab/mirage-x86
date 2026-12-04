@@ -8896,6 +8896,45 @@ https.get('https://example.com/', () => {}).on('error', (e) => console.log(e.cod
   eq('node: https.get through the host\'s fetch, registry.npmjs.org only, the guest\'s clock still while it waits', got,
     JSON.stringify(['EACCES\n200 application/json undefined x\ntimer\n', 0, ['https://registry.npmjs.org/x application/json'], 'ENOTFOUND getaddrinfo ENOTFOUND registry.npmjs.org\n']));
 })();
+// A package whose native binary cannot run on MIRAGE (src/node/natives.js): the registry's document for
+// esbuild or @swc/core is given back with each version the WebAssembly build also has replaced by its
+// manifest (its tarball, no install script, no platform packages) under the original's name; a version it
+// lacks stays; another package untouched; MIRAGE_WASM_SWAP=0 the registry's answer as it is.
+await (async () => {
+  let got;
+  try {
+    const { runNode } = await import('./node/mirage.mjs');
+    const docs = {
+      'https://registry.npmjs.org/esbuild': { name: 'esbuild', 'dist-tags': { latest: '0.2.0' }, versions: { '0.1.0': { name: 'esbuild', version: '0.1.0', scripts: { postinstall: 'node install.js' }, optionalDependencies: { '@esbuild/linux-ia32': '0.1.0' }, dist: { tarball: 'E1' } }, '0.2.0': { name: 'esbuild', version: '0.2.0', dist: { tarball: 'E2' } } } },
+      'https://registry.npmjs.org/esbuild-wasm': { name: 'esbuild-wasm', versions: { '0.1.0': { name: 'esbuild-wasm', version: '0.1.0', bin: { esbuild: 'bin/esbuild' }, dist: { tarball: 'W1' } } } },
+      'https://registry.npmjs.org/@swc%2fwasm': { name: '@swc/wasm', versions: { '1.0.0': { name: '@swc/wasm', version: '1.0.0', dist: { tarball: 'S' } } } },
+      'https://registry.npmjs.org/@swc%2fcore': { name: '@swc/core', versions: { '1.0.0': { name: '@swc/core', version: '1.0.0', dist: { tarball: 'C' } } } },
+      'https://registry.npmjs.org/lodash': { name: 'lodash', versions: {} },
+    };
+    const asked = [];
+    const fetch = async (req) => {
+      asked.push(req.url);
+      const body = new TextEncoder().encode(JSON.stringify(docs[req.url] || {}));
+      return { status: docs[req.url] ? 200 : 404, statusText: 'OK', url: req.url, headers: [['Content-Type', 'application/json']], body: new ReadableStream({ pull(c) { c.enqueue(body); c.close(); } }) };
+    };
+    const src = `const https = require('https');
+const get = (u) => new Promise((res) => { https.get(u, (r) => { let s = ''; r.setEncoding('utf8'); r.on('data', (d) => { s += d; }); r.on('end', () => res([r.statusCode, +r.headers['content-length'] === Buffer.byteLength(s), JSON.parse(s)])); }); });
+(async () => {
+  const [st, len, e] = await get('https://registry.npmjs.org/esbuild');
+  console.log(st, len, JSON.stringify(e.versions), e['dist-tags'].latest);
+  console.log(JSON.stringify((await get('https://registry.npmjs.org/@swc%2fcore'))[2].versions), (await get('https://registry.npmjs.org/lodash'))[2].name);
+  process.env.MIRAGE_WASM_SWAP = '0';
+  console.log((await get('https://registry.npmjs.org/esbuild'))[2].versions['0.1.0'].dist.tarball);
+})();
+`;
+    const r = await runNode(['/w/main.js'], { files: { 'main.js': src }, fetch });
+    got = JSON.stringify([r.out, r.status, asked]);
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('node: npm gets a native package\'s WebAssembly build in its place (esbuild, @swc/core)', got, JSON.stringify([
+    '200 true {"0.1.0":{"name":"esbuild","version":"0.1.0","bin":{"esbuild":"bin/esbuild"},"dist":{"tarball":"W1"},"_mirageWasm":"esbuild-wasm@0.1.0"},"0.2.0":{"name":"esbuild","version":"0.2.0","dist":{"tarball":"E2"}}} 0.2.0\n'
+    + '{"1.0.0":{"name":"@swc/core","version":"1.0.0","dist":{"tarball":"S"},"_mirageWasm":"@swc/wasm@1.0.0"}} lodash\nE1\n', 0,
+    ['https://registry.npmjs.org/esbuild', 'https://registry.npmjs.org/esbuild-wasm', 'https://registry.npmjs.org/@swc%2fcore', 'https://registry.npmjs.org/@swc%2fwasm', 'https://registry.npmjs.org/lodash', 'https://registry.npmjs.org/esbuild']]));
+})();
 // zlib's deflate (src/node/zlib.js) makes its own bytes, not zlib's: the host's zlib inflates what it made --
 // every format, level and strategy, a stream flushed in the middle (Z_SYNC_FLUSH, Z_FULL_FLUSH), a dictionary.
 await (async () => {

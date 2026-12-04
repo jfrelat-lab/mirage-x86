@@ -88,17 +88,18 @@ document.getElementById('f').onsubmit = (e) => { e.preventDefault(); const m = d
 }
 ` } },
   'node/vite': { image: 'linux/oasis-node', run: 'npm run dev', files: {
-    'main.js': `// Vite's dev server, with hot reload: Run installs it (npm install) the first time, then starts it.
+    'main.ts': `// Vite's dev server, with hot reload: Run installs it (npm install) the first time, then starts it.
 // Open the preview, then edit style.css and save it (⌘S / Ctrl+S): it changes in place. Save this
-// file and the page reloads.
-// package.json takes Rollup's WebAssembly build: its native ones are not made for MIRAGE's machine.
+// file and the page reloads. TypeScript, as Vite compiles it: with esbuild and Rollup, whose native
+// builds npm on MIRAGE replaces with their WebAssembly ones.
 import './style.css';
-document.querySelector('#app').innerHTML = \`
+document.querySelector<HTMLDivElement>('#app')!.innerHTML = \`
   <h1>Vite in OASIS Live</h1>
-  <p>Edit <code>style.css</code> or <code>main.js</code> and save: the change shows here at once.</p>
+  <p>Edit <code>style.css</code> or <code>main.ts</code> and save: the change shows here at once.</p>
   <button id="n">clicked 0 times</button>\`;
-let n = 0;
-document.querySelector('#n').onclick = (e) => { e.target.textContent = \`clicked \${++n} times\`; };
+let n: number = 0;
+const button = document.querySelector<HTMLButtonElement>('#n')!;
+button.onclick = () => { button.textContent = \`clicked \${++n} times\`; };
 `,
     'style.css': `body { font: 16px system-ui, sans-serif; margin: 2em; }
 h1 { color: #646cff; }
@@ -106,15 +107,14 @@ h1 { color: #646cff; }
     'index.html': `<!doctype html>
 <meta charset="utf-8"><title>Vite</title>
 <div id="app"></div>
-<script type="module" src="/main.js"></script>
+<script type="module" src="/main.ts"></script>
 `,
     'package.json': `{
   "name": "vite-demo",
   "private": true,
   "type": "module",
   "scripts": { "dev": "vite --host 127.0.0.1 --port 5173" },
-  "devDependencies": { "vite": "^7.0.0" },
-  "overrides": { "rollup": "npm:@rollup/wasm-node@^4" }
+  "devDependencies": { "vite": "^7.0.0" }
 }
 ` } },
 };
