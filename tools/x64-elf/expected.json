@@ -1429,5 +1429,338 @@
    "exit_group"
   ],
   "syscallsFrom": "mirage, reviewed by hand"
+ },
+ "glibc hello": {
+  "argv": [
+   "/w/hello",
+   "a"
+  ],
+  "stdout": "hello, dynamic world: 2 args, a\nmalloc works\nHOME=/root\n",
+  "status": 3,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc dl": {
+  "argv": [
+   "/w/dl"
+  ],
+  "stdout": "counter after constructor: 15\nadd: 1005 7\ngreeting: hello from plug (15)\ntls: thread 3, main 2\nmissing symbol: null\nmissing file: null\nsame handle again: 1\nplug: fini, counter 77\nclosed\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc args": {
+  "argv": [
+   "/w/args",
+   "one",
+   "two words",
+   ""
+  ],
+  "stdout": "argc=4\nargv[0]=/w/args\nargv[1]=one\nargv[2]=two words\nargv[3]=\nenv MIRAGE_TEST=yes\nHOME=/root\n",
+  "status": 44,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc floats": {
+  "argv": [
+   "/w/floats"
+  ],
+  "stdout": "0.333333 0.33333333333333331 6.022141e+23 2.5e-310\n-0.000 0x1.5555555555555p-2 1e+100 1.23457e+08\n0 2 2 0.1\ninf -inf nan 0.1000000015\n0.10000000000000000555\nbasel 1.643934566681561 sqrt 3.140638056205995\nstrtod(3.14159) = 3.1415899999999999 rest ''\nstrtod(1e-5) = 1.0000000000000001e-05 rest ''\nstrtod(-2.5e+300) = -2.5000000000000001e+300 rest ''\nstrtod(0x1.8p1) = 3 rest ''\nstrtod(inf) = inf rest ''\nstrtod(nan) = nan rest ''\nstrtod(4.9e-324) = 4.9406564584124654e-324 rest ''\nstrtod(123abc) = 123 rest 'abc'\n16777216.0 1000000000000000000 -2 3000000000\n0.333333 0.6666666666666666666847367\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)",
+  "stdoutDouble": "0.333333 0.33333333333333331 6.022141e+23 2.5e-310\n-0.000 0x1.5555555555555p-2 1e+100 1.23457e+08\n0 2 2 0.1\ninf -inf -nan 0.1000000015\n0.10000000000000000555\nbasel 1.643934566681561 sqrt 3.140638056205995\nstrtod(3.14159) = 3.1415899999999999 rest ''\nstrtod(1e-5) = 1.0000000000000001e-05 rest ''\nstrtod(-2.5e+300) = -2.5000000000000001e+300 rest ''\nstrtod(0x1.8p1) = 3 rest ''\nstrtod(inf) = inf rest ''\nstrtod(nan) = nan rest ''\nstrtod(4.9e-324) = 4.9406564584124654e-324 rest ''\nstrtod(123abc) = 123 rest 'abc'\n16777216.0 1000000000000000000 -2 3000000000\n0.333333 0.6666666666666666296592325\n",
+  "stdoutDoubleFrom": "mirage, the double x87 model; reviewed by hand"
+ },
+ "glibc malloc": {
+  "argv": [
+   "/w/malloc"
+  ],
+  "stdout": "realloc kept\nallocated 74221634 bytes, calloc sum 0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc files": {
+  "argv": [
+   "/w/files"
+  ],
+  "stdout": "write 18\nsize 18 regular 1 mode 644 nlink 1\nread[0] line one\nread[1] line two\nafter seek: one\nfstat size 21\nlseek end 21\nentry u.txt\nstat old: -1 errno 2\nunlink 0 rmdir 0\nread(-1) -1 errno 2\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc sort": {
+  "argv": [
+   "/w/sort"
+  ],
+  "stdout": "min -4190275 max 12582399 chk -715415882003248876\napple,apple pie,banana,cherry,date,fig,kiwi,pear\nHello, World len 12\nstrchr o, World strrchr orld strstr World\nstrncmp 0 memcmp 1 strcasecmp 0\n[a][b][c][d]\ninsidexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 1\nHELLO, WORLD -123 140737488355327 18446744073709551615\n0000beef|ab   |   xy|+7|-9000000000\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc sha256": {
+  "argv": [
+   "/w/sha256"
+  ],
+  "stdout": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  (empty)\ne0d7425c78e9ba56056f3d360ab1ed641d51933022f789505a2ce2f0d382be22  256 KiB\ncrc32 03edea07\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc jmp": {
+  "argv": [
+   "/w/jmp"
+  ],
+  "stdout": "setjmp returned 0 (try 0)\nsetjmp returned 50 (try 1)\nsetjmp returned 50 (try 2)\nsetjmp returned 50 (try 3)\nlongjmp(0) returned 1; depth 5 kept 123456789abd\n",
+  "status": 3,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc signals": {
+  "argv": [
+   "/w/signals"
+  ],
+  "stdout": "handler: got 30 acc 21 keep 7.59375 fp 220.5\ninline: ret 0 xmm7 4005000000000000 got 40\nsiginfo: 1\nblocked: got 40\nunblocked: got 50\nchild: signaled 1 by 15\nwait4: 1, exit 0\nthrough a pipe\n",
+  "status": 3,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc clock": {
+  "argv": [
+   "/w/clock"
+  ],
+  "stdout": "sleeps: 1 1\nwaited: exit 5 after the child's sleep 1\ninterrupted: -1 EINTR got 10 early 1, then 1\nrestarted: 4 late got 20\npreempted: killed by 15\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc auxv": {
+  "argv": [
+   "/w/auxv",
+   "x"
+  ],
+  "stdout": "pagesz 4096\nphdr matches 1 phnum matches 1 phent 56\nentry matches 0\nrandom present\nhwcap sse 0 sse2 0\nplatform x86_64 secure 0\nargc 2\nmmap at offset 8192: CC\nmmap at offset 100: EINVAL\nanon 1 2 zero 0 mprotect 0 munmap 0\nmachine x86_64\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc mapcode": {
+  "argv": [
+   "/w/mapcode"
+  ],
+  "stdout": "file code: 1 1, mapped again 2, after munmap 1, same address 1\nunmapped code called: signal 11\nanonymous code: 1, rewritten 7\nrseq: -1 ENOSYS\nmembarrier query: has private expedited, private expedited registered 0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc stdio": {
+  "argv": [
+   "/w/stdio"
+  ],
+  "stdout": "[42] [   42] [42   ] [00042] [+42] [ff] [010] [-1234567890123] [18446744073709551615] [8]\n[3.141590] [2.67] [1.000000e-10] [1e+20] [0.0001] [0x1p+0] [ 6.022e+23] [-0.1    ]\n[str] [abc] [     right] [X] [%]\n[hello world]\nsnprintf: 22 \"truncated-12345\"\nasprintf: 0003.500|beef\nftell after write: 874\nfgets: line 0: 0 even\nfscanf: 1 1 odd\nungetc: l l\nseek end: tail\ngetline: 51 lines, 874 bytes, eof 1\nfread: 874 bytes, first line 0\nfopen missing: null\ntmpfile: temporary\nstrtod: 0.10000000000000001 1e+308 12.5\nstrtod end: abc\nstrtol: -127 511 18446744073709551615\natoi: -42, atof: 2500\nstrftime: 2009-02-13 23:31:30 Friday February 044\nmktime round trip: 1234567890\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc strings": {
+  "argv": [
+   "/w/strings"
+  ],
+  "stdout": "memcpy: 316d666c\nmemmove: 63d9c9b6\nmemset: 51143320\nmemcmp: e68ab123\nstrlen strchr memchr: 316ed2a5\nstrcmp: 6de90405\nstrstr: lazy dog, the end | the end | null\nstrspn: 4 18, strpbrk: quick brown fox jumps over the lazy dog, the end\nstrcpy/strcat: concatenatio, strdup: concatenatio\nstrcasecmp: 0 0, strtok: a b c d\nstrerror: No such file or directory\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc locale": {
+  "argv": [
+   "/w/locale"
+  ],
+  "stdout": "initial: C\nsetlocale(C): C\n  codeset ANSI_X3.4-1968, decimal '.', thousands '', mb_cur_max 1\n  ctype: isalpha(0xe9) 0, isupper('A') 1, toupper('q') Q\n  mbstowcs: -1\n  strcoll(a,B) 1, strxfrm 5\n  1234567 1234.50\nsetlocale(POSIX): C\n  codeset ANSI_X3.4-1968, decimal '.', thousands '', mb_cur_max 1\n  ctype: isalpha(0xe9) 0, isupper('A') 1, toupper('q') Q\n  mbstowcs: -1\n  strcoll(a,B) 1, strxfrm 5\n  1234567 1234.50\nsetlocale(C.UTF-8): C.UTF-8\n  codeset UTF-8, decimal '.', thousands '', mb_cur_max 6\n  ctype: isalpha(0xe9) 0, isupper('A') 1, toupper('q') Q\n  mbstowcs: 8 63 61 66 e9 20 20ac 20 4e2d, wcwidth(4e2d) 2, towupper(e9) c9, wcrtomb(20ac) 3, %ls [cafÃ© â¬ ä¸­]\n  strcoll(a,B) 1, strxfrm 5\n  1234567 1234.50\nsetlocale(xx_YY.UTF-8): (null)\nsetlocale(): C\n  codeset ANSI_X3.4-1968, decimal '.', thousands '', mb_cur_max 1\n  ctype: isalpha(0xe9) 0, isupper('A') 1, toupper('q') Q\n  mbstowcs: -1\n  strcoll(a,B) 1, strxfrm 5\n  1234567 1234.50\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc spawn": {
+  "argv": [
+   "/w/spawn"
+  ],
+  "stdout": "spawned x y\nvfork child wrote 0 before its parent went on\nposix_spawn: 0, child exit 7\nposix_spawn missing: 0\n  its status 127\nfrom system\nsystem: 3\npopen 1: one\npopen 2: two\npclose: 0\nthrough cat\nfork: forked, status 5\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc libm": {
+  "argv": [
+   "/w/libm"
+  ],
+  "stdout": "sin 0.64421768723769102 cos 0.7648421872844885 tan 0.84228838046307941\nasin 0.77539749661075297 acos 0.79539883018414359 atan 0.61072596438920856 atan2 -0.98279372324732905\nexp 12.182493960703473 log 0.91629073187415511 log10 10 log2 1.3219280948873624\npow 1.8991444823309347 sqrt 1.5811388300841898 cbrt -1.5536162529769295 hypot 4.5069390943299865\nsinh 0.75858370183953339 cosh 1.255169005630943 tanh 0.60436777711716361 expm1 1.0137527074704764 log1p 0.53062825106217038\nfloor -4 ceil -3 round -4 trunc -3 rint 2 lround 3 fmod 4 remainder 0.5\nfrexp 0.582077 ldexp 2560 modf -0.75 fabs 3.75 copysign -2.5 nextafter 1.0000000000000002\nerf 0.67780119383741844 tgamma 1.329340388179137 lgamma 0.28468287047291918\nsinf 0.64421767 expf 12.1824942 powf 15.625\nisnan 1 isinf 1 -inf 0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_join": {
+  "argv": [
+   "/w/thr_join"
+  ],
+  "stdout": "thread 0: 89995\nthread 1: 90000\nthread 2: 90005\nthread 3: 90003\nthread 4: 90001\nthread 5: 90006\nthread 6: 90011\nthread 7: 90002\ntotal 720023, tids distinct from each other and the process: 1\nagain 720023\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_cond": {
+  "argv": [
+   "/w/thr_cond"
+  ],
+  "stdout": "timedwait: ETIMEDOUT after 1\ntimedwait signalled: 0 1 early 1\nping-pong: 1000 and 1000 rounds, in turn 1\nconsumer: 5000 items, sum 12502500, in order 1\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_atomic": {
+  "argv": [
+   "/w/thr_atomic"
+  ],
+  "stdout": "xadd 480000 cas 960000 spin 1440000 mutex 30000 wide 1000752f0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_tls": {
+  "argv": [
+   "/w/thr_tls"
+  ],
+  "stdout": "thread0 1100 499500\nthread1 2100 1999000\nthread2 3100 4498500\nthread3 4100 7998000\nmain 100, addresses distinct 1\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_cancel": {
+  "argv": [
+   "/w/thr_cancel"
+  ],
+  "stdout": "waiter cancelled, sleeper cancelled, cleanups 11\nstubborn returned 42\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_signal": {
+  "argv": [
+   "/w/thr_signal"
+  ],
+  "stdout": "sleeper interrupted 1\nhandled 2: [thread 1, own tid 1] [thread 2, own tid 1] \nheld while blocked 1, taken on unblock 1\nsigwait got 12\na thread's SIGTERM ended its process: 15\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc thr_futex": {
+  "argv": [
+   "/w/thr_futex"
+  ],
+  "stdout": "EAGAIN: -11\ntimeout: -110\nwake nobody: 0\nwoken: 1 1 1 1 1\nwaits: 0 0 -4 0 0 0, handled 3\nbusy thread joined: 9695282871168363399\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian echo": {
+  "argv": [
+   "/bin/echo",
+   "hello",
+   "from",
+   "coreutils"
+  ],
+  "stdout": "hello from coreutils\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian env": {
+  "argv": [
+   "/bin/env"
+  ],
+  "stdout": "PATH=/usr/local/bin:/usr/bin:/bin\nHOME=/root\nMIRAGE_TEST=yes\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian ls": {
+  "argv": [
+   "/bin/ls",
+   "-1a",
+   "/w"
+  ],
+  "stdout": ".\n..\nargs\nauxv\nclock\ndl\nfiles\nfloats\nhello\njmp\nlibm\nlocale\nmalloc\nmapcode\nplug.so\nsha256\nsignals\nsort\nspawn\nstdio\nstrings\nthr_atomic\nthr_cancel\nthr_cond\nthr_futex\nthr_join\nthr_signal\nthr_tls\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian uname": {
+  "argv": [
+   "/bin/uname",
+   "-m",
+   "-s"
+  ],
+  "stdout": "Linux x86_64\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian seq": {
+  "argv": [
+   "/bin/seq",
+   "-s",
+   ",",
+   "1",
+   "3",
+   "30"
+  ],
+  "stdout": "1,4,7,10,13,16,19,22,25,28\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian expr": {
+  "argv": [
+   "/bin/expr",
+   "123456789",
+   "*",
+   "987654321"
+  ],
+  "stdout": "121932631112635269\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian printf": {
+  "argv": [
+   "/bin/printf",
+   "%s=%05.1f|%x\\n",
+   "pi",
+   "3.14159",
+   "255"
+  ],
+  "stdout": "pi=003.1|ff\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian sha256sum": {
+  "argv": [
+   "/bin/sha256sum",
+   "/bin/dash"
+  ],
+  "stdout": "f5adb8bf0100ed0f8c7782ca5f92814e9229525a4b4e0d401cf3bea09ac960a6  /bin/dash\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian dash": {
+  "argv": [
+   "/bin/dash",
+   "-c",
+   "echo $((6 * 7)); for i in 3 1 2; do echo $i; done | sort -r | tr \"\\n\" \" \"; echo; x=$(echo sub shell); echo \"$x\" | wc -c; f() { return $1; }; f 5; echo status $?; case abc in a*) echo matched;; esac; exit 4"
+  ],
+  "stdout": "42\n3 2 1 \n10\nstatus 5\nmatched\n",
+  "status": 4,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian pipes": {
+  "argv": [
+   "/bin/sh",
+   "-c",
+   "seq 1 200 | grep 7 | sed -e \"s/7/seven/\" | head -n 5 | cut -c1-6 | sort | uniq -c | md5sum; echo b a c | tr \" \" \"\\n\" | sort > /tmp/s; cat /tmp/s | tail -n 2; mkdir -p /tmp/d/e; cp /tmp/s /tmp/d/e/t; ls /tmp/d/e; rm -r /tmp/d; ls /tmp; basename /a/b/c.txt .txt"
+  ],
+  "stdout": "f122501dc369ebc32aff6881b276ed48  -\nb\nc\nt\ns\nc\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian stat": {
+  "argv": [
+   "/bin/stat",
+   "-c",
+   "%s %F %n",
+   "/bin/dash",
+   "/w/plug.so"
+  ],
+  "stdout": "125640 regular file /bin/dash\n14328 regular file /w/plug.so\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "debian sort": {
+  "argv": [
+   "/bin/sh",
+   "-c",
+   "printf \"3\\n10\\n2\\nb\\na\\n\" | sort -n | cat -n; env -i A=1 B=2 /bin/env; seq 5 | sed -n \"2,4p\" | tr \"\\n\" +; echo; grep -c ELF /bin/dash; echo $?"
+  ],
+  "stdout": "     1\ta\n     2\tb\n     3\t2\n     4\t3\n     5\t10\nA=1\nB=2\n2+3+4+\n1\n0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
  }
 }

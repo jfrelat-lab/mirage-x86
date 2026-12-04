@@ -886,13 +886,17 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return pid;
   };
   lx.nextProcessId = () => lx.nextPid;
+  lx.fork = (flags, ctid) => fork(flags, ctid);                         // src/cpu64/linux64.js: clone as a process, CLONE_VM included
+  // CLONE_VM here (src/cpu64/linux64.js, for clone with CLONE_VM | CLONE_VFORK and no CLONE_THREAD: glibc's
+  // posix_spawn, system, popen): a process of its own whose pages are its parent's frames, borrowed as a
+  // shared mapping's are (`phys`, never freed by it), until its execve or exit gives them back. The caller
+  // keeps the parent waiting meanwhile (CLONE_VFORK). The i386 table sends CLONE_VM to cloneThread.
   const fork = (flags = 0x11, ctid = 0) => {
-    if (flags & 0x100) return -E.ENOSYS;                                 // CLONE_VM: threads, not here
-    const parent = snapshot(), pid = lx.nextPid++;
+    const parent = snapshot(), pid = lx.nextPid++, shareVm = (flags & 0x100) !== 0;
     parent.reg[0] = pid;                                                 // what fork returns to it
     const pages = new Map();
     for (const [vpn, pg] of lx.pages) {
-      if (pg.phys) { pages.set(vpn, { ...pg }); continue; }
+      if (pg.phys || shareVm) { pages.set(vpn, shareVm ? { ...pg, phys: true } : { ...pg }); continue; }
       const f = allocFrame();
       mem.u8.copyWithin(f, pg.frame, pg.frame + PAGE);
       pages.set(vpn, { frame: f, write: pg.write });
@@ -2542,6 +2546,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (!n) return -E.ENOENT; if (!n.dir) return -E.ENOTDIR;
       lx.cwd = p; return 0;
     },
+    133: (fd) => { lx.cwd = atBase(fd); return 0; },                       // fchdir: the directory the descriptor names
     39: (path, mode) => mkdirIn(lx.cwd, path, mode),                       // mkdir
     // The *at calls: relative to the directory their descriptor names (AT_FDCWD the working one).
     // WASI's path calls are all of them (src/wasi.js), each relative to a directory it was given.

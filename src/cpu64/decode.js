@@ -20,7 +20,7 @@ export const K = {
   SHIFT: 26, SHLD: 27, SHRD: 28, JCC: 29, JMP: 30, JMP_E: 31, CALL: 32, CALL_E: 33, RET: 34,
   LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
   STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
-  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58, CPUID: 59,
+  CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58, CPUID: 59, RDTSC: 60, CMPXCHG8B: 61,
 };
 export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
 
@@ -72,7 +72,7 @@ export const SSE = new Map();
   for (const op of [0x71, 0x72, 0x73]) put(P, op, 'ir');
   for (const op of [0x74, 0x75, 0x76]) put(P, op, '16a');
   put(P, 0x7e, 'g'); put(S, 0x7e, '8'); put(P, 0x7f, '16a'); put(S, 0x7f, '16');
-  put(N, 0xae, '4');                                          // LDMXCSR /2, STMXCSR /3, fences
+  put(N, 0xae, '4');                                          // FXSAVE /0, FXRSTOR /1 (512 bytes: sse.js), LDMXCSR /2, STMXCSR /3, fences
   put(N, 0xc2, '16ai'); put(P, 0xc2, '16ai'); put(S, 0xc2, '4i'); put(D, 0xc2, '8i');
   put(P, 0xc4, '2i'); put(P, 0xc5, 'ir'); put(N, 0xc6, '16ai'); put(P, 0xc6, '16ai');
   for (let op = 0xd1; op <= 0xfe; op++) if (op !== 0xf7 && op !== 0xf0) put(P, op, '16a');
@@ -276,8 +276,12 @@ export function decode(mem, addr) {
     switch (b) {
       case 0x05: op.k = K.SYSCALL; break;
       case 0xa2: op.k = K.CPUID; break;
+      case 0x31: op.k = K.RDTSC; break;
+      case 0xc7: modrm(false, false);                           // CMPXCHG8B m64, CMPXCHG16B m128 (REX.W): /1, memory only
+        if (op.sub === 1 && op.mem) { op.k = K.CMPXCHG8B; op.sz = W ? 128 : 64; } else op.k = K.UD; break;
       case 0x0b: op.k = K.UD; break;
       case 0x1f: case 0x18: case 0x0d: op.k = K.NOP; modrm(false, false); break;   // NOP r/m, PREFETCHh, PREFETCHW
+      case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e: op.k = K.NOP; modrm(false, false); break;   // hint NOPs: ENDBR64 (F3 0F 1E FA), MPX and CET forms without MPX or CET
       case 0xa3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 0; op.cnt = -1; break;
       case 0xab: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 1; op.cnt = -1; break;
       case 0xb3: op.k = K.BT; op.sz = vsz; modrm(false, false); op.sub = 2; op.cnt = -1; break;
@@ -295,8 +299,10 @@ export function decode(mem, addr) {
       case 0xb7: op.k = K.MOVZX; op.sz = vsz; op.ssz = 16; modrm(false, false); break;
       case 0xbe: op.k = K.MOVSX; op.sz = vsz; op.ssz = 8; modrm(false, true); break;
       case 0xbf: op.k = K.MOVSX; op.sz = vsz; op.ssz = 16; modrm(false, false); break;
-      case 0xbc: op.k = op.rep === 1 ? K.UD : K.BSF; op.sz = vsz; modrm(false, false); break;   // F3 BC is TZCNT
-      case 0xbd: op.k = op.rep === 1 ? K.UD : K.BSR; op.sz = vsz; modrm(false, false); break;   // F3 BD is LZCNT
+      // F3 BC (TZCNT) is BSF on a CPU without BMI1, as cpu64 is (CPUID does not claim it): gcc emits `rep bsf`
+      // for __builtin_ctz, which glibc's printf has. F3 BD (LZCNT) would be BSR likewise; nothing has needed it.
+      case 0xbc: op.k = K.BSF; op.sz = vsz; modrm(false, false); break;
+      case 0xbd: op.k = op.rep === 1 ? K.UD : K.BSR; op.sz = vsz; modrm(false, false); break;
       case 0xc0: op.k = K.XADD; op.sz = 8; modrm(true, true); break;
       case 0xc1: op.k = K.XADD; op.sz = vsz; modrm(false, false); break;
       default:
@@ -315,7 +321,7 @@ export function decode(mem, addr) {
           op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al; op.mmx = t.mmx;
           if (t.imm) op.imm = f8();
           if ((t.regOnly && op.mem) || (t.memOnly && !op.mem)) op.k = K.UD;
-          if (b === 0xae && !(op.mem ? op.ext === 2 || op.ext === 3 : op.ext >= 5)) op.k = K.UD;
+          if (b === 0xae && !(op.mem ? op.ext <= 3 : op.ext >= 5)) op.k = K.UD;   // FXSAVE FXRSTOR LDMXCSR STMXCSR; fences
         }
     }
   }

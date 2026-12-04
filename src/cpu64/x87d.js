@@ -273,3 +273,9 @@ export function execX87Double(c, op) {
   }
   c.fault(6, op, 'x87 form not modelled');
 }
+
+/** ST(i) to and from 80 bits at `a`, for FXSAVE and FXRSTOR (cpu.js): the double rounded to 80 bits and back. */
+export const x87Regs = {
+  store: (c, i, a) => writeF80(c, a, c.fpr[(top(c) + i) & 7]),
+  load: (c, i, a) => { c.fpr[(top(c) + i) & 7] = readF80(c, a); },
+};

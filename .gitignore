@@ -30,3 +30,7 @@ tools/sst386/
 # fetched for the static export (tools/freedos-sources.mjs), never committed
 /dist/
 tools/recomp/out/
+
+# glibc programs and Debian's files for tools/test-x64-elf.mjs (--build-glibc), never committed
+tools/x64-glibc/bin/
+tools/x64-glibc/root/

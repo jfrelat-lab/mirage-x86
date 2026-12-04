@@ -23,7 +23,16 @@ const STACK_TOP = 0xc0000000, STACK_SIZE = 0x40000, STACK_MAX = 8 << 20;
 const PIE_BASE = 0x10000000;                 // a static PIE: below the scratch page and mmap's start
 const SCRATCH = 0x3ff00000, SCRATCH_SIZE = 0x10000;   // the kernel side's own page, below mmap's start
 export const STOP = -1;                      // a RIP no instruction has: cpu.run's end
+/**
+ * CPUID's vendor for Linux programs. glibc reads leaf 1's features only for a vendor it knows (cpu_features.c:
+ * an unknown one goes through get_common_indices with no family, so leaf 1 is never read), then refuses its
+ * own libc.so.6, built for the x86-64 baseline ("CPU ISA level is lower than required"). AMD's path asks the
+ * least of the other leaves: no cache leaf 2 or 4 (handle_amd reads 0x80000005-6 only when they exist), no
+ * model quirks for family 6. MIRAGE's own string stays the CPU64 default (src/cpu.js's rule).
+ */
+const VENDOR = 'AuthenticAMD';
 const EFAULT = 14, ENOSYS = 38, EINVAL = 22, EINTR = 4;
+const VFORK_WAIT = 0x7f00;                   // no system call: a CLONE_VFORK parent's wait for its child (cloneProcess)
 const QUANTUM_CHECK = 1e5;                   // instructions between two looks at the quantum (linux.js's: 20 ms of guest time)
 
 /** cpu64's memory interface on lx's pages: virtual address -> mem.u8 offset, through a TLB. */
@@ -84,6 +93,7 @@ export const SYSCALL_NAMES = {
   228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
   293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 324: 'membarrier', 332: 'statx', 334: 'rseq', 439: 'faccessat2',
+  99: 'sysinfo', 221: 'fadvise64', 435: 'clone3', 27: 'mincore', 81: 'fchdir', 137: 'statfs', 138: 'fstatfs', 204: 'sched_getaffinity', 326: 'copy_file_range',
 };
 
 /**
@@ -133,10 +143,40 @@ export function installLinux64(lx, machine, opts = {}) {
     return 0;
   };
   /*
+   * clone as a process (no CLONE_VM, or CLONE_VM | CLONE_VFORK without CLONE_THREAD): linux.js's fork, the
+   * child on the stack the call names if it names one (glibc's clone wrapper pops its function from there).
+   * With CLONE_VM the child borrows its parent's pages (linux.js's fork); with CLONE_VFORK the parent is
+   * put back on its SYSCALL with VFORK_WAIT in RAX, which answers the child's id once the child has
+   * execve'd or ended: posix_spawn's parent unmaps the child's stack as soon as clone returns, and reads
+   * the error word the child writes there if its execve fails.
+   */
+  k.vfork = new Map(); k.vforkDone = new Set();                                 // parent -> child; children that have execve'd
+  const cloneProcess = (a, s64) => {
+    const flags = a[0], vfork = (flags & 0x4000) !== 0;
+    const r = forked(lx.fork(flags, a[3]));                                   // i386 clone's fork, CLONE_VM included
+    if (r !== 0) return r;
+    const sp = s64(1);
+    if (sp) k.cpu.set64(4, sp);
+    const parent = vfork && lx.procs.find((q) => q.pid === lx.ppid);
+    if (parent && parent.x64) {
+      const st = parent.x64.st;
+      k.vfork.set(parent.pid, lx.pid); st.rip -= 2; st.rl[0] = VFORK_WAIT; st.rh[0] = 0;
+    }
+    return 0;
+  };
+  /** VFORK_WAIT: the parent of a CLONE_VFORK child waits until the child's execve or end, then has its id. */
+  const vforkWait = () => {
+    const child = k.vfork.get(lx.pid);
+    if (child === undefined) return -ENOSYS;
+    if (!k.vforkDone.has(child) && lx.procs.some((q) => q.pid === child)) return lx.BLOCK;
+    k.vfork.delete(lx.pid); k.vforkDone.delete(child);
+    return child;
+  };
+  /*
    * Signals: linux.js's (pending, blocked, the handlers rt_sigaction gave it as i386's), taken after a
    * system call as linux.js takes them -- an x86-64 rt_sigframe (arch/x86/kernel/signal_64.c): the return
    * address (sa_restorer, which musl always gives), a ucontext (flags, link, stack, the 256-byte
-   * sigcontext, the mask), a siginfo (SI_USER). RSP 8 below a 16-byte boundary, under the red zone. The
+   * sigcontext, the mask), a siginfo (SI_TKILL and its sender after tkill and tgkill, else SI_USER). RSP 8 below a 16-byte boundary, under the red zone. The
    * x87 and SSE state is kept beside, in linux.js's per-process lx.fpuFrames, not in the frame: the
    * sigcontext's fpstate pointer is 0.
    */
@@ -144,6 +184,10 @@ export function installLinux64(lx, machine, opts = {}) {
   const RESTARTS = new Set([0, 1, 2, 16, 17, 18, 19, 20, 61, 202, 257]);     // read write open ioctl pread pwrite readv writev wait4 futex openat
   const SA_RESTORER = 0x04000000, SA_RESTART = 0x10000000, SA_NODEFER = 0x40000000, SA_RESETHAND = 0x80000000;
   const KEEP = Symbol('keep RAX');                                            // rt_sigreturn: RAX is the frame's
+  // Who sent a pending signal, for its siginfo: (thread id : signal) -> [si_code, si_pid, si_uid]. tkill and tgkill
+  // say SI_TKILL (glibc's cancellation handler acts on nothing else); the rest SI_USER (0) from nobody named.
+  const SI_TKILL = -6;
+  k.sigFrom = new Map();
   const blocked = (s) => s !== 9 && s !== 19 && (((s <= 32 ? lx.sigBlocked[0] >>> (s - 1) : lx.sigBlocked[1] >>> (s - 33)) & 1) === 1);
   const mcRegs = [8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 3, 2, 0, 1, 4];      // sigcontext's order: r8-r15 rdi rsi rbp rbx rdx rax rcx rsp
   const sigFrame = (c, sig, h) => {
@@ -154,7 +198,8 @@ export function installLinux64(lx, machine, opts = {}) {
     for (const r of mcRegs) w.push(c.rl[r] >>> 0, c.rh[r] >>> 0);
     w.push(c.rip % TWO32 >>> 0, Math.floor(c.rip / TWO32), c.flags >>> 0, 0, 0x33, 0x2b << 16, 0, 0, 0, 0, old[0], 0, 0, 0, 0, 0);   // rip flags; cs gs fs ss; err trapno oldmask cr2 fpstate
     for (let i = 0; i < 16; i++) w.push(0);                                   // reserved
-    w.push(old[0], old[1], sig, 0, 0);                                        // uc_sigmask; siginfo: signo errno code (SI_USER)
+    const from = k.sigFrom.get(lx.pid + ':' + sig) || [0, 0, 0]; k.sigFrom.delete(lx.pid + ':' + sig);
+    w.push(old[0], old[1], sig, 0, from[0], 0, from[1], from[2]);              // uc_sigmask; siginfo: signo errno code, si_pid si_uid
     while (w.length < 110) w.push(0);
     wr(f, le(4, w));
     lx.fpuFrames.set(f, { fpr: c.fpr.slice(), xu8: c.xu8.slice(), mxcsr: c.mxcsr, fcw: c.fcw, fsw: c.fsw, ftw: c.ftw });   // x87 and SSE only
@@ -216,15 +261,16 @@ export function installLinux64(lx, machine, opts = {}) {
    * in sigwait), or with a handler, it waits in that thread's pending set; unblocked with a default that
    * ends, it ends the whole process (linux.js's kill would end that thread alone).
    */
-  const postThread = (q, sig) => {
+  const postThread = (q, sig, code = SI_TKILL) => {
     const h = q.sig[sig] || 0;
     if (h === 1 || (h === 0 && SIG_IGNORED.has(sig) && !k.sigwaits.has(q.pid))) return 0;
     if (h === 0 && !inSet(q.sigBlocked, sig) && !(k.sigwaits.has(q.pid) && inSet(k.sigwaits.get(q.pid), sig))) { lx.exit(0, sig); return 0; }
+    k.sigFrom.set(q.pid + ':' + sig, [code, lx.tgid ?? lx.pid, lx.cred.ruid]);
     q.sigPend.add(sig); return 0;
   };
   /** tkill, tgkill: one thread -- this one (raise), or another of this process. ESRCH: no such thread here. */
   const tkill = (tid, sig) => {
-    if (tid === lx.pid) return call(238, tid, sig);
+    if (tid === lx.pid) { if (sig) k.sigFrom.set(tid + ':' + sig, [SI_TKILL, lx.tgid ?? lx.pid, lx.cred.ruid]); return call(238, tid, sig); }
     const q = lx.procs.find((x) => x.pid === tid && x.vm === lx.vm);
     return !q ? -3 : sig ? postThread(q, sig) : 0;
   };
@@ -236,7 +282,7 @@ export function installLinux64(lx, machine, opts = {}) {
     const me = lx.tgid ?? lx.pid;
     if (pid !== me || !sig || !blocked(sig)) return call(37, pid === me ? lx.pid : pid, sig);
     const q = lx.procs.find((x) => x.vm === lx.vm && (k.sigwaits.has(x.pid) ? inSet(k.sigwaits.get(x.pid), sig) : !inSet(x.sigBlocked, sig)));
-    return q ? postThread(q, sig) : call(238, lx.pid, sig);
+    return q ? postThread(q, sig, 0) : call(238, lx.pid, sig);
   };
   /** rt_sigtimedwait without a timeout (sigwait): a signal of `set` pending, taken without its handler; else wait. */
   k.sigwaits = new Map();
@@ -288,6 +334,34 @@ export function installLinux64(lx, machine, opts = {}) {
     d.setUint32(56, s.getUint32(52, true), true);                // st_blksize
     d.setUint32(64, s.getUint32(56, true), true); d.setUint32(68, s.getUint32(60, true), true);   // st_blocks
     for (let i = 0; i < 3; i++) { d.setUint32(72 + 16 * i, s.getUint32(64 + 8 * i, true), true); d.setUint32(80 + 16 * i, s.getUint32(68 + 8 * i, true), true); }
+    wr(buf, b); return 0;
+  };
+  /** The same stat64 -> struct statx (256 bytes, every architecture's): STATX_BASIC_STATS, no birth time. */
+  const statxOut = (r, buf) => {
+    if (r < 0) return r;
+    const s = new DataView(lx.rdBytes(SCRATCH, 96).buffer), b = new Uint8Array(256), d = new DataView(b.buffer);
+    const dev = (v) => [(v >>> 8) & 0xfff, (v & 0xff) | ((v >>> 12) & 0xfff00)];   // the old encoding: major, minor
+    d.setUint32(0, 0x7ff, true); d.setUint32(4, s.getUint32(52, true), true);          // stx_mask, stx_blksize
+    d.setUint32(16, s.getUint32(20, true), true);                                      // stx_nlink
+    d.setUint32(20, s.getUint32(24, true), true); d.setUint32(24, s.getUint32(28, true), true);   // uid, gid
+    d.setUint16(28, s.getUint32(16, true), true);                                      // stx_mode
+    d.setUint32(32, s.getUint32(88, true), true); d.setUint32(36, s.getUint32(92, true), true);   // stx_ino
+    d.setUint32(40, s.getUint32(44, true), true); d.setUint32(44, s.getUint32(48, true), true);   // stx_size
+    d.setUint32(48, s.getUint32(56, true), true); d.setUint32(52, s.getUint32(60, true), true);   // stx_blocks
+    // atime 64, ctime 96, mtime 112 ({ i64 sec, u32 nsec, pad }); stat64 has atime, mtime, ctime.
+    for (const [o, i] of [[64, 0], [112, 1], [96, 2]]) { d.setUint32(o, s.getUint32(64 + 8 * i, true), true); d.setUint32(o + 8, s.getUint32(68 + 8 * i, true), true); }
+    const rdev = dev(s.getUint32(32, true)), sdev = dev(s.getUint32(0, true));
+    d.setUint32(128, rdev[0], true); d.setUint32(132, rdev[1], true); d.setUint32(136, sdev[0], true); d.setUint32(140, sdev[1], true);
+    wr(buf, b); return 0;
+  };
+  /** statfs, fstatfs (once stat64 found the file): struct statfs (120 bytes) of a RAM file system, tmpfs's magic. */
+  const statfsOut = (r, buf) => {
+    if (r < 0) return r;
+    const b = new Uint8Array(120), d = new DataView(b.buffer), { total, free } = lx.memKiB();
+    d.setUint32(0, 0x01021994, true); d.setUint32(8, PAGE, true);                      // f_type TMPFS_MAGIC, f_bsize
+    d.setUint32(16, total >>> 2, true); d.setUint32(24, free >>> 2, true); d.setUint32(32, free >>> 2, true);   // blocks, free, available
+    d.setUint32(40, 65536, true); d.setUint32(48, 65536 - 1024, true);                // f_files, f_ffree
+    d.setUint32(64, 255, true); d.setUint32(72, PAGE, true);                           // f_namelen, f_frsize
     wr(buf, b); return 0;
   };
   /** An x86-64 iovec array (16-byte entries) as an i386 one (8-byte) at SCRATCH. */
@@ -359,12 +433,40 @@ export function installLinux64(lx, machine, opts = {}) {
       if (offp && w > 0) wr(offp, le(8, [off + w]));
       return w;
     },
+    326: (a) => {                                                               // copy_file_range: as sendfile, both sides with or without an offset
+      const [inp, offIn, out, offOut, cnt] = a, buf = SCRATCH + 0x1000, n = Math.min(cnt, SCRATCH_SIZE - 0x1000);
+      if (a[5]) return -EINVAL;                                                 // flags: none defined
+      const oi = offIn ? rd64(offIn) : 0, oo = offOut ? rd64(offOut) : 0;
+      const r = offIn ? call(180, inp, buf, n, oi % TWO32 >>> 0, Math.floor(oi / TWO32)) : call(3, inp, buf, n);
+      if (typeof r !== 'number' || r <= 0) return r;
+      const w = offOut ? call(181, out, buf, r, oo % TWO32 >>> 0, Math.floor(oo / TWO32)) : call(4, out, buf, r);
+      if (typeof w !== 'number' || w < 0) { if (!offIn) call(19, inp, -r >>> 0, 1); return w; }
+      if (offIn) wr(offIn, le(8, [oi + w])); else if (w < r) call(19, inp, (w - r) >>> 0, 1);
+      if (offOut) wr(offOut, le(8, [oo + w]));
+      return w;
+    },
     35: (a) => call(407, 1, 0, a[0], a[1]),                                     // nanosleep: a timespec64 already
     39: () => call(20), 110: () => call(64), 186: () => call(224),             // getpid, getppid, gettid
     60: (a) => call(1, a[0]),                                                   // exit
-    56: (a, s64) => (a[0] & 0x100 ? thread(a, s64) : forked(call(120, a[0], a[1], a[2], 0, a[3]))),   // clone: a thread, or a process
+    // clone: a thread (CLONE_VM), or a process (CLONE_VM with CLONE_VFORK and without CLONE_THREAD is one)
+    56: (a, s64) => ((a[0] & 0x100) && (a[0] & 0x14000) !== 0x4000 ? thread(a, s64) : cloneProcess(a, s64)),
+    435: () => -ENOSYS,                                                         // clone3: glibc falls back to clone
+    221: () => 0,                                                               // fadvise64: advice, taken as read
+    99: (a) => {                                                                // sysinfo: i386's 64 bytes (4-byte longs) re-laid as 112
+      const r = call(116, SCRATCH); if (r < 0) return r;
+      const w = scratchWords(14), b = new Uint8Array(112), d = new DataView(b.buffer);
+      for (let i = 0; i < 10; i++) d.setUint32(i * 8, w[i], true);            // uptime, loads[3], total, free, shared, buffer, swap, free swap
+      d.setUint16(80, w[10] & 0xffff, true);                                   // procs
+      d.setUint32(88, w[11], true); d.setUint32(96, w[12], true); d.setUint32(104, w[13], true);   // totalhigh, freehigh, mem_unit
+      wr(a[0], b); return 0;
+    },
+    [VFORK_WAIT]: vforkWait,
     57: () => forked(call(2)), 58: () => forked(call(190)),                     // fork, vfork (a fork, as for i386)
-    59: (a) => call(11, a[0], ptrs32(a[1], SCRATCH + 0x100), ptrs32(a[2], SCRATCH + 0x8100)),   // execve: the 8-byte pointer arrays as i386's
+    59: (a) => {                                                                // execve: the 8-byte pointer arrays as i386's
+      const pid = lx.pid, r = call(11, a[0], ptrs32(a[1], SCRATCH + 0x100), ptrs32(a[2], SCRATCH + 0x8100));
+      if (typeof r !== 'number' || r >= 0) k.vforkDone.add(pid);              // a CLONE_VFORK parent may go on
+      return r;
+    },
     61: (a) => { const r = call(114, a[0], a[1], a[2], 0); if (a[3] && typeof r === 'number' && r > 0) wr(a[3], new Uint8Array(144)); return r; },   // wait4: struct rusage zeroed, as for i386
     62: (a) => kill(a[0] | 0, a[1]),                                            // kill
     200: (a) => tkill(a[0], a[1]), 234: (a) => (a[0] === (lx.tgid ?? lx.pid) ? tkill(a[1], a[2]) : -3),   // tkill, tgkill: one thread (ESRCH: not ours)
@@ -423,6 +525,19 @@ export function installLinux64(lx, machine, opts = {}) {
     257: (a) => call(295, a[0], a[1], a[2], a[3]),                             // openat
     258: (a) => call(296, a[0], a[1], a[2]),                                    // mkdirat
     262: (a) => statOut(call(300, a[0], a[1], SCRATCH, a[3]), a[2]),           // newfstatat
+    332: (a) => statxOut(call(300, a[0], a[1], SCRATCH, a[2] & 0x1100), a[4]),   // statx: fstatat64's answer as a struct statx (AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH)
+    137: (a) => statfsOut(call(300, -100 >>> 0, a[0], SCRATCH, 0), a[1]),       // statfs: the path must exist; the file system is RAM
+    138: (a) => statfsOut(call(197, a[0], SCRATCH), a[1]),                      // fstatfs
+    81: (a) => call(133, a[0]),                                                 // fchdir
+    204: (a) => {                                                               // sched_getaffinity: one CPU, an 8-byte mask
+      if (a[1] < 8) return -EINVAL;
+      const b = new Uint8Array(a[1]); b[0] = 1; wr(a[2], b); return 8;
+    },
+    27: (a) => {                                                                // mincore: every mapped page is in memory
+      const n = Math.ceil(a[1] / PAGE);
+      for (let i = 0; i < n; i++) if (lx.phys(a[0] + i * PAGE) < 0 && !lx.lazy.some(([s, e]) => a[0] + i * PAGE >= s && a[0] + i * PAGE < e)) return -12;   // ENOMEM
+      wr(a[2], new Uint8Array(n).fill(1)); return 0;
+    },
     263: (a) => call(301, a[0], a[1], a[2]),                                    // unlinkat
     264: (a) => call(302, a[0], a[1], a[2], a[3]),                             // renameat
     267: (a) => call(305, a[0], a[1], a[2], a[3]),                             // readlinkat
@@ -442,7 +557,7 @@ export function installLinux64(lx, machine, opts = {}) {
     const n = c.get64(0), regs = [7, 6, 2, 10, 8, 9];
     const a = regs.map((r) => c.rl[r] >>> 0), s64 = (i) => c.get64(regs[i]);
     const name = SYSCALL_NAMES[n] || `sys_${n}`, sw = lx.switches;
-    if (k.trace && k.waiting.get(lx.pid) !== c.rip - 2) k.trace.push(name);   // a call that waits is traced once, not at each try
+    if (k.trace && n !== VFORK_WAIT && k.waiting.get(lx.pid) !== c.rip - 2) k.trace.push(name);   // a call that waits is traced once, not at each try
     tick(c);                                                                    // the guest's clock (lx.now, lx.mono)
     const f = X[n];
     let r;
@@ -569,7 +684,7 @@ export function installLinux64(lx, machine, opts = {}) {
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
 
-    const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine });
+    const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, vendor: VENDOR });
     if (k.cpu) c.instret = k.cpu.instret;                                      // execve: the machine's count goes on
     k.cpu = c;
     c.set64(4, sp);

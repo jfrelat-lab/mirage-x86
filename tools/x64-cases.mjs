@@ -50,6 +50,8 @@ const rip = (pre, post, target, at = 0) => {
 const ONES = '0xffffffffffffffff';
 /** An XMM value from four dwords, most significant (lane 3) first, as its 32 hex digits. */
 const X = (d3, d2, d1, d0) => [d3, d2, d1, d0].map((v) => (v >>> 0).toString(16).padStart(8, '0')).join('');
+/** MOV RDI,RSI; XOR EAX,EAX; MOV ECX,20; REP STOSQ: 160 bytes at RSI zeroed (an FXSAVE image's x87 part). */
+const CLEAR_X87 = [0x48, 0x89, 0xf7, 0x31, 0xc0, 0xb9, 20, 0, 0, 0, 0xf3, 0x48, 0xab];
 /** A string's bytes in hex (for init, scratch bytes written before the case runs). */
 const str = (t) => Buffer.from(t, 'latin1').toString('hex');
 const MIX = '0x8123456789abcdef';
@@ -332,6 +334,22 @@ export const CASES = [
   { s: 6, n: 'CMPXCHG [RBX],ECX not equal (32, memory)', code: [0x0f, 0xb1, 0x0b], regs: { rax: ONES, rbx: S(0x20), rcx: 7 } },
   { s: 3, n: 'SHLD [disp32],EBX,5 (0x67; the RIP-relative form is a QEMU bug)', code: [0x67, 0x0f, 0xa4, 0x1c, 0x25, ...le32(S(0x30)), 5], regs: { rbx: MIX }, undef: 0x810 },
   { s: 6, n: 'CMPXCHG [RBX],RCX', code: [0x48, 0x0f, 0xb1, 0x0b], regs: { rax: 0, rbx: S(0x20), rcx: 7 } },
+  // CMPXCHG8B/16B (glibc 2.36's ld.so needs CPUID's CX8). S(0x20..0x2f) holds 140d06fff8f1eae3 4c453e373029221b.
+  { s: 6, n: 'CMPXCHG8B [RSI] equal', code: [0x0f, 0xc7, 0x0e], regs: { rsi: S(0x20), rax: '0xfffffffff8f1eae3', rdx: '0x55555555140d06ff', rbx: MIX, rcx: ONES } },
+  { s: 6, n: 'CMPXCHG8B [RSI] not equal: EDX:EAX loaded, zero-extended', code: [0x0f, 0xc7, 0x0e], regs: { rsi: S(0x20), rax: ONES, rdx: MIX, rbx: MIX, rcx: 1 } },
+  { s: 6, n: 'CMPXCHG16B [RSI] equal', code: [0x48, 0x0f, 0xc7, 0x0e], regs: { rsi: S(0x20), rax: '0x140d06fff8f1eae3', rdx: '0x4c453e373029221b', rbx: MIX, rcx: ONES } },
+  { s: 6, n: 'CMPXCHG16B [RSI] not equal', code: [0x48, 0x0f, 0xc7, 0x0e], regs: { rsi: S(0x20), rax: '0x140d06fff8f1eae3', rdx: 0, rbx: MIX, rcx: ONES } },
+  { s: 6, n: '#GP CMPXCHG16B unaligned', code: [0x48, 0x0f, 0xc7, 0x0e], regs: { rsi: S(0x28) }, fault: true, rosetta: 'no alignment check on CMPXCHG16B (SDM: #GP unless 16-aligned)' },
+  // F3 0F BC is TZCNT with BMI1 and BSF without; cpu64 claims no BMI1. gcc emits `rep bsf` for __builtin_ctz
+  // (glibc's printf has it): for a source whose count is not 0 the two agree, ZF included.
+  { s: 6, n: 'REP BSF (TZCNT) RAX,RBX', code: [0xf3, 0x48, 0x0f, 0xbc, 0xc3], regs: { rbx: '0x8123456789abcd00' }, undef: 0x895 },
+  // FXSAVE/FXRSTOR: glibc's lazy-binding trampoline (_dl_runtime_resolve_fxsave) saves and restores with them.
+  // The x87 half of the image (bytes 0-159) is each side's own start state, so a REP STOSQ clears it before the compare.
+  { s: 8, n: 'FXSAVE [RSI]: XMM0-15 at 160', code: [0x0f, 0xae, 0x06, ...CLEAR_X87], regs: { rsi: S(0) }, xmm: { 0: X(1, 2, 3, 4), 15: X(0xdeadbeef, 5, 6, 7) } },
+  { s: 8, n: 'FXSAVE, PXOR XMM0 and XMM9, FXRSTOR: both back', code: [0x48, 0x0f, 0xae, 0x06, 0x66, 0x0f, 0xef, 0xc0, 0x66, 0x45, 0x0f, 0xef, 0xc9, 0x48, 0x0f, 0xae, 0x0e, ...CLEAR_X87],
+    regs: { rsi: S(0) }, xmm: { 0: X(1, 2, 3, 4), 9: X(9, 8, 7, 6) } },
+  { s: 8, n: '#GP FXSAVE unaligned', code: [0x0f, 0xae, 0x06], regs: { rsi: S(8) }, fault: true, rosetta: 'no alignment check on FXSAVE (SDM: #GP unless 16-aligned)' },
+  { s: 6, n: 'ENDBR64 is a NOP', code: [0xf3, 0x0f, 0x1e, 0xfa, 0x90], regs: { rax: MIX } },
   { s: 6, n: 'LAHF / SAHF', code: [0x9f, 0x80, 0xf4, 0xff, 0x9e], regs: { rax: 0 }, flags: 0x41 },
   { s: 6, n: 'CMC STC CLC', code: [0xf5, 0xf9, 0xf5, 0xf8, 0xf5] },
 

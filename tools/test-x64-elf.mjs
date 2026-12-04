@@ -6,6 +6,8 @@
 //   node tools/test-x64-elf.mjs --capture    # re-record stdout and exit codes on the oracle (Docker)
 //   node tools/test-x64-elf.mjs --lock       # re-record the system call sequences (MIRAGE's, see below)
 //   node tools/test-x64-elf.mjs --no-lockstep  # skip the recompiler/interpreter lockstep runs
+//   node tools/test-x64-elf.mjs --build-glibc  # build the glibc programs, copy Debian's files (Docker; local only)
+//   node tools/test-x64-elf.mjs --only=glibc   # the cases whose name starts so (with --capture too)
 //
 // Every program runs on both of cpu64's engines, the interpreter and the recompiler (rec.js), each
 // against the oracle; then in lockstep, the two compared state for state after every block.
@@ -13,6 +15,9 @@
 // The programs are ours (tools/x64-elf/src/*.c), built with Alpine's gcc + musl as
 // `gcc -static -no-pie -O2 -s` in the image tools/x64-elf/Dockerfile makes (mirage-oracle-x64).
 // The binaries are committed beside their sources, so the gate needs no Docker.
+// The glibc cases (stage 8) are the exception: Debian's glibc, libraries and programs are not committed,
+// only their expectations; --build-glibc makes tools/x64-glibc/bin and root (gitignored), and without
+// them the gate skips those cases and says so.
 //
 // Compared, per program: stdout byte for byte, the exit status, and the sequence of system call
 // names. stdout and the status are the oracle's: the same binary run in the amd64 container. The
@@ -21,7 +26,7 @@
 // the sequence there (docs/notes/x86-64.md). The sequences in expected.json are MIRAGE's, read by
 // hand against musl's source and the program, and locked: a change to them is a change to review,
 // not an oracle's verdict. Each entry says which (`syscallsFrom`).
-import { readFileSync, writeFileSync, readdirSync } from 'fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync } from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -37,6 +42,41 @@ const ENV = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root', 'MIRAGE_TEST=yes
  * prints] and the evidence (`hwWhy`); the gate fails if the oracle's output no longer has it.
  */
 const THREADS = ['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex'];
+// glibc (below): x64-dyn's two, x64-elf's static programs built again against glibc, x64-glibc/src's own.
+const GLIBC_FROM_ELF = ['args', 'floats', 'malloc', 'files', 'sort', 'sha256', 'jmp', 'signals', 'clock', 'auxv', 'mapcode'];
+const GLIBC_PROGS = ['hello', 'dl', ...GLIBC_FROM_ELF, 'stdio', 'strings', 'locale', 'spawn', 'libm'];
+const GLIBC_ARGS = { hello: ['a'], args: ['one', 'two words', ''], auxv: ['x'] };
+const GLIBC_HW = {
+  floats: { x87exact: true, hw: ['inf -inf nan ', 'inf -inf -nan '], hwWhy: 'as floats (musl)' },
+  spawn: {
+    hw: [['vfork child wrote 0 ', 'vfork child wrote 1 '], ['posix_spawn missing: 0\n  its status 127\n', 'posix_spawn missing: No such file or directory\n']],
+    hwWhy: 'a CLONE_VM | CLONE_VFORK child shares its parent\'s memory, and the parent waits until it execs or ends (clone(2)): the parent '
+      + 'sees what the child wrote, and posix_spawn of a missing program returns ENOENT (glibc 2.36 spawni.c: the child writes its execve '
+      + 'error into args.err). Under Rosetta for Linux the child does not share the memory: the parent reads 0, posix_spawn returns 0 and '
+      + 'the child exits 127 (SPAWN_ERROR).',
+  },
+};
+const GLIBC_LIBS = ['libc.so.6', 'libm.so.6', 'libgcc_s.so.1', 'libselinux.so.1', 'libpcre2-8.so.0', 'libacl.so.1', 'libattr.so.1', 'libgmp.so.10'];
+// Programs of the image, run as the image has them (/bin/sh is dash, as Debian's).
+const DEBIAN_BINS = ['dash', 'ls', 'cat', 'env', 'sort', 'sed', 'grep', 'echo', 'head', 'tail', 'wc', 'tr', 'cut', 'uniq', 'seq', 'expr', 'printf',
+  'md5sum', 'sha256sum', 'basename', 'uname', 'mkdir', 'rm', 'cp', 'stat'];
+const DEBIAN = [
+  ['echo', '/bin/echo', 'hello', 'from', 'coreutils'],
+  ['env', '/bin/env'],
+  ['ls', '/bin/ls', '-1a', '/w'],
+  ['uname', '/bin/uname', '-m', '-s'],
+  ['seq', '/bin/seq', '-s', ',', '1', '3', '30'],
+  ['expr', '/bin/expr', '123456789', '*', '987654321'],
+  ['printf', '/bin/printf', '%s=%05.1f|%x\\n', 'pi', '3.14159', '255'],
+  ['sha256sum', '/bin/sha256sum', '/bin/dash'],
+  ['stat', '/bin/stat', '-c', '%s %F %n', '/bin/dash', '/w/plug.so'],
+  ['sort', '/bin/sh', '-c', 'printf "3\\n10\\n2\\nb\\na\\n" | sort -n | cat -n; env -i A=1 B=2 /bin/env; seq 5 | sed -n "2,4p" | tr "\\n" +; echo; '
+    + 'grep -c ELF /bin/dash; echo $?'],
+  ['dash', '/bin/dash', '-c', 'echo $((6 * 7)); for i in 3 1 2; do echo $i; done | sort -r | tr "\\n" " "; echo; x=$(echo sub shell); echo "$x" | wc -c; '
+    + 'f() { return $1; }; f 5; echo status $?; case abc in a*) echo matched;; esac; exit 4'],
+  ['pipes', '/bin/sh', '-c', 'seq 1 200 | grep 7 | sed -e "s/7/seven/" | head -n 5 | cut -c1-6 | sort | uniq -c | md5sum; '
+    + 'echo b a c | tr " " "\\n" | sort > /tmp/s; cat /tmp/s | tail -n 2; mkdir -p /tmp/d/e; cp /tmp/s /tmp/d/e/t; ls /tmp/d/e; rm -r /tmp/d; ls /tmp; basename /a/b/c.txt .txt'],
+];
 const CASES = [
   { name: 'hello' },
   { name: 'args', args: ['one', 'two words', ''] },
@@ -71,16 +111,56 @@ const CASES = [
   { name: 'dyn hello', file: 'hello', dyn: true, args: ['a'] },
   { name: 'dyn dl', file: 'dl', dyn: true },
   ...THREADS.map((name) => ({ name: 'dyn ' + name, file: name, dyn: true, untraced: true })),
+  // glibc (stage 8): Debian bookworm's glibc 2.36 and gcc 12 (tools/x64-glibc/Dockerfile, mirage-oracle-glibc).
+  // Nothing of Debian's is committed: `--build-glibc` compiles the programs into x64-glibc/bin and copies
+  // ld-linux-x86-64.so.2, the libraries, the C.UTF-8 locale and a few of the image's own programs into
+  // x64-glibc/root, the guest's file system (both gitignored); without them these cases are skipped.
+  // The programs: x64-dyn's and most of x64-elf's again, and x64-glibc/src's (stdio, string functions,
+  // locales, posix_spawn/system/popen, libm). Then programs of the image itself, as Debian built them.
+  // floats: the same Rosetta NaN as musl's, and long double printed: both x87 models, as musl's (above).
+  ...GLIBC_PROGS.map((file) => ({ name: 'glibc ' + file, file, glibc: true, untraced: true, args: GLIBC_ARGS[file], ...GLIBC_HW[file] })),
+  ...THREADS.map((name) => ({ name: 'glibc ' + name, file: name, glibc: true, untraced: true })),
+  ...DEBIAN.map(([name, path, ...args]) => ({ name: 'debian ' + name, path, args, glibc: true, untraced: true })),
 ];
 
 const DYN = join(dirname(fileURLToPath(import.meta.url)), 'x64-dyn'), LDSO = '/lib/ld-musl-x86_64.so.1';
+const GLIBC = join(dirname(fileURLToPath(import.meta.url)), 'x64-glibc'), GIMAGE = 'mirage-oracle-glibc';
+const ROOT = join(GLIBC, 'root');
+const haveGlibc = existsSync(join(ROOT, 'lib64', 'ld-linux-x86-64.so.2')) && existsSync(join(GLIBC, 'bin'));
 const fileOf = (c) => c.file || c.name;
-const binOf = (c) => join(c.dyn ? DYN : DIR, 'bin');
-const argvOf = (c) => ['/w/' + fileOf(c), ...(c.args || [])];
-/** What /w holds besides the program: for a dynamic one, ld.so in /lib and every file of x64-dyn/bin. */
-const filesOf = (c) => (c.dyn ? new Map([[LDSO, new Uint8Array(readFileSync(join(DYN, 'lib', 'ld-musl-x86_64.so.1')))],
-  ...readdirSync(join(DYN, 'bin')).map((f) => [f, new Uint8Array(readFileSync(join(DYN, 'bin', f)))])]) : new Map());
+const binOf = (c) => join(c.glibc ? GLIBC : c.dyn ? DYN : DIR, 'bin');
+const progOf = (c) => c.path || '/w/' + fileOf(c);
+const argvOf = (c) => [progOf(c), ...(c.args || [])];
+const bytes = (p) => new Uint8Array(readFileSync(p));
+/** Every file under `dir`, as [its path below dir, beginning with /, the full path]. */
+const walk = (dir, at = '') => readdirSync(join(dir, at), { withFileTypes: true })
+  .flatMap((d) => (d.isDirectory() ? walk(dir, at + '/' + d.name) : [[at + '/' + d.name, join(dir, at, d.name)]]));
+/**
+ * What the guest's file system holds besides the program: for a musl one, ld.so in /lib and every file of
+ * x64-dyn/bin in /w; for a glibc one, x64-glibc/root at / and every file of x64-glibc/bin in /w.
+ */
+const filesOf = (c) => {
+  if (c.glibc) return new Map([...walk(ROOT).map(([p, f]) => [p, bytes(f)]), ...readdirSync(join(GLIBC, 'bin')).map((f) => [f, bytes(join(GLIBC, 'bin', f))])]);
+  if (c.dyn) return new Map([[LDSO, bytes(join(DYN, 'lib', 'ld-musl-x86_64.so.1'))], ...readdirSync(join(DYN, 'bin')).map((f) => [f, bytes(join(DYN, 'bin', f))])]);
+  return new Map();
+};
 const flag = (f) => process.argv.includes(f);
+const only = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7);   // a name prefix: those cases alone
+
+if (flag('--build-glibc')) {
+  execFileSync('docker', ['build', '--platform', 'linux/amd64', '-q', '-t', GIMAGE, GLIBC], { stdio: 'inherit' });
+  const sh = ['set -e', 'rm -rf bin root', 'mkdir -p bin root/lib64 root/lib/x86_64-linux-gnu root/usr/lib/locale root/bin',
+    'for f in hello dl; do gcc -O2 -s -rdynamic -o bin/$f ../x64-dyn/src/$f.c; done', 'gcc -O2 -s -shared -fPIC -o bin/plug.so ../x64-dyn/src/plug.c',
+    `for f in ${[...GLIBC_FROM_ELF, ...THREADS].join(' ')}; do gcc -O2 -s -o bin/$f ../x64-elf/src/$f.c -lm; done`,
+    'for f in src/*.c; do gcc -O2 -s -o bin/$(basename $f .c) $f -lm; done',
+    'cp -L /lib64/ld-linux-x86-64.so.2 root/lib64/',
+    `for l in ${GLIBC_LIBS.join(' ')}; do cp -L /lib/x86_64-linux-gnu/$l root/lib/x86_64-linux-gnu/; done`,
+    'cp -r /usr/lib/locale/C.utf8 root/usr/lib/locale/',
+    `for b in ${DEBIAN_BINS.join(' ')}; do cp -L /bin/$b root/bin/; done`, 'ln -s dash root/bin/sh'].join('; ');
+  execFileSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${join(GLIBC, '..')}:/t`, '-w', '/t/x64-glibc', GIMAGE, 'sh', '-c', sh], { stdio: 'inherit' });
+  console.log('built', readdirSync(join(GLIBC, 'bin')).join(' '), '| root:', walk(ROOT).length, 'files');
+  process.exit(0);
+}
 
 if (flag('--build')) {
   const sh = 'for f in src/*.c; do gcc -static -no-pie -O2 -s -o bin/$(basename $f .c) $f -lm || exit 1; done';
@@ -96,14 +176,20 @@ if (flag('--build')) {
 
 const expected = (() => { try { return JSON.parse(readFileSync(EXPECTED, 'utf8')); } catch { return {}; } })();
 
+const elfOf = (c) => bytes(c.path ? join(ROOT, c.path) : join(binOf(c), fileOf(c)));
+/** The cases this run has: --only's, and the glibc ones only when x64-glibc has been built. */
+const ACTIVE = CASES.filter((c) => c.name.startsWith(only) && (!c.glibc || haveGlibc || flag('--capture')));
+const skipped = CASES.filter((c) => c.name.startsWith(only) && !ACTIVE.includes(c));
+
 if (flag('--capture')) {
-  // A fresh /w per program, the binary copied in, as MIRAGE runs it: /w the working directory.
-  const run = (copy) => `mkdir -p /w && cp ${copy} /w/ && cd /w && exec env -i ` + ENV.map((e) => `'${e}'`).join(' ') + ' "/w/$0" "$@"';
-  for (const c of CASES) {
-    const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${binOf(c)}:/src:ro`, IMAGE, 'sh', '-c', run(c.dyn ? '/src/*' : '"/src/$0"'), fileOf(c), ...(c.args || [])]);
+  // A fresh /w per program, the binary copied in (a dynamic one's neighbours too), as MIRAGE runs it: /w the working directory.
+  const run = (copy, prog) => `mkdir -p /w && cp ${copy} /w/ && cd /w && exec env -i ` + ENV.map((e) => `'${e}'`).join(' ') + ` "${prog}" "$@"`;
+  for (const c of ACTIVE) {
+    const cmd = run(c.dyn || c.glibc ? '/src/*' : '"/src/$0"', c.path || '/w/$0');
+    const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${binOf(c)}:/src:ro`, c.glibc ? GIMAGE : IMAGE, 'sh', '-c', cmd, fileOf(c), ...(c.args || [])]);
     const e = expected[c.name] || (expected[c.name] = {});
     e.argv = argvOf(c); e.stdout = r.stdout.toString('latin1'); e.status = r.status;
-    e.stdoutFrom = 'linux/amd64 alpine (OrbStack, Rosetta 2)';
+    e.stdoutFrom = c.glibc ? 'linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)' : 'linux/amd64 alpine (OrbStack, Rosetta 2)';
     console.log(`${c.name}: status ${r.status}, ${r.stdout.length} bytes${r.stderr.length ? ', stderr: ' + r.stderr.toString().trim() : ''}`);
   }
   writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + '\n');
@@ -113,10 +199,10 @@ if (flag('--capture')) {
 let pass = 0, fail = 0, hwUsed = 0;
 const t0 = performance.now();
 // The double model is run as CPU64's default (no option), so the gate also holds the default to 'double'.
-const RUNS = CASES.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87: 'exact' }] : [{ c, x87: 'double' }]))
+const RUNS = ACTIVE.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87: 'exact' }] : [{ c, x87: 'double' }]))
   .flatMap((r) => [{ ...r, engine: 'interp' }, { ...r, engine: 'rec' }]);
 for (const { c, x87, engine } of RUNS) {
-  const elf = new Uint8Array(readFileSync(join(binOf(c), fileOf(c))));
+  const elf = elfOf(c);
   const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, engine, files: filesOf(c) });
   const out = Buffer.from(r.stdout).toString('latin1');
   const label = (c.x87exact ? `${c.name} (${x87})` : c.name) + ` [${engine}]`;
@@ -131,8 +217,11 @@ for (const { c, x87, engine } of RUNS) {
   const why = [];
   let want = e.stdout;
   if (c.hw) {
-    if (!want.includes(c.hw[0])) why.push(`stale hw override: the oracle no longer prints ${JSON.stringify(c.hw[0])}`);
-    want = want.replace(c.hw[0], c.hw[1]); hwUsed++;
+    for (const [was, is] of Array.isArray(c.hw[0]) ? c.hw : [c.hw]) {           // one [oracle, silicon] pair, or a list of them
+      if (!want.includes(was)) why.push(`stale hw override: the oracle no longer prints ${JSON.stringify(was)}`);
+      want = want.replace(was, is);
+    }
+    hwUsed++;
   }
   if (c.x87exact && x87 === 'double') {
     if (e.stdoutDouble === want) why.push('stale: the double model now prints what Linux prints');
@@ -155,15 +244,16 @@ if (flag('--lock')) writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + 
 // Lockstep: the recompiler and the interpreter compared after every block the recompiler runs.
 let lsBlocks = 0;
 if (!flag('--no-lockstep')) {
-  for (const c of CASES) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
-    const elf = new Uint8Array(readFileSync(join(binOf(c), fileOf(c))));
+  for (const c of ACTIVE) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
+    const elf = elfOf(c);
     const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, files: filesOf(c) });
     lsBlocks += r.blocks;
     if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}) lockstep: ${r.diff}`); } else pass++;
   }
   console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter`);
 }
+if (skipped.length) console.log(`  skipped ${skipped.length} glibc cases: tools/x64-glibc is not built (node tools/test-x64-elf.mjs --build-glibc, Docker)`);
 if (hwUsed) for (const c of CASES.filter((k) => k.hw)) console.log(`  hw override (${c.name}): ${c.hwWhy}`);
-if (CASES.some((k) => k.x87exact)) console.log(`  floats in the double x87 model: musl's long double formatting differs from Linux (expected.json stdoutDouble); in the exact model it matches`);
+if (CASES.some((k) => k.x87exact)) console.log(`  floats in the double x87 model: long double formatting (musl's, glibc's) differs from Linux (expected.json stdoutDouble); in the exact model it matches`);
 console.log(`x86-64 ELF programs vs Linux: ${pass}/${pass + fail} runs passed (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
 process.exitCode = fail ? 1 : 0;

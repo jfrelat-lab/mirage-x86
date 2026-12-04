@@ -246,3 +246,9 @@ export function execX87(c, op) {
   c.fault(6, op, 'x87 form not modelled');
 }
 
+
+/** ST(i) to and from 80 bits at `a`, for FXSAVE and FXRSTOR (cpu.js): the register as it is, empty or not. */
+export const x87Regs = {
+  store: (c, i, a) => writeF80(c, a, getR(c, phys(c, i))),
+  load: (c, i, a) => putR(c, phys(c, i), readF80(c, a)),
+};

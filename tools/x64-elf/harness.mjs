@@ -16,6 +16,7 @@ import { ARITH } from '../../src/cpu64/alu.js';
 export function runElf64(elf, argv, opts = {}) {
   const { k, lx, out } = boot(elf, argv, opts);
   const end = k.run(opts.max ?? 2e9);
+  if (k.fault) try { k.fault.code = Array.from(lx.rdBytes(k.fault.rip, 12), (b) => b.toString(16).padStart(2, "0")).join(" "); } catch { /* not mapped */ }
   return {
     status: end === 'exit' ? lx.status : -1, signal: lx.signal, stdout: Uint8Array.from(out[1]), stderr: Uint8Array.from(out[2]),
     trace: k.trace, instret: k.cpu.instret, fault: k.fault || null, unimplemented: k.unimplemented,

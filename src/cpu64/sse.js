@@ -333,8 +333,10 @@ export function execSSE(cpu, op) {
       for (let i = 0; i < 16; i++) m |= (u[s + i] >> 7) << i;
       cpu.setReg(d, 32, m, 0); return;
     }
-    case 0x0ae:                                                                         // LDMXCSR, STMXCSR, fences
+    case 0x0ae:                                                                         // FXSAVE, FXRSTOR, LDMXCSR, STMXCSR, fences
       if (!op.mem) return;
+      if (op.ext === 0) { cpu.fxsave(op); return; }
+      if (op.ext === 1) { cpu.fxrstor(op); return; }
       if (op.ext === 3) { cpu.wr(cpu.ea(op), 32, cpu.mxcsr, 0); return; }
       { const v = cpu.mem.r32(cpu.ea(op)); if (v & ~0xffff) cpu.fault(13, op, 'LDMXCSR reserved bits'); cpu.mxcsr = v; }
       return;

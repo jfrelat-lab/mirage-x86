@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - OASIS Live has a file tree; a project opens on its package.json and its main file.
 - Linux programs start sooner, and code that rotates and multiplies runs faster.
 - Node programs can start worker threads, so logging with pino and its pretty printer works.
+- 64-bit Linux programs built against glibc run, Debian's own shell and core tools included.
 
 ## 2026-12-03
 
