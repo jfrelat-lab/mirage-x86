@@ -841,6 +841,17 @@ setTimeout(async () => {
   console.log(all, it.destroyed);
 }, 20);
 ` } },
+  dataurl: { files: { 'main.mjs': `
+// data: URL modules (Vite's dev server imports one): JavaScript percent-encoded and base64, importing a
+// built-in; JSON with its attribute; import.meta; another type refused.
+const code = "import { sep } from 'node:path'; export const v = 6 * 7; export default sep; export const meta = [typeof import.meta.filename, import.meta.url.slice(0, 22)];";
+const a = await import('data:text/javascript,' + encodeURIComponent(code));
+const b = await import('data:text/javascript;base64,' + Buffer.from('export default "b64";').toString('base64'));
+const j = await import('data:application/json,{"x":[1,2]}', { with: { type: 'json' } });
+console.log(a.v, a.default, a.meta, b.default, j.default.x);
+console.log(a === await import('data:text/javascript,' + encodeURIComponent(code)));
+try { await import('data:text/plain,hello'); } catch (e) { console.log(e.code); }
+` } },
   netifaces: { files: { 'main.js': `
 // os.networkInterfaces: a loopback, and a way out (yarn 1 calls a machine with loopback only offline).
 const all = Object.values(require('os').networkInterfaces()).flat();

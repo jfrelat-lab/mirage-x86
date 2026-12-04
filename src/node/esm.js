@@ -18,8 +18,8 @@
 // "Cannot access 'x' before initialization". A module with top-level await is an async generator.
 // `import(` becomes __mI( (in CommonJS too), `import.meta` __mM.
 //
-// Not here: source phase and defer imports, import maps, loaders and hooks (module.register), WebAssembly
-// modules, data: URLs; a namespace that is extensible (Object.isExtensible says true).
+// Not here: source phase and defer imports, import maps, WebAssembly
+// modules; a namespace that is extensible (Object.isExtensible says true).
 export function esm(N) {
   const G = N.global, path = N.path, fs = N.fs, C = N.cjs, builtins = N.builtins;
 
@@ -337,6 +337,19 @@ export function esm(N) {
     }
     throw err(TypeError, 'ERR_PACKAGE_IMPORT_NOT_DEFINED', `Package import specifier "${spec}" is not defined imported from ${parent}`);
   };
+  /** A data: URL's module: { data: its source, url, format } -- JavaScript (text/ or application/javascript)
+   *  or JSON, percent-encoded or base64, as Node takes them (Vite's dev server imports one). */
+  const dataURL = (spec) => {
+    const m = /^data:([^,;]*)((?:;[^,;]*)*),(.*)$/is.exec(spec);
+    if (!m) throw err(TypeError, 'ERR_INVALID_URL', 'Invalid URL', { input: spec });
+    const mime = m[1].trim().toLowerCase(), b64 = /;base64$/i.test(m[2]);
+    let body = m[3];
+    try { body = decodeURIComponent(body); } catch { /* kept as it is */ }
+    if (b64) body = N.Buffer.from(body, 'base64').toString('utf8');
+    const format = mime === 'text/javascript' || mime === 'application/javascript' ? 'module' : mime === 'application/json' ? 'json' : null;
+    if (!format) throw err(TypeError, 'ERR_UNKNOWN_MODULE_FORMAT', `Unknown module format: ${mime} for URL ${spec}`);
+    return { data: body, url: spec, format };
+  };
   /** spec imported from the file `parent` -> { builtin } or { file, format }; `only`: the URL, unchecked. */
   const resolve = (spec, parent, only = false) => {
     spec = String(spec);
@@ -346,6 +359,7 @@ export function esm(N) {
     let file;
     if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') file = path.resolve(base, fileOfSpec(spec));
     else if (spec.startsWith('file:')) file = N.fileURLToPath(spec.replace(/[?#].*$/, ''));
+    else if (/^data:/i.test(spec)) return only ? { url: spec } : dataURL(spec);
     else if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(spec)) throw err(Error, 'ERR_UNSUPPORTED_ESM_URL_SCHEME', `Only URLs with a scheme in: file and data are supported by the default ESM loader. Received protocol '${spec.slice(0, spec.indexOf(':') + 1)}'`);
     else if (spec.startsWith('#')) file = packageImports(spec, base, parent);
     else file = packageResolve(spec, base, parent);
@@ -464,9 +478,9 @@ export function esm(N) {
     return rec;
   };
   const CODE = (body, async) => `with(__mS){return ${async ? 'async ' : ''}function*(__mX,__mI,__mM){'use strict';`;
-  const esmRecord = (file, src, key = file) => {
+  const esmRecord = (file, src, key = file, url = toURL(file)) => {
     if (records.has(key)) return records.get(key);
-    const rec = newRecord(key, 'esm', file, toURL(file));
+    const rec = newRecord(key, 'esm', file, url);
     src = src ?? fs.readFileSync(file, 'utf8');
     if (src.charCodeAt(0) === 0xfeff) src = src.slice(1);
     if (src.startsWith('#!')) src = '//' + src.slice(2);
@@ -584,10 +598,23 @@ export function esm(N) {
     if (hooks) return hookedRecord(spec, parent, attrs);
     const r = resolve(spec, parent);
     if (r.builtin !== undefined) return builtinRecord(r.builtin);
+    if (r.data !== undefined) return dataRecord(r, attrs);
     if (attrs.type !== undefined && attrs.type !== 'json') throw err(TypeError, 'ERR_IMPORT_ATTRIBUTE_UNSUPPORTED', `Import attribute "type" with value "${attrs.type}" is not supported`);
     if (r.format === 'json' && attrs.type !== 'json') throw err(TypeError, 'ERR_IMPORT_ATTRIBUTE_MISSING', `Module "${r.url}" needs an import attribute of "type: json"`);
     if (r.format !== 'json' && attrs.type === 'json') throw err(TypeError, 'ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE', `Module "${r.url}" is not of type "json"`);
     return recordOf(r.file, r.format);
+  };
+  /** A data: URL's record, by its URL; its own imports resolved from the working directory (a built-in, an
+   *  absolute path or file: URL -- what a data: module can import). */
+  const dataRecord = (r, attrs) => {
+    if (records.has(r.url)) return records.get(r.url);
+    if ((r.format === 'json') !== (attrs.type === 'json')) throw r.format === 'json' ? err(TypeError, 'ERR_IMPORT_ATTRIBUTE_MISSING', `Module "${r.url}" needs an import attribute of "type: json"`) : err(TypeError, 'ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE', `Module "${r.url}" is not of type "json"`);
+    if (r.format === 'json') { const rec = newRecord(r.url, 'json', null, r.url), v = JSON.parse(r.data); rec.exports.set('default', () => v); rec.status = 'evaluated'; return rec; }
+    const base = path.join(N.process.cwd(), '[data]');
+    const rec = esmRecord(base, r.data, r.url, r.url);
+    rec.requests = rec.mod.requests.map((q) => ({ ...q, rec: null }));
+    try { for (const q of rec.requests) q.rec = recordFor(q.spec, base, q.attrs); } catch (e) { records.delete(r.url); throw e; }
+    return rec;
   };
   const recordOf = (file, format, src) => {
     if (records.has(file)) return records.get(file);
@@ -620,7 +647,8 @@ export function esm(N) {
         Object.defineProperty(scope, b.local, { get: b.name === '*' ? () => q.rec.ns : () => q.rec.ns[b.name], enumerable: true });
       }
       const meta = Object.create(null);
-      Object.assign(meta, { dirname: path.dirname(rec.file), filename: rec.file, main: rec === N.esmMain, resolve: (s) => resolve(s, rec.file, true).url, url: rec.url });
+      const data = rec.url.startsWith('data:');   // a data: module has no file
+      Object.assign(meta, { dirname: data ? undefined : path.dirname(rec.file), filename: data ? undefined : rec.file, main: rec === N.esmMain, resolve: (s) => resolve(s, rec.file, true).url, url: rec.url });
       rec.gen = rec.fn(scope)((o) => { for (const k of Object.keys(o)) rec.exports.set(k, o[k]); }, (s, o) => dynamicImport(s, rec.file, o), meta);
       rec.gen.next();
       for (const [name, imported, r] of rec.mod.reexports) { const q = rec.requests[r]; rec.exports.set(name, imported === '*' ? () => q.rec.ns : () => q.rec.ns[imported]); }

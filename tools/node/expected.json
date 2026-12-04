@@ -693,5 +693,12 @@
   "files": {
    "main.js": "\n// os.networkInterfaces: a loopback, and a way out (yarn 1 calls a machine with loopback only offline).\nconst all = Object.values(require('os').networkInterfaces()).flat();\nconsole.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));\n"
   }
+ },
+ "dataurl": {
+  "out": "42 / [ 'undefined', 'data:text/javascript,i' ] b64 [ 1, 2 ]\ntrue\nERR_UNKNOWN_MODULE_FORMAT\n",
+  "status": 0,
+  "files": {
+   "main.mjs": "\n// data: URL modules (Vite's dev server imports one): JavaScript percent-encoded and base64, importing a\n// built-in; JSON with its attribute; import.meta; another type refused.\nconst code = \"import { sep } from 'node:path'; export const v = 6 * 7; export default sep; export const meta = [typeof import.meta.filename, import.meta.url.slice(0, 22)];\";\nconst a = await import('data:text/javascript,' + encodeURIComponent(code));\nconst b = await import('data:text/javascript;base64,' + Buffer.from('export default \"b64\";').toString('base64'));\nconst j = await import('data:application/json,{\"x\":[1,2]}', { with: { type: 'json' } });\nconsole.log(a.v, a.default, a.meta, b.default, j.default.x);\nconsole.log(a === await import('data:text/javascript,' + encodeURIComponent(code)));\ntry { await import('data:text/plain,hello'); } catch (e) { console.log(e.code); }\n"
+  }
  }
 }
