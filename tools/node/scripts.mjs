@@ -652,6 +652,27 @@ const srv = http.createServer((q, r) => {
   srv.close();
 });
 ` } },
+  clustersetup: { files: { 'main.js': `
+// What a process manager does first (pm2's God.js): settings for the workers it may fork.
+const cluster = require('cluster');
+cluster.on('setup', (s) => console.log('setup', s.exec.replace(__dirname, '.'), s.silent));
+cluster.setupMaster({ exec: __dirname + '/w.js', silent: true });
+console.log(cluster.isPrimary, cluster.isMaster, cluster.isWorker, cluster.settings.exec.replace(__dirname, '.'), typeof cluster.setupPrimary, Object.keys(cluster.workers).length);
+` } },
+  callsites: { files: { 'main.js': `
+// What pino and its like ask to find the file that called them (pino resolves a transport from there).
+const util = require('util'), { createRequire } = require('module');
+const viaApi = require('./lib/who.js').api();
+console.log(typeof util.getCallSites, viaApi.slice(0, 1).map((s) => s.scriptName.replace(__dirname, '.')), viaApi.every((s) => typeof s.lineNumber === 'number' && typeof s.functionName === 'string'));
+console.log('only the program and node itself:', viaApi.every((s) => s.scriptName.startsWith(__dirname) || s.scriptName.startsWith('node:')));
+const viaV8 = require('./lib/who.js').v8();
+console.log(viaV8.map((f) => f && f.replace(__dirname, '.')));
+console.log(createRequire(viaV8[0]).resolve('./lib/who.js').replace(__dirname, '.'));
+`, 'lib/who.js': `
+const util = require('util');
+exports.api = () => util.getCallSites().slice(1);
+exports.v8 = () => { const o = Error.prepareStackTrace; Error.prepareStackTrace = (_, s) => s; const st = new Error().stack; Error.prepareStackTrace = o; return st.slice(1, 2).map((c) => c.getFileName()); };
+` } },
   messagechannel: { files: { 'main.js': `
 const { MessageChannel, MessagePort, receiveMessageOnPort, isMainThread, setEnvironmentData, getEnvironmentData } = require('worker_threads');
 const { port1, port2 } = new MessageChannel();

@@ -345,5 +345,21 @@
   "files": {
    "main.js": "\nconst { MessageChannel, MessagePort, receiveMessageOnPort, isMainThread, setEnvironmentData, getEnvironmentData } = require('worker_threads');\nconst { port1, port2 } = new MessageChannel();\nconsole.log(isMainThread, port1 instanceof MessagePort, typeof port1.postMessage);\nport1.postMessage({ a: [1, 2], m: new Map([['k', 1]]) });\nconsole.log('sync', receiveMessageOnPort(port2), receiveMessageOnPort(port2));\nconst o = { x: 1 }; port1.postMessage(o); o.x = 2;\nport2.on('message', (m) => { console.log('got', m); if (m === 'last') port2.close(); });\nport1.postMessage('second'); port1.postMessage('last');\nport2.on('close', () => console.log('closed'));\nsetEnvironmentData('k', 'v'); console.log(getEnvironmentData('k'));\nconsole.log('posted');\n"
   }
+ },
+ "callsites": {
+  "out": "function [ './main.js' ] true\nonly the program and node itself: true\n[ './main.js' ]\n./lib/who.js\n",
+  "status": 0,
+  "files": {
+   "lib/": "",
+   "lib/who.js": "\nconst util = require('util');\nexports.api = () => util.getCallSites().slice(1);\nexports.v8 = () => { const o = Error.prepareStackTrace; Error.prepareStackTrace = (_, s) => s; const st = new Error().stack; Error.prepareStackTrace = o; return st.slice(1, 2).map((c) => c.getFileName()); };\n",
+   "main.js": "\n// What pino and its like ask to find the file that called them (pino resolves a transport from there).\nconst util = require('util'), { createRequire } = require('module');\nconst viaApi = require('./lib/who.js').api();\nconsole.log(typeof util.getCallSites, viaApi.slice(0, 1).map((s) => s.scriptName.replace(__dirname, '.')), viaApi.every((s) => typeof s.lineNumber === 'number' && typeof s.functionName === 'string'));\nconsole.log('only the program and node itself:', viaApi.every((s) => s.scriptName.startsWith(__dirname) || s.scriptName.startsWith('node:')));\nconst viaV8 = require('./lib/who.js').v8();\nconsole.log(viaV8.map((f) => f && f.replace(__dirname, '.')));\nconsole.log(createRequire(viaV8[0]).resolve('./lib/who.js').replace(__dirname, '.'));\n"
+  }
+ },
+ "clustersetup": {
+  "out": "true true false ./w.js function 0\nsetup ./w.js true\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// What a process manager does first (pm2's God.js): settings for the workers it may fork.\nconst cluster = require('cluster');\ncluster.on('setup', (s) => console.log('setup', s.exec.replace(__dirname, '.'), s.silent));\ncluster.setupMaster({ exec: __dirname + '/w.js', silent: true });\nconsole.log(cluster.isPrimary, cluster.isMaster, cluster.isWorker, cluster.settings.exec.replace(__dirname, '.'), typeof cluster.setupPrimary, Object.keys(cluster.workers).length);\n"
+  }
  }
 }

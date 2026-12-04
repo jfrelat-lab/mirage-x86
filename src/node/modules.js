@@ -61,7 +61,44 @@ export function modules(N) {
   };
   promisify.custom = kCustomPromisify;
   const deprecated = new Set();
+  /*
+   * WHO CALLED. A module here is compiled from text (src/node/worker.js): in the page, by new Function with
+   * its path as sourceURL, where V8's CallSite#getFileName answers null and only getScriptNameOrSourceURL
+   * names the file. Error.prepareStackTrace becomes an accessor that hands the program's function call
+   * sites whose getFileName falls back on that name -- as Node's own, where every module is a file (pino
+   * resolves its transports from there; callsites, depd, caller-path read it too). util.getCallSites, from
+   * the same sites, MIRAGE's own frames left out.
+   */
+  const RawError = G.Error, rawPrepare = Object.getOwnPropertyDescriptor(RawError, 'prepareStackTrace');
+  const ownFrame = (n) => !n || n.startsWith('mirage-node:') || /^(https?|blob):/.test(n) || /\/src\/node\/[\w-]+\.js$/.test(n);
+  const named = (c) => new Proxy(c, { get(t, k) {
+    if (k === 'getFileName') return () => t.getFileName() || t.getScriptNameOrSourceURL() || t.getFileName();
+    const v = t[k]; return typeof v === 'function' ? v.bind(t) : v;
+  } });
+  let userPrepare, wrapped = new WeakMap(), unwrapped = new WeakMap();
+  if (!rawPrepare || rawPrepare.configurable) {
+    Object.defineProperty(RawError, 'prepareStackTrace', { configurable: true, enumerable: false,
+      get() {
+        if (typeof userPrepare !== 'function') return userPrepare;
+        let w = wrapped.get(userPrepare);
+        if (!w) { const f = userPrepare; w = function prepareStackTrace(e, sites) { return f.call(this, e, sites.map(named)); }; wrapped.set(f, w); unwrapped.set(w, f); }
+        return w;
+      },
+      set(f) { userPrepare = unwrapped.get(f) || f; } });
+    if (rawPrepare && 'value' in rawPrepare) userPrepare = rawPrepare.value;
+  }
+  const callSites = () => {
+    const keep = userPrepare; userPrepare = (_, s) => s;
+    const holder = {}; try { RawError.captureStackTrace(holder, getCallSites); return holder.stack; } finally { userPrepare = keep; }
+  };
+  function getCallSites(frames = 8, opts) {
+    if (typeof frames === 'object') frames = 8;
+    const sites = (callSites() || []).map(named).filter((c) => !ownFrame(c.getFileName()));
+    return sites.slice(0, frames).map((c) => ({ functionName: c.getFunctionName() || '', scriptId: String(c.getScriptId ? c.getScriptId() : 0),
+      scriptName: c.getFileName(), lineNumber: c.getLineNumber(), columnNumber: c.getColumnNumber(), column: c.getColumnNumber() }));
+  }
   const util = {
+    getCallSites, getCallSite: getCallSites,
     inspect: N.inspect, format: N.format, formatWithOptions: N.formatWithOptions, types, promisify,
     isDeepStrictEqual: (a, b) => deepEqual(a, b, true),
     inherits: (ctor, superCtor) => { Object.defineProperty(ctor, 'super_', { value: superCtor, writable: true, configurable: true }); Object.setPrototypeOf(ctor.prototype, superCtor.prototype); },
@@ -435,7 +472,10 @@ export function modules(N) {
     vm: { runInThisContext: (code) => (0, eval)(code), runInNewContext: (code, ctx = {}) => Function(...Object.keys(ctx), `return eval(${JSON.stringify(String(code))})`)(...Object.values(ctx)), Script: class Script { constructor(c) { this.code = c; } runInThisContext() { return (0, eval)(this.code); } }, isContext: () => false, createContext: (o = {}) => o },
     worker_threads: { ...messaging(), isMainThread: true, parentPort: null, workerData: null, threadId: 0, Worker: class Worker { constructor() { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'worker_threads is not available in MIRAGE yet'); } } },
     zlib: notYet('zlib'), http: notYet('http'), https: notYet('https'), net: notYet('net'), dgram: notYet('dgram'), dns: notYet('dns'), tls: notYet('tls'), http2: notYet('http2'),
-    cluster: { isPrimary: true, isMaster: true, isWorker: false }, perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage: class AsyncLocalStorage { run(s, f, ...a) { this._s = s; try { return f(...a); } finally { this._s = undefined; } } getStore() { return this._s; } enterWith(s) { this._s = s; } }, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource: class AsyncResource { runInAsyncScope(f, t, ...a) { return f.apply(t, a); } } },
+    // One process, the primary: no worker is forked (fork throws), but what a process manager sets up first is there (pm2's setupMaster).
+    cluster: Object.assign(new N.EventEmitter(), { isPrimary: true, isMaster: true, isWorker: false, settings: {}, workers: {}, SCHED_NONE: 1, SCHED_RR: 2, schedulingPolicy: 2,
+      setupPrimary(o = {}) { this.settings = { ...this.settings, ...o }; const s = this.settings; N.nextTick(() => this.emit('setup', s)); }, setupMaster(o) { this.setupPrimary(o); },
+      fork() { throw Object.assign(new Error('cluster.fork is not supported in MIRAGE: one process serves'), { code: 'ERR_NOT_SUPPORTED' }); }, disconnect(cb) { if (cb) N.nextTick(cb); } }), perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage: class AsyncLocalStorage { run(s, f, ...a) { this._s = s; try { return f(...a); } finally { this._s = undefined; } } getStore() { return this._s; } enterWith(s) { this._s = s; } }, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource: class AsyncResource { runInAsyncScope(f, t, ...a) { return f.apply(t, a); } } },
     diagnostics_channel: diagnostics(),
     punycode: { toASCII: (s) => s, toUnicode: (s) => s }, inspector: notYet('inspector'), repl: notYet('repl'), sea: { isSea: () => false }, test: notYet('test'), wasi: notYet('wasi'), trace_events: notYet('trace_events'), domain: notYet('domain'),
   };
