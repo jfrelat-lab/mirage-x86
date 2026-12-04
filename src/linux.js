@@ -1925,6 +1925,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if ((dirfd | 0) === -100) return lx.cwd;                                // AT_FDCWD
     const f = fdOf(dirfd); if (!f.node || !f.node.dir) throw E.ENOTDIR; return f.path;
   };
+  // access(2): the file there, and -- X_OK (1) -- an execute bit on a file whose mode is known, as Linux
+  // grants root execution (Ruby's File.executable? of a file chmod'ed 0640 was true). Read and write are
+  // granted: nothing checks a file's owner or mode against the process's ids.
+  const accessOf = (r, how) => {
+    const n = r && getNode(r);
+    if (!n) return -E.ENOENT;
+    return (how & 1) && !n.dir && n.mode !== undefined && !(n.mode & 0o111) ? -E.EACCES : 0;
+  };
   // struct stat64, 96 bytes (arch/x86/include/uapi/asm/stat.h).
   const inoOf = (p) => { let h = 2166136261; for (let i = 0; i < p.length; i++) h = Math.imul(h ^ p.charCodeAt(i), 16777619); return (h >>> 0) || 1; };
   const putStat = (buf, node, p) => { const b = new Uint8Array(96); putStatInto(b, node, p); wrBytes(buf, b); return 0; };
@@ -2568,8 +2576,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if ((flags & 0x1000) && rd8(path) === 0) return SYS[197](dirfd, buf);  // AT_EMPTY_PATH
       return statPath(atBase(dirfd), path, buf, !(flags & 0x100));          // AT_SYMLINK_NOFOLLOW
     },
-    33: (path) => { const r = resolve(rdStr(path)); return r && getNode(r) ? 0 : -E.ENOENT; },   // access
-    307: (dirfd, path) => { const r = resolve(rdStr(path), atBase(dirfd)); return r && getNode(r) ? 0 : -E.ENOENT; },   // faccessat
+    33: (path, how) => accessOf(resolve(rdStr(path)), how),                  // access
+    307: (dirfd, path, how) => accessOf(resolve(rdStr(path), atBase(dirfd)), how),   // faccessat
     183: (buf, size) => {                                                  // getcwd
       const b = new TextEncoder().encode(lx.cwd + '\0');
       if (b.length > size) return -E.ERANGE;
@@ -2925,7 +2933,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     372: (fd, msg) => { const { iov, cnt } = msgIov(msg); wr32(msg + 20, 0); return SYS[145](fd, iov, cnt); },
     373: (a, b) => NET.shutdown(a, b),
     308: (n, inp, outp, exp, ts) => select(n, inp, outp, exp, ts, true),   // pselect6 (readline waits for keys with it): a timespec
-    439: (dirfd, path) => { const r = resolve(rdStr(path), atBase(dirfd)); return r && getNode(r) ? 0 : -E.ENOENT; },   // faccessat2
+    439: (dirfd, path, how) => accessOf(resolve(rdStr(path), atBase(dirfd)), how),   // faccessat2
     // chmod, fchmod, fchmodat: the mode is kept (stat reports it; a.out and ELF run whatever it says).
     15: (path, mode) => { const p = resolve(rdStr(path)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; return 0; },
     // A file's times (touch): utimensat and its 64-bit form, utimes, futimesat, utime. The modification time

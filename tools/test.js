@@ -4813,6 +4813,28 @@ await (async () => { const got = [];
   }
   eq('x87 in 80 bits (machine.x87 exact): musl\'s round(), FYL2X\'s logarithms, as Docker i386 computes them', got.join(' | '),
     'a608a7b1f81b4ba9974e51dd41892d82 | 40026bb1bbb55516 c008000000000000 4024000000000000'); })();
+// tools/linux/access.asm: access(2) and faccessat(2) as root sees them -- a file 0640 not executable (EACCES), 0750
+// executable, a directory searchable, a missing name ENOENT -- as Docker i386 prints them. Ruby's File.executable?
+// of a file chmod'ed 0640 was true.
+await (async () => { let got;
+  try { const hex = (                                   // nasm -f bin tools/linux/access.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '0000000001000000000000000080040800800408a6010000004000000700000000100000bf00a00408b805000000bb8e' +
+    '810408b941020000baa0010000cd8089c3b806000000cd80b80f000000bb8e810408b9a0010000cd80b900000000e8c6' +
+    '000000b904000000e8bc000000b902000000e8b2000000b901000000e8a8000000b907000000e89e000000b833010000' +
+    'bb9cffffffb98e810408ba0100000031f6cd80e88d000000b80f000000bb8e810408b9e8010000cd80b901000000e866' +
+    '000000b80f000000bb8e810408b9a4010000cd80b901000000e84b000000b821000000bb97810408b901000000cd80e8' +
+    '41000000b821000000bb9c81040831c9cd80e82e00000089fa81ea00a00408b900a00408bb01000000b804000000cd80' +
+    'b80100000031dbcd80b821000000bb8e810408cd8085c07906c6072d47f7d8b90a00000031db31d2f7f1524385c075f6' +
+    '5804308807474b75f7c6070a47c32f746d702f616363002f746d70002f746d702f6e6f6e6500');
+    let out = '';
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc, { onOutput: (fd, b) => { out += new TextDecoder().decode(b); } });
+    lx.mkdir('/tmp');
+    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/ACCESS']);
+    for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
+    got = out.trim().split('\n').join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('Linux: access and faccessat, X_OK against the mode, as Docker i386 answers', got, '0 0 0 -13 -13 -13 0 -13 0 -2'); })();
 // tools/linux/sse.asm: SSE and SSE2 on fixed operands -- arithmetic, logic, compares, conversions,
 // shuffles, unpacks, shifts and moves in single and double precision and on integers, with NaNs
 // (propagated quiet, the default one negative), signed zeros, ties to even and the integer
