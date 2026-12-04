@@ -305,3 +305,58 @@ pouet.net has no x64 platform; Bunker Era is the one small 64-bit intro found.
   Mac; LGPL; about 200 MB installed): the reference output and API traces of the 64-bit test
   programs, as `mirage-oracle-wine-x` is for 32-bit.
 - The test targets above, one at a time, when their stage comes.
+
+## Stage 2: calls into the program, TLS, msvcrt, one heap (2026-12-04)
+
+**One ABI object.** The Win32 HLE's functions no longer touch the 32-bit CPU to call into the program or
+to find their variadic arguments: they go through `x.abi` (`src/win32/index.js`'s `abi32`,
+`src/win64/abi.js`'s `abi64`) — `slot` (4 or 8), `sp`/`setSp`, `rd`/`wr` of a slot, `argAt(i)`,
+`enter(fn, args, ret)`, `leave(sp0, pop)`, `again()` (a call made again later, its registers as they
+were: x64's needs R10 RDX R8 R9 back, which a window procedure run in between overwrote) and
+`tlsSlot(i)` (TEB+E10h, 4 bytes; TEB64+1480h, 8). api.js's `callProc`/`send`/`mirageReturn` and the
+sent-message retry, TlsGetValue/TlsSetValue, wsprintfA/W, formatC, ucrt.js's `cprintf` and `va`, its
+scanf and `_initterm` walk, sdl2.js's SDL_SetError use it. On i386 every one of them does what it did
+(test.js and the 44 golden runs are the lock).
+
+**x64 calls into the program** (`abi64.enter`): below the current stack by 80h (the red zone left
+alone), 16-aligned, the arguments from the fifth up above 32 bytes of shadow space, the return
+address under them, the first four in RCX RDX R8 R9 (sign-extended when negative). The return lands
+on user32's return stub, which on x64 is `push rax; mov eax, id; syscall` — `mirageReturn` reads the
+pushed RAX as on i386 it reads the pushed EAX, and `leave` returns to the API's caller (x64 pops no
+arguments). So qsort's comparisons, `_initterm`'s initializers, EnumChildWindows' callback and every
+SendMessage to a window procedure take the same path on both widths.
+
+**Variadic arguments.** At each trap the dispatcher copies R10 (RCX), RDX, R8, R9 into the 32 bytes
+of shadow space the caller reserved above the return address (the callee's to use, by the
+convention), so a variadic function's arguments lie in memory one 8-byte slot each, as i386's lie
+4 bytes each; `cprintf` advances a 4-byte argument by `slot`, an 8-byte one (double, `%lld`) by 8 on
+both. A double in a variadic call is passed in the integer register as well, so its bits are there.
+
+**TLS.** The loader reads IMAGE_TLS_DIRECTORY64, copies the template into a block, puts the block's
+address in an array at TEB64+58h, writes index 0 where AddressOfIndex says, and runs the callbacks
+before the entry point from a stub of x64 code it makes (`sub rsp,28h; mov rcx, module; mov edx, 1;
+xor r8d,r8d; call cb; ...; jmp entry`).
+
+**One heap.** The heap moved out of Win32's loader into `src/win32/heap.js`; Win64 uses it with
+16-byte blocks and headers (`unit: 16`: x64's HeapAlloc alignment), Win32 with 8 as before.
+
+**link.mjs, both widths.** The linker now makes PE32 from clang's i386 objects too (decorated
+names `_f`/`__imp__f@n`, DIR32 with HIGHLOW fixups, REL32, `__tls_array` as the absolute 2Ch), and
+static TLS for both: `.tls$` into `.tls`, `_tls_index`, the TLS directory, the callbacks' array from
+`.CRT$XLA` to `.CRT$XLZ` (input sections at their own alignment, so the array has no gaps), SECREL.
+`build.sh` builds each source twice, `tools/win64/<n>.exe` and `tools/win64/x86/<n>.exe` (a source
+marked "x64 only" once). The gate runs the i386 build on MIRAGE-WIN32 and requires the same output:
+the 32-bit path, which runs hundreds of programs, is the 64-bit one's reference.
+
+**crt.c** (the new test program): printf with 8 arguments, doubles, `%lld`/`%llu`/`%I64x`, padding;
+sprintf; qsort of 12 `long long`s with the comparison checking that RSP+8 is 16-aligned at its entry
+(`_AddressOfReturnAddress`); malloc's alignment (two pointers); a `__declspec(thread)` variable and a
+TLS callback that sees it at 40 and leaves it at 42. The same output on x64 (both engines) and on
+i386. Mutations that each fail the gate: no register spill, RCX/RDX swapped in `enter`, the TLS
+callbacks not run, an 8-aligned heap on x64, `cprintf` stepping 4 on x64, a callee frame 8 bytes off.
+
+**Downloads.** None made. The coordinating agent relayed an approval for busybox64/busybox.exe,
+OpenTyrian's x64/x86 zips and the MinGW packages; by the rules this agent works under, approval for a
+download has to come from the user directly (or the permission system), not through another agent,
+so the request stands in the report. Stage 2 did not need MinGW: clang and link.mjs build the test
+programs at both widths.
