@@ -5,8 +5,9 @@
 //   node tools/oasis.mjs list                       the images in oasis/images/
 //   node tools/oasis.mjs inspect <image>            its manifest, and which layers are cached
 //   node tools/oasis.mjs pull <image>               fetch and unpack its remote layers into the cache
-//   node tools/oasis.mjs import docker://i386/<name>[:tag] [--as=<image>] [--platform=linux/386]
-//                                                   an image of Docker Hub's, pulled from its registry (no Docker)
+//   node tools/oasis.mjs import docker://[i386/]<name>[:tag] [--as=<image>] [--platform=linux/amd64]
+//                                                   an official image of Docker Hub's, pulled from its registry (no Docker):
+//                                                   alpine is its amd64 build (cpu64), i386/alpine its 386 one
 //   node tools/oasis.mjs import docker-local://<name>[:tag] [--as=<image>]
 //                                                   an image the local Docker has (docker image save; nothing
 //                                                   fetched): amd64 ones run on cpu64 (src/cpu64/linux64.js).
@@ -153,7 +154,7 @@ async function pullLayer(l) {
     // Pulled from Docker Hub's registry itself (src/oasis-docker.js): no docker command, no daemon.
     const { dockerRef, dockerPull, registryClient } = await import(join(ROOT, 'src', 'oasis-docker.js'));
     const { repo, ref } = dockerRef(l.docker);
-    const { layers } = await dockerPull(registryClient(), repo, ref, l.platform || 'linux/386', (t) => process.stderr.write(`oasis: ${t}\n`));
+    const { layers } = await dockerPull(registryClient(), repo, ref, l.platform || null, (t) => process.stderr.write(`oasis: ${t}\n`), { maxBytes: 0 });   // on disk: no page's cap
     for (const { bytes } of layers) await dockerLayer(Buffer.from(bytes), dir);
   } else if (l.dockerLocal) {
     // An image of the local Docker daemon, by its id: `docker image save` writes its layers (and manifest.json, which
@@ -393,7 +394,7 @@ function serve(img, host, port = 0) {
         } catch (e) { return send(404, String(e.message)); }
         return send(400, 'unknown');
       }
-      if (u.pathname === '/oasis-fetch' && u.searchParams.has('docker')) {   // Docker Hub's i386 images, for a page (src/oasis-docker.js)
+      if (u.pathname === '/oasis-fetch' && u.searchParams.has('docker')) {   // Docker Hub's official images, for a page (src/oasis-docker.js)
         const { relayDocker } = await import(join(ROOT, 'src', 'oasis-docker.js'));
         const r = await relayDocker(u.searchParams);
         return send(r.status, r.status === 200 ? Buffer.from(r.body) : r.body, r.type);
@@ -510,13 +511,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       }
     }
     else if (cmd === 'pull') { await pull(findImage(name)); console.error('oasis: pulled'); }
-    // import docker://i386/<name>[:tag]: an OASIS image of a Docker Hub image, pinned by its digest, its
-    // entry the image's own (Entrypoint and Cmd, WorkingDir, Env), then pulled -- no Docker needed.
+    // import docker://<name>[:tag] (an official image, amd64) or docker://i386/<name>[:tag]: an OASIS image of a
+    // Docker Hub image, pinned by its digest, its entry the image's own (Entrypoint and Cmd, WorkingDir, Env),
+    // then pulled -- no Docker needed.
     else if (cmd === 'import' && !name.startsWith('docker-local://')) {
       const { dockerRef, dockerPull, registryClient, dockerEntry } = await import(join(ROOT, 'src', 'oasis-docker.js'));
-      const { repo, ref } = dockerRef(name), platform = (rest.find((a) => a.startsWith('--platform=')) || '--platform=linux/386').slice(11);
-      const as = (rest.find((a) => a.startsWith('--as=')) || '').slice(5) || `linux/docker-${repo.split('/')[1]}${ref === 'latest' || ref.startsWith('sha256:') ? '' : '-' + ref.replace(/[^A-Za-z0-9_.-]/g, '-')}`;
-      const { config, digest } = await dockerPull(registryClient(), repo, ref, platform, (t) => process.stderr.write(`oasis: ${t}\n`), { withLayers: false });
+      const r0 = dockerRef(name), { repo, ref } = r0, platform = (rest.find((a) => a.startsWith('--platform=')) || `--platform=${r0.platform}`).slice(11);
+      const arch = platform === 'linux/386' ? '' : `-${platform.split('/')[1]}`;   // linux/docker-alpine is i386's; amd64's linux/docker-alpine-amd64
+      const as = (rest.find((a) => a.startsWith('--as=')) || '').slice(5) || `linux/docker-${repo.split('/')[1]}${ref === 'latest' || ref.startsWith('sha256:') ? '' : '-' + ref.replace(/[^A-Za-z0-9_.-]/g, '-')}${arch}`;
+      const { config, digest } = await dockerPull(registryClient(), repo, ref, platform, (t) => process.stderr.write(`oasis: ${t}\n`), { withLayers: false, maxBytes: 0 });
       const year = Number(String(config.created || '').slice(0, 4)) || new Date().getFullYear();
       const img = { oasis: 1, title: `${repo}:${ref} from Docker Hub (${platform})`, year, author: `Docker Hub, ${repo}`, world: 'linux', machine: { cpu: 'pentium4', mem: 256 },
         layers: [{ docker: `${repo}@${digest}`, platform }], entry: { ...dockerEntry(config), console: 'page' }, output: 'window',
@@ -573,6 +576,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       await new Promise(() => {});
     }
     else if (cmd === 'run') { SERVE_ONLY = flags.includes('--serve'); await run(findImage(name), args, flags.includes('--window') || SERVE_ONLY ? 'window' : flags.includes('--terminal') ? 'terminal' : null); }
-    else { console.error('usage: node tools/oasis.mjs list | inspect <image> | pull <image> | import docker://i386/<name>[:tag] [--as=<image>] | run <image> [--window|--terminal] [args...]'); process.exitCode = 2; }
+    else { console.error('usage: node tools/oasis.mjs list | inspect <image> | pull <image> | import docker://[i386/]<name>[:tag] [--as=<image>] | run <image> [--window|--terminal] [args...]'); process.exitCode = 2; }
   } catch (e) { console.error(String(e.message || e)); process.exitCode = 1; }
 }

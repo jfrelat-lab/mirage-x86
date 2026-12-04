@@ -3,33 +3,57 @@
 // the same in Node (tools/oasis.mjs) and in a page (src/oasis-layers.js, through the relay).
 //
 // A pull: an anonymous token for the repository (auth.docker.io), the tag's manifest -- an image index
-// (OCI) or manifest list (Docker) is resolved to the platform's own manifest, linux/386 -- then the
+// (OCI) or manifest list (Docker) is resolved to the platform's own manifest, linux/amd64 or linux/386 -- then the
 // image's config (its Cmd, Entrypoint, Env, WorkingDir, User) and each layer, a tar compressed with
 // gzip or zstd (src/zstd.js in a page), every blob checked against its sha256 digest. Layers apply in order; a whiteout (".wh.<name>")
 // removes what a lower layer put at <name>, an opaque whiteout (".wh..wh..opq") everything a lower
 // layer put in its directory (the OCI image layout's rules).
 //
-// Only Docker Hub's "i386/" repositories: MIRAGE runs i386 code, and the relay that fetches them for
-// a page (relayDocker) must stay narrow -- public images, read-only, nothing but this registry.
+// Only Docker Hub's official images, and the relay that fetches them for a page (relayDocker) stays as
+// narrow -- public images, read-only, nothing but this registry and its mirror, none over MAX_IMAGE:
+//   alpine, debian:bookworm-slim, library/python:3-alpine   the official image's linux/amd64 build, run on
+//                                                          cpu64 (src/cpu64/linux64.js) -- what `docker run
+//                                                          alpine` runs on an amd64 computer
+//   i386/alpine, i386/debian:bookworm-slim                 its linux/386 build, on MIRAGE's i386 machine
+// No user's repository (someone/image): anyone can push one, and the relay would serve it from this site.
 
 const REGISTRY = 'https://registry-1.docker.io', AUTH = 'https://auth.docker.io/token';
 const ACCEPT = ['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'].join(', ');
-const REPO = /^i386\/[a-z0-9]+(?:[._-][a-z0-9]+)*$/, TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/, DIGEST = /^sha256:[0-9a-f]{64}$/;
+const REPO = /^(?:i386|library)\/[a-z0-9]+(?:[._-][a-z0-9]+)*$/, TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/, DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 /**
- * "docker://i386/debian:bookworm-slim", "i386/debian", "i386/alpine@sha256:..." as { repo, ref }; the
- * tag "latest" when none is given. Throws on anything but an i386/ repository of Docker Hub.
+ * The most an image's layers may weigh, compressed: the page fetches every one and unpacks them all in
+ * its memory (three to four times as much), and the relay holds a layer whole as it passes it on (a
+ * Worker has 128 MB). alpine 3.7 MiB, busybox 2.1, python:3-alpine 18.8, debian:bookworm-slim 26.9,
+ * ubuntu 40.2, debian:bookworm 46.3, ruby:alpine 50.2, node:alpine 60.1 pass; golang:alpine's 71.8 does not.
+ */
+export const MAX_IMAGE = 64 << 20;
+const mib = (n) => `${(n / 1048576).toFixed(1)} MiB`;
+const tooBig = (what, n) => `oasis: ${what} weighs ${mib(n)}, over the ${mib(MAX_IMAGE)} an image may have in a page -- on a computer, node tools/oasis.mjs import runs it`;
+
+/**
+ * "docker://i386/debian:bookworm-slim", "alpine", "debian:bookworm-slim", "library/python:3-alpine",
+ * "i386/alpine@sha256:..." as { repo, ref, platform }: an official image's repository as Docker Hub
+ * names it (library/alpine), the tag "latest" when none is given, and the platform it means -- linux/amd64
+ * for library/, linux/386 for i386/. Throws on anything else (a user's repository, another registry).
  */
 export function dockerRef(s) {
   let r = String(s).replace(/^docker:\/\//, '').replace(/^(?:docker\.io|registry-1\.docker\.io|index\.docker\.io)\//, '');
   let ref = 'latest';
   const at = r.indexOf('@');
   if (at >= 0) { ref = r.slice(at + 1); r = r.slice(0, at); } else { const c = r.lastIndexOf(':'); if (c > r.lastIndexOf('/')) { ref = r.slice(c + 1); r = r.slice(0, c); } }
-  if (!REPO.test(r)) throw new Error(`oasis: ${s}: only Docker Hub's i386/ images (i386/debian, i386/alpine...) -- MIRAGE runs i386 code`);
+  if (!r.includes('/')) r = `library/${r}`;                             // "alpine": Docker Hub's official image
+  if (!REPO.test(r)) throw new Error(`oasis: ${s}: only Docker Hub's official images (alpine, debian:bookworm-slim, python:3-alpine...) and their i386/ builds`);
   if (!TAG.test(ref) && !DIGEST.test(ref)) throw new Error(`oasis: ${s}: not a tag or a sha256 digest`);
-  return { repo: r, ref };
+  return { repo: r, ref, platform: platformFor(r) };
 }
+
+/** The platform a repository's images are taken for: i386/<name> linux/386, library/<name> linux/amd64. */
+export const platformFor = (repo) => (String(repo).startsWith('i386/') ? 'linux/386' : 'linux/amd64');
+
+/** A repository as a visitor writes it: "alpine" for library/alpine, i386/alpine as it is. */
+export const dockerName = (repo) => String(repo).replace(/^library\//, '');
 
 /** linux/386 (or "linux/386/v7"-style) as { os, architecture, variant }. */
 const platformOf = (p) => { const [os, architecture, variant] = String(p || 'linux/386').split('/'); return { os, architecture, variant }; };
@@ -38,23 +62,24 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 export async function sha256(bytes) { return 'sha256:' + hex(await crypto.subtle.digest('SHA-256', bytes)); }
 
 /*
- * Where an i386/ image can be read: Docker Hub itself, and AWS's public mirror of Docker's official
- * images (public.ecr.aws/docker/library/<name>), whose linux/386 manifests and layers are the same bytes
- * under the same digests -- i386/<name> is the official image's linux/386 build. Docker Hub limits
- * anonymous pulls per address, and the relay's addresses are shared: it reads the mirror first.
+ * Where an image can be read: Docker Hub itself, and AWS's public mirror of Docker's official images
+ * (public.ecr.aws/docker/library/<name>), whose manifests and layers are the same bytes under the same
+ * digests -- i386/<name> is the official image's linux/386 build, library/<name> holds every platform's.
+ * Docker Hub limits anonymous pulls per address, and the relay's addresses are shared: it reads the mirror first.
  */
 export const REGISTRIES = {
   hub: { base: REGISTRY, token: (repo) => `${AUTH}?service=registry.docker.io&scope=repository:${repo}:pull`, path: (repo) => repo },
   ecr: { base: 'https://public.ecr.aws', token: (repo) => `https://public.ecr.aws/token/?scope=repository:${repo}:pull&service=public.ecr.aws`,
-    path: (repo) => `docker/library/${repo.slice(5)}` },
+    path: (repo) => `docker/library/${repo.slice(repo.indexOf('/') + 1)}` },
 };
 
 /**
  * A registry client over `fetch` (Node's, or a Worker's): { manifest(repo, ref) -> { json, bytes },
  * blob(repo, digest) -> Uint8Array }, an anonymous pull token kept per registry and repository. `order`
  * names the registries tried in turn (REGISTRIES): the next one when one refuses (a 429, a 404, an error).
+ * `maxBlob`: a blob over it refused (an Error with status 413), its bytes not read -- the relay's MAX_IMAGE.
  */
-export function registryClient(fetchFn = fetch, order = ['hub', 'ecr']) {
+export function registryClient(fetchFn = fetch, order = ['hub', 'ecr'], { maxBlob = 0 } = {}) {
   const tokens = new Map();
   const token = async (reg, path) => {
     const k = reg.base + ' ' + path;
@@ -65,21 +90,27 @@ export function registryClient(fetchFn = fetch, order = ['hub', 'ecr']) {
     }
     return tokens.get(k);
   };
-  const get = async (repo, what, accept) => {
+  const get = async (repo, what, accept, limit = 0) => {
     const tried = [];
     for (const name of order) {
       const reg = REGISTRIES[name], path = reg.path(repo);
+      let r;
       try {
-        const r = await fetchFn(`${reg.base}/v2/${path}/${what}`, { headers: { Authorization: `Bearer ${await token(reg, path)}`, ...(accept ? { Accept: accept } : {}) } });
-        if (r.ok) return new Uint8Array(await r.arrayBuffer());
-        tried.push(`${name} HTTP ${r.status}`);
-      } catch (e) { tried.push(`${name} ${e.message}`); }
+        r = await fetchFn(`${reg.base}/v2/${path}/${what}`, { headers: { Authorization: `Bearer ${await token(reg, path)}`, ...(accept ? { Accept: accept } : {}) } });
+      } catch (e) { tried.push(`${name} ${e.message}`); continue; }
+      if (!r.ok) { tried.push(`${name} HTTP ${r.status}`); continue; }
+      // A blob over the limit is refused before its bytes are read: the same blob on the mirror weighs as much.
+      const len = Number(r.headers && r.headers.get && r.headers.get('Content-Length'));
+      if (limit && len > limit) { if (r.body && r.body.cancel) r.body.cancel().catch(() => {}); throw Object.assign(new Error(tooBig(`${repo}'s ${what.slice(6, 25)}…`, len)), { status: 413 }); }
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      if (limit && bytes.length > limit) throw Object.assign(new Error(tooBig(`${repo}'s ${what.slice(6, 25)}…`, bytes.length)), { status: 413 });
+      return bytes;
     }
     throw new Error(`oasis: ${repo} ${what}: ${tried.join(', ')}`);
   };
   return {
-    manifest: async (repo, ref) => { const bytes = await get(repo, `manifests/${ref}`, ACCEPT); return { bytes, json: JSON.parse(new TextDecoder().decode(bytes)) }; },
-    blob: (repo, digest) => get(repo, `blobs/${digest}`),
+    manifest: async (repo, ref) => { const bytes = await get(repo, `manifests/${ref}`, ACCEPT, 4 << 20); return { bytes, json: JSON.parse(new TextDecoder().decode(bytes)) }; },
+    blob: (repo, digest) => get(repo, `blobs/${digest}`, '', maxBlob),
   };
 }
 
@@ -88,8 +119,11 @@ export function registryClient(fetchFn = fetch, order = ['hub', 'ecr']) {
  * registry keeps it (gzip), `digest` the platform's own image manifest's, which pins it -- the same on
  * Docker Hub and its mirrors, where an index (i386/<name>'s, library/<name>'s) is not;
  * `withLayers: false` stops at the config. `client` is registryClient's interface (or the page's, through the relay).
+ * `platform`: the repository's own (platformFor) when none is given. An image whose layers weigh over
+ * `maxBytes` (MAX_IMAGE) is refused before any is fetched.
  */
-export async function dockerPull(client, repo, ref, platform = 'linux/386', onProgress = () => {}, { withLayers = true } = {}) {
+export async function dockerPull(client, repo, ref, platform = null, onProgress = () => {}, { withLayers = true, maxBytes = MAX_IMAGE } = {}) {
+  platform = platform || platformFor(repo);
   const want = platformOf(platform);
   onProgress(`fetching ${repo}:${ref}'s manifest`);
   let { json: m, bytes } = await client.manifest(repo, ref);
@@ -101,10 +135,12 @@ export async function dockerPull(client, repo, ref, platform = 'linux/386', onPr
     if ((await sha256(bytes)) !== e.digest) throw new Error(`oasis: ${repo}@${e.digest}: the manifest does not match its digest`);
   }
   if (!m.layers || !m.config) throw new Error(`oasis: ${repo}:${ref}: not an image manifest (${m.mediaType || 'no media type'})`);
-  const digest = await sha256(bytes);                                   // what pins the image: its linux/386 manifest
+  const digest = await sha256(bytes);                                   // what pins the image: its platform's own manifest
   const blob = async (d, what) => { onProgress(`fetching ${what}`); const b = await client.blob(repo, d.digest); if ((await sha256(b)) !== d.digest) throw new Error(`oasis: ${repo}: ${d.digest} does not match its digest`); return b; };
   const config = JSON.parse(new TextDecoder().decode(await blob(m.config, `${repo}'s config`)));
   if (config.architecture && config.architecture !== want.architecture) throw new Error(`oasis: ${repo}:${ref} is ${config.architecture}, not ${want.architecture}`);
+  const weight = m.layers.reduce((n, l) => n + (l.size || 0), 0);
+  if (maxBytes && weight > maxBytes) throw new Error(tooBig(`${dockerName(repo)}:${ref} (${platform})`, weight));
   const layers = [];
   if (!withLayers) return { config, layers, digest, manifest: m };
   for (const [i, l] of m.layers.entries()) {
@@ -140,27 +176,35 @@ export function dockerEntry(config) {
 }
 
 /**
- * The relay's Docker requests (tools/oasis.mjs serve, functions/oasis-fetch.js): ?docker=<i386/repo>
- * with &manifest=<tag or digest> or &blob=<digest>, fetched here with an anonymous token -- the page
- * sends no credentials, and gets nothing but Docker Hub's public i386 images. Returns
- * { status, body, type }.
+ * The relay's Docker requests (tools/oasis.mjs serve, functions/oasis-fetch.js): ?docker=<repo> --
+ * library/<name> or i386/<name>, as dockerRef writes it -- with &manifest=<tag or digest> or
+ * &blob=<digest>, fetched here with an anonymous token: the page sends no credentials, and gets nothing
+ * but Docker Hub's public official images. An image manifest whose layers weigh over MAX_IMAGE, or a
+ * blob over it, is refused (413) with a line that says so. Returns { status, body, type }.
  */
 export async function relayDocker(params, fetchFn = fetch, order = ['ecr', 'hub']) {
   const repo = params.get('docker') || '', manifest = params.get('manifest'), blob = params.get('blob');
-  if (!REPO.test(repo)) return { status: 403, body: 'oasis-fetch: only Docker Hub\'s i386/ repositories' };
+  if (!REPO.test(repo)) return { status: 403, body: 'oasis-fetch: only Docker Hub\'s official images (library/<name>) and their i386/ builds' };
   if (manifest !== null && !TAG.test(manifest) && !DIGEST.test(manifest)) return { status: 400, body: 'oasis-fetch: not a tag or digest' };
   if (blob !== null && !DIGEST.test(blob)) return { status: 400, body: 'oasis-fetch: not a digest' };
   if ((manifest === null) === (blob === null)) return { status: 400, body: 'oasis-fetch: a manifest or a blob' };
   try {
-    const c = registryClient(fetchFn, order);
-    const body = manifest !== null ? (await c.manifest(repo, manifest)).bytes : await c.blob(repo, blob);
-    return { status: 200, body, type: manifest !== null ? 'application/json' : 'application/octet-stream' };
-  } catch (e) { return { status: 502, body: `oasis-fetch: ${e.message}` }; }
+    const c = registryClient(fetchFn, order, { maxBlob: MAX_IMAGE });
+    if (blob !== null) return { status: 200, body: await c.blob(repo, blob), type: 'application/octet-stream' };
+    const { bytes, json } = await c.manifest(repo, manifest), weight = (json.layers || []).reduce((n, l) => n + (l.size || 0), 0);
+    if (weight > MAX_IMAGE) return { status: 413, body: 'oasis-fetch: ' + tooBig(`${dockerName(repo)}@${manifest}`, weight).slice(7) };
+    return { status: 200, body: bytes, type: 'application/json' };
+  } catch (e) { return { status: e.status || 502, body: `oasis-fetch: ${e.message.replace(/^oasis: /, '')}` }; }
 }
 
 /** The page's client: registryClient's interface over the relay beside it. */
 export function relayClient(relay = 'oasis-fetch', fetchFn = fetch) {
-  const get = async (q) => { const r = await fetchFn(`${relay}?${q}`); if (!r.ok) throw new Error(`oasis: ${relay}?${q}: HTTP ${r.status} ${await r.text()}`); return new Uint8Array(await r.arrayBuffer()); };
+  const get = async (q) => {
+    const r = await fetchFn(`${relay}?${q}`);
+    if (r.status === 403 || r.status === 413) throw new Error((await r.text()).replace(/^oasis-fetch: /, 'oasis: '));   // refused: the relay says why
+    if (!r.ok) throw new Error(`oasis: ${relay}?${q}: HTTP ${r.status} ${await r.text()}`);
+    return new Uint8Array(await r.arrayBuffer());
+  };
   return {
     manifest: async (repo, ref) => { const bytes = await get(`docker=${encodeURIComponent(repo)}&manifest=${encodeURIComponent(ref)}`); return { bytes, json: JSON.parse(new TextDecoder().decode(bytes)) }; },
     blob: (repo, digest) => get(`docker=${encodeURIComponent(repo)}&blob=${encodeURIComponent(digest)}`),

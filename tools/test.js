@@ -7900,7 +7900,7 @@ await (async () => { let got;
 // second one a tar+zstd (src/zstd.js in a page, Node's zstd on disk): the
 // second layer's ".wh.a" removes the first's /etc/a, its opaque ".wh..wh..opq" what /var/x held below it
 // (its own file stays). A blob that does not match its digest is refused; the reference is pinned by the
-// digest of the linux/386 manifest (the same on Docker Hub and its mirror, read when Hub answers 429); the entry is Entrypoint and Cmd, with HOME; the relay takes only i386/.
+// digest of the linux/386 manifest (the same on Docker Hub and its mirror, read when Hub answers 429); the entry is Entrypoint and Cmd, with HOME; neither takes a user's repository.
 await (async () => { let got;
   try { const { buildTree, tarWrite, tarEntries } = await import('../src/oasis-layers.js');
     const D = await import('../src/oasis-docker.js'), { dockerLayer } = await import('./oasis.mjs');
@@ -7925,10 +7925,10 @@ await (async () => { let got;
     const bad = { ...client, blob: async (r, d) => (d === config ? js({ architecture: '386' }) : blobs.get(d)) };
     const refused = await D.dockerPull(bad, 'i386/test', 'latest').then(() => 'taken', (e) => /match its digest/.test(e.message) ? 'refused' : e.message);
     const refs = [D.dockerRef('docker://i386/debian:bookworm-slim'), D.dockerRef('i386/alpine')].map((r) => `${r.repo}:${r.ref}`).join(',');
-    let lib = 'taken'; try { D.dockerRef('library/ubuntu'); } catch { lib = 'refused'; }
+    let lib = 'taken'; try { D.dockerRef('someone/ubuntu'); } catch { lib = 'refused'; }
     const e = D.dockerEntry(JSON.parse(new TextDecoder().decode(blobs.get(config))));
     const q = (s2) => new URLSearchParams(s2), noNet = () => { throw new Error('fetched'); };
-    const relay = [(await D.relayDocker(q('docker=library/ubuntu&manifest=latest'), noNet)).status, (await D.relayDocker(q('docker=i386/alpine&blob=sha256:00'), noNet)).status].join(',');
+    const relay = [(await D.relayDocker(q('docker=someone/ubuntu&manifest=latest'), noNet)).status, (await D.relayDocker(q('docker=i386/alpine&blob=sha256:00'), noNet)).status].join(',');
     // Docker Hub refusing (429, its anonymous limit): the same digest read from AWS's mirror of the official images.
     const asked = [], fake = async (url) => { asked.push(url.replace(/\?.*/, '')); const ok = (b) => ({ ok: true, status: 200, json: async () => ({ token: 't' }), arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
       if (/token/.test(url)) return ok(enc.encode('{}')); if (url.startsWith('https://registry-1.docker.io')) return { ok: false, status: 429 }; return ok(man); };
@@ -7938,6 +7938,47 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: a Docker image pulled from a registry, its whiteouts applied in a page and on disk; digests, refs, entry, relay', got,
     '/B/3 false/B/3/false true true refused i386/debian:bookworm-slim,i386/alpine:latest refused /bin/tini -- app /srv /root 403,400'); })();
+// Docker Hub's official images, amd64 (src/oasis-docker.js): "alpine", "debian:bookworm-slim" and library/<name>
+// are the official repository and mean linux/amd64 (cpu64), i386/<name> linux/386 -- picked from alpine:3.21's
+// own index, recorded from AWS's mirror with its two manifests and configs (tools/x64-docker/alpine-index.json),
+// each checked against its digest; nothing fetched. The mirror's path is docker/library/<name> for both. The
+// relay takes library/ and i386/ (a user's repository: 403), and refuses an image whose layers weigh over
+// MAX_IMAGE (413, before any layer) or a blob over it (413, its Content-Length read, not its bytes); the page's
+// pull says why before fetching a layer.
+await (async () => { let got;
+  try { const D = await import('../src/oasis-docker.js'), fsm = await import('fs'), enc = new TextEncoder();
+    const rec = JSON.parse(fsm.readFileSync(new URL('./x64-docker/alpine-index.json', import.meta.url), 'utf8')), asked = [];
+    const client = { manifest: async (repo, ref) => { asked.push(`${repo} ${ref.slice(0, 13)}`); const t = rec[`manifests/${ref}`]; return { bytes: enc.encode(t), json: JSON.parse(t) }; },
+      blob: async (repo, d) => enc.encode(rec[`blobs/${d}`]) };
+    const refs = ['alpine', 'debian:bookworm-slim', 'library/python:3-alpine', 'docker://docker.io/alpine@sha256:' + 'a'.repeat(64), 'i386/alpine:3.21'].map((s) => { const r = D.dockerRef(s); return `${r.repo}:${r.ref.slice(0, 10)}>${r.platform}`; }).join(' ');
+    const names = ['library/alpine', 'i386/alpine'].map(D.dockerName).join(',');
+    const r64 = D.dockerRef('alpine:3.21'), r32 = D.dockerRef('i386/alpine:3.21');
+    const a = await D.dockerPull(client, 'library/alpine', r64.ref, r64.platform, () => {}, { withLayers: false });
+    const b = await D.dockerPull(client, 'library/alpine', r32.ref, r32.platform, () => {}, { withLayers: false });
+    const picked = `${a.config.architecture}=${a.digest.slice(7, 15)} ${b.config.architecture}=${b.digest.slice(7, 15)}`;
+    const ecr = D.REGISTRIES.ecr.path('library/alpine') + ',' + D.REGISTRIES.ecr.path('i386/alpine') + ',' + D.REGISTRIES.hub.path('library/alpine');
+    let user = 'taken'; try { D.dockerRef('someone/alpine'); } catch (e) { user = /official images/.test(e.message) ? 'refused' : e.message; }
+    // The size cap: a manifest heavier than MAX_IMAGE, refused by the page's pull and by the relay; a blob the same.
+    const heavy = JSON.parse(rec[Object.keys(rec).find((k) => k.startsWith('manifests/sha') && JSON.parse(rec[k]).config)]);
+    heavy.layers = [{ ...heavy.layers[0], size: D.MAX_IMAGE + 1 }];
+    const hb = enc.encode(JSON.stringify(heavy)), hd = await D.sha256(hb);
+    const ok = (b2, h = {}) => ({ ok: true, status: 200, headers: new Headers(h), json: async () => ({ token: 't' }), arrayBuffer: async () => b2.buffer.slice(b2.byteOffset, b2.byteOffset + b2.byteLength), body: null });
+    let bodyRead = false;
+    const net = async (url) => {
+      if (/token/.test(url)) return ok(enc.encode('{}'));
+      if (url.includes('/manifests/')) return ok(hb);
+      return { ...ok(enc.encode('x'), { 'Content-Length': String(D.MAX_IMAGE + 1) }), arrayBuffer: async () => { bodyRead = true; return new ArrayBuffer(1); } };
+    };
+    const q = (s2) => new URLSearchParams(s2);
+    const rm = await D.relayDocker(q(`docker=library/alpine&manifest=${hd}`), net), rb = await D.relayDocker(q(`docker=library/alpine&blob=sha256:${'b'.repeat(64)}`), net);
+    const ru = await D.relayDocker(q('docker=someone/alpine&manifest=latest'), net), rl = await D.relayDocker(q('docker=library/alpine&manifest=' + hd), async (u) => (u.includes('/manifests/') ? ok(enc.encode(rec['manifests/3.21'])) : ok(enc.encode('{}'))));
+    const heavyClient = { manifest: async () => ({ bytes: hb, json: heavy }), blob: async (r2, d) => enc.encode(rec[`blobs/${d}`]) };
+    const page = await D.dockerPull(heavyClient, 'library/alpine', hd, 'linux/amd64').then(() => 'taken', (e) => (/over the 64\.0 MiB/.test(e.message) ? 'refused' : e.message));
+    got = [refs, names, picked, asked.join(','), ecr, user, `${rm.status}:${/over the 64\.0 MiB/.test(rm.body)}`, `${rb.status}:${bodyRead}`, ru.status, rl.status, page].join(' | ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('oasis: official images mean amd64, i386/ 386 -- picked from a recorded index; the relay\'s allow-list and size cap', got,
+    'library/alpine:latest>linux/amd64 library/debian:bookworm-s>linux/amd64 library/python:3-alpine>linux/amd64 library/alpine:sha256:aaa>linux/amd64 i386/alpine:3.21>linux/386 | alpine,i386/alpine | '
+    + 'amd64=2d8a1104 386=fdade7ad | library/alpine 3.21,library/alpine sha256:2d8a11,library/alpine 3.21,library/alpine sha256:fdade7 | docker/library/alpine,docker/library/alpine,library/alpine | refused | 413:true | 413:false | 403 | 200 | refused'); })();
 // src/zstd.js, the page's Zstandard decompressor, against libzstd (Node's zlib.zstdCompressSync): nothing, one
 // byte, random bytes (raw blocks), a run (RLE blocks and long matches: the predefined match-length table, 53
 // symbols), text and MIRAGE's own source at levels 1, 3, 19 and 22 with a 128 MiB window, and two frames

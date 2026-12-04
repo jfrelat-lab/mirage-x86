@@ -226,7 +226,7 @@ async function dockerLayers(tree, l, io, say) {
     const hit = io.cache ? await io.cache.get('docker:' + d) : null; if (hit) return hit;
     const b = await io.docker.blob(r, d); if (io.cache) await io.cache.put('docker:' + d, b); return b;
   } };
-  const { layers } = await dockerPull(cached, repo, ref, l.platform || 'linux/386', say);
+  const { layers } = await dockerPull(cached, repo, ref, l.platform || null, say);
   for (const [i, { bytes }] of layers.entries()) {
     say(`unpacking layer ${i + 1} of ${layers.length}`);
     const zstd = bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;   // a tar+zstd layer
