@@ -647,6 +647,11 @@ export function ucrtApis({ st, send }) {
     x.w32(buf + 24, dir ? 0 : f.size); for (const o of [32, 36, 40]) x.w32(buf + o, 946684800);
     return 0;
   };
+  const stat64t = (x, f, dir, buf) => {
+    x.write(buf, new Uint8Array(56)); x.w16(buf + 6, dir ? 0x41ff : 0x81b6); x.w16(buf + 8, 1);
+    x.w32(buf + 24, dir ? 0 : f.size); for (const o of [32, 40, 48]) x.w32(buf + o, 946684800);
+    return 0;
+  };
   const stat64Of = (x, name, buf) => { const f = st.diskFile(name), dir = !f && st.diskDir && st.diskDir(name); if (!f && !dir) { x.w32(errnoP(x), 2); return -1; } return stat64(x, f, dir, buf); };
   const splitPath = (p) => { const m = /^([A-Za-z]:)?((?:.*[\\/])?)([^\\/]*?)(\.[^.\\/]*)?$/.exec(p) || []; return [m[1] || '', m[2] || '', m[3] || '', m[4] || '']; };
   const classic = {
@@ -721,6 +726,30 @@ export function ucrtApis({ st, send }) {
     '?raw_name@type_info@@QBEPBDXZ': ['', (x) => ((x.cpu.reg[1] >>> 0) + 8) >>> 0],
     '?terminate@@YAXXZ': ['', (x) => { x.win.say('terminate()'); x.lx.exitProcess(3); return 0; }, cd],
     __CxxFrameHandler: ['ppppp', (x, fi, rec, rn, ctx) => cxxFrameHandler(x, fi, rec, rn, ctx), CXXFH],
+    // MinGW-w64's runtime (Chocolate Doom's i686 build and its DLLs): _iob and __mb_cur_max by function,
+    // the wide and 64-bit file calls, fpos_t a 64-bit position.
+    __p__iob: ['', (x) => stdFile(x, 0), cd],
+    _environ: ['', (x) => args(x).env, { data: true }],               // char **: libgomp walks it at start-up
+    __p___mb_cur_max: ['', (x) => (st.mbCurMax ||= (() => { const p = malloc(x, 4); x.w32(p, 1); return p; })()), cd],
+    _assert: ['ppu', (x, msg, file, line) => { x.win.say(`Assertion failed: ${x.str(msg)}, file ${x.str(file)}, line ${line}`); x.lx.exitProcess(3); return 0; }, cd],
+    putchar: ['i', (x, c) => { out(x, fileOf(x, stdFile(x, 1)), Uint8Array.of(c & 0xff)); return c & 0xff; }, cd],
+    _wfopen: ['pp', (x, name, mode) => { const m = wstr(x, mode), h = open(x, wstr(x, name), m); if (!h) { x.w32(errnoP(x), 2); return 0; } return fileBlock(x, { h, text: !m.includes('b') }); }, cd],
+    _wgetenv: ['p', () => 0, cd],
+    _wmkdir: ['p', () => 0, cd],
+    _wremove: ['p', (x, p) => { const f = st.diskFile(wstr(x, p)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; return k ? (st.disk.delete(k), 0) : -1; }, cd],
+    _wunlink: ['p', (x, p) => classic._wremove[1](x, p), cd],
+    _wchmod: ['pi', () => 0, cd],
+    _wrename: ['pp', (x, a, b) => { const f = st.diskFile(wstr(x, a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; if (!k) return -1; st.disk.delete(k); st.disk.set(st.relPath(wstr(x, b)), f); return 0; }, cd],
+    _get_osfhandle: ['i', (x, fd) => (fd < 3 ? [0xfffffff6, 0xfffffff5, 0xfffffff4][fd] : fdH(fd) ?? 0xffffffff), cd],
+    _isatty: ['i', () => 0, cd],
+    fgetpos: ['pp', (x, F, pos) => { const v = stdio.ftell[1](x, F); if (v < 0) return -1; x.w32(pos, v); x.w32(pos + 4, 0); return 0; }, cd],
+    fsetpos: ['pp', (x, F, pos) => stdio.fseek[1](x, F, x.r32(pos), 0), cd],
+    _filelengthi64: ['i', (x, fd) => { const o = fdH(fd) && st.files[fdH(fd) - 0x4000]; return o ? { eax: o.f.size, edx: 0 } : { eax: 0xffffffff, edx: 0xffffffff }; }, cd],
+    // struct _stat64 (56 bytes): _stati64's with 64-bit times.
+    _fstat64: ['ip', (x, fd, buf) => { const o = fdH(fd) && st.files[fdH(fd) - 0x4000]; if (!o) { x.w32(errnoP(x), 9); return -1; } return stat64t(x, o.f, false, buf); }, cd],
+    _wstat64: ['pp', (x, name, buf) => { const n = wstr(x, name), f = st.diskFile(n), dir = !f && st.diskDir && st.diskDir(n); if (!f && !dir) { x.w32(errnoP(x), 2); return -1; } return stat64t(x, f, dir, buf); }, cd],
+    _ui64toa: ['uupi', (x, lo, hi, buf, r) => { setStr(x, buf, ((BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)).toString(r)); return buf; }, cd],
+    fputws: ['pp', (x, s, F) => { const r = fileOf(x, F); if (r) out(x, r, enc(wstr(x, s))); return 0; }, cd],
   };
   // Every set's functions are ucrtbase's: a name any program imports from any set answers the same.
   const ucrtbase = { ...runtime, ...heapFns, ...math, ...stdio, ...str, ...convert, ...timeFns, ...utility, ...env, ...fs, ...locale, ...vc };

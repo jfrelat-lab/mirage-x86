@@ -13,6 +13,7 @@
 //   MIRAGE_W32MOUSE=10:98,10,down|10.2:398,210|10.4:up   the mouse on the screen at those guest seconds:
 //                                   a point (mouseAt), the left button down or up there
 //                                   (rdown, rup: the right button)
+//                                   (by,dx,dy: the captured mouse moved by that much, as the page's pointer lock)
 //   MIRAGE_W32ENV=NAME=value,...    the program's environment (GetEnvironmentVariable)
 //   MIRAGE_W32HLE=sdl2              DLLs made in JavaScript in place of the program's own (machine.hle)
 //   MIRAGE_W32DIR=<dir>             the files beside it and below, by their path there, on the program's own disk (src/win32/api.js);
@@ -351,6 +352,7 @@ while (!lx.done && mc.cpu.cycles < LIMIT) {
     const { a } = MOUSE.shift();
     const press = (w) => apis.input.mouseButton(w[0] === 'r' ? 1 : 0, w.endsWith('down'));   // down/up, rdown/rup
     if (/^r?(up|down)$/.test(a[0])) press(a[0]);
+    else if (a[0] === 'by') apis.input.mouseMove(Number(a[1]), Number(a[2]));   // by,dx,dy: a move of the captured mouse
     else { apis.input.mouseAt(Number(a[0]), Number(a[1])); if (a[2]) press(a[2]); }
   }
   mc.runSlice(200000); record();

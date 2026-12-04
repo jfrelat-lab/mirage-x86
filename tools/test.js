@@ -3010,6 +3010,17 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = m
   mc.mem.dv.setBigUint64(0x1100, 0x0123456789abcdefn, true); mc.mem.dv.setBigUint64(0x1108, 0x0123456789abcde1n, true);
   let n = 0; while (!cpu.halted && n++ < 100) mc.runSlice(1000);
   eq('x87: FILD m64 / FISTP m64 copy 8 bytes exactly, through an FXCH', [0x1110, 0x1118].map((a) => mc.mem.dv.getBigUint64(a, true).toString(16)).join(), '123456789abcdef,123456789abcde1'); })();
+// ---- FISTTP m16/m32/m64 truncate, whatever the rounding control, and pop -------------------------------------
+// SSE3's DF/1, DB/1, DD/1: MinGW-w64's i686 code converts a double to an int so (SDL 2.30's (int)SDL_ceil in
+// its audio converter); dropped, the store left the stack slot as it was and Chocolate Doom asked for 3.9 GB.
+// -(l2t+l2e) = -4.77 to a word, l2t+l2e = 4.77 to a dword, l2t+l2e+pi = 7.91 to a qword, 40 times (interpreted,
+// then compiled), then FNSTSW: TOP back at 0.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = mc.cpu;
+  cpu.setSeg(CS, 0x100); cpu.eip = 0; cpu.setSeg(SS, 0x300); cpu.sp = 0x1000; cpu.setSeg(DS, 0x100);
+  mc.mem.blit(0x1000, Uint8Array.from(('b92800' + 'd9e9d9eadec1d9e0df0e0001' + 'd9e9d9eadec1db0e0401' + 'd9e9d9eadec1d9ebdec1dd0e0801' + 'e2da' + 'dd3e1001f4').match(/../g).map((x) => parseInt(x, 16))));
+  let n = 0; while (!cpu.halted && n++ < 100) mc.runSlice(1000);
+  const dv = mc.mem.dv;
+  eq('x87: FISTTP m16/m32/m64 truncate and pop', [dv.getInt16(0x1100, true), dv.getInt32(0x1104, true), dv.getBigInt64(0x1108, true), (dv.getUint16(0x1110, true) >> 11) & 7].join(), '-4,4,7,0'); })();
 
 // ---- one block under both precisions: checked when it is dispatched -----------------------------------
 // gcc 2.x converts a float to an int between two FLDCW: XFree86 3.3.2 and Mesa change the precision
@@ -5235,6 +5246,48 @@ await (async () => { let got;
     got = [wired, size, blob, off, bytes.join(''), tex, [0, 5, 10, 11, 14].map((i) => +x.f32(m + 4 * i).toFixed(3)).join(' ')].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Direct3D 9 objects, D3DXCompileShader\'s blob, a vertex buffer\'s lock, D3DX\'s perspective', got, 'true | 640x480 | ffff0200,4d535250,true,ffff | 16 | 12345678 | 3 3 256 8192 256 | 0.5 1 1.5 1 -1.5'); })();
+// What Chocolate Doom 3.1.0's 32-bit build (MinGW-w64, SDL 2.30.5) needs of MIRAGE-WIN32 (src/win32/mingw.js and
+// the others): a slim reader/writer lock (taken, refused while held, shared twice); a condition variable whose
+// sleeper gives its lock up, waits (the call made again) until woken, and has it back, or times out with
+// ERROR_TIMEOUT; msvcrt's _environ a char ** whose first string is PATH's; a screen-compatible bitmap's format
+// asked twice of GetDIBits (no bits), 32 bits in BI_BITFIELDS with its masks, as SDL reads the desktop's;
+// UpdateTexture handing a system-memory texture's locked level to the default-pool one (SDL's streaming).
+await (async () => { let got;
+  try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
+    const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc);
+    const exe = new Uint8Array(1024); exe.set([0x4d, 0x5a]); new DataView(exe.buffer).setUint32(0x3c, 0x40, true);
+    exe.set([0x50, 0x45, 0, 0, 0x4c, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe0, 0, 2, 1], 0x40);
+    const o = new DataView(exe.buffer, 0x58); o.setUint16(0, 0x10b, true); o.setUint32(28, 0x400000, true); o.setUint32(32, 0x1000, true); o.setUint32(36, 0x200, true); o.setUint32(56, 0x2000, true); o.setUint32(60, 0x200, true);
+    const be = traceBackend(), apis = win32Apis(), { x, win } = loadPE(lx, mc.mem, mc.cpu, exe, { apis, backend: be });
+    const fn = (dll, n) => apis.find((d) => d.dll === dll).fns[n][1], k = (n, ...a) => fn('kernel32.dll', n)(x, ...a);
+    const L = x.win.heapAlloc(4), CV = x.win.heapAlloc(4);
+    k('InitializeSRWLock', L); k('InitializeConditionVariable', CV);
+    const srw = [k('TryAcquireSRWLockExclusive', L), k('TryAcquireSRWLockShared', L)];
+    k('ReleaseSRWLockExclusive', L); srw.push(k('TryAcquireSRWLockShared', L), k('TryAcquireSRWLockShared', L), k('TryAcquireSRWLockExclusive', L));
+    k('ReleaseSRWLockShared', L); k('ReleaseSRWLockShared', L);
+    k('AcquireSRWLockExclusive', L);
+    const waits = k('SleepConditionVariableSRW', CV, L, 0xffffffff, 0) === lx.BLOCK, freed = k('TryAcquireSRWLockShared', L); k('ReleaseSRWLockShared', L);
+    const still = k('SleepConditionVariableSRW', CV, L, 0xffffffff, 0) === lx.BLOCK;
+    k('WakeConditionVariable', CV);
+    const cv = [waits, freed, still, k('SleepConditionVariableSRW', CV, L, 0xffffffff, 0), k('TryAcquireSRWLockShared', L)];
+    k('ReleaseSRWLockExclusive', L);
+    cv.push(k('SleepConditionVariableSRW', CV, L, 0, 0), k('GetLastError'));
+    const env = x.r32(win.load('msvcrt.dll').exports.get('_environ')), first = x.str(x.r32(env));
+    const hbm = fn('gdi32.dll', 'CreateCompatibleBitmap')(x, 0, 1, 1), bmi = x.win.heapAlloc(52); x.write(bmi, new Uint8Array(52)); x.w32(bmi, 40);
+    fn('gdi32.dll', 'GetDIBits')(x, 0, hbm, 0, 1, 0, bmi, 0); fn('gdi32.dll', 'GetDIBits')(x, 0, hbm, 0, 1, 0, bmi, 0);
+    const dib = [x.r16(bmi + 14), x.r32(bmi + 16), x.r32(bmi + 40).toString(16), x.r32(bmi + 44).toString(16), x.r32(bmi + 48).toString(16)].join(',');
+    const d3d = fn('d3d9.dll', 'Direct3DCreate9')(x, 32), pp = x.win.heapAlloc(56), ppDev = x.win.heapAlloc(4); x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1);
+    fn('d3d9.dll', 'IDirect3D9::CreateDevice')(x, d3d, 0, 1, 0, 0x40, pp, ppDev);
+    const dev = x.r32(ppDev), pSys = x.win.heapAlloc(4), pDef = x.win.heapAlloc(4), lr = x.win.heapAlloc(8);
+    fn('d3d9.dll', 'IDirect3DDevice9::CreateTexture')(x, dev, 4, 2, 1, 0, 22, 2, pSys, 0);
+    fn('d3d9.dll', 'IDirect3DDevice9::CreateTexture')(x, dev, 4, 2, 1, 1, 22, 0, pDef, 0);
+    fn('d3d9.dll', 'IDirect3DTexture9::LockRect')(x, x.r32(pSys), 0, lr, 0, 0); x.w32(x.r32(lr + 4), 0x11223344);
+    fn('d3d9.dll', 'IDirect3DTexture9::UnlockRect')(x, x.r32(pSys), 0);
+    const r = fn('d3d9.dll', 'IDirect3DDevice9::UpdateTexture')(x, dev, x.r32(pSys), x.r32(pDef)), tw = be.d3d.device.last.textureWrite;
+    const upd = [r, tw[1], tw[3].length, tw[3][0].toString(16)].join(',');
+    got = [srw.join(''), cv.join(','), first.slice(0, 5), dib, upd].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: MinGW\'s SRW locks and condition variables, _environ, the desktop\'s DIB format, UpdateTexture', got, '10110 | true,1,true,1,0,0,1460 | PATH= | 32,3,ff0000,ff00,ff | 0,0,32,44'); })();
 // D3DX's meshes (src/win32/d3d9.js; Wine's d3dx9_36 as the oracle), as Elevated (2009) makes its terrain:
 // D3DXCreatePolygon's square (side 2: corners at sqrt 2 from the centre, the first at +y; faces fanned from
 // the centre; adjacency across the spokes), cloned to 32-bit indices, cut by D3DXTessellateNPatches into
@@ -5674,6 +5727,19 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a thread takes the messages posted to it, not another thread\'s', got, '1 401 0');
+  // SDL 2's relative mouse mode (Chocolate Doom): the mouse registered for raw input and clipped, the page's
+  // moves and buttons reach it as WM_INPUT, read by GetRawInputData; removed, none.
+  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), rid = x.win.heapAlloc(12), d = x.win.heapAlloc(40), pcb = x.win.heapAlloc(4), clip = x.win.heapAlloc(16);
+    x.write(rid, new Uint8Array(12)); x.w16(rid, 1); x.w16(rid + 2, 2); u('RegisterRawInputDevices')(rid, 1, 12);
+    x.write(clip, new Uint8Array(16)); x.w32(clip + 8, 2); x.w32(clip + 12, 2); u('ClipCursor')(clip);
+    const r = [apis.input.captures()];
+    apis.input.mouseMove(5, -3); apis.input.mouseButton(0, true);
+    const take = () => { while (u('PeekMessageA')(m, 0, 0, 0, 1)) if (x.r32(m + 4) === 0xff) return x.r32(m + 12); return 0; };
+    for (const h of [take(), take()]) { x.w32(pcb, 0); u('GetRawInputData')(h, 0x10000003, 0, pcb, 16); r.push(x.r32(pcb), u('GetRawInputData')(h, 0x10000003, d, pcb, 16), x.r32(d), x.r16(d + 20), x.r32(d + 28) | 0, x.r32(d + 32) | 0); }
+    x.w32(rid + 4, 1); u('RegisterRawInputDevices')(rid, 1, 12); apis.input.mouseMove(1, 1); r.push(take(), apis.input.captures());
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: raw mouse input -- WM_INPUT and GetRawInputData for the moves and buttons, captured while clipped', got, 'true 40 40 0 0 5 -3 40 40 0 1 0 0 0 false');
   // DirectMusic, as GameMaker 8 plays a sound: the loader and the performance made by CoCreateInstance, a
   // wave in memory loaded as a segment (DMUS_OBJ_MEMORY), played as a segment of its own, heard.
   try { const { fn, x, mc } = await w32(), co = fn('ole32.dll', 'CoCreateInstance'), dm = (n) => fn('dmusic.dll', n);

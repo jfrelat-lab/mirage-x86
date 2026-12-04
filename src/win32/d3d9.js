@@ -586,6 +586,17 @@ export function d3d9Apis(st) {
     // A surface in system memory, to read a render target back into (GetRenderTargetData): PRISM's model
     // keeps it as a render target of its own, so StretchRect and the readback work on it.
     CreateOffscreenPlainSurface: (x, self, w, hh, fmt, pool, pp) => { x.w32(pp, res(x, self, 'IDirect3DSurface9', D(self).createRenderTarget(w, hh, fmt, 0, 0, 1), { w, h2: hh, format: fmt, usage: 0, pool })); return S_OK; },
+    // UpdateTexture(system-memory texture, default-pool texture): each level the program wrote (locked) in the
+    // first, into the second. SDL 2's Direct3D 9 renderer streams its textures so (Chocolate Doom's frames).
+    UpdateTexture: (x, self, src, dst) => {
+      const s = o(src), t = o(dst); if (!s || !t) return D3DERR_INVALIDCALL;
+      for (let l = 0; l < Math.min(s.levels, t.levels); l++) {
+        const lv = s.lv && s.lv[l]; if (!lv || !lv.mem) continue;
+        const pitch = lv.w * (BPP[lv.format] || 4), b = x.bytes(lv.mem, pitch * lv.h);
+        captured(x, t, l, -1, b); t.dev.textureWrite(t.h, l, null, b, pitch);
+      }
+      return S_OK;
+    },
     GetRenderTargetData: (x, self, src, dst) => { D(self).stretchRect(o(src).h, null, o(dst).h, null, 0); return S_OK; },
     CreateCubeTexture: (x, self, edge, levels, usage, fmt, pool, pp) => {
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }

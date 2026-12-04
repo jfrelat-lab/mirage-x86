@@ -210,6 +210,9 @@ export function installFPU(cpu) {
     cpu.fsw |= 0x01;
     return -lim;
   };
+  /** FISTTP (SSE3, DB/1 DD/1 DF/1): truncated whatever the rounding control says, else as FIST. MinGW-w64's
+   *  i686 code converts so (SDL 2.30's (int)SDL_ceil(mult)); without it the store was dropped. */
+  const truncN = (x, lim) => { const r = Math.trunc(x); if (r >= -lim && r < lim) return r; cpu.fsw |= 0x01; return -lim; };
   cpu.fi32 = (x) => toIntN(x, 2147483648);
   cpu.fi16 = (x) => toIntN(x, 32768);
 
@@ -400,12 +403,14 @@ export function installFPU(cpu) {
         else if (reg === 2) f64s(a, ST(0));
         else if (reg === 3) { f64s(a, ST(0)); pop(); }
         else if (reg === 7) cpu.mem.w16(a, cpu.fpuStatus()); // fnstsw mem
+        else if (reg === 1) { i64s(a, Math.trunc(ST(0))); x64set(cpu.ftop, null, 0); pop(); }   // fisttp m64
         else missMem(op, reg);                              // 4 frstor, 6 fnsave
         return;
       case 0xdb:                                            // i32 load/store
         if (reg === 0) push(i32(a));
         else if (reg === 2) cpu.mem.w32(a, cpu.fi32(ST(0)) >>> 0);
         else if (reg === 3) { cpu.mem.w32(a, cpu.fi32(ST(0)) >>> 0); pop(); }
+        else if (reg === 1) { cpu.mem.w32(a, truncN(ST(0), 2147483648) >>> 0); pop(); }   // fisttp m32
         else if (reg === 5) push(f80l(a));                  // fld m80
         else if (reg === 7) { f80s(a, ST(0)); pop(); }      // fstp m80
         else missMem(op, reg);
@@ -414,6 +419,7 @@ export function installFPU(cpu) {
         if (reg === 0) push(i16(a));
         else if (reg === 2) cpu.mem.w16(a, cpu.fi16(ST(0)) & 0xffff);
         else if (reg === 3) { cpu.mem.w16(a, cpu.fi16(ST(0)) & 0xffff); pop(); }
+        else if (reg === 1) { cpu.mem.w16(a, truncN(ST(0), 32768) & 0xffff); pop(); }    // fisttp m16
         else if (reg === 5) fild64(a);                      // fild m64, exactly beside its register
         else if (reg === 7) fistp64(a);                     // fistp m64 — Borland's __ftol
         else missMem(op, reg);                              // 4 fbld, 6 fbstp (packed BCD)

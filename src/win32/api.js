@@ -20,6 +20,7 @@ import { commonControls, COMMON_CONTROLS } from './comctl.js';
 import { ddrawApis } from './ddraw.js';
 import { classicApis, loadString, decodeDib, findResource, resId, resourceLang } from './classic.js';
 import { modernApis } from './modern.js';
+import { mingwApis } from './mingw.js';
 import { regionApis, combine } from './region.js';
 import { parseAvi, decodeFrame } from './avi.js';
 import { ucrtApis } from './ucrt.js';
@@ -3058,6 +3059,13 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       const bm = st.gdi.get(hbm);
       if (!bm || bm.kind !== 'bitmap') return 0;
       if (bm.dib) dibCopy(x, bm, 0, bm.h, bm.dib.bits, bm.dib.bmi, true);
+      // A screen-compatible bitmap asked its format (no bits, biBitCount 0): 32 bits in BI_BITFIELDS, the masks
+      // after the header, as Windows answers for a 32-bit desktop -- SDL 2.30 reads the screen's format so, in a
+      // pair of calls, and with BI_RGB had no format for its window (SDL_PIXELFORMAT_UNKNOWN, no surface made).
+      if (!bits && !bm.dib && (x.r16(bmi + 14) === 0 || (x.r16(bmi + 14) === 32 && x.r32(bmi + 16) === 3))) {
+        x.w32(bmi + 4, bm.w); x.w32(bmi + 8, bm.h); x.w16(bmi + 12, 1); x.w16(bmi + 14, 32); x.w32(bmi + 16, 3); x.w32(bmi + 20, bm.w * bm.h * 4);
+        [0xff0000, 0xff00, 0xff].forEach((m, i) => x.w32(bmi + 40 + 4 * i, m)); return bm.h;
+      }
       if (!bits) { x.w32(bmi + 4, bm.w); x.w32(bmi + 8, bm.h); x.w16(bmi + 12, 1); x.w16(bmi + 14, 32); x.w32(bmi + 16, 0); x.w32(bmi + 20, bm.w * bm.h * 4); return bm.h; }
       // Asked in BI_BITFIELDS, the three colour masks follow the header, as Windows writes them: the Java 2
       // Runtime's AWT reads the screen's format so, and shifted a zero mask for ever.
@@ -3958,6 +3966,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   // The Unicode and post-XP calls (src/win32/modern.js), under the names still not answered.
   const modern = modernApis({ st, kernel32, user32, gdi32, send, advapi32: classic.advapi32, winmm });
   for (const [dll, t] of [[kernel32, modern.kernel32], [user32, modern.user32], [gdi32, modern.gdi32], [winmm, modern.winmm]]) for (const [k, v] of Object.entries(t || {})) if (!(k in dll)) dll[k] = v;
+  // A MinGW-w64 program's runtime (src/win32/mingw.js), under the names still not answered.
+  const mingw = mingwApis({ st, kernel32, msvcrt, send });
+  for (const [dll, t] of [[kernel32, mingw.kernel32], [msvcrt, mingw.msvcrt]]) for (const [k, v] of Object.entries(t || {})) if (!(k in dll)) dll[k] = v;
   /*
    * StarCraft's calls (1998): the date and time as an English Windows writes them (the clock's, or the
    * SYSTEMTIME given), one drive with room on it, no other process to start (CreateProcess and LoadModule
@@ -4316,6 +4327,15 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   // points -- locking the pointer gave it moves scaled by the page instead, and a pane that refuses
   // the lock no click at all. It sets the cursor's place three times; WinQuake does so every frame.
   const captured = () => (!!st.clip || (st.cursorCount | 0) < 0) && (st.warps | 0) >= 8;
+  // ... or the mouse read raw (WM_INPUT) while clipped or hidden: SDL 2's relative mode, which warps nothing.
+  const rawGrab = () => !!st.rawMouse && (!!st.clip || (st.cursorCount | 0) < 0);
+  // A raw mouse report (modern.js, GetRawInputData): a move, or usButtonFlags; its handle one of 256 kept.
+  const rawInput = (dx, dy, flags) => {
+    if (!st.rawMouse) return;
+    const h = 0x7c0000 + (st.rawSeq = ((st.rawSeq | 0) + 1) & 0xff);
+    (st.rawIn ||= new Map()).set(h, { dx: dx | 0, dy: dy | 0, flags });
+    st.msgs.push({ msg: 0xff, wp: 0, lp: h, ...(st.rawMouse.hwnd && st.rawMouse.hwnd !== st.hwnd ? { hwnd: st.rawMouse.hwnd } : {}) });
+  };
   // A drag moves the window where the visitor points; the move takes effect at the program's next
   // PeekMessage or GetMessage, which delivers WM_MOVE before anything else -- as Windows' drag loop
   // sends it -- so a program learns of it before it looks: WinQuake compares GetWindowRect with the
@@ -4326,7 +4346,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     st.x = p.x; st.y = p.y; wm.dirty = true;
     const c = wm.client(); return ((c.y & 0xffff) << 16 | (c.x & 0xffff)) >>> 0;
   };
-  const free = () => !captured() && wm.framed();
+  const free = () => !captured() && !rawGrab() && wm.framed();
   // An item of the menu bar pressed: its popup opened, the program told (WM_INITMENU, WM_INITMENUPOPUP);
   // a command on the bar itself is WM_COMMAND at once.
   const openMenu = (l) => {
@@ -4343,7 +4363,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       const to = st.focus && st.focus !== st.hwnd && win(st.focus) && !win(st.focus).dead ? { hwnd: st.focus } : {};
       st.msgs.push({ msg: (alt ? 0x104 : 0x100) + (down ? 0 : 1), wp: vk, lp: (1 | (scan & 0xff) << 16 | (ext ? 1 << 24 : 0) | (down ? 0 : 0xc0000000)) >>> 0, ...to });
     },
-    captures: () => captured(),
+    captures: () => captured() || rawGrab(),
     leave() { st.pointerIn = false; wm.moveCursor(); },             // the pointer left the screen: no cursor drawn
     mouseAt(X, Y) {                                                 // free: a point of the screen
       st.mouseX = X | 0; st.mouseY = Y | 0; st.pointerIn = true;
@@ -4356,7 +4376,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       let X = (st.mouseX ?? (st.w >> 1)) + dx, Y = (st.mouseY ?? (st.h >> 1)) + dy;
       if (st.clip) { X = Math.max(st.clip.l, Math.min(st.clip.r - 1, X)); Y = Math.max(st.clip.t, Math.min(st.clip.b - 1, Y)); }
       st.mouseX = X; st.mouseY = Y;
-      postMouse(0x200, st.buttons | 0);
+      postMouse(0x200, st.buttons | 0); rawInput(dx, dy, 0);
     },
     mouseButton(b, down) {                                          // 0 left, 1 right, 2 middle
       const X = st.mouseX | 0, Y = st.mouseY | 0;
@@ -4406,6 +4426,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
         }
       }
       st.buttons = down ? (st.buttons | 0) | bit : (st.buttons | 0) & ~bit;
+      rawInput(0, 0, [1, 4, 0x10][b] << (down ? 0 : 1));
       postMouse(msg, st.buttons);
     },
   };

@@ -273,10 +273,28 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     }],
     GetClipCursor: ['p', (x, r) => { const c = st.clip || { l: 0, t: 0, r: desk().w, b: desk().h }; [c.l, c.t, c.r, c.b].forEach((v, i) => x.w32(r + 4 * i, v)); return 1; }],
     SetWindowsHookExW: ['ippu', (x, id, fn, mod, tid) => A(user32, 'SetWindowsHookExA')(x, id, fn, mod, tid)],
-    // Raw input and device notifications: registered, and no device ever reports.
-    RegisterRawInputDevices: ['puu', () => 1],
+    // Raw input: the mouse (usage page 1, usage 2) registered, its moves and buttons as WM_INPUT besides the
+    // usual messages (api.js, input) -- SDL 2's relative mouse mode reads only those (Chocolate Doom's aim).
+    // Device notifications: none ever.
+    RegisterRawInputDevices: ['puu', (x, p, n) => {
+      for (let i = 0; i < n; i++) {
+        const q = p + 12 * i;
+        if (x.r16(q) === 1 && x.r16(q + 2) === 2) st.rawMouse = x.r32(q + 4) & 1 ? null : { hwnd: x.r32(q + 8) };   // RIDEV_REMOVE
+      }
+      return 1;
+    }],
     GetRawInputDeviceList: ['ppu', (x, list, pn) => { if (pn) x.w32(pn, 0); return 0; }],
-    GetRawInputData: ['puppu', () => -1], GetRawInputDeviceInfoA: ['pupp', () => -1],
+    // GetRawInputData(handle, RID_INPUT or RID_HEADER, data, &size, header size): RAWINPUTHEADER (mouse) and RAWMOUSE.
+    GetRawInputData: ['puppu', (x, h, cmd, data, pcb) => {
+      const r = st.rawIn && st.rawIn.get(h >>> 0); if (!r || !pcb) return -1;
+      const size = cmd === 0x10000005 ? 16 : 40;
+      if (!data) { x.w32(pcb, size); return 0; }
+      if (x.r32(pcb) < size) { x.w32(pcb, size); return -1; }
+      x.write(data, new Uint8Array(size)); x.w32(data + 4, 40); x.w32(data + 8, 0x7c0100);
+      if (size === 40) { x.w16(data + 20, r.flags); x.w32(data + 28, r.dx); x.w32(data + 32, r.dy); }
+      return size;
+    }],
+    GetRawInputDeviceInfoA: ['pupp', () => -1],
     RegisterDeviceNotificationW: ['ppu', () => 0x7001], UnregisterDeviceNotification: ['p', () => 1],
     // Icons and cursors made from bits: a handle each, never drawn.
     CreateIconIndirect: ['p', () => 0x10002], CreateIconFromResource: ['puuu', () => 0x10002], CopyImage: ['puiiu', (x, h) => h], DestroyIcon: ['p', () => 1],
