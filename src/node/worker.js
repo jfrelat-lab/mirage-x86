@@ -7,6 +7,7 @@
 // files of their user's. In a page: the Worker's own global, the parts called as they are -- and before the
 // guest runs, what would reach outside the machine is taken away: the network, storage, other workers,
 // messages to the page (the Worker's CSP, site/_headers, refuses connections whatever is left).
+const HostFunction = Function;
 import { kernel } from './kernel.js';
 import { path } from './path.js';
 import { events } from './events.js';
@@ -103,7 +104,7 @@ if (inNode) {
     }
     start(ev.data, {
       tick: (cb) => { queue.push(cb); post(0); },
-      compile: (src, filename, params) => new Function(...params, `${src}\n//# sourceURL=${filename}`),
+      compile: (src, filename, params) => new HostFunction(...params, `${src}\n//# sourceURL=${filename}`),   // the realm's own (src/node/esm.js wraps the guest's)
       onRejection: (cb) => { onRejection = cb; },
       MessageChannel: Channel, toHost, adopt: (t) => t,
       run(bridge, fail) {

@@ -167,20 +167,131 @@ export function modules(N) {
   };
 
   // ---- assert -------------------------------------------------------------------------------------
+  // AssertionError's message as Node 26 writes it (lib/internal/assert/assertion_error.js, myers_diff.js):
+  // the values inspected one property a line, compared line by line (Myers), without colours.
+  const READABLE = {
+    deepStrictEqual: 'Expected values to be strictly deep-equal:', partialDeepStrictEqual: 'Expected values to be partially and strictly deep-equal:',
+    strictEqual: 'Expected values to be strictly equal:', strictEqualObject: 'Expected "actual" to be reference-equal to "expected":',
+    deepEqual: 'Expected values to be loosely deep-equal:', notDeepStrictEqual: 'Expected "actual" not to be strictly deep-equal to:',
+    notStrictEqual: 'Expected "actual" to be strictly unequal to:', notStrictEqualObject: 'Expected "actual" not to be reference-equal to "expected":',
+    notDeepEqual: 'Expected "actual" not to be loosely deep-equal to:', notIdentical: 'Values have same structure but are not reference-equal:',
+    notDeepEqualUnequal: 'Expected values not to be loosely deep-equal:',
+  };
+  const CUSTOM_DIFF = new Set(['deepStrictEqual', 'strictEqual', 'partialDeepStrictEqual']);
+  const inspectValue = (v) => N.inspect(v, { compact: false, customInspect: false, depth: 1000, maxArrayLength: Infinity, showHidden: false, showProxy: false, sorted: true, getters: true });
+  const linesEqual = (a, e, comma) => a === e || (comma && (a + ',' === e || a === e + ','));
+  const myersDiff = (actual, expected, comma) => {
+    const al = actual.length, el = expected.length, max = al + el, v = new Int32Array(2 * max + 1), trace = [];
+    for (let level = 0; level <= max; level++) {
+      trace.push(new Int32Array(v));
+      for (let d = -level; d <= level; d += 2) {
+        const o = d + max;
+        let x = d === -level || (d !== level && v[o - 1] < v[o + 1]) ? v[o + 1] : v[o - 1] + 1, y = x - d;
+        while (x < al && y < el && linesEqual(actual[x], expected[y], comma)) { x++; y++; }
+        v[o] = x;
+        if (x >= al && y >= el) {
+          let bx = al, by = el; const result = [];
+          for (let lv = trace.length - 1; lv >= 0; lv--) {
+            const tv = trace[lv], dd = bx - by, oo = dd + max;
+            const prev = dd === -lv || (dd !== lv && tv[oo - 1] < tv[oo + 1]) ? dd + 1 : dd - 1;
+            const px = tv[prev + max], py = px - prev;
+            while (bx > px && by > py) { const item = actual[bx - 1]; result.push([0, comma && !item.endsWith(',') ? expected[by - 1] : item]); bx--; by--; }
+            if (lv > 0) { if (bx > px) result.push([1, actual[--bx]]); else result.push([-1, expected[--by]]); }
+          }
+          return result;
+        }
+      }
+    }
+  };
+  const printMyersDiff = (diff) => {
+    let message = '', skipped = false, nop = 0;
+    for (let i = diff.length - 1; i >= 0; i--) {
+      const [op, value] = diff[i], prev = i < diff.length - 1 ? diff[i + 1][0] : null;
+      if (prev === 0 && op !== prev) {
+        if (nop === 6) message += `  ${diff[i + 1][1]}\n`;
+        else if (nop === 7) message += `  ${diff[i + 2][1]}\n  ${diff[i + 1][1]}\n`;
+        else if (nop >= 8) { message += `...\n  ${diff[i + 1][1]}\n`; skipped = true; }
+        nop = 0;
+      }
+      if (op === 1) message += `+ ${value}\n`;
+      else if (op === -1) message += `- ${value}\n`;
+      else { if (nop < 5) message += `  ${value}\n`; nop++; }
+    }
+    return { message: `\n${message.trimEnd()}`, skipped };
+  };
+  const createErrDiff = (actual, expected, operator, custom) => {
+    if (operator === 'strictEqual' && ((typeof actual === 'object' && actual !== null && typeof expected === 'object' && expected !== null) || (typeof actual === 'function' && typeof expected === 'function'))) operator = 'strictEqualObject';
+    let skipped = false, message = '', header = '+ actual - expected';
+    const ia = inspectValue(actual), ie = inspectValue(expected), sa = ia.split('\n'), se = ie.split('\n');
+    const simple = sa.length <= 1 && se.length <= 1 && (typeof actual !== 'object' || actual === null || typeof expected !== 'object' || expected === null);
+    if (simple) {
+      let len = sa[0].length + se[0].length;
+      if (typeof actual === 'string') len -= 2;
+      if (typeof expected === 'string') len -= 2;
+      if (len <= 12 && (actual !== 0 || expected !== 0)) { message = `${sa[0]} !== ${se[0]}`; header = ''; }
+      else {
+        message = `\n+ ${sa[0]}\n- ${se[0]}`;
+        const cols = N.process.stderr.isTTY ? N.process.stderr.columns : 80;
+        if (typeof actual === 'string' && typeof expected === 'string' && sa[0].length + se[0].length <= cols) {
+          let at = -1; for (let i = 0; i < sa[0].length; i++) if (sa[0][i] !== se[0][i]) { if (i >= 3) at = i; break; }
+          if (at !== -1) message += `\n${' '.repeat(at + 2)}^`;
+        }
+      }
+    } else if (ia === ie) {
+      operator = 'notIdentical';
+      if (sa.length > 50) { message = `${sa.slice(0, 50).join('\n')}\n...}`; skipped = true; } else message = sa.join('\n');
+      header = '';
+    } else {
+      const d = printMyersDiff(myersDiff(sa, se, actual != null && typeof actual === 'object'));
+      message = d.message; if (d.skipped) skipped = true;
+    }
+    return `${custom || READABLE[operator]}\n${header}${skipped ? '\n... Skipped lines' : ''}\n${message}\n`;
+  };
   class AssertionError extends Error {
     constructor(o) {
-      super(o.message ?? `${N.inspect(o.actual)} ${o.operator} ${N.inspect(o.expected)}`);
-      this.generatedMessage = !o.message; this.code = 'ERR_ASSERTION'; this.actual = o.actual; this.expected = o.expected; this.operator = o.operator;
+      if (o === null || typeof o !== 'object') throw N.invalidArg('options', 'of type object', o);
+      const { message, operator, stackStartFn, stackStartFunction } = o;
+      let { actual, expected } = o, text;
+      if (message != null) text = CUSTOM_DIFF.has(operator) ? createErrDiff(actual, expected, operator, message) : String(message);
+      else if (CUSTOM_DIFF.has(operator)) text = createErrDiff(actual, expected, operator);
+      else if (operator === 'notDeepStrictEqual' || operator === 'notStrictEqual') {
+        let base = READABLE[operator];
+        const res = inspectValue(actual).split('\n');
+        if (operator === 'notStrictEqual' && ((typeof actual === 'object' && actual !== null) || typeof actual === 'function')) base = READABLE.notStrictEqualObject;
+        if (res.length > 50) { res[46] = '...'; res.length = 47; }
+        text = res.length === 1 ? `${base}${res[0].length > 5 ? '\n\n' : ' '}${res[0]}` : `${base}\n\n${res.join('\n')}\n`;
+      } else {
+        let res = inspectValue(actual), other = inspectValue(expected);
+        const known = READABLE[operator];
+        if (operator === 'notDeepEqual' && res === other) { res = `${known}\n\n${res}`; if (res.length > 1024) res = `${res.slice(0, 1021)}...`; text = res; }
+        else {
+          if (res.length > 512) res = `${res.slice(0, 509)}...`;
+          if (other.length > 512) other = `${other.slice(0, 509)}...`;
+          if (operator === 'deepEqual') res = `${known}\n\n${res}\n\nshould loosely deep-equal\n\n`;
+          else if (READABLE[`${operator}Unequal`]) res = `${READABLE[`${operator}Unequal`]}\n\n${res}\n\nshould not loosely deep-equal\n\n`;
+          else other = ` ${operator} ${other}`;
+          text = `${res}${other}`;
+        }
+      }
+      super(text);
+      this.generatedMessage = !message;
+      Object.defineProperty(this, 'name', { value: 'AssertionError [ERR_ASSERTION]', enumerable: false, writable: true, configurable: true });
+      this.code = 'ERR_ASSERTION';
+      this.actual = actual; this.expected = expected; this.operator = operator;
+      Error.captureStackTrace(this, stackStartFn || stackStartFunction);
+      this.stack;                                                          // the header with the code in it, as Node's
+      this.name = 'AssertionError';
+      this.diff = o.diff ?? 'simple';
     }
-    get name() { return 'AssertionError'; }
+    toString() { return `${this.name} [${this.code}]: ${this.message}`; }
   }
-  const fail = (actual, expected, message, operator, generated) => {
+  // generated: the message an assertion writes itself (ok, throws, match...); without it the constructor's.
+  const fail = (actual, expected, message, operator, generated, start) => {
     if (message instanceof Error) throw message;
-    const e = new AssertionError({ actual, expected, operator, message: message ?? generated });
+    const e = new AssertionError({ actual, expected, operator, message: message ?? generated, stackStartFn: start });
     e.generatedMessage = message === undefined;
     throw e;
   };
-  const diffMsg = (head, a, b) => `${head}\n\n${N.inspect(a)}\n\nshould equal\n\n${N.inspect(b)}`;
   const matches = (err, expected) => {
     if (expected === undefined) return true;
     if (typeof expected === 'function') { if (expected.prototype !== undefined && err instanceof expected) return true; if (Error.isPrototypeOf(expected) || expected === Error) return false; return expected(err) === true; }
@@ -188,18 +299,18 @@ export function modules(N) {
     if (typeof expected === 'object') return Object.keys(expected).every((k) => (expected[k] instanceof RegExp && typeof err[k] === 'string' ? expected[k].test(err[k]) : deepEqual(err[k], expected[k], true)));
     return false;
   };
-  const assert = (v, msg) => { if (!v) fail(v, true, msg, '==', 'The expression evaluated to a falsy value:\n\n  assert(' + N.inspect(v) + ')\n'); };
+  const assert = (v, msg) => { if (!v) fail(v, true, msg, '==', 'The expression evaluated to a falsy value:\n\n  assert(' + N.inspect(v) + ')\n', assert); };
   Object.assign(assert, {
-    ok: (v, msg) => { if (!v) fail(v, true, msg, '==', 'The expression evaluated to a falsy value:\n\n  assert.ok(' + N.inspect(v) + ')\n'); },
-    equal: (a, b, msg) => { if (!(a == b || (Number.isNaN(a) && Number.isNaN(b)))) fail(a, b, msg, '==', `${N.inspect(a)} == ${N.inspect(b)}`); },
-    notEqual: (a, b, msg) => { if (a == b) fail(a, b, msg, '!=', `${N.inspect(a)} != ${N.inspect(b)}`); },
-    strictEqual: (a, b, msg) => { if (!Object.is(a, b)) fail(a, b, msg, 'strictEqual', typeof a === 'object' || typeof b === 'object' ? diffMsg('Expected values to be strictly equal:', a, b) : `Expected values to be strictly equal:\n\n${N.inspect(a)} !== ${N.inspect(b)}\n`); },
-    notStrictEqual: (a, b, msg) => { if (Object.is(a, b)) fail(a, b, msg, 'notStrictEqual', `Expected "actual" to be strictly unequal to: ${N.inspect(b)}`); },
-    deepEqual: (a, b, msg) => { if (!deepEqual(a, b, false)) fail(a, b, msg, 'deepEqual', diffMsg('Expected values to be loosely deep-equal:', a, b)); },
-    deepStrictEqual: (a, b, msg) => { if (!deepEqual(a, b, true)) fail(a, b, msg, 'deepStrictEqual', diffMsg('Expected values to be strictly deep-equal:', a, b)); },
-    notDeepEqual: (a, b, msg) => { if (deepEqual(a, b, false)) fail(a, b, msg, 'notDeepEqual', `Expected "actual" not to be loosely deep-equal to: ${N.inspect(b)}`); },
-    notDeepStrictEqual: (a, b, msg) => { if (deepEqual(a, b, true)) fail(a, b, msg, 'notDeepStrictEqual', `Expected "actual" not to be strictly deep-equal to: ${N.inspect(b)}`); },
-    fail: (msg = 'Failed') => fail(undefined, undefined, msg, 'fail'),
+    ok: (v, msg) => { if (!v) fail(v, true, msg, '==', 'The expression evaluated to a falsy value:\n\n  assert.ok(' + N.inspect(v) + ')\n', assert.ok); },
+    equal: (a, b, msg) => { if (!(a == b || (Number.isNaN(a) && Number.isNaN(b)))) fail(a, b, msg, '==', undefined, assert.equal); },
+    notEqual: (a, b, msg) => { if (a == b) fail(a, b, msg, '!=', undefined, assert.notEqual); },
+    strictEqual: (a, b, msg) => { if (!Object.is(a, b)) fail(a, b, msg, 'strictEqual', undefined, assert.strictEqual); },
+    notStrictEqual: (a, b, msg) => { if (Object.is(a, b)) fail(a, b, msg, 'notStrictEqual', undefined, assert.notStrictEqual); },
+    deepEqual: (a, b, msg) => { if (!deepEqual(a, b, false)) fail(a, b, msg, 'deepEqual', undefined, assert.deepEqual); },
+    deepStrictEqual: (a, b, msg) => { if (!deepEqual(a, b, true)) fail(a, b, msg, 'deepStrictEqual', undefined, assert.deepStrictEqual); },
+    notDeepEqual: (a, b, msg) => { if (deepEqual(a, b, false)) fail(a, b, msg, 'notDeepEqual', undefined, assert.notDeepEqual); },
+    notDeepStrictEqual: (a, b, msg) => { if (deepEqual(a, b, true)) fail(a, b, msg, 'notDeepStrictEqual', undefined, assert.notDeepStrictEqual); },
+    fail: (msg) => { if (msg instanceof Error) throw msg; const e = new AssertionError({ message: msg ?? 'Failed', operator: 'fail', stackStartFn: assert.fail }); e.generatedMessage = msg === undefined; throw e; },
     throws: (fn, expected, msg) => {
       if (typeof expected === 'string') { msg = expected; expected = undefined; }
       try { fn(); } catch (e) { if (!matches(e, expected)) { if (typeof expected === 'function' && !Error.isPrototypeOf(expected) && expected !== Error) throw e; throw e; } return; }
@@ -432,7 +543,206 @@ export function modules(N) {
   }
 
   // ---- the remaining modules -----------------------------------------------------------------------
-  const notYet = (mod) => new Proxy({}, { get: (t, k) => (k === '__esModule' || typeof k === 'symbol' ? undefined : () => { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `${mod}.${String(k)} is not available in MIRAGE yet`); }) });
+  // A module not here yet: what it has (its classes, for an `import { X }` or an instanceof) and a throw for the rest.
+  const notYet = (mod, has = {}) => new Proxy(has, { get: (t, k) => (k in t ? t[k] : k === '__esModule' || typeof k === 'symbol' ? undefined : () => { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `${mod}.${String(k)} is not available in MIRAGE yet`); }) });
+  // vm: a context is its object, seen first by the code's names (`with` over a proxy), then this realm's globals;
+  // `this` is the object and a name assigned without a declaration lands on it. Not a new realm: the builtins
+  // are this one's. Enough for jest's environment (runInContext('this'), module wrappers run in it).
+  // async_hooks' AsyncResource: one scope (MIRAGE keeps no async contexts), its ids, bind and emitDestroy (fastify's body parser).
+  function asyncResource() {
+    let ids = 1;
+    return class AsyncResource {
+      #id = ++ids; #trigger;
+      constructor(type, o) { this.type = type; this.#trigger = (typeof o === 'number' ? o : o?.triggerAsyncId) ?? 1; }
+      asyncId() { return this.#id; }
+      triggerAsyncId() { return this.#trigger; }
+      emitDestroy() { return this; }
+      runInAsyncScope(f, t, ...a) { return f.apply(t, a); }
+      bind(f, t) { const r = this, b = function (...a) { return r.runInAsyncScope(f, t === undefined ? this : t, ...a); }; Object.defineProperties(b, { length: { value: f.length }, name: { value: 'bound' } }); return b; }
+      static bind(f, type, t) { return new this(type || 'bound-anonymous-fn').bind(f, t); }
+    };
+  }
+  // v8: serialize and deserialize in V8's own format (ValueSerializer, version 15), with Node's host objects
+  // for typed arrays and Buffers (lib/v8.js DefaultSerializer) -- the bytes Node writes. vitest's workers talk
+  // with it: circular references, undefined, Maps, errors.
+  function v8Module() {
+    const VIEWS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, DataView, null, BigInt64Array, BigUint64Array, G.Float16Array];
+    const ERRS = { EvalError: 'E', RangeError: 'R', ReferenceError: 'F', SyntaxError: 'S', TypeError: 'T', URIError: 'U' };
+    const FLAGS = 'gimyus';                                                // bit i: flag FLAGS[i]; 64 linear, 128 d, 256 v
+    const INDEX = /^(0|[1-9]\d*)$/;
+    const int32 = (v) => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
+    const cloneError = (v) => new Error(`${typeof v === 'symbol' ? v.toString() : typeof v === 'function' ? String(v) : `#<${Object.prototype.toString.call(v).slice(8, -1)}>`} could not be cloned.`);
+    const serialize = (value) => {
+      const out = [0xff, 15], ids = new Map();
+      const u8 = (b) => out.push(b);
+      const varint = (n) => { n = Number(n); do { let b = n % 128; n = Math.floor(n / 128); if (n) b |= 0x80; u8(b); } while (n); };
+      const tag = (c) => u8(c.charCodeAt(0));
+      const dbl = (d) => { for (const x of new Uint8Array(new Float64Array([d]).buffer)) u8(x); };
+      const raw = (bytes) => { for (const x of bytes) u8(x); };
+      const str = (t) => {
+        let one = true; for (let i = 0; i < t.length; i++) if (t.charCodeAt(i) > 255) { one = false; break; }
+        if (one) { tag('"'); varint(t.length); for (let i = 0; i < t.length; i++) u8(t.charCodeAt(i)); return; }
+        const n = t.length * 2, vl = n < 128 ? 1 : n < 16384 ? 2 : n < 2097152 ? 3 : n < 268435456 ? 4 : 5;
+        if ((out.length + 1 + vl) & 1) u8(0);                               // padding: the two-byte data aligned
+        tag('c'); varint(n); for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); u8(c & 255); u8(c >> 8); }
+      };
+      const bigint = (b) => {
+        const neg = b < 0n; if (neg) b = -b;
+        const digits = []; while (b > 0n) { digits.push(b & 0xffffffffffffffffn); b >>= 64n; }
+        varint((neg ? 1 : 0) + digits.length * 16);
+        for (let d of digits) for (let i = 0; i < 8; i++) { u8(Number(d & 255n)); d >>= 8n; }
+      };
+      const num = (v) => { if (int32(v)) { tag('I'); varint(((v << 1) ^ (v >> 31)) >>> 0); } else { tag('N'); dbl(v); } };
+      const key = (k) => { if (INDEX.test(k) && +k < 4294967295) num(+k); else str(k); };
+      const props = (o, keys) => { for (const k of keys) { key(k); write(o[k]); } return keys.length; };
+      const write = (v) => {
+        switch (typeof v) {
+          case 'undefined': return tag('_');
+          case 'boolean': return tag(v ? 'T' : 'F');
+          case 'number': return num(v);
+          case 'bigint': tag('Z'); return bigint(v);
+          case 'string': return str(v);
+          case 'symbol': case 'function': throw cloneError(v);
+        }
+        if (v === null) return tag('0');
+        if (ids.has(v)) { tag('^'); return varint(ids.get(v)); }
+        const cls = Object.prototype.toString.call(v).slice(8, -1);
+        if (/^(WeakMap|WeakSet|Promise|WeakRef|SharedArrayBuffer)$/.test(cls) || (G.MessagePort && v instanceof G.MessagePort)) throw cloneError(v);
+        ids.set(v, ids.size);
+        if (ArrayBuffer.isView(v)) {
+          const i = v instanceof N.Buffer ? 10 : VIEWS.findIndex((c) => c && cls === c.name);
+          if (i < 0) throw cloneError(v);
+          tag('\\'); varint(i); varint(v.byteLength); return raw(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+        }
+        if (Array.isArray(v)) {
+          const len = v.length, own = Object.keys(v), extra = own.filter((k) => !INDEX.test(k));
+          if (own.length - extra.length === len) {                         // no holes: dense, as a packed array
+            tag('A'); varint(len);
+            const doubles = len && v.every((x) => typeof x === 'number') && !v.every(int32);   // a double array: each a double
+            for (let i = 0; i < len; i++) if (doubles) { tag('N'); dbl(v[i]); } else write(v[i]);
+            const n = props(v, extra); tag('$'); varint(n); return varint(len);
+          }
+          tag('a'); varint(len); const n = props(v, own); tag('@'); varint(n); return varint(len);
+        }
+        if (cls === 'Date') { tag('D'); return dbl(v.getTime()); }
+        if (cls === 'RegExp') { tag('R'); str(v.source); let f = 0; for (const c of v.flags) f |= c === 'd' ? 128 : c === 'v' ? 256 : 1 << FLAGS.indexOf(c); return varint(f); }
+        if (cls === 'Map') { tag(';'); for (const [k, x] of v) { write(k); write(x); } tag(':'); return varint(v.size * 2); }
+        if (cls === 'Set') { tag("'"); for (const x of v) write(x); tag(','); return varint(v.size); }
+        if (cls === 'ArrayBuffer') { tag('B'); varint(v.byteLength); return raw(new Uint8Array(v)); }
+        if (cls === 'Boolean') return tag(v.valueOf() ? 'y' : 'x');
+        if (cls === 'Number') { tag('n'); return dbl(v.valueOf()); }
+        if (cls === 'BigInt') { tag('z'); return bigint(v.valueOf()); }
+        if (cls === 'String') { tag('s'); return str(v.valueOf()); }
+        if (cls === 'Error' || v instanceof Error) {
+          tag('r'); const t = ERRS[v.name]; if (t) tag(t);
+          const m = Object.getOwnPropertyDescriptor(v, 'message'); if (m && 'value' in m) { tag('m'); str(String(m.value)); }
+          const st = v.stack; if (typeof st === 'string') { tag('s'); str(st); }
+          if (Object.prototype.hasOwnProperty.call(v, 'cause')) { tag('c'); write(v.cause); }
+          return tag('.');
+        }
+        tag('o'); const n = props(v, Object.keys(v)); tag('{'); return varint(n);
+      };
+      write(value);
+      return N.Buffer.from(new Uint8Array(out).buffer);                    // its own memory, as Node's releaseBuffer
+    };
+    const deserialize = (buf) => {
+      const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf), objs = [];
+      let p = 0;
+      const bad = () => new Error('Unable to deserialize cloned data.');
+      const varint = () => { let n = 0, m = 1, c; do { if (p >= b.length) throw bad(); c = b[p++]; n += (c & 127) * m; m *= 128; } while (c & 128); return n; };
+      const dbl = () => { const d = new DataView(b.buffer, b.byteOffset + p, 8).getFloat64(0, true); p += 8; return d; };
+      const bytes = (n) => { if (p + n > b.length) throw bad(); const r = Uint8Array.prototype.slice.call(b, p, p + n); p += n; return r; };
+      const bigint = () => { const f = varint(), n = f >> 1; let v = 0n; const r = bytes(n); for (let i = n - 1; i >= 0; i--) v = (v << 8n) | BigInt(r[i]); return f & 1 ? -v : v; };
+      const latin = (n) => { let t = ''; for (const c of bytes(n)) t += String.fromCharCode(c); return t; };
+      const keep = (o) => { objs.push(o); return o; };
+      const fill = (o, end) => { let n = 0; while (b[p] !== end.charCodeAt(0)) { const k = read(); o[k] = read(); n++; } p++; return n; };
+      const later = (make) => { const at = objs.length; objs.push(null); return (objs[at] = make()); };
+      const read = () => {
+        let c = String.fromCharCode(b[p++]);
+        while (c === '\0') c = String.fromCharCode(b[p++]);
+        switch (c) {
+          case '_': return undefined; case '0': return null; case 'T': return true; case 'F': return false;
+          case 'I': { const z = varint(); return (z >>> 1) ^ -(z & 1); }
+          case 'U': return varint();
+          case 'N': return dbl();
+          case 'Z': return bigint();
+          case '"': return latin(varint());
+          case 'S': return new TextDecoder().decode(bytes(varint()));
+          case 'c': { const r = bytes(varint()); let t = ''; for (let i = 0; i < r.length; i += 2) t += String.fromCharCode(r[i] | (r[i + 1] << 8)); return t; }
+          case '^': return objs[varint()];
+          case 'o': { const o = keep({}); fill(o, '{'); varint(); return o; }
+          case 'A': { const n = varint(), a = keep(new Array(n)); for (let i = 0; i < n; i++) { if (b[p] === 0x2d) { p++; continue; } a[i] = read(); } fill(a, '$'); varint(); varint(); return a; }
+          case 'a': { const n = varint(), a = keep(new Array(n)); fill(a, '@'); varint(); varint(); return a; }
+          case 'D': return keep(new Date(dbl()));
+          case 'R': return later(() => { const src = read(), f = varint(); let fl = f & 128 ? 'd' : ''; for (let i = 0; i < 6; i++) if (f & (1 << i)) fl += FLAGS[i]; if (f & 256) fl += 'v'; return new RegExp(src, fl); });
+          case ';': { const m = keep(new Map()); while (b[p] !== 0x3a) { const k = read(); m.set(k, read()); } p++; varint(); return m; }
+          case "'": { const t = keep(new Set()); while (b[p] !== 0x2c) t.add(read()); p++; varint(); return t; }
+          case 'B': return keep(bytes(varint()).buffer);
+          case 'y': return keep(Object(true)); case 'x': return keep(Object(false));
+          case 'n': return keep(Object(dbl())); case 'z': return keep(Object(bigint()));
+          case 's': return later(() => Object(read()));
+          case '\\': {
+            // as Node's: a view of the bytes given, where they are aligned for it; else of a copy
+            const i = varint(), n = varint(), C = i === 10 ? N.Buffer : VIEWS[i];
+            if (!C || p + n > b.length) throw bad();
+            const size = C.BYTES_PER_ELEMENT || 1, at = b.byteOffset + p; p += n;
+            const [ab, off] = at % size === 0 ? [b.buffer, at] : [b.buffer.slice(at, at + n), 0];
+            return keep(C === N.Buffer ? N.Buffer.from(ab, off, n) : C === DataView ? new DataView(ab, off, n) : new C(ab, off, n / size));
+          }
+          case 'r': return later(() => {
+            let C = Error, msg, stack, cause, has = false;
+            for (;;) {
+              const t = String.fromCharCode(varint());
+              if (t === '.') break;
+              if (t === 'm') msg = read(); else if (t === 's') stack = read(); else if (t === 'c') { cause = read(); has = true; }
+              else C = { E: EvalError, R: RangeError, F: ReferenceError, S: SyntaxError, T: TypeError, U: URIError }[t] || Error;
+            }
+            const e = Object.create(C.prototype);
+            if (msg !== undefined) Object.defineProperty(e, 'message', { value: msg, writable: true, configurable: true });
+            Object.defineProperty(e, 'stack', { value: stack, writable: true, configurable: true });
+            if (has) Object.defineProperty(e, 'cause', { value: cause, writable: true, configurable: true });
+            return e;
+          });
+          default: throw bad();
+        }
+      };
+      if (b[p] === 0xff) { p++; varint(); }
+      return read();
+    };
+    return { getHeapStatistics: () => ({ total_heap_size: 20e6, used_heap_size: 10e6, heap_size_limit: 2 ** 31 }), serialize, deserialize };
+  }
+  function vmModule() {
+    const contexts = new WeakSet();
+    const scopes = new WeakMap();
+    const scope = (ctx) => {
+      let p = scopes.get(ctx);
+      if (!p) scopes.set(ctx, p = new Proxy(ctx, { has: (t, k) => typeof k === 'string' && k !== 'eval' && k !== '__vmCode' && (k in t || !(k in globalThis)), get: (t, k) => (k === Symbol.unscopables ? undefined : t[k]) }));
+      return p;
+    };
+    const runIn = Function('__vmScope', '__vmCode', 'with (__vmScope) return eval(__vmCode);');   // __vmCode: not the context's
+    const name = (o) => (typeof o === 'string' ? o : o?.filename);
+    const src = (code, o) => String(code) + (name(o) ? `\n//# sourceURL=${name(o)}` : '');
+    const inThis = (code, o) => (0, eval)(src(code, o));
+    const inContext = (code, ctx, o) => {
+      if (!contexts.has(ctx)) throw N.nodeError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "contextifiedObject" argument must be an vm.Context');
+      return runIn.call(ctx, scope(ctx), src(code, o));
+    };
+    const createContext = (o = {}) => { contexts.add(o); return o; };
+    class Script {
+      constructor(code, o) { this.code = String(code); this.opts = o; }
+      runInThisContext() { return inThis(this.code, this.opts); }
+      runInContext(ctx) { return inContext(this.code, ctx, this.opts); }
+      runInNewContext(ctx = {}) { return inContext(this.code, createContext(ctx), this.opts); }
+      createCachedData() { return N.Buffer.alloc(0); }
+    }
+    return { Script, createContext, isContext: (o) => contexts.has(o), runInThisContext: inThis, runInContext: inContext,
+      runInNewContext: (code, ctx = {}, o) => inContext(code, createContext(ctx), o),
+      compileFunction: (code, params = [], o = {}) => {
+        const f = `(function (${params.join(', ')}) {\n${code}\n})`;
+        return o.parsingContext ? inContext(f, o.parsingContext, o) : inThis(f, o);
+      },
+      constants: { USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol('vm_dynamic_import_main_context_default'), DONT_CONTEXTIFY: Symbol('vm_context_no_contextify') } };
+  }
   const timersPromises = {
     setTimeout: (ms, v) => new Promise((r) => N.timers.setTimeout(r, ms, v)),
     setImmediate: (v) => new Promise((r) => N.timers.setImmediate(r, v)),
@@ -449,7 +759,9 @@ export function modules(N) {
   const messaging = () => {
     class MessagePort extends N.EventEmitter {
       constructor() { super(); this._q = []; this._other = null; this._closed = false; this._started = false; this._ref = true;
-        this.on('newListener', (e) => { if (e === 'message') { this._started = true; N.nextTick(() => this._drain()); } }); }
+        this.on('newListener', (e) => { if (e === 'message') { this._started = true; N.nextTick(() => this._drain()); } });
+        // its state out of sight, as a native port's: JSON.stringify gives {} (tinypool sends one to a forked child)
+        for (const k of Object.keys(this)) Object.defineProperty(this, k, { enumerable: false }); }
       postMessage(v) { const o = this._other; if (this._closed || !o || o._closed) return; o._q.push(G.structuredClone(v)); N.timers.setImmediate(() => o._drain()); }
       _drain() { if (!this._started) return; while (this._q.length && this.listenerCount('message')) { const m = this._q.shift(); this.emit('message', m); if (typeof this.onmessage === 'function') this.onmessage({ data: m }); } }
       start() { this._started = true; this._drain(); }
@@ -469,14 +781,15 @@ export function modules(N) {
     crypto: N.cryptoModule, events: N.EventEmitter, fs, 'fs/promises': fs.promises, module: null, os, path, 'path/posix': path, 'path/win32': path, process: N.process, querystring,
     readline, 'readline/promises': readline.promises, stream: N.stream, 'stream/promises': N.stream.promises, string_decoder: { StringDecoder: N.StringDecoder },
     timers: { ...N.timers, promises: timersPromises }, 'timers/promises': timersPromises, tty: { isatty: (fd) => N.scope(() => N.sys(54, fd, 0x5401, N.alloc(64)) >= 0), ReadStream: N.stream.Readable, WriteStream: N.stream.Writable },
-    url, util, 'util/types': types, v8: { getHeapStatistics: () => ({ total_heap_size: 20e6, used_heap_size: 10e6, heap_size_limit: 2 ** 31 }), serialize: (v) => N.Buffer.from(JSON.stringify(v)), deserialize: (b) => JSON.parse(b.toString()) },
-    vm: { runInThisContext: (code) => (0, eval)(code), runInNewContext: (code, ctx = {}) => Function(...Object.keys(ctx), `return eval(${JSON.stringify(String(code))})`)(...Object.values(ctx)), Script: class Script { constructor(c) { this.code = c; } runInThisContext() { return (0, eval)(this.code); } }, isContext: () => false, createContext: (o = {}) => o },
+    url, util, 'util/types': types, v8: v8Module(),
     worker_threads: { ...messaging(), ...N.workerThreads },
-    zlib: notYet('zlib'), http: notYet('http'), https: notYet('https'), net: notYet('net'), dgram: notYet('dgram'), dns: notYet('dns'), tls: notYet('tls'), http2: notYet('http2'),
+    zlib: notYet('zlib'), http: notYet('http'), https: notYet('https'), net: notYet('net'), dgram: notYet('dgram'), dns: notYet('dns'), tls: notYet('tls'),
+    http2: notYet('http2', { Http2ServerRequest: class Http2ServerRequest {}, Http2ServerResponse: class Http2ServerResponse {} }),   // @hono/node-server's instanceof
+    vm: vmModule(),
     // One process, the primary: no worker is forked (fork throws), but what a process manager sets up first is there (pm2's setupMaster).
     cluster: Object.assign(new N.EventEmitter(), { isPrimary: true, isMaster: true, isWorker: false, settings: {}, workers: {}, SCHED_NONE: 1, SCHED_RR: 2, schedulingPolicy: 2,
       setupPrimary(o = {}) { this.settings = { ...this.settings, ...o }; const s = this.settings; N.nextTick(() => this.emit('setup', s)); }, setupMaster(o) { this.setupPrimary(o); },
-      fork() { throw Object.assign(new Error('cluster.fork is not supported in MIRAGE: one process serves'), { code: 'ERR_NOT_SUPPORTED' }); }, disconnect(cb) { if (cb) N.nextTick(cb); } }), perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage: class AsyncLocalStorage { run(s, f, ...a) { this._s = s; try { return f(...a); } finally { this._s = undefined; } } getStore() { return this._s; } enterWith(s) { this._s = s; } }, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource: class AsyncResource { runInAsyncScope(f, t, ...a) { return f.apply(t, a); } } },
+      fork() { throw Object.assign(new Error('cluster.fork is not supported in MIRAGE: one process serves'), { code: 'ERR_NOT_SUPPORTED' }); }, disconnect(cb) { if (cb) N.nextTick(cb); } }), perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage: class AsyncLocalStorage { run(s, f, ...a) { this._s = s; try { return f(...a); } finally { this._s = undefined; } } getStore() { return this._s; } enterWith(s) { this._s = s; } }, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource: asyncResource() },
     diagnostics_channel: diagnostics(),
     punycode: { toASCII: (s) => s, toUnicode: (s) => s }, inspector: notYet('inspector'), repl: notYet('repl'), sea: { isSea: () => false }, test: notYet('test'), wasi: notYet('wasi'), trace_events: notYet('trace_events'), domain: notYet('domain'),
   };
@@ -560,7 +873,8 @@ export function modules(N) {
     if (parent && parent.children) parent.children.push(this);
   }
   Module._cache = Object.create(null);
-  Module.builtinModules = Object.keys(builtins).filter((k) => k !== 'module');
+  // Node 26's list as it gives it (jest's stack-utils asks for 'module' in it), whether MIRAGE has each one yet or not.
+  Module.builtinModules = ['_http_agent', '_http_client', '_http_common', '_http_incoming', '_http_outgoing', '_http_server', '_tls_common', '_tls_wrap', 'assert', 'assert/strict', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'dns/promises', 'domain', 'events', 'fs', 'fs/promises', 'http', 'http2', 'https', 'inspector', 'inspector/promises', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'punycode', 'querystring', 'readline', 'readline/promises', 'repl', 'stream', 'stream/consumers', 'stream/promises', 'stream/web', 'string_decoder', 'sys', 'timers', 'timers/promises', 'tls', 'trace_events', 'tty', 'url', 'util', 'util/types', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib', 'node:ffi', 'node:sea', 'node:sqlite', 'node:test', 'node:test/reporters'];
   Module.isBuiltin = (s) => { const n = String(s).replace(/^node:/, ''); return n in builtins && (!schemeOnly.has(n) || String(s).startsWith('node:')); };
   Module.wrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
   Module.wrap = (s) => Module.wrapper[0] + s + Module.wrapper[1];

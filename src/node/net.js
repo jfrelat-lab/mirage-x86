@@ -152,12 +152,14 @@ export function net(N) {
     setTimeout(ms, cb) { this.socket.setTimeout(ms, cb); return this; }
   }
   const httpDate = () => new Date().toUTCString();
-  class ServerResponse extends EE {
-    constructor(req, socket, keepAlive) {
-      super();
+  // A function, as Node's: light-my-request (fastify.inject) calls it on its own object and inherits from it.
+  function ServerResponse(req, socket, keepAlive) { EE.call(this); Response.prototype.init.call(this, req, socket, keepAlive); }
+  class Response extends EE {
+    // keepAlive undefined: a response made apart, keep-alive with no server timeout, as Node's
+    init(req, socket, keepAlive) {
       this.req = req; this.socket = socket; this.connection = socket; this.statusCode = 200; this.statusMessage = undefined;
       this._h = new Map(); this._hdr = null; this._sent = false; this.finished = false; this.writableEnded = false; this.writableFinished = false;
-      this.sendDate = true; this._keep = keepAlive; this._chunked = false; this._head = req.method === 'HEAD'; this._out = [];
+      this.sendDate = true; this._keep = keepAlive ?? true; this._server = keepAlive !== undefined; this._chunked = false; this._head = req.method === 'HEAD'; this._hasBody = true; this._out = [];
     }
     // A response made apart and given its socket (@fastify/websocket routes an upgrade with one), as Node's.
     assignSocket(socket) { this.socket = this.connection = socket; socket._httpMessage = this; this.emit('socket', socket); }
@@ -178,25 +180,23 @@ export function net(N) {
       this.statusCode = code; if (msg) this.statusMessage = msg;
       if (Array.isArray(headers)) for (let i = 0; i < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]);
       else if (headers) for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
-      this._len = this._clen === undefined ? null : this._clen;                    // only end() knows the length; otherwise chunked
-      this._hdr = `HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS[this.statusCode] || 'unknown'}\r\n`;
+      const len = this._clen === undefined ? null : this._clen;                     // only end() knows the length; otherwise chunked
+      const lines = [`HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS[this.statusCode] || 'unknown'}`];
+      for (const [, [n, v]] of this._h) for (const x of [].concat(v)) lines.push(`${n}: ${x}`);
+      if (this.sendDate && !this._h.has('date')) lines.push(`Date: ${httpDate()}`);
+      if (!this._h.has('connection')) lines.push(this._keep ? 'Connection: keep-alive' : 'Connection: close');
+      if (this._keep && this._server && !this._h.has('keep-alive')) lines.push('Keep-Alive: timeout=5');
+      const noBody = this.statusCode === 204 || this.statusCode === 304 || (this.statusCode >= 100 && this.statusCode < 200);
+      if (noBody || this._head) this._hasBody = false;
+      if (!noBody && !this._h.has('content-length') && !this._h.has('transfer-encoding')) {
+        if (len !== null) lines.push(`Content-Length: ${len}`); else { lines.push('Transfer-Encoding: chunked'); this._chunked = true; }
+      }
+      this._hdr = lines.join('\r\n') + '\r\n\r\n';                                  // Node's _header: what goes out first
       return this;
     }
     _implicitHeader() { this.writeHead(this.statusCode); }                          // through writeHead, which on-headers wraps
     flushHeaders() { if (!this._hdr) this._implicitHeader(); this._sendHead(); }
-    _sendHead() {
-      if (this._sent) return; this._sent = true;
-      const len = this._len, lines = [`HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS[this.statusCode] || 'unknown'}`];
-      for (const [, [n, v]] of this._h) for (const x of [].concat(v)) lines.push(`${n}: ${x}`);
-      if (this.sendDate && !this._h.has('date')) lines.push(`Date: ${httpDate()}`);
-      if (!this._h.has('connection')) lines.push(this._keep ? 'Connection: keep-alive' : 'Connection: close');
-      if (this._keep && !this._h.has('keep-alive')) lines.push('Keep-Alive: timeout=5');
-      const noBody = this.statusCode === 204 || this.statusCode === 304 || (this.statusCode >= 100 && this.statusCode < 200);
-      if (!noBody && !this._h.has('content-length') && !this._h.has('transfer-encoding')) {
-        if (len !== null) lines.push(`Content-Length: ${len}`); else { lines.push('Transfer-Encoding: chunked'); this._chunked = true; }
-      }
-      this.socket.write(lines.join('\r\n') + '\r\n\r\n');
-    }
+    _sendHead() { if (this._sent) return; this._sent = true; this.socket.write(this._hdr); }
     write(chunk, enc, cb) {
       if (typeof enc === 'function') { cb = enc; enc = undefined; }
       if (this.writableEnded) { const e = N.nodeError(Error, 'ERR_STREAM_WRITE_AFTER_END', 'write after end'); N.nextTick(() => this.emit('error', e)); return false; }
@@ -229,6 +229,10 @@ export function net(N) {
     setTimeout(ms, cb) { this.socket.setTimeout(ms, cb); return this; }
     get writable() { return !this.writableEnded; }
   }
+  ServerResponse.prototype = Object.create(EE.prototype, Object.getOwnPropertyDescriptors(Response.prototype));
+  delete ServerResponse.prototype.init;
+  Object.defineProperty(ServerResponse.prototype, 'constructor', { value: ServerResponse, writable: true, configurable: true });
+  Object.setPrototypeOf(ServerResponse, EE);
   // One connection: requests read one after the other (keep-alive), each answered before the next is parsed.
   const serve = (server, socket) => {
     let buf = Buffer.alloc(0), cur = null, busy = false, ended = false;

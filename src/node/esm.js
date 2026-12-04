@@ -611,6 +611,20 @@ export function esm(N) {
   };
   /** A CommonJS source with import() and import.meta's uses rewritten, or null when it has none. */
   const cjsDynamic = (src) => { if (!/\bimport\s*\(/.test(src) || !codeImports(src)) return null; try { return transform(src, true).body; } catch { return null; } };
+  // new Function with import() in its body (vite's and tinypool's way to load a module from CommonJS): the
+  // body's import() made the loader's, resolved from the working directory as Node resolves one with no referrer.
+  {
+    const G = N.global, Native = G.Function;
+    const load = (spec, o) => dynamicImport(spec, N.process.cwd() + '/[eval]', o);
+    const F = function Function(...a) {
+      const body = a.length ? String(a[a.length - 1]) : '', t = cjsDynamic(body);
+      if (t === null) return Native(...a);
+      return Native('__mI', `return function anonymous(${a.slice(0, -1).join(',')}\n) {\n${t}\n}`)(load);
+    };
+    Object.defineProperty(F, 'prototype', { value: Native.prototype });
+    Object.defineProperty(F, 'length', { value: 1 });
+    Object.defineProperty(G, 'Function', { value: F, writable: true, configurable: true, enumerable: false });
+  }
   N.esm = { isModuleSyntax, formatOf, requireESM, runMain, cjsDynamic, dynamicImport, isNamespace: (v) => namespaces.has(v), lex, transform };
   if (N.util && N.util.types) N.util.types.isModuleNamespaceObject = (v) => namespaces.has(v);
 }

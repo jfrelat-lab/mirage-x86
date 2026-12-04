@@ -81,7 +81,8 @@ export function process(N) {
   const watchers = new Set();
   N.watch = (w) => { watchers.add(w); return () => watchers.delete(w); };
   N.refs = 0;
-  const alive = () => immediates.some((i) => i._ref) || [...timers].some((t) => t._ref) || [...watchers].some((w) => w.ref !== false) || N.refs > 0 || ticks.length > 0;
+  let hostJobs = 0;                                                     // the host's promises that keep the loop alive (WebAssembly's compiles)
+  const alive = () => immediates.some((i) => i._ref) || [...timers].some((t) => t._ref) || [...watchers].some((w) => w.ref !== false) || N.refs > 0 || hostJobs > 0 || ticks.length > 0;
   const nextDeadline = () => { let at = Infinity; for (const t of timers) if (t._ref || true) at = Math.min(at, t._at); return at; };
   // With children (src/node/child.js: N.kids, N.reap), the wait is MIRAGE's WAIT -- poll, which a child's
   // end interrupts -- and the children that ended are seen after it.
@@ -129,6 +130,17 @@ export function process(N) {
       return r;
     } });
   }
+  // WebAssembly's compile and instantiate settle on the host's loop too, and keep Node's alive meanwhile
+  // (sql.js reads its .wasm and instantiates it before it gives the program its module).
+  const W = N.global.WebAssembly;
+  if (W) for (const k of ['compile', 'instantiate', 'compileStreaming', 'instantiateStreaming']) {
+    const f = W[k]; if (typeof f !== 'function') continue;
+    Object.defineProperty(W, k, { configurable: true, writable: true, value: { [k](...a) {
+      const p = Reflect.apply(f, W, a), done = () => { hostJobs--; asyncCap = 1; };
+      hostJobs++; p.then(done, done);
+      return p;
+    } }[k] });
+  }
   /** The loop: timers, what the kernel says is ready, immediates -- until nothing keeps it alive. */
   N.loop = async () => {
     await settle();
@@ -140,9 +152,9 @@ export function process(N) {
       }
       const deadline = nextDeadline();
       let ms = immediates.length || ticks.length ? 0 : deadline === Infinity ? -1 : Math.max(0, deadline - mono());
-      if (asyncWaits && ms !== 0) { ms = ms < 0 ? asyncCap : Math.min(ms, asyncCap); asyncCap = Math.min(64, asyncCap * 2); }
+      if ((asyncWaits || hostJobs) && ms !== 0) { ms = ms < 0 ? asyncCap : Math.min(ms, asyncCap); asyncCap = Math.min(64, asyncCap * 2); }
       for (const [w, rev] of wait(ms)) { if (watchers.has(w)) { try { w.ready(rev); } catch (e) { uncaught(e); } await settle(); } }
-      if (asyncWaits) await settle();                                    // a turn of the host's: where a waitAsync settles
+      if (asyncWaits || hostJobs) await settle();                                    // a turn of the host's: where a waitAsync settles
       if (N.kids && N.reap) { N.reap(); await settle(); }
       await runImmediates();
     }
@@ -358,10 +370,18 @@ export function process(N) {
     return c;
   };
   const console = makeConsole(() => proc.stdout, () => proc.stderr);
-  console.Console = function Console(out, err, ignoreErrors) {
-    if (out && typeof out.write !== 'function' && out.stdout) { const o = out; return makeConsole(o.stdout, o.stderr || o.stdout, o); }
-    return makeConsole(out, err || out);
-  };
+  // A class, as Node's: its methods on the prototype, each bound on the instance to what the instance has, a
+  // subclass's own first (jest's BufferedConsole extends it and adds getBuffer).
+  const kConsole = Symbol('kConsole');
+  function Console(out, err, ignoreErrors) {
+    if (!new.target) return new Console(out, err, ignoreErrors);
+    let opts = {};
+    if (out && typeof out.write !== 'function' && out.stdout) { opts = out; out = opts.stdout; err = opts.stderr; }
+    this[kConsole] = makeConsole(out, err || out, opts);
+    for (const k of Object.keys(Console.prototype)) this[k] = this[k].bind(this);
+  }
+  for (const k of Object.keys(console)) Console.prototype[k] = function (...a) { return this[kConsole][k](...a); };
+  console.Console = Console;
   N.console = console;
 
   // console.table, as Node draws it (lib/internal/cli_table.js).

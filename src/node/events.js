@@ -87,13 +87,41 @@ export function events(N) {
   P.eventNames = function () { return this._eventsCount > 0 ? Reflect.ownKeys(this._events) : []; };
   EventEmitter.listenerCount = (em, type) => em.listenerCount(type);
   EventEmitter.EventEmitter = EventEmitter;
+  // An emitter with its async resource (vitest's tinypool): its listeners run in the scope it was made in.
+  let asyncIds = 1;
+  EventEmitter.EventEmitterAsyncResource = class EventEmitterAsyncResource extends EventEmitter {
+    #id = ++asyncIds;
+    get asyncId() { return this.#id; }
+    get triggerAsyncId() { return 1; }
+    get asyncResource() { const self = this; return { eventEmitter: self, asyncId: () => self.#id, triggerAsyncId: () => 1, runInAsyncScope: (f, t, ...a) => f.apply(t, a), emitDestroy() { return this; } }; }
+    emitDestroy() {}
+  };
   EventEmitter.usingDomains = false;
-  EventEmitter.once = (em, name) => new Promise((resolve, reject) => {
-    const onError = (err) => { em.removeListener(name, onEvent); reject(err); };
-    const onEvent = (...args) => { if (name !== 'error') em.removeListener('error', onError); resolve(args); };
-    em.once(name, onEvent);
-    if (name !== 'error') em.once('error', onError);
-  });
+  // As Node's: an emitter or an EventTarget, or anything with on/once (tinypool's ProcessWorker has no
+  // removeListener), and an AbortSignal.
+  const addTo = (em, name, f, once) => {
+    if (typeof em.on === 'function') { if (once) em.once(name, f); else em.on(name, f); }
+    else if (typeof em.addEventListener === 'function') em.addEventListener(name, f, { once });
+    else throw N.invalidArg('emitter', 'an instance of EventEmitter or EventTarget', em);
+  };
+  const removeFrom = (em, name, f) => {
+    if (typeof em.removeListener === 'function') em.removeListener(name, f);
+    else if (typeof em.removeEventListener === 'function') em.removeEventListener(name, f);
+    else throw N.invalidArg('emitter', 'an instance of EventEmitter or EventTarget', em);
+  };
+  const abortError = (signal) => Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: signal?.reason });
+  EventEmitter.once = async (em, name, options = {}) => {
+    const { signal } = options;
+    if (signal?.aborted) throw abortError(signal);
+    return new Promise((resolve, reject) => {
+      const errorListener = (err) => { removeFrom(em, name, resolver); if (signal) removeFrom(signal, 'abort', onAbort); reject(err); };
+      const resolver = (...args) => { if (typeof em.removeListener === 'function') em.removeListener('error', errorListener); if (signal) removeFrom(signal, 'abort', onAbort); resolve(args); };
+      const onAbort = () => { removeFrom(em, name, resolver); removeFrom(em, 'error', errorListener); reject(abortError(signal)); };
+      addTo(em, name, resolver, true);
+      if (name !== 'error' && typeof em.once === 'function') em.once('error', errorListener);
+      if (signal) addTo(signal, 'abort', onAbort, true);
+    });
+  };
   EventEmitter.on = (em, name) => {
     const queue = [], waiting = [];
     em.on(name, (...args) => { if (waiting.length) waiting.shift()({ value: args, done: false }); else queue.push(args); });

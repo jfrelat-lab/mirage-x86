@@ -1,0 +1,146 @@
+{
+ "acorn": {
+  "status": 0,
+  "out": "[ 'VariableDeclaration', 'ExportNamedDeclaration' ] [\"Identifier\",\"AssignmentPattern\"]\n"
+ },
+ "ajv": {
+  "status": 0,
+  "out": "true false [ '/n must be >= 1' ]\n"
+ },
+ "boxen": {
+  "status": 0,
+  "out": "╔═══ npm ════╗\n║            ║\n║   MIRAGE   ║\n║            ║\n╚════════════╝\n"
+ },
+ "chalk": {
+  "status": 0,
+  "out": "\"\\u001b[31m\\u001b[1mred\\u001b[22m\\u001b[39m\\u001b[44m\\u001b[37m on blue \\u001b[39m\\u001b[49m\\u001b[38;2;255;136;0morange\\u001b[39m\"\n0 plain when piped\n"
+ },
+ "cheerio": {
+  "status": 0,
+  "out": "[ 'ONE', 'two' ] <ul id=\"l\"><li class=\"a first\">ONE</li><li>two</li></ul>\n"
+ },
+ "commander": {
+  "status": 0,
+  "out": "{ name: 'MIRAGE', verbose: true } [ 'a.txt', 'b.txt' ]\nUsage: demo [options] [files...]\n\nOptions:\n  -n, --name <name>  who (default: \"world\")\n  -v, --verbose\n  -h, --help         display help for command\n\n"
+ },
+ "cowsay": {
+  "status": 0,
+  "out": " _________________\n< MIRAGE runs npm >\n -----------------\n        \\   ^__^\n         \\  (oo)\\_______\n            (__)\\       )\\/\\\n                ||----w |\n                ||     ||\n _____\n( moo )\n -----\n   o\n    o\n        .--.\n       |o_o |\n       |:_/ |\n      //   \\ \\\n     (|     | )\n    /'\\_   _/`\\\n    \\___)=(___/\n\n"
+ },
+ "date-fns": {
+  "status": 0,
+  "out": "2024-03-01 Friday 424 10 days\n"
+ },
+ "dayjs": {
+  "status": 0,
+  "out": "2024-02-29 12:34:56 Thursday 2025-02-28 2024-02-01T00:00:00.000Z\n2 months ago 1520 true false\n"
+ },
+ "ejs": {
+  "status": 0,
+  "out": "<ul><li>a</li><li>&lt;b&gt;</li></ul>\n<h1>MIRAGE</h1>\n<p>included</p>\n\n"
+ },
+ "esbuild": {
+  "status": 0,
+  "out": "var __defProp = Object.defineProperty;\nvar __getOwnPropDesc = Object.getOwnPropertyDescriptor;\nvar __getOwnPropNames = Object.getOwnPropertyNames;\nvar __hasOwnProp = Object.prototype.hasOwnProperty;\nvar __export = (target, all) => {\n  for (var name in all)\n    __defProp(target, name, { get: all[name], enumerable: true });\n};\nvar __copyProps = (to, from, except, desc) => {\n  if (from && typeof from === \"object\" || typeof from === \"function\") {\n    for (let key of __getOwnPropNames(from))\n      if (!__hasOwnProp.call(to, key) && key !== except)\n        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });\n  }\n  return to;\n};\nvar __toCommonJS = (mod) => __copyProps(__defProp({}, \"__esModule\", { value: true }), mod);\nvar stdin_exports = {};\n__export(stdin_exports, {\n  f: () => f\n});\nmodule.exports = __toCommonJS(stdin_exports);\nconst x = 1;\nconst f = (a) => a + x;\n\nvar o=r=>r*21;console.log(o(2));\n\n"
+ },
+ "eslint": {
+  "status": 0,
+  "out": "[\n  [ 'no-var', 1, 1, 'Unexpected var, use let or const instead.' ],\n  [ 'eqeqeq', 1, 18, \"Expected '===' and instead saw '=='.\" ],\n  [ 'no-undef', 1, 26, \"'y' is not defined.\" ]\n]\n"
+ },
+ "express": {
+  "status": 0,
+  "out": "200 application/json; charset=utf-8 {\"hi\":\"mirage\",\"q\":{\"x\":\"1\"}}\n"
+ },
+ "fastify": {
+  "status": 0,
+  "out": "/ 200 {\"hello\":\"world\"}\n/echo 200 {\"twice\":42}\n/echo 400 {\"statusCode\":400,\"code\":\"FST_ERR_VALIDATION\",\"error\":\"Bad Request\",\"message\":\"body/n must be integer\"}\nlistening number\n"
+ },
+ "figlet": {
+  "status": 0,
+  "out": "  __  __ ___ ____      _    ____ _____\n |  \\/  |_ _|  _ \\    / \\  / ___| ____|\n | |\\/| || || |_) |  / _ \\| |  _|  _|\n | |  | || ||  _ <  / ___ \\ |_| | |___\n |_|  |_|___|_| \\_\\/_/   \\_\\____|_____|\n\n\n   ____  ____  ____ ___\n  / __ \\/ __ \\/ __ `__ \\\n / / / / /_/ / / / / / /\n/_/ /_/ .___/_/ /_/ /_/\n     /_/\n"
+ },
+ "handlebars": {
+  "status": 0,
+  "out": "<li>ADA (36)</li><li>ALAN (41)</li>\n"
+ },
+ "hono": {
+  "status": 0,
+  "out": "Failed to find Response internal state key\n/ 200 Hello Hono!\n/json/21 200 {\"n\":42}\n/nope 404 404 Not Found\n"
+ },
+ "jest": {
+  "status": 0,
+  "out": "PASS ./sum.test.js\n  ✓ adds (T)\n  ✓ objects (T)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime: T\nRan all test suites.\n"
+ },
+ "js-yaml": {
+  "status": 0,
+  "out": "{ name: 'mirage', list: [ 1, 2, 3 ], nested: { a: true, b: null } } a: 1\nb:\n  - x\n  - c: 'y'\n\n"
+ },
+ "koa": {
+  "status": 0,
+  "out": "200 yes {\"id\":\"7\"}\n"
+ },
+ "lodash": {
+  "status": 0,
+  "out": "[ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] { '3': [ 'one', 'two' ], '5': [ 'three' ] }\nhello MIRAGE! fooBarBaz true\n{ a: [ { b: 2, c: 3 } ] } [ 'a', 'b' ]\n"
+ },
+ "marked": {
+  "status": 0,
+  "out": "<h1>MIRAGE</h1>\n<p>Runs <strong>npm</strong> and <code>node</code>.</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n\n"
+ },
+ "minimist": {
+  "status": 0,
+  "out": "{ _: [ 'rest', '-y' ], x: 3, name: 'mirage', color: false }\n"
+ },
+ "mocha": {
+  "status": 1,
+  "out": "\n\n  .!,\n\n  1 passing (T)\n  1 pending\n  1 failing\n\n  1) math\n       fails:\n\n      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   a: 1\n-   a: 2\n  }\n\n      + expected - actual\n\n       {\n      -  \"a\": 1\n      +  \"a\": 2\n       }\n\n\n\n\n"
+ },
+ "prettier": {
+  "status": 0,
+  "out": "const x = { a: 1, b: [1, 2, 3] };\nfunction f(a) {\n  return a + 1;\n}\n\na {\n  color: red;\n  margin: 0 auto;\n}\n\n"
+ },
+ "pug": {
+  "status": 0,
+  "out": "\n<ul>\n  <li class=\"item\">1</li>\n  <li class=\"item\">2</li>\n</ul>\n<p>Hello MIRAGE</p>\n"
+ },
+ "rollup": {
+  "status": 0,
+  "out": "'use strict';\n\nconst twice = (n) => n * 2;\n\nconsole.log(twice(21));\n\n"
+ },
+ "semver": {
+  "status": 0,
+  "out": "true 1.2.3 1.2.3-beta.2 SemVer {\n  options: {},\n  loose: false,\n  includePrerelease: false,\n  raw: '2.0.0',\n  major: 2,\n  minor: 0,\n  patch: 0,\n  prerelease: [],\n  build: [],\n  version: '2.0.0'\n}\n"
+ },
+ "sql.js": {
+  "status": 0,
+  "out": "[{\"columns\":[\"id\",\"upper(name)\"],\"values\":[[1,\"ADA\"],[2,\"ALAN\"],[3,\"GRACE\"]]}]\n"
+ },
+ "terser": {
+  "status": 0,
+  "out": "console.log(1+2);\n"
+ },
+ "typescript": {
+  "status": 0,
+  "out": "hello MIRAGE (1) Green\n"
+ },
+ "uuid": {
+  "status": 0,
+  "out": "true 4 36 2d4ac683-d574-548e-8eab-956e11e8319b\n"
+ },
+ "vitest": {
+  "status": 0,
+  "out": "\n RUN  v3.0.9 /w\n\n ✓ sum.test.mjs (2 tests) T\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n   Start at  HH:MM:SS\n   Duration  T (transform T, setup T, collect T, tests T, environment T, prepare T)\n\n"
+ },
+ "webpack": {
+  "status": 0,
+  "out": "2 modules\nbundled 42\n"
+ },
+ "yargs": {
+  "status": 0,
+  "out": "8080 true [ 'serve', 'x' ]\n"
+ },
+ "zod": {
+  "status": 0,
+  "out": "{ name: 'Ada', age: 36 }\nfalse [\n  'name: String must contain at least 2 character(s)',\n  'age: Number must be greater than 0',\n  'email: Invalid email'\n]\n"
+ }
+}

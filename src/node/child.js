@@ -67,7 +67,7 @@ export function child(N) {
       else if (s === 'inherit') out.push(['fd', i]);
       else if (typeof s === 'number') out.push(['fd', s]);
       else if (s && typeof s === 'object' && typeof s.fd === 'number') out.push(['fd', s.fd]);
-      else if (s === 'ipc') throw nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'child_process IPC is not available in MIRAGE yet');
+      else if (s === 'ipc') { if (out.some((x) => x[0] === 'ipc')) throw nodeError(Error, 'ERR_IPC_ONE_PIPE', 'Child process can have only one IPC pipe'); out.push(['ipc']); }
       else throw nodeError(TypeError, 'ERR_INVALID_ARG_VALUE', `The argument 'stdio' is invalid. Received ${N.inspect(s)}`);
     }
     return out;
@@ -78,16 +78,26 @@ export function child(N) {
    */
   const make = (n, stdio) => {
     const ends = [], map = [], drop = [];
+    const two = () => scope(() => { const p = alloc(8); const e = sys(42, p); if (e < 0) throw uvError(e, 'pipe'); return [N.i32(p), N.i32(p + 4)]; });
+    let ipcOut = -1;
     for (let i = 0; i < stdio.length; i++) {
       const [kind, fd] = stdio[i];
       if (kind === 'pipe') {
         const [r, w] = scope(() => { const p = alloc(8); const e = sys(42, p); if (e < 0) throw uvError(e, 'pipe'); return [N.i32(p), N.i32(p + 4)]; });
         if (i === 0) { map.push(r); drop.push(r); ends.push({ fd: w, readable: false }); } else { map.push(w); drop.push(w); ends.push({ fd: r, readable: true }); }
+      } else if (kind === 'ipc') {
+        // Node's channel is a socketpair at this descriptor; here two pipes: parent -> child at it, child ->
+        // parent after the last entry (MIRAGE_NODE_CHANNEL_OUT), both read by the child's HLE node.
+        const [pr, pw] = two(), [cr, cw] = two();
+        map.push(pr); drop.push(pr, cw); ipcOut = cw; ends.push({ ipc: true, rfd: cr, wfd: pw });
+        n = { ...n, envPairs: [...n.envPairs.filter((e) => !/^(NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|MIRAGE_NODE_CHANNEL_OUT)=/.test(e)),
+          `NODE_CHANNEL_FD=${i}`, `NODE_CHANNEL_SERIALIZATION_MODE=${n.options.serialization === 'advanced' ? 'advanced' : 'json'}`, `MIRAGE_NODE_CHANNEL_OUT=${stdio.length}`] };
       } else if (kind === 'ignore') {
         const d = scope(() => sys(5, str('/dev/null'), 2, 0));
         map.push(d); drop.push(d); ends.push(null);
       } else { map.push(fd); ends.push(null); }
     }
+    if (ipcOut >= 0) map.push(ipcOut);
     const path = which(n.file, n.env);
     const r = scope(() => {
       const ptrs = (list) => { const a = alloc(4 * (list.length + 1)); const p = list.map((s) => str(s)); p.forEach((v, i) => N.setU32(a + 4 * i, v)); N.setU32(a + 4 * list.length, 0); return a; };
@@ -96,7 +106,7 @@ export function child(N) {
       return sys(SPAWN, pp, av, ev, cw, m, map.length);
     });
     for (const d of drop) close(d);
-    if (r < 0) { for (const e of ends) if (e) close(e.fd); return { error: r, ends: ends.map(() => null) }; }
+    if (r < 0) { for (const e of ends) if (e) { if (e.ipc) { close(e.rfd); close(e.wfd); } else close(e.fd); } return { error: r, ends: ends.map(() => null) }; }
     return { pid: r, ends };
   };
   const statusOf = (st) => ((st & 0x7f) === 0 ? { code: (st >> 8) & 0xff, signal: null } : { code: null, signal: SIGNAME[st & 0x7f] || null });
@@ -138,6 +148,54 @@ export function child(N) {
     return s;
   };
 
+  // ---- the IPC channel: messages as JSON lines (Node's 'json' serialization), both ways ------------
+  // `owner` is the ChildProcess (the parent's side) or process (the child's): send, connected, disconnect,
+  // channel and the 'message' and 'disconnect' events are put on it. `refd`: whether it keeps the loop alive.
+  const channel = (owner, rfd, wfd, refd) => {
+    let buf = '', unrefd = false, open = true, stop = null;
+    const dec = new N.StringDecoder('utf8');
+    sys(55, rfd, 4, 0x800);                                                  // F_SETFL O_NONBLOCK
+    const gone = () => {
+      if (!open) return; open = false; owner.connected = false;
+      if (stop) { stop(); stop = null; } close(rfd); close(wfd);
+      N.nextTick(() => { owner.emit('disconnect'); if (owner._maybeClose) owner._maybeClose(); });
+    };
+    const lines = (text) => {
+      buf += text;
+      for (let k; (k = buf.indexOf('\n')) >= 0;) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        if (!line) continue;
+        let m; try { m = JSON.parse(line); } catch (e) { N.uncaught(e); continue; }
+        if (m && typeof m === 'object' && typeof m.cmd === 'string' && m.cmd.startsWith('NODE_')) { if (m.cmd === 'NODE_DISCONNECT') gone(); continue; }
+        owner.emit('message', m, undefined);
+      }
+    };
+    stop = N.watch({ fd: rfd, events: 1, get ref() { return !unrefd && refd(); }, ready: () => {
+      const b = Buffer.allocUnsafe(65536);
+      for (;;) {
+        let k; try { k = N.fsio.readSync(rfd, b, 0, 65536, null); } catch (e) { if (e.code === 'EAGAIN') return; k = 0; }
+        if (!k) { lines(dec.end()); gone(); return; }
+        lines(dec.write(b.subarray(0, k)));
+      }
+    } });
+    owner.connected = true;
+    owner.channel = { fd: rfd, ref() { unrefd = false; return this; }, unref() { unrefd = true; return this; }, hasRef() { return !unrefd && refd(); } };
+    owner.send = function send(message, handle, options, cb) {
+      if (typeof handle === 'function') { cb = handle; handle = undefined; } else if (typeof options === 'function') { cb = options; options = undefined; }
+      if (message === undefined) throw nodeError(TypeError, 'ERR_MISSING_ARGS', 'The "message" argument must be specified');
+      if (!open) { const e = nodeError(Error, 'ERR_IPC_CHANNEL_CLOSED', 'Channel closed'); if (cb) N.nextTick(cb, e); else N.nextTick(() => owner.emit('error', e)); return false; }
+      const b = Buffer.from(JSON.stringify(message) + '\n');
+      try { for (let at = 0; at < b.length;) { const k = N.fsio.writeSync(wfd, b, at, b.length - at, null); if (k <= 0) break; at += k; } } catch (e) { if (cb) N.nextTick(cb, e); return false; }
+      if (cb) N.nextTick(cb, null);
+      return true;
+    };
+    owner.disconnect = function disconnect() {
+      if (!open) { owner.emit('error', nodeError(Error, 'ERR_IPC_DISCONNECTED', 'IPC channel is already disconnected')); return; }
+      gone();
+    };
+  };
+  N.ipcChannel = channel;
+
   // ---- ChildProcess ---------------------------------------------------------------------------------
   const kids = new Map();
   class ChildProcess extends EventEmitter {
@@ -154,7 +212,9 @@ export function child(N) {
       this.spawnfile = n.file; this.spawnargs = n.args;
       const made = make(n, stdio);
       this._handle = made.error ? null : { pid: made.pid, ref: true };
-      this.stdio = made.ends.map((e) => (e ? (e.readable ? reader(e.fd) : writer(e.fd)) : null));
+      const ipc = made.ends.find((e) => e && e.ipc);
+      this.stdio = made.ends.map((e) => (e && !e.ipc ? (e.readable ? reader(e.fd) : writer(e.fd)) : null));
+      if (ipc) { this._closesNeeded++; channel(this, ipc.rfd, ipc.wfd, () => true); }
       this.stdin = this.stdio[0] || null; this.stdout = this.stdio[1] || null; this.stderr = this.stdio[2] || null;
       for (let i = 1; i < this.stdio.length; i++) if (this.stdio[i]) { this._closesNeeded++; this.stdio[i].on('close', () => this._maybeClose()); }
       if (made.error) {
@@ -323,7 +383,30 @@ export function child(N) {
   const kCustom = Symbol.for('nodejs.util.promisify.custom');
   Object.defineProperty(exec, kCustom, { value: promised(exec), enumerable: false });
   Object.defineProperty(execFile, kCustom, { value: promised(execFile), enumerable: false });
-  const fork = () => { throw nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'child_process.fork is not available in MIRAGE yet'); };
+  // fork: node again, on a module, with the IPC channel (Node's lib/child_process.js fork).
+  const fork = (modulePath, args, options) => {
+    if (modulePath instanceof URL) modulePath = N.fileURLToPath(modulePath);
+    if (typeof modulePath !== 'string') throw invalidArg('modulePath', 'of type string or an instance of URL', modulePath);
+    if (args == null) args = [];
+    else if (!Array.isArray(args)) { options = args; args = []; }
+    options = { ...(options || {}) };
+    const execArgv = options.execArgv || proc.execArgv;
+    args = [...execArgv, modulePath, ...args];
+    let stdio = options.stdio;
+    if (typeof stdio === 'string') stdio = stdio === 'ignore' || stdio === 'pipe' || stdio === 'overlapped' ? [stdio, stdio, stdio, 'ipc'] : stdio === 'inherit' ? [0, 1, 2, 'ipc'] : stdio;
+    else if (!Array.isArray(stdio)) stdio = options.silent ? ['pipe', 'pipe', 'pipe', 'ipc'] : [0, 1, 2, 'ipc'];
+    else if (!stdio.includes('ipc')) throw nodeError(Error, 'ERR_CHILD_PROCESS_IPC_REQUIRED', "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio");
+    options.stdio = stdio; options.shell = false;
+    return spawn(options.execPath || proc.execPath, args, options);
+  };
 
+  // The child's side: a node started by fork, its channel on the descriptors its parent named.
+  {
+    const env = proc.env, inFd = env.NODE_CHANNEL_FD, outFd = env.MIRAGE_NODE_CHANNEL_OUT;
+    if (inFd !== undefined && outFd !== undefined) {
+      delete env.NODE_CHANNEL_FD; delete env.NODE_CHANNEL_SERIALIZATION_MODE; delete env.MIRAGE_NODE_CHANNEL_OUT;
+      channel(proc, +inFd, +outFd, () => proc.listenerCount('message') > 0 || proc.listenerCount('disconnect') > 0);
+    }
+  }
   N.childProcess = { ChildProcess, spawn, spawnSync, exec, execSync, execFile, execFileSync, fork, _forkChild: fork };
 }

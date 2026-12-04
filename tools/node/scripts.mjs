@@ -775,5 +775,179 @@ const sleep = promisify(setTimeout), soon = promisify(setImmediate);
 sleep(20, 'slept').then((v) => console.log(v, sleep === require('timers/promises').setTimeout));
 soon('soon').then((v) => console.log(v));
 ` } },
+  // fastify.inject (light-my-request): a ServerResponse called on another object and inherited from, its
+  // _header (the head as sent) and _hasBody.
+  callresponse: { files: { 'main.js': `
+const http = require('http'), util = require('util'), EE = require('events'), { Writable } = require('stream');
+// light-my-request (fastify.inject): its Response calls ServerResponse on itself and inherits from it
+function R(req) { http.ServerResponse.call(this, req); this.mine = 1; this.assignSocket(new Writable({ write(c, e, cb) { cb(); } })); }
+util.inherits(R, http.ServerResponse);
+const q = (method) => ({ method, httpVersion: '1.1', httpVersionMajor: 1, httpVersionMinor: 1, headers: {} });
+const r = new R(q('GET'));
+console.log(r instanceof http.ServerResponse, r instanceof EE, r.statusCode, r.mine, r.headersSent);
+r.setHeader('X-A', '1'); r.writeHead(201);
+console.log(JSON.stringify(r._header.replace(/Date: .*\\r\\n/, 'Date: D\\r\\n')), r.headersSent, r._hasBody);
+const h = new R(q('HEAD')); h.writeHead(200); console.log('head body', h._hasBody);
+const n = new R(q('GET')); n.writeHead(204); console.log('204 body', n._hasBody);
+class S extends http.ServerResponse { constructor(rq) { super(rq); this.s = 2; } }
+const s = new S(q('GET')); console.log(s instanceof http.ServerResponse, s.s, http.ServerResponse.prototype.constructor === http.ServerResponse);
+` } },
+  // jest's environment (vm contexts), vitest's pool (EventEmitterAsyncResource), @hono/node-server (http2's classes).
+  vmcontexts: { files: { 'main.js': `
+const vm = require('vm'), events = require('events'), http2 = require('http2');
+// jest's environment: a context, its global got by running 'this' in it, globals put on it, module wrappers run in it
+const ctx = vm.createContext({ shared: 1 });
+const g = vm.runInContext('this', ctx);
+console.log(typeof g, vm.isContext(ctx), vm.isContext({}));
+g.console = console; g.answer = 41; console.log('mirrored', ctx.answer);
+const wrap = vm.runInContext('({ "Object.<anonymous>": function (module, exports) { module.exports = answer + shared; leaked = 7; } })', ctx, { filename: '/w/x.js' });
+const m = {}; wrap['Object.<anonymous>'](m, {}); console.log(m.exports, ctx.leaked, typeof leaked);
+console.log(new vm.Script('typeof answer + " " + typeof Math').runInContext(ctx), vm.runInNewContext('a * b', { a: 6, b: 7 }));
+const f = vm.compileFunction('return a + answer', ['a'], { parsingContext: ctx }); console.log(f(1));
+try { vm.runInContext('1', {}); } catch (e) { console.log(e.code); }
+// vitest's tinypool
+const r = new events.EventEmitterAsyncResource({ name: 'pool' });
+r.on('x', (v) => console.log('x', v)); r.emit('x', 1);
+console.log(r instanceof events, typeof r.asyncId, typeof r.asyncResource.runInAsyncScope);
+// @hono/node-server
+console.log(typeof http2.Http2ServerRequest, typeof http2.Http2ServerResponse, new ({}).constructor() instanceof http2.Http2ServerRequest);
+` } },
+  asyncresource: { files: { 'main.js': `
+// fastify's body parser and Node's own helpers: AsyncResource's ids, emitDestroy, bind
+const { AsyncResource, executionAsyncId } = require('async_hooks'), m = require('module');
+const r = new AsyncResource('content-type-parser:run', { triggerAsyncId: 5 });
+console.log(r.asyncId() > 0, r.triggerAsyncId(), r.emitDestroy() === r, r.runInAsyncScope(function (a, b) { return [this.k, a + b]; }, { k: 'this' }, 1, 2));
+const b = r.bind(function (x) { return x * 2; }); console.log(b(21), b.length, "asyncResource" in b);
+const s = AsyncResource.bind((x) => x + 1); console.log(s(1), JSON.stringify(s.name), JSON.stringify(r.bind(function named() {}).name));
+// jest's stack-utils: 'module' among the builtins
+console.log(m.builtinModules.includes('module'), m.builtinModules.includes('node:test'), m.builtinModules.length);
+` } },
+  consoleclass: { files: { 'main.js': `
+// jest's BufferedConsole: a subclass of console.Console with its own methods and state
+const { Console } = require('console'), { Writable } = require('stream');
+const lines = [];
+const sink = new Writable({ write(c, e, cb) { lines.push(String(c)); cb(); } });
+class Buffered extends Console {
+  _buffer = [];
+  constructor() { super({ stdout: sink, stderr: sink }); }
+  log(...a) { this._buffer.push(a.join(' ')); super.log(...a); }
+  getBuffer() { return this._buffer; }
+}
+const b = new Buffered();
+b.log('a', 1); const { log } = b; log('unbound'); b.warn('w'); b.info('i');
+console.log(b instanceof Console, b.getBuffer(), typeof b.getBuffer, Object.keys(b).includes('log'));
+setTimeout(() => console.log(JSON.stringify(lines)));
+const c = new Console(sink, sink); c.error('e', 2); const d = Console({ stdout: sink }); d.log('d');
+console.log(Object.getPrototypeOf(c) === Console.prototype, typeof Console.prototype.log);
+` } },
+  fork: { files: { 'main.js': `
+// child_process.fork: node on a module with an IPC channel (vitest's forks pool, through tinypool)
+const { fork } = require('child_process'), fs = require('fs');
+fs.writeFileSync('child.js', \`
+console.log('child', typeof process.send, process.connected, process.env.NODE_CHANNEL_FD, process.argv.slice(2).join(','));
+process.on('message', (m) => {
+  if (m === 'bye') { process.send({ last: true }, () => process.disconnect()); return; }
+  process.send({ got: m, buf: Buffer.from('hi'), n: [1, 2, 3] });
+});
+process.on('disconnect', () => console.log('child disconnected'));
+\`);
+const c = fork('./child.js', ['a', 'b'], { stdio: 'pipe' });
+let out = ''; c.stdout.on('data', (d) => out += d);
+console.log('parent', typeof c.send, c.connected, c.stdio.length, c.stdio[3]);
+c.on('message', (m) => {
+  console.log('from child', JSON.stringify(m), Buffer.from(m.buf || []).toString());
+  if (m.got && m.got.k === 2) c.send('bye'); else if (m.got) c.send({ k: 2 });
+});
+c.on('disconnect', () => console.log('parent disconnected', c.connected));
+c.on('exit', (code) => console.log('exit', code));
+c.on('close', (code) => { console.log('close', code); console.log(out.trim()); c.send('late', (e) => console.log('late', e.code)); });
+c.send({ k: 1 });
+try { fork('./child.js', { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { console.log(e.code); }
+` } },
+  portjson: { files: { 'main.js': `
+// a MessagePort shows nothing of itself: tinypool's message to a forked child holds one (sent as JSON)
+const { MessageChannel } = require('worker_threads');
+const c = new MessageChannel();
+c.port1.on('message', (m) => { console.log('got', m); c.port1.close(); });
+console.log(JSON.stringify({ port: c.port1, n: 1 }), Object.keys(c.port2));
+c.port2.postMessage('x');
+` } },
+  v8serialize: { files: { 'main.js': `
+// v8.serialize in V8's own format, as Node writes it (vitest's workers: circular references, undefined, Maps)
+const v8 = require('v8'), h = (x) => v8.serialize(x).toString('hex');
+const o = { a: 1, s: 'é€', u: undefined, n: null, list: [1, 2.5, 'x'], nest: { deep: [true, false] } }; o.self = o; o.list.push(o.nest);
+const values = [o, 'plain', 'é€', ['a', '€'], [1, 2], [1.5, 2], [1, , 3], new Array(2), { 1: 1, a: 2 }, [2 ** 31], 2 ** 30, -5, -0, NaN, Infinity,
+  new Map([[1, { k: 'v' }], ['b', [2]]]), new Set([1, 'two']), /a+b/gimsuy, /x/d, new Date(86400000), 10n, -(2n ** 64n), 0n, new Number(1), Object(true), Object(false), new String('s'),
+  new ArrayBuffer(3), Buffer.from('buf'), new Uint8Array([1, 2]), new Int16Array([-1, 300]), new Float64Array([0.5]), new BigInt64Array([-3n]), new DataView(new ArrayBuffer(2)), { arr: Object.assign([1, 2], { extra: 'p' }) }];
+for (const v of values) console.log(h(v));
+const back = v8.deserialize(v8.serialize(o));
+console.log(back.self === back, back.list[3] === back.nest, 'u' in back, back.u, back.s, JSON.stringify(back.nest));
+for (const v of values.slice(1)) { const r = v8.deserialize(v8.serialize(v)); console.log(Object.prototype.toString.call(r), r && r.constructor && r.constructor.name, require('util').inspect(r)); }
+const e = new RangeError('bad', { cause: { why: 1 } }); e.stack = 'RangeError: bad\\n    at here'; e.extra = 1;
+console.log(h(e)); const eb = v8.deserialize(v8.serialize(e)); console.log(eb instanceof RangeError, eb.message, eb.stack, eb.cause, eb.extra, Object.keys(eb));
+for (const bad of [() => 1, { f() {} }, Symbol('q'), new WeakMap(), Promise.resolve()]) try { v8.serialize(bad); } catch (x) { console.log(x.constructor.name, x.message); }
+` } },
+  eventsonce: { files: { 'main.js': `
+// events.once on what is not quite an emitter (tinypool's ProcessWorker: on and once, no removeListener),
+// on an EventTarget, with an AbortSignal; and new Function with import() in it (vite, tinypool)
+const { once, EventEmitter } = require('events'), fs = require('fs');
+const inner = new EventEmitter(), worker = { on: (n, f) => inner.on(n, f), once: (n, f) => inner.once(n, f) };
+once(worker, 'exit').then((a) => console.log('exit', a, inner.listenerCount('error')));
+inner.emit('exit', 0);
+const et = new EventTarget(); once(et, 'ping').then(([ev]) => console.log('ping', ev.type));
+et.dispatchEvent(new Event('ping'));
+const ac = new AbortController(), em = new EventEmitter();
+once(em, 'never', { signal: ac.signal }).catch((e) => console.log(e.name, e.code, em.listenerCount('never'), em.listenerCount('error')));
+ac.abort();
+once(em, 'x', { signal: AbortSignal.abort() }).catch((e) => console.log('already', e.name));
+once(em, 'y').catch((e) => console.log('error', e.message)); em.emit('error', new Error('boom'));
+fs.writeFileSync('mod.mjs', 'export const v = 42;');
+const imp = new Function('specifier', 'return import(specifier)');
+setTimeout(() => imp(require('path').resolve('mod.mjs')).then((m) => console.log('imported', m.v, typeof imp, imp.length, imp instanceof Function, Function.prototype === Object.getPrototypeOf(imp))), 20);
+console.log(new Function('a', 'b', 'return a + b')(2, 3), Function('return this')() === globalThis);
+` } },
+  wasmasync: { files: { 'main.js': `
+// WebAssembly compiled and instantiated asynchronously keeps the program alive until it settles (sql.js):
+// a module big enough that its compile spans turns of the host's loop.
+const leb = (n) => { const o = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; o.push(b); } while (n); return o; };
+const section = (id, body) => [id, ...leb(body.length), ...body];
+const FUNCS = 3000, OPS = 300;
+const body = [0, 0x41, 1]; for (let i = 0; i < OPS; i++) body.push(0x41, (i % 63) + 1, 0x6a); body.push(0x0b);
+const code = [...leb(FUNCS)]; for (let i = 0; i < FUNCS; i++) code.push(...leb(body.length), ...body);
+const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+  ...section(1, [1, 0x60, 0, 1, 0x7f]), ...section(3, [...leb(FUNCS), ...new Array(FUNCS).fill(0)]),
+  ...section(7, [1, 4, 108, 97, 115, 116, 0, ...leb(FUNCS - 1)]), ...section(10, code)]);
+WebAssembly.instantiate(bytes).then(({ instance }) => console.log('instantiated', instance.exports.last()));
+WebAssembly.compile(bytes).then((m) => WebAssembly.instantiate(m)).then((i) => console.log('compiled', i.exports.last()));
+WebAssembly.instantiate(new Uint8Array([1, 2, 3])).catch((e) => console.log(e.constructor.name));
+console.log('sync first', bytes.length > 1e6);
+` } },
+  assertmsg: { files: { 'main.js': `
+// AssertionError's messages as Node 26 writes them (mocha prints them): diffs, simple values, operators
+const assert = require('assert');
+const show = (f) => { try { f(); console.log('no throw'); } catch (e) { console.log(JSON.stringify([e.name, e.code, e.message, e.generatedMessage, e.operator, String(e), e.stack.split('\\n')[0]])); } };
+show(() => assert.deepStrictEqual({ a: 1 }, { a: 2 }));
+show(() => assert.deepStrictEqual({ a: 1, b: [1, 2, 3], c: { d: 'x' } }, { a: 1, b: [1, 2, 4], c: { d: 'x' }, e: 5 }));
+show(() => assert.deepStrictEqual(Array.from({ length: 30 }, (_, i) => i), Array.from({ length: 30 }, (_, i) => (i === 15 ? -1 : i))));
+show(() => assert.strictEqual(1, 2));
+show(() => assert.strictEqual('hello world', 'hello there'));
+show(() => assert.strictEqual({ a: 1 }, { a: 1 }));
+show(() => assert.strictEqual([1], [2]));
+show(() => assert.equal(1, 2));
+show(() => assert.notEqual(1, 1));
+show(() => assert.deepEqual({ a: 1 }, { a: 2 }));
+show(() => assert.notDeepEqual({ a: 1 }, { a: 1 }));
+show(() => assert.notStrictEqual(5, 5));
+show(() => assert.notStrictEqual('long string', 'long string'));
+show(() => assert.notDeepStrictEqual({ a: [1, 2] }, { a: [1, 2] }));
+show(() => assert.deepStrictEqual({ a: 1 }, { a: 2 }, 'custom'));
+show(() => assert.strictEqual(1, 2, 'mine'));
+show(() => assert.equal(1, 2, 'plain'));
+show(() => assert.ok(0));
+show(() => assert.fail());
+show(() => assert.deepStrictEqual(new Map([[1, 'a']]), new Map([[1, 'b']])));
+const e = new assert.AssertionError({ actual: 1, expected: 2, operator: 'strictEqual' });
+console.log(e instanceof Error, Object.keys(e), e.name, Object.getOwnPropertyDescriptor(e, 'name').enumerable);
+` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
 };
