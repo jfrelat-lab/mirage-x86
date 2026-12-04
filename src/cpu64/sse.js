@@ -11,10 +11,11 @@
 //   - single precision is computed in double and rounded once with Math.fround; for + - * / and
 //     sqrt that is the correctly rounded single result (53 >= 2*24 + 2).
 //   - 64-bit integer to float32 goes through round-to-odd to 53 bits first, so it is rounded once.
-// Rounding is to nearest-even only: MXCSR.RC, FTZ and DAZ are not modelled, nor the exception
+// Rounding is to nearest-even only (ROUND*, sse4.js, aside): MXCSR.RC, FTZ and DAZ are not modelled, nor the exception
 // flags (MXCSR keeps what LDMXCSR wrote). Those are known gaps (docs/notes/x86-64.md).
 
 import { mulU32, neg64, shl64, shr64, out, CF, PF, ZF, ARITH } from './alu.js';
+import { execSSE4 } from './sse4.js';
 
 export const T = 16, U = 17, V = 26, MM0 = 18;          // temporaries; the x87 registers are slots 18-25
 const TWO32 = 4294967296;
@@ -34,7 +35,7 @@ export function initXmm(cpu) {
 }
 
 export const nan32 = (b) => (b & 0x7fffffff) > 0x7f800000;
-const nan64 = (l, h) => (h & 0x7fffffff) > 0x7ff00000 || ((h & 0x7fffffff) === 0x7ff00000 && l !== 0);
+export const nan64 = (l, h) => (h & 0x7fffffff) > 0x7ff00000 || ((h & 0x7fffffff) === 0x7ff00000 && l !== 0);
 
 // ---- operands ----
 
@@ -62,7 +63,7 @@ export const copy = (x, d, s) => { const a = d * 4, b = s * 4; x[a] = x[b]; x[a 
 
 // ---- float lanes (lane indexes are into x32 for singles, xf64 for doubles) ----
 
-function arith32(cpu, k, di, si) {
+export function arith32(cpu, k, di, si) {
   const x = cpu.x32, a = x[di], b = x[si];
   if (nan32(a)) { x[di] = a | 0x400000; return; }
   if (nan32(b)) { x[di] = b | 0x400000; return; }
@@ -72,7 +73,7 @@ function arith32(cpu, k, di, si) {
   r = Math.fround(r);
   if (r !== r) x[di] = QNAN32; else f[di] = r;
 }
-function arith64(cpu, k, dn, sn) {
+export function arith64(cpu, k, dn, sn) {
   const x = cpu.x32, dl = x[2 * dn], dh = x[2 * dn + 1], sl = x[2 * sn], sh = x[2 * sn + 1];
   if (nan64(dl, dh)) { x[2 * dn + 1] = dh | 0x80000; return; }
   if (nan64(sl, sh)) { x[2 * dn] = sl; x[2 * dn + 1] = sh | 0x80000; return; }
@@ -470,5 +471,6 @@ export function execSSE(cpu, op) {
     return;
   }
   if (pf === 1 && pint(cpu, b, d, src(cpu, op))) return;
+  if (execSSE4(cpu, op)) return;                                                       // SSE3, SSSE3, SSE4.1: sse4.js
   cpu.fault(6, op, 'SSE op not implemented');
 }

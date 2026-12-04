@@ -91,9 +91,11 @@ sets EINVAL, strtod sets ERANGE for a subnormal result (gdtoa); strerror knows 1
 insufficient").
 
 **What clang's default needs.** Apple's clang targets a Penryn for macOS x86_64 (SSSE3 and SSE4.1 on),
-and `misc` used PALIGNR (66 0F 3A 0F) at once. cpu64 has SSE2 at most, so the test programs are built
-with `-march=x86-64`. Real macOS binaries need SSSE3 and SSE4.1 in cpu64 first — the next step, with its
-oracle cases (Unicorn and Rosetta, `test-x64-uc.mjs`).
+and `misc` used PALIGNR (66 0F 3A 0F) at once. cpu64 has them now (x86-64.md, stage 13), and the test
+programs are built for clang's default target. What that build uses: `misc` PALIGNR and PEXTRD; the
+others none of it. `vec`, loops clang vectorizes, uses BLENDVPS, PCMPEQQ, PMAXSD/UD, PMINSD/UD,
+PMOVSXBQ/DQ/WD, PMOVZXBD/WD, PMULLD, PSHUFB and ROUNDPS/PD; it is built for `-march=x86-64` too
+(`vec-sse2`), whose `rint` and float libm calls libSystem now answers. Nothing needed SSE4.2 or POPCNT.
 
 ## Stage 2: processes, signals, pthreads
 
@@ -136,8 +138,7 @@ Linux's).
 
 ## Next
 
-1. SSSE3 and SSE4.1 in cpu64, with oracle cases: clang's default macOS target needs them, so most real
-   macOS x86-64 binaries do.
+1. ✅ SSSE3 and SSE4.1 in cpu64, with oracle cases (x86-64.md, stage 13).
 2. C++: a program using vector, map, string and an exception imports from libc++ `operator new/delete`,
    `basic_string::append`, the std exception classes (constructors, destructors, vtables, typeinfo) and
    from libc++abi `__cxa_allocate_exception`, `__cxa_throw`, `__cxa_begin_catch`/`end_catch`,

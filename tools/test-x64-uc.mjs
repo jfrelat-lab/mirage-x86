@@ -40,6 +40,8 @@ import { REC_CASES, REC_LAYOUT } from './x64-rec-cases.mjs';
 import { generateSseCases } from './x64-gen-sse.mjs';
 import { generateMmxCases } from './x64-gen-mmx.mjs';
 import { generateX87Cases, f80Mem, UC_X87_RULES } from './x64-gen-x87.mjs';
+import { generateSse4Cases, UC_SSE4_RULES } from './x64-gen-sse4.mjs';
+const UC_RULES = { ...UC_X87_RULES, ...UC_SSE4_RULES };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXPECTED = join(HERE, 'x64-uc-expected.json'), ROSETTA = join(HERE, 'x64-rosetta-expected.json');
@@ -59,7 +61,7 @@ const norm = (c) => {
   const mm = c.mm && Object.fromEntries(Object.entries(c.mm).map(([k, v]) => [k, hexN(v).slice(2)]));
   return { ...c, regs, ...(hw ? { hw } : {}), ...(xmm ? { xmm } : {}), ...(mm ? { mm } : {}) };
 };
-const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases(), ...generateX87Cases(), ...generateX87Cases(0x3d87, 800, true)].map(norm);
+const CASES = [...HAND, ...generateCases(), ...generateSseCases(), ...generateMmxCases(), ...generateX87Cases(), ...generateX87Cases(0x3d87, 800, true), ...generateSse4Cases()].map(norm);
 
 // The expectations are stored as differences from each case's initial state (registers that
 // changed, runs of scratch and stack bytes that changed), which keeps the committed files small.
@@ -546,14 +548,14 @@ const KILL = [0x4d, 0x85, 0xdb];                                 // TEST R11,R11
 }
 
 // A Unicorn rule that no longer catches a disagreement is stale (only checked on a full stage-12 run).
-if (!filter && stageMax >= 12) for (const k of Object.keys(UC_X87_RULES)) if (!ucRuleHits.get(k)) fails.push(`stale UC_X87_RULES.${k}: Unicorn agrees with cpu64 on all ${ucRuleCases.get(k) || 0} of its cases`);
+if (!filter && stageMax >= 13) for (const k of Object.keys(UC_RULES)) if (!ucRuleHits.get(k)) fails.push(`stale UC rule ${k}: Unicorn agrees with cpu64 on all ${ucRuleCases.get(k) || 0} of its cases`);
 
 console.log(`\ncpu64 vs unicorn and rosetta (x86-64): ${pass}/${ran} passed, ${fails.length} failed (${faults} faults matched)`);
 for (const [s, v] of Object.entries(perStage)) console.log(`  stage ${s}: ${v.pass} passed${v.fail ? `, ${v.fail} failed` : ''}`);
 console.log('\nThree-way agreement (raw results, before any override):');
 for (const k of CLASSES) console.log(`  ${String(three[k].length).padStart(5)}  ${k}`);
 console.log(`\nUnicorn not compared: ${ucTagCases} x87 cases on an empty register or a full stack (Unicorn ignores the tag word; Rosetta checked)`);
-for (const [k, n] of ucRuleCases) console.log(`  ${String(n).padStart(5)}  ${UC_X87_RULES[k].why} (Unicorn differs on ${ucRuleHits.get(k) || 0}; Rosetta checked)`);
+for (const [k, n] of ucRuleCases) console.log(`  ${String(n).padStart(5)}  ${UC_RULES[k].why} (Unicorn differs on ${ucRuleHits.get(k) || 0}; Rosetta checked)`);
 if (dbl.cases) {
   console.log(`\nThe double x87 model (x87d.js, the default) on ${dbl.cases} x87 cases with double operands, against Rosetta: ${dbl.exact} identical, ${dbl.ulp} within one double ulp, ${dblFails.length} failed`);
   for (const [k, n] of dbl.dev) console.log(`  ${String(n).padStart(5)}  ${DBL_DEVIATIONS[k]}`);

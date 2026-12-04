@@ -41,6 +41,11 @@ export const REG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'
  * than required"). CMPXCHG16B is implemented but CX16 (leaf 1 ECX) not claimed.
  */
 export const CPUID1_EDX = 0x07808111;
+/**
+ * CPUID.1:ECX: SSE3 (0), SSSE3 (9), SSE4.1 (19) -- each whole (sse4.js; SSE3's FISTTP is the x87's). Not
+ * SSE4.2, POPCNT, CX16 (CMPXCHG16B is there, the bit is not claimed) or anything later.
+ */
+export const CPUID1_ECX = (1 << 0) | (1 << 9) | (1 << 19);
 
 export class CPU64 {
   /**
@@ -581,7 +586,7 @@ export class CPU64 {
     const w = (i) => v.charCodeAt(i) | (v.charCodeAt(i + 1) << 8) | (v.charCodeAt(i + 2) << 16) | (v.charCodeAt(i + 3) << 24);
     let a = 0, b = 0, c = 0, d = 0;
     if (leaf === 0) { a = 1; b = w(0); d = w(4); c = w(8); }
-    else if (leaf === 1) { a = 0x0600; d = CPUID1_EDX; }                  // family 6, model 0
+    else if (leaf === 1) { a = 0x0600; c = CPUID1_ECX; d = CPUID1_EDX; }  // family 6, model 0
     else if (leaf === 0x80000000) a = 0x80000001;
     else if (leaf === 0x80000001) d = (1 << 29) | (1 << 11);
     this.rl[0] = a; this.rl[3] = b; this.rl[1] = c; this.rl[2] = d;

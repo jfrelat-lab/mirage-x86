@@ -106,6 +106,21 @@ export const SSE = new Map();
   put(N, 0x2a, '8x'); put(P, 0x2a, '8x');                     // CVTPI2PS, CVTPI2PD xmm, mm/m64
   for (const op of [0x2c, 0x2d]) { put(N, op, '8x'); put(P, op, '16ax'); }   // CVT(T)PS2PI mm, xmm/m64; CVT(T)PD2PI mm, xmm/m128
   put(S, 0xd6, 'rx'); put(D, 0xd6, 'rx');                     // MOVQ2DQ xmm, mm; MOVDQ2Q mm, xmm
+  // SSE3, SSSE3, SSE4.1 (sse4.js). SSE3 in the 0F map: LDDQU (unaligned), MOVDDUP m64, MOVSLDUP and MOVSHDUP,
+  // ADDSUBPD/PS, HADDPD/PS, HSUBPD/PS.
+  put(D, 0xf0, '16m'); put(D, 0x12, '8'); put(S, 0x12, '16a'); put(S, 0x16, '16a');
+  for (const op of [0xd0, 0x7c, 0x7d]) { put(P, op, '16a'); put(D, op, '16a'); }
+  // 0F 38 (prefix | 0x10) and 0F 3A (prefix | 0x20). SSSE3 on XMM (66) and on MM (none, mmx.js's register rules,
+  // but executed by sse4.js: op.mmx stays false).
+  const M1 = 0x10, M2 = 0x20;
+  for (const op of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x1c, 0x1d, 0x1e]) { put(M1 | N, op, '8'); put(M1 | P, op, '16a'); }
+  put(M2 | N, 0x0f, '8i'); put(M2 | P, 0x0f, '16ai');           // PALIGNR
+  for (const op of [0x10, 0x14, 0x15, 0x17, 0x28, 0x29, 0x2b, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41]) put(M1 | P, op, '16a');
+  put(M1 | P, 0x2a, '16am');                                  // MOVNTDQA
+  [8, 4, 2, 8, 4, 8].forEach((w, i) => { put(M1 | P, 0x20 + i, String(w)); put(M1 | P, 0x30 + i, String(w)); });   // PMOVSX*, PMOVZX*
+  for (const op of [0x08, 0x09, 0x0c, 0x0d, 0x0e, 0x40, 0x41, 0x42]) put(M2 | P, op, '16ai');
+  put(M2 | P, 0x0a, '4i'); put(M2 | P, 0x0b, '8i'); put(M2 | P, 0x21, '4i');   // ROUNDSS, ROUNDSD, INSERTPS
+  for (const op of [0x14, 0x15, 0x16, 0x17, 0x20, 0x22]) put(M2 | P, op, 'i');   // PEXTR*, EXTRACTPS, PINSRB/D/Q: their own operand widths
 }
 
 const breg = (n, rex) => (!rex && n >= 4 && n < 8 ? n + 12 : n);
@@ -302,6 +317,18 @@ export function decode(mem, addr) {
         else op.k = K.UD;                                       // includes the opcodes long mode removed
     }
   } else {
+    /** An SSE op of the table: `m` the opcode, with 0x1000 (0F 38) or 0x2000 (0F 3A) for a three-byte one; the mandatory prefix is added. */
+    const sseOp = (m) => {
+      const id = m | ((op.rep === 1 ? 2 : op.rep === 2 ? 3 : p66 ? 1 : 0) << 8), t = SSE.get(id);
+      if (t === undefined) { op.k = K.UD; return; }
+      op.k = K.SSE; op.sz = W ? 64 : 32;
+      modrm(false, false);
+      op.ext = op.sub; op.sub = id;
+      op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al; op.mmx = t.mmx;
+      if (t.imm) op.imm = f8();
+      if ((t.regOnly && op.mem) || (t.memOnly && !op.mem)) op.k = K.UD;
+      if (id === 0xae && !(op.mem ? op.ext <= 3 : op.ext >= 5)) op.k = K.UD;   // FXSAVE FXRSTOR LDMXCSR STMXCSR; fences
+    };
     b = f8();
     switch (b) {
       case 0x05: op.k = K.SYSCALL; break;
@@ -374,6 +401,7 @@ export function decode(mem, addr) {
       case 0xbd: op.k = op.rep === 1 ? K.UD : K.BSR; op.sz = vsz; modrm(false, false); break;
       case 0xc0: op.k = K.XADD; op.sz = 8; modrm(true, true); break;
       case 0xc1: op.k = K.XADD; op.sz = vsz; modrm(false, false); break;
+      case 0x38: case 0x3a: sseOp((b === 0x38 ? 0x1000 : 0x2000) | f8()); break;   // the three-byte maps: SSSE3, SSE4.1 (sse4.js)
       default:
         if (b >= 0x40 && b <= 0x4f) { op.k = K.CMOVCC; op.cc = b & 15; op.sz = vsz; modrm(false, false); }
         else if (b >= 0x80 && b <= 0x8f) { op.k = K.JCC; op.cc = b & 15; op.target = f32(); }
@@ -381,17 +409,7 @@ export function decode(mem, addr) {
         else if (b >= 0xc8 && b <= 0xcf) { op.k = K.BSWAP; op.sz = vsz; op.rm = (b & 7) | B; }
         else if (b === 0x77) {                                // EMMS (no ModRM); VZEROUPPER is VEX only
           if (op.rep || p66) op.k = K.UD; else { op.k = K.SSE; op.sub = 0x077; op.mmx = true; }
-        } else {
-          const id = ((op.rep === 1 ? 2 : op.rep === 2 ? 3 : p66 ? 1 : 0) << 8) | b, t = SSE.get(id);
-          if (t === undefined) { op.k = K.UD; break; }
-          op.k = K.SSE; op.sz = W ? 64 : 32;
-          modrm(false, false);
-          op.ext = op.sub; op.sub = id;
-          op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al; op.mmx = t.mmx;
-          if (t.imm) op.imm = f8();
-          if ((t.regOnly && op.mem) || (t.memOnly && !op.mem)) op.k = K.UD;
-          if (b === 0xae && !(op.mem ? op.ext <= 3 : op.ext >= 5)) op.k = K.UD;   // FXSAVE FXRSTOR LDMXCSR STMXCSR; fences
-        }
+        } else sseOp(b);
     }
   }
   op.len = p - addr;

@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-04
 
+- 64-bit programs can use SSE3, SSSE3 and SSE4.1, so macOS programs built with Apple's default settings run.
 - Node programs can fork processes that message their parent, so Vitest and Jest run their tests.
 - Mocha's, Fastify's and Hono's examples, and sql.js, give the same output as on Node.
 - 64-bit macOS command-line programs written in C run from the command-line tool, their system library made anew (not in a page yet).

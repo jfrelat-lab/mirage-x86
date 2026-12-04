@@ -15,8 +15,8 @@
 // Each program runs on both engines, then in lockstep (tools/x64-elf/harness.mjs), the recompiler and the
 // interpreter compared after every block.
 //
-// Built with -march=x86-64 (SSE2): clang's default for macOS x86_64 is a Penryn (SSSE3, SSE4.1), which
-// cpu64 does not implement yet (docs/notes/macos.md).
+// Built for clang's default macOS x86_64 target, a Penryn (SSSE3, SSE4.1: cpu64's sse4.js); vec, the loops
+// clang vectorizes with them, also built for the x86-64 baseline (SSE2), the same output wanted.
 import { readFileSync, writeFileSync, mkdtempSync, copyFileSync, rmSync, existsSync } from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import { join, dirname } from 'path';
@@ -28,7 +28,7 @@ import { installMacOS } from '../src/macos/darwin.js';
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'macos');
 const EXPECTED = join(DIR, 'expected.json');
 const ENV = ['PATH=/usr/bin:/bin', 'HOME=/tmp', 'TZ=UTC', 'MIRAGE_TEST=yes'];
-const CFLAGS = ['-arch', 'x86_64', '-O2', '-march=x86-64', '-Wno-deprecated-declarations'];
+const CFLAGS = ['-arch', 'x86_64', '-O2', '-Wno-deprecated-declarations'];
 /** name, source, extra flags, argv. misc-1013 is misc built for macOS 10.13: LC_DYLD_INFO's opcodes and __mod_init_func, not chained fixups. */
 const CASES = [
   { name: 'hello' },
@@ -41,6 +41,8 @@ const CASES = [
   { name: 'misc-1013', src: 'misc', flags: ['-mmacosx-version-min=10.13'] },
   { name: 'procs' },
   { name: 'threads' },
+  { name: 'vec' },
+  { name: 'vec-sse2', src: 'vec', flags: ['-march=x86-64'] },
 ];
 const flag = (f) => process.argv.includes(f);
 const only = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7);

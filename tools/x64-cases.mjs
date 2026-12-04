@@ -566,4 +566,7 @@ export const ROSETTA_RULES = [
   // were 32 bits). The address size has no say in the operand size: an 8- or 16-bit load keeps the
   // rest of RAX, as LODSB/LODSW without 0x67 do on Rosetta too ('LODSW keeps the rest').
   { why: 'LODSB/LODSW under 0x67 clear RAX bits 63:32', op: (op) => op.k === K.STR && op.sub === STR.LODS && op.a32 && op.sz < 32, ignore: ['regs'] },
+  // Rosetta's PTEST sets ZF and CF and leaves AF, OF, PF and SF as they were. The SDM: "The AF, OF, PF, SF
+  // flags are cleared"; Unicorn clears them.
+  { why: 'PTEST leaves AF OF PF SF alone', op: (op) => op.k === K.SSE && op.sub === 0x1117, ignore: ['flags'] },
 ];

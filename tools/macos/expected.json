@@ -81,5 +81,21 @@
   "stdout": "joined 0: 8101\njoined 1: 9202\njoined 2: 10303\njoined 3: 11404\ncounter 4000, main's tls still 5\nproduced 20100 consumed 20100\nonce ran 1 time(s), seen done by 3\nself equal 1, other equal 0\ndetached thread ran\n",
   "status": 0,
   "stdoutFrom": "macOS under Rosetta 2"
+ },
+ "vec": {
+  "argv": [
+   "./vec"
+  ],
+  "stdout": "rounding: f567f616 7d201e5e  -0 2232 -2223 -1 652 441\nints: b19732a3 8cfbcefa 4a782808  2022180243 470465741 -59\nwiden: c320e208 cdb10ed4  74790 9673800990\nselects: 05c1a033 05748991  427.429 102\nswaps: 0923a8f7 f53d4962  3099a979\npacks: 64528eac\neq64: 0\ndot: 0x1.82e602p+17\nhsum: -276068968682046208\nany_zero: 0 1\n",
+  "status": 0,
+  "stdoutFrom": "macOS under Rosetta 2"
+ },
+ "vec-sse2": {
+  "argv": [
+   "./vec-sse2"
+  ],
+  "stdout": "rounding: f567f616 7d201e5e  -0 2232 -2223 -1 652 441\nints: b19732a3 8cfbcefa 4a782808  2022180243 470465741 -59\nwiden: c320e208 cdb10ed4  74790 9673800990\nselects: 05c1a033 05748991  427.429 102\nswaps: 0923a8f7 f53d4962  3099a979\npacks: 64528eac\neq64: 0\ndot: 0x1.82e602p+17\nhsum: -276068968682046208\nany_zero: 0 1\n",
+  "status": 0,
+  "stdoutFrom": "macOS under Rosetta 2"
  }
 }

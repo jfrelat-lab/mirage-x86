@@ -26,7 +26,7 @@
 // Not here: real mode, compatibility mode, task switches, call gates, the LDT, SMEP/SMAP, PCID,
 // XSAVE, debug-register breakpoints, the TSS I/O bitmap (CPL 3 needs IOPL 3 for port I/O).
 
-import { CPU64, CpuFault } from './cpu.js';
+import { CPU64, CpuFault, CPUID1_ECX } from './cpu.js';
 import { K, SYS, decode } from './decode.js';
 import { PageFault } from './memory.js';
 import { CF, ZF } from './alu.js';
@@ -49,7 +49,8 @@ export class MachineStop extends Error {}
 /**
  * CPUID in system mode. Leaf 1 EDX: FPU PSE TSC MSR PAE CX8 PGE CMOV MMX FXSR SSE SSE2 -- what an
  * x86-64 Linux kernel requires (arch/x86/include/asm/required-features.h) and cpu64 implements; APIC
- * when the machine has a local APIC. 0x80000001 EDX: SYSCALL and LM. No NX, no XSAVE, no SSE3+.
+ * when the machine has a local APIC. Leaf 1 ECX: user mode's (SSE3, SSSE3, SSE4.1). 0x80000001 EDX: SYSCALL
+ * and LM. No NX, no XSAVE, no SSE4.2 or later.
  */
 export const SYS_CPUID1_EDX = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 13) | (1 << 15) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26);
 
@@ -384,7 +385,7 @@ export class SysCPU64 extends CPU64 {
     const brand = 'MIRAGE x86-64 system CPU'.padEnd(48, '\0');
     let a = 0, b = 0, c = 0, d = 0;
     if (leaf === 0) { a = 1; b = w(v, 0); d = w(v, 4); c = w(v, 8); }
-    else if (leaf === 1) { a = 0x0600; b = 0x00010800; d = SYS_CPUID1_EDX | (this.apic ? 1 << 9 : 0); }   // 64-byte CLFLUSH line, one logical CPU
+    else if (leaf === 1) { a = 0x0600; b = 0x00010800; c = CPUID1_ECX; d = SYS_CPUID1_EDX | (this.apic ? 1 << 9 : 0); }   // 64-byte CLFLUSH line, one logical CPU
     else if (leaf === 0x80000000) a = 0x80000008;
     else if (leaf === 0x80000001) d = (1 << 29) | (1 << 11);
     else if (leaf >= 0x80000002 && leaf <= 0x80000004) { const o = (leaf - 0x80000002) * 16; a = w(brand, o); b = w(brand, o + 4); c = w(brand, o + 8); d = w(brand, o + 12); }

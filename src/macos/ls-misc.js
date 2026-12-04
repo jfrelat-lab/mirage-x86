@@ -240,6 +240,12 @@ export function addMisc(x, L) {
   });
 
   // ---- libm (JavaScript's Math: exact where IEEE says so, otherwise within an ulp of Apple's) ----
+  /** rint and nearbyint under the default rounding: to nearest, ties to even; a zero keeps the sign. */
+  const rintEven = (v) => {
+    if (!(Math.abs(v) < 4503599627370496)) return v;
+    const f = Math.floor(v), d = v - f, r = d > 0.5 || (d === 0.5 && f % 2 !== 0) ? f + 1 : f;
+    return r === 0 ? (v < 0 || Object.is(v, -0) ? -0 : 0) : r;
+  };
   const m1 = (f) => (A) => ({ d: f(A.d(0)) }), m2 = (f) => (A) => ({ d: f(A.d(0), A.d(1)) });
   Object.assign(L, {
     sqrt: m1(Math.sqrt), fabs: m1(Math.abs), floor: m1(Math.floor), ceil: m1(Math.ceil), trunc: m1(Math.trunc),
@@ -248,6 +254,14 @@ export function addMisc(x, L) {
     exp: m1(Math.exp), log: m1(Math.log), log10: m1(Math.log10), log2: m1(Math.log2), sin: m1(Math.sin), cos: m1(Math.cos), tan: m1(Math.tan),
     asin: m1(Math.asin), acos: m1(Math.acos), atan: m1(Math.atan), sinh: m1(Math.sinh), cosh: m1(Math.cosh), tanh: m1(Math.tanh),
     exp2: m1((v) => 2 ** v), expm1: m1(Math.expm1), log1p: m1(Math.log1p), cbrt: m1(Math.cbrt),
+    rint: m1(rintEven), nearbyint: m1(rintEven),
+  });
+  // The float forms: the argument in XMM0's low single, the result there (Math.fround: one rounding).
+  const f1 = (f) => (A) => { const c = A.cpu; c.xf32[0] = Math.fround(f(c.xf32[0])); c.x32[1] = 0; c.x32[2] = 0; c.x32[3] = 0; return x.KEEP; };
+  Object.assign(L, {
+    floorf: f1(Math.floor), ceilf: f1(Math.ceil), truncf: f1(Math.trunc), rintf: f1(rintEven), nearbyintf: f1(rintEven),
+    sqrtf: f1(Math.sqrt), fabsf: f1(Math.abs),
+    roundf: f1((v) => { const t = Math.trunc(v); return Math.abs(v - t) >= 0.5 ? t + Math.sign(v) : t; }),
   });
   void leap;
 }
