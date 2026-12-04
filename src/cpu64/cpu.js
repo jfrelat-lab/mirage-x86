@@ -79,7 +79,7 @@ export class CPU64 {
     initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
     this.engine = opts.engine === 'rec' ? 'rec' : 'interp';
     this.rec = null;
-    if (this.engine === 'rec') { this.rec = new Rec64(this); this.run = (until, max) => this.rec.run(until, max); }
+    if (this.engine === 'rec') { this.rec = new Rec64(this, { hot: opts.hot }); this.run = (until, max) => this.rec.run(until, max); }
   }
 
   /** Raise an exception (used by sse.js). */

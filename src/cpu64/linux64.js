@@ -829,7 +829,7 @@ export function installLinux64(lx, machine, opts = {}) {
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
 
-    const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, vendor: VENDOR });
+    const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, vendor: VENDOR });
     if (k.cpu) c.instret = k.cpu.instret;                                      // execve: the machine's count goes on
     k.cpu = c; k.active = true;
     c.set64(4, sp);

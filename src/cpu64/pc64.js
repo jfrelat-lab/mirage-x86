@@ -30,7 +30,7 @@ export class PC64 {
   /** `opts.ram` bytes (default 128 MiB); `opts.engine` 'rec' (default) or 'interp'. */
   constructor(opts = {}) {
     this.mem = new PagedMemory(opts.ram || 128 << 20);
-    this.cpu = new SysCPU64(this.mem, { engine: opts.engine || 'rec' });
+    this.cpu = new SysCPU64(this.mem, { engine: opts.engine || 'rec', hot: opts.hot });
     this.portRead = new Map(); this.portWrite = new Map();
     this.ioCount = 0;
     this.cpu.io = {

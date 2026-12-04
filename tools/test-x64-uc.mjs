@@ -220,7 +220,7 @@ function runMirage(c, x87 = 'exact', engine = 'interp') {
   for (let i = 0; i < L.STACK_LEN; i++) mem.w8(L.STACK_LO + i, STACK_PATTERN(i));
   mem.bytes(L.CODE, 256).fill(0);
   mem.write(L.CODE, c.code);
-  const cpu = new CPU64(mem, { x87, engine });
+  const cpu = new CPU64(mem, { x87, engine, hot: 1 });                 // each case runs once: compiled at once
   for (let n = 0; n < 16; n++) {
     const s = c.regs[REG_NAMES[n]];
     if (s) { cpu.rl[n] = parseInt(s.slice(-8), 16) | 0; cpu.rh[n] = parseInt(s.slice(-16, -8), 16) | 0; }
@@ -526,7 +526,7 @@ const KILL = [0x4d, 0x85, 0xdb];                                 // TEST R11,R11
       const size = t.size || SIZE, fm = new FlatMemory(BASE, size);
       for (let i = 0; i < size; i++) fm.u8[i] = (i * 7 + (i >> 8)) & 0xff;
       fm.write(BASE, t.code);
-      const cpu = new CPU64(fm, { engine });
+      const cpu = new CPU64(fm, { engine, hot: 1 });
       for (const [n, v] of Object.entries(t.regs)) { const [l, h] = Array.isArray(v) ? v : [v % 4294967296, Math.floor(v / 4294967296)]; cpu.rl[n] = l | 0; cpu.rh[n] = h | 0; }
       cpu.flags = 0x202; cpu.fsBase = BASE + 0x1000; cpu.rip = BASE; if (t.x0) t.x0.forEach((v, i) => { cpu.x32[i] = v; });
       let fault = null;

@@ -33,6 +33,7 @@ import {
 import { pint, pshift, unpack, pack } from './sse.js';
 
 const MAXOPS = 64;
+const HOT = 4000;                     // instructions interpreted from a block's start before it is compiled (Rec64's opts.hot)
 const TWO32 = 4294967296;
 const PAGE = 4096;
 /** The interpreter's address formula (cpu.ea) from s = the low sums and disp, h = the high sums. */
@@ -84,8 +85,14 @@ function flagUse(op) {
 function finish(r, rip, n) { const cpu = r.cpu; cpu.rip = rip; cpu.instret += n; return n; }
 
 export class Rec64 {
-  constructor(cpu) {
+  /**
+   * `opts.hot`: how many instructions the interpreter runs from a block's start before the block is
+   * compiled (HOT; 1 compiles at once). Instructions, not runs: a long block pays its compile back sooner.
+   */
+  constructor(cpu, opts = {}) {
     this.cpu = cpu;
+    this.hot = opts.hot ?? HOT;
+    this.heat = new Map();            // address -> instructions the interpreter ran from there
     this.blocks = new Map();          // address -> block
     this.pages = new Map();           // page -> blocks with an op in it
     this.cur = null;                  // the running block
@@ -116,7 +123,7 @@ export class Rec64 {
   }
 
   /** Forget every block (cpu.flushCode's counterpart). */
-  reset() { for (const b of this.blocks.values()) b.dead = true; this.blocks.clear(); this.pages.clear(); }
+  reset() { for (const b of this.blocks.values()) b.dead = true; this.blocks.clear(); this.pages.clear(); this.heat.clear(); }
 
   /** Run until RIP reaches `until` or about `max` instructions have retired (a block is not cut). */
   run(until, max = Infinity) {
@@ -131,10 +138,10 @@ export class Rec64 {
         if (prev !== null && prev.t0 === rip && !prev.b0.dead) b = prev.b0;
         else if (prev !== null && prev.t1 === rip && !prev.b1.dead) b = prev.b1;
         else b = this.find(rip, until, prev);
-        // No block (nothing decodable), or `until` inside it: the interpreter, one instruction.
+        // No block (cold code, nothing decodable), or `until` inside it: the interpreter, up to a block's end.
         if (b === null || (until > rip && until < b.end)) {
-          rip = this.one(rip);
-          n++; prev = null;
+          rip = this.slow(rip, until, max - n);
+          n += this.n; prev = null;
           continue;
         }
         this.cur = b; this.stale = false; this.n = 0;
@@ -149,17 +156,32 @@ export class Rec64 {
   /** The block at rip, compiled if need be, remembered as one of prev's two exits; null if none. */
   find(rip, until, prev) {
     let b = this.blocks.get(rip);
-    if (b === undefined) b = this.compile(rip, until);
+    if (b === undefined) {
+      // Cold code is interpreted: most of a kernel's start, or of a short process, runs once or twice, and
+      // compiling it (gen, then V8's parse and first run of the new function) costs more than that.
+      if (this.hot > 1 && (this.heat.get(rip) ?? 0) < this.hot) return null;
+      this.heat.delete(rip);
+      b = this.compile(rip, until);
+    }
     if (prev !== null && b !== null) {                      // remember this exit: two per block
       if (prev.b0 === null || prev.b0.dead) { prev.t0 = rip; prev.b0 = b; } else { prev.t1 = rip; prev.b1 = b; }
     }
     return b;
   }
-  /** One instruction by the interpreter. */
-  one(rip) {
-    const cpu = this.cpu;
-    this.n = 0; cpu.rip = rip; this.stats.interpBlocks++;
-    return cpu.exec(cpu.fetch(rip));
+  /** The interpreter, from rip to the end of a block (an op that ends one), `until`, or `budget` instructions. */
+  slow(rip, until, budget) {
+    const cpu = this.cpu, start = rip;
+    this.n = 0; this.stats.interpBlocks++;
+    for (let k = 1; ; k++) {
+      cpu.rip = rip;                                         // where a fault leaves it
+      const op = cpu.fetch(rip);
+      if (op.k === K.STR) { strOp(cpu, op); rip = op.next; }  // REP MOVS/STOS a page at a time, as in a block
+      else rip = cpu.exec(op);
+      this.n = k;
+      if (k >= budget || rip === until || ENDS.has(op.k)) break;
+    }
+    this.heat.set(start, (this.heat.get(start) ?? 0) + this.n);
+    return rip;
   }
 
   /** Decode a block at `start` (ending before `until`) and compile it; null when its first op cannot be decoded. */

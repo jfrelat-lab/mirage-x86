@@ -25,7 +25,7 @@ export function runElf64(elf, argv, opts = {}) {
 }
 
 /** A fresh MIRAGE-LINUX machine with `elf` loaded, not yet run: { k, lx, out }. */
-function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, stdin = null, loader = null } = {}) {
+function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, hot, stdin = null, loader = null } = {}) {
   const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' });
   const out = [[], [], []];
   const lx = installLinux(mc, { onOutput: (fd, b) => { out[fd === 2 ? 2 : 1].push(...b); if (onOutput) onOutput(fd, b); } });
@@ -34,7 +34,7 @@ function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/ro
   lx.chdir('/w');
   lx.epoch = 1700000000;
   if (stdin) { lx.stdin = stdin; lx.stdinPos = 0; }
-  const k = installLinux64(lx, mc, { x87, engine });
+  const k = installLinux64(lx, mc, { x87, engine, hot });
   k.trace = [];
   if (loader) loader(lx, mc, k, { x87, engine })(elf, argv, env);           // another format's loader (tools/test-macos.mjs: Mach-O)
   else k.load(elf, argv, env);
@@ -51,7 +51,8 @@ function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/ro
 const SCRATCH_LANE = (i) => (i >> 2) === 16 || (i >> 2) === 17 || (i >> 2) === 26;
 
 export function lockstepElf64(elf, argv, opts = {}) {
-  const A = boot(elf, argv, { ...opts, engine: 'rec' }), B = boot(elf, argv, { ...opts, engine: 'interp' });
+  // The recompiler compiles every block at its first run (hot 1): cold code is compared too.
+  const A = boot(elf, argv, { ...opts, engine: 'rec', hot: 1 }), B = boot(elf, argv, { ...opts, engine: 'interp' });
   let a = A.k.cpu, b = B.k.cpu;
   const max = opts.max ?? 2e9;
   const hx = (v) => (v >>> 0).toString(16);

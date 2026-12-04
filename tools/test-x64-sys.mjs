@@ -260,7 +260,7 @@ const expectPF = (fn, code, name) => {
     ];
   };
   const run = (mem, base, engine) => {
-    const cpu = new CPU64(mem, { engine });
+    const cpu = new CPU64(mem, { engine, hot: 1 });                   // compiled at the first run
     const code = prog(base);
     for (let i = 0; i < code.length; i++) mem.w8(base + i, code[i]);
     cpu.rip = base; cpu.set64(4, base + 0x8000);
@@ -291,7 +291,7 @@ const expectPF = (fn, code, name) => {
   const bin = new Uint8Array(readFileSync(join(KDIR, 'kernel.bin')));
   const expected = readFileSync(join(KDIR, 'expected.txt'), 'latin1');
   for (const engine of ['interp', 'rec']) {
-    const m = new PC64({ engine, ram: 64 << 20 });
+    const m = new PC64({ engine, hot: 1, ram: 64 << 20 });   // compiled at the first run
     m.loadFlat(bin);
     const r = m.run(1e7);
     const got = m.out;
