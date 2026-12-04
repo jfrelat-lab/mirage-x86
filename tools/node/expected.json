@@ -520,5 +520,72 @@
   "files": {
    "main.js": "\n// The IPC channel's counted references (execa's): the parent waits on its child while a count is held\nconst { fork } = require('child_process');\nif (process.argv[2] === 'kid') {\n  process.channel.refCounted();\n  process.once('message', (m) => { console.log('kid got', m); setTimeout(() => { console.log('released'); process.channel.unrefCounted(); }, 10); });\n} else {\n  const c = fork(__filename, ['kid']);\n  console.log(typeof c.channel.refCounted, typeof c.channel.unrefCounted);\n  setTimeout(() => c.send('hi'), 20);\n  c.on('exit', (code) => console.log('kid exit', code));\n}\n"
   }
+ },
+ "streamkind": {
+  "out": "Readable true true true\nWritable true true true\nDuplex true true true\nPassThrough true true true\ntrue true true\n[object URL] [object URLSearchParams] URLSearchParams a=x+y\nURLSearchParams { 'b' => '2', 'a' => '1' } URL {\n  href: 'http://x/?b=2&a=1',\n  origin: 'http://x',\n  protocol: 'http:',\n  username: '',\n  password: '',\n  host: 'x',\n  hostname: 'x',\n  port: '',\n  pathname: '/',\n  search: '?b=2&a=1',\n  searchParams: URLSearchParams { 'b' => '2', 'a' => '1' },\n  hash: ''\n}\nURLSearchParams {} URLSearchParams {\n  'long' => 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',\n  'other' => 'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' }\nERR_STREAM_CANNOT_PIPE Cannot pipe, not readable\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// Every stream is a legacy Stream; a Writable cannot pipe; URL and URLSearchParams say what they are (node-fetch asks)\nconst Stream = require('stream'), { Readable, Writable, Duplex, PassThrough } = Stream;\nfor (const s of [new Readable(), new Writable(), new Duplex(), new PassThrough()]) console.log(s.constructor.name, s instanceof Stream, s instanceof Stream.Stream, s instanceof require('events'));\nconsole.log(Object.getPrototypeOf(Readable) === Stream, typeof new Duplex().pipe === typeof Readable.prototype.pipe, new Duplex().pipe === Readable.prototype.pipe);\nconst w = new Writable(); w.on('error', (e) => console.log(e.code, e.message)); w.pipe(process.stdout);\nconst u = new URL('http://x/?b=2&a=1');\nconsole.log(Object.prototype.toString.call(u), Object.prototype.toString.call(u.searchParams), u.searchParams[Symbol.toStringTag], String(new URLSearchParams({ a: 'x y' })));\nconsole.log(u.searchParams, u);\nconsole.log(new URLSearchParams(), new URLSearchParams({ long: 'x'.repeat(70), other: 'y'.repeat(60) }));\n"
+  }
+ },
+ "channelglobals": {
+  "out": "function true true true false\ntrue\ngot { a: [ 1, 2 ] }\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// worker_threads' channels as globals (undici's webidl names MessagePort as it loads, under jsdom)\nconst wt = require('worker_threads');\nconsole.log(typeof MessagePort, MessageChannel === wt.MessageChannel, MessagePort === wt.MessagePort, BroadcastChannel === wt.BroadcastChannel, Object.keys(globalThis).includes('MessagePort'));\nconst { port1, port2 } = new MessageChannel();\nconsole.log(port1 instanceof MessagePort);\nport2.on('message', (m) => { console.log('got', m); port2.close(); });\nport1.postMessage({ a: [1, 2] });\n"
+  }
+ },
+ "textdecoder": {
+  "out": "\"utf8\" utf-8\n\" UTF-16 \" utf-16le\n\"utf-16be\" utf-16be\n\"latin1\" windows-1252\n\"ascii\" windows-1252\n\"unicodefffe\" utf-16be\nRangeError ERR_ENCODING_NOT_SUPPORTED The \"klingon\" encoding is not supported\ntrue true \"ï»¿Að\"\nTypeError ERR_ENCODING_INVALID_ENCODED_DATA\nTypeError ERR_ENCODING_INVALID_ENCODED_DATA\n\"Aï¿½ï¿½\"\n\"Aâ¬ÂÅ¸Ã©Ã¿\"\nTypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8\n\"aï¿½b\"\n[\"\",\"\",\"\",\"ð\",\"A\",\"\"]\n[\"\",\"\",\"â¬\"] [object TextDecoder]\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// TextDecoder's labels and encodings: UTF-16 both ways, windows-1252, fatal, BOMs, streaming (jsdom's @exodus/bytes)\nconst { TextDecoder } = require('util');\nfor (const l of ['utf8', ' UTF-16 ', 'utf-16be', 'latin1', 'ascii', 'unicodefffe']) console.log(JSON.stringify(l), new TextDecoder(l).encoding);\ntry { new TextDecoder('klingon'); } catch (e) { console.log(e.name, e.code, e.message); }\nconst be = new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true });\nconsole.log(be.fatal, be.ignoreBOM, JSON.stringify(be.decode(new Uint8Array([0xfe, 0xff, 0, 0x41, 0xd8, 0x3d, 0xde, 0x00]))));\ntry { be.decode(new Uint8Array([0xd8, 0x3d, 0, 0x41])); } catch (e) { console.log(e.name, e.code); }\ntry { be.decode(new Uint8Array([0, 0x41, 0])); } catch (e) { console.log(e.name, e.code); }\nconsole.log(JSON.stringify(new TextDecoder('utf-16le').decode(new Uint8Array([0xff, 0xfe, 0x41, 0, 0x00, 0xdc, 0x42]))));\nconsole.log(JSON.stringify(new TextDecoder('latin1').decode(new Uint8Array([0x41, 0x80, 0x81, 0x9f, 0xe9, 0xff]))));\ntry { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0x61, 0xff])); } catch (e) { console.log(e.name, e.code, e.message); }\nconsole.log(JSON.stringify(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from('a\\ufffdb'))));\nconst st = new TextDecoder('utf-16le'), parts = [];\nfor (const b of [[0xff], [0xfe, 0x3d], [0xd8], [0x00, 0xde, 0x41], [0]]) parts.push(st.decode(new Uint8Array(b), { stream: true }));\nparts.push(st.decode());\nconsole.log(JSON.stringify(parts));\nconst u8 = new TextDecoder(), p2 = [u8.decode(new Uint8Array([0xef, 0xbb]), { stream: true }), u8.decode(new Uint8Array([0xbf, 0xe2, 0x82]), { stream: true }), u8.decode(new Uint8Array([0xac]))];\nconsole.log(JSON.stringify(p2), Object.prototype.toString.call(u8));\n"
+  }
+ },
+ "fsdeferred": {
+  "out": "after open false\nafter promises.open false\nafter writeFile false\nafter mkdir false\n[ 'made true', 'opened number true', 'promised true', 'written x' ]\n",
+  "status": 0,
+  "files": {
+   "a.txt": "",
+   "b.txt": "",
+   "c.txt": "x",
+   "d/": "",
+   "main.js": "\n// Asynchronous fs does its work after the code that asked, as Node's thread pool does (tar's file appears only then)\nconst fs = require('fs');\nconst later = []; process.on('exit', () => console.log(later.sort()));\nfs.open('a.txt', 'w', (e, fd) => { later.push('opened ' + typeof fd + ' ' + fs.existsSync('a.txt')); fs.closeSync(fd); });\nconsole.log('after open', fs.existsSync('a.txt'));\nfs.promises.open('b.txt', 'w').then((h) => { later.push('promised ' + fs.existsSync('b.txt')); return h.close(); });\nconsole.log('after promises.open', fs.existsSync('b.txt'));\nfs.writeFile('c.txt', 'x', () => later.push('written ' + fs.readFileSync('c.txt', 'utf8')));\nconsole.log('after writeFile', fs.existsSync('c.txt'));\nfs.mkdir('d', () => later.push('made ' + fs.existsSync('d')));\nconsole.log('after mkdir', fs.existsSync('d'));\n"
+  }
+ },
+ "streamread": {
+  "out": "false false false\n[ 'resume event', 'a', 'b' ] true true false\niterated xy false true\naborted true true false\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A stream read on 'readable' is not made to flow by resume(); for await reads, it does not resume; what was read (got, undici)\nconst { Readable, isDisturbed } = require('stream');\nconst r = new Readable({ read() {} }), seen = [];\nr.on('readable', () => { let d; while ((d = r.read()) !== null) seen.push(String(d)); });\nr.on('resume', () => seen.push('resume event'));\nr.resume();\nconsole.log(r.readableFlowing, isDisturbed(r), r.readableDidRead);\nr.push('a'); r.push('b');\nsetTimeout(() => {\n  console.log(seen, isDisturbed(r), r.readableDidRead, r.readableAborted);\n  const s = new Readable({ read() {} }); s.on('resume', () => console.log('resumed!'));\n  s.push('x'); s.push('y'); s.push(null);\n  (async () => { const got = []; for await (const c of s) got.push(String(c)); console.log('iterated', got.join(''), s.readableFlowing, isDisturbed(s));\n    const t = new Readable({ read() {} }); t.destroy(); console.log('aborted', t.readableAborted, isDisturbed(t), isDisturbed(new Readable())); })();\n}, 5);\n"
+  }
+ },
+ "httpclose": {
+  "out": "http: ::1 8080 /a/b?c=1 u:p@ #h http://u:p%40@[::1]:8080/a/b?c=1#h null\nundefined\nreq finish false\ndata hi\nres end\nreq close true true\nres close\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A client request closes once its response is done, not when its body is written (got); url.urlToHttpOptions\nconst http = require('http'), { urlToHttpOptions } = require('url');\nconst s = http.createServer((q, a) => a.end('hi')).listen(0, '127.0.0.1', () => {\n  const req = http.request({ port: s.address().port, host: '127.0.0.1', method: 'POST' });\n  req.on('finish', () => console.log('req finish', !!req.res));\n  req.on('close', () => { console.log('req close', !!req.res, req.res && req.res.complete); s.close(); });\n  req.on('response', (res) => { res.on('data', (d) => console.log('data', String(d))); res.on('end', () => console.log('res end')); res.on('close', () => console.log('res close')); });\n  req.end('body');\n});\nconst o = urlToHttpOptions(new URL('http://u:p%40@[::1]:8080/a/b?c=1#h'));\nconsole.log(o.protocol, o.hostname, o.port, o.path, o.auth, o.hash, o.href, Object.getPrototypeOf(o));\nconsole.log(urlToHttpOptions(new URL('https://example.test/')).port);\n"
+  }
+ },
+ "modulesmore": {
+  "out": "8 :status content-type GET 404 418 240\ntrue\nobject true function true\n42\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// http2's constants, stream/web, vm's DONT_CONTEXTIFY (got, undici and jsdom as they load)\nconst { constants } = require('http2');\nconsole.log(constants.NGHTTP2_CANCEL, constants.HTTP2_HEADER_STATUS, constants.HTTP2_HEADER_CONTENT_TYPE, constants.HTTP2_METHOD_GET, constants.HTTP_STATUS_NOT_FOUND, constants.HTTP_STATUS_TEAPOT, Object.keys(constants).length);\nconst web = require('stream/web');\nconsole.log(['ReadableStream', 'WritableStream', 'TransformStream', 'TextDecoderStream', 'CompressionStream'].every((k) => k in web));\nconst vm = require('vm');\nconst ctx = vm.createContext(vm.constants.DONT_CONTEXTIFY);\nconsole.log(typeof ctx, vm.runInContext('this', ctx) === ctx, vm.runInContext('typeof Array', ctx), vm.isContext(ctx));\nvm.runInContext('var answer = 42', ctx); console.log(ctx.answer);\n"
+  }
+ },
+ "defaultlocale": {
+  "out": "\"fr_FR.UTF-8\" 1â¯234,5 1â¯234,5 jeudi 29 fÃ©vrier 2024 fr-FR abÃ© -1 one true\n\"de_DE.UTF-8\" 1.234,5 1.234,5 Donnerstag, 29. Februar 2024 de-DE abÃ© -1 one true\n\"C\" 1,234.5 1,234.5 Thursday, February 29, 2024 en-US abÃ© -1 one true\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// The default locale is the process's (LANG), not the browser's: Intl and toLocaleString without a locale\nconst { execFileSync } = require('child_process');\nconst code = 'const d = new Date(Date.UTC(2024, 1, 29, 12)); console.log(new Intl.NumberFormat().format(1234.5), (1234.5).toLocaleString(), d.toLocaleDateString(undefined, { timeZone: \"UTC\", dateStyle: \"full\" }), new Intl.DateTimeFormat().resolvedOptions().locale, [\"b\", \"a\", \"Ã©\"].sort(new Intl.Collator().compare).join(\"\"), \"a\".localeCompare(\"b\"), new Intl.PluralRules().select(1), Intl.DateTimeFormat() instanceof Intl.DateTimeFormat)';\nfor (const LANG of ['fr_FR.UTF-8', 'de_DE.UTF-8', 'C']) console.log(JSON.stringify(LANG), execFileSync(process.execPath, ['-e', code], { env: { ...process.env, LANG }, encoding: 'utf8' }).trim());\n"
+  }
+ },
+ "argvutf8": {
+  "out": "[ 'hÃ©llo', 'æ¥æ¬', 'ð' ] grÃ¼Ã 2\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A child's arguments and environment that are not ASCII, as it reads them\nconst { execFileSync } = require('child_process');\nconst out = execFileSync(process.execPath, ['-e', 'console.log(process.argv.slice(1), process.env.GREETING, \"Ã©â¬\".length)', 'hÃ©llo', 'æ¥æ¬', 'ð'], { env: { ...process.env, GREETING: 'grÃ¼Ã' }, encoding: 'utf8' });\nconsole.log(out.trim());\n"
+  }
  }
 }

@@ -88,6 +88,9 @@ export function http(N) {
       this.path = o.path || '/'; this.port = o.port || (this.protocol === 'https:' ? 443 : 80); this.agent = o.agent; this.reusedSocket = false; this.aborted = false; this._body = [];
       for (const [k, v] of Object.entries(o.headers || {})) this.setHeader(k, v);
       if (cb) this.once('response', cb);
+      // Not closed when its body is written, as a Writable is: when its response is done (got waits for that).
+      this._autoDestroy = false;
+      this.once('response', (m) => m.once('end', () => { if (!this.destroyed) this.destroy(); }));
       this.socket = null;
     }
     _write(chunk, enc, cb) { this._body.push(typeof chunk === 'string' ? Buffer.from(chunk, enc) : chunk); cb(); }

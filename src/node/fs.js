@@ -336,10 +336,13 @@ export function fs(N) {
     fsmod[base] = function (...args) {
       const cb = args.pop();
       if (typeof cb !== 'function') throw N.invalidArg('cb', 'of type function', cb);
-      let r, err = null;
-      try { r = f(...args); } catch (e) { err = e; }
-      if (base === 'read' || base === 'write') done(() => (err ? cb(err) : cb(null, r, args[1])));
-      else done(() => (err ? cb(err) : cb(null, r)));
+      // The work itself on that turn too, as the thread pool does it after the code that asked (tar's file
+      // appears only then).
+      done(() => {
+        let r, err = null;
+        try { r = f(...args); } catch (e) { err = e; }
+        if (err) cb(err); else if (base === 'read' || base === 'write') cb(null, r, args[1]); else cb(null, r);
+      });
     };
     if (!['open', 'close', 'read', 'write', 'fstat', 'ftruncate', 'fchmod', 'fchown', 'futimes', 'fsync', 'fdatasync', 'opendir'].includes(base)) {
       promises[base] = (...args) => new Promise((resolve, reject) => done(() => { try { resolve(f(...args)); } catch (e) { reject(e); } }));
@@ -361,7 +364,7 @@ export function fs(N) {
     async *readLines() { const text = readFileSync(this.fd, 'utf8'); const lines = text.split(/\r?\n/); if (lines.at(-1) === '') lines.pop(); yield* lines; }
     [Symbol.asyncDispose]() { return this.close(); }
   }
-  promises.open = (p, flags, mode) => new Promise((resolve, reject) => { try { resolve(new FileHandle(openSync(p, flags, mode))); } catch (e) { reject(e); } });
+  promises.open = (p, flags, mode) => new Promise((resolve, reject) => done(() => { try { resolve(new FileHandle(openSync(p, flags, mode))); } catch (e) { reject(e); } }));
   promises.opendir = async (p) => opendirSync(p);
   promises.watch = (filename, options = {}) => {          // an async iterator of { eventType, filename }
     const queue = [], waiting = [];

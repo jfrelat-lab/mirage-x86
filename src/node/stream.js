@@ -16,6 +16,9 @@ export function stream(N) {
     return this;
   };
 
+  // The legacy Stream under them all, as in Node: a Readable or a Writable is an instanceof Stream (node-fetch asks).
+  const Stream = function Stream(opts) { EE.call(this, opts); };
+  Object.setPrototypeOf(Stream.prototype, EE.prototype); Object.setPrototypeOf(Stream, EE);
   function Readable(opts = {}) {
     if (!(this instanceof Readable)) return new Readable(opts);
     EE.call(this);
@@ -28,7 +31,7 @@ export function stream(N) {
     this.destroyed = false; this.readable = true; this._emitClose = opts.emitClose !== false;
     if (opts.signal) opts.signal.addEventListener?.('abort', () => this.destroy(new Error('The operation was aborted')));
   }
-  Object.setPrototypeOf(Readable.prototype, EE.prototype); Object.setPrototypeOf(Readable, EE);
+  Object.setPrototypeOf(Readable.prototype, Stream.prototype); Object.setPrototypeOf(Readable, Stream);
   const R = Readable.prototype;
   R._read = function () { throw N.nodeError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'The _read() method is not implemented'); };
   R._destroy = function (err, cb) { cb(err); };
@@ -66,6 +69,7 @@ export function stream(N) {
       chunk = all.slice(0, n); const rest = all.slice(n);
       s.buffer = rest.length ? [rest] : []; s.length = rest.length;
     }
+    s.didRead = true;
     if (s.length < s.hwm) tick(() => pull(this));
     if (s.length === 0) tick(() => maybeEnd(this));
     return chunk;
@@ -74,6 +78,7 @@ export function stream(N) {
     const s = st._r;
     while (s.flowing && s.buffer.length) {
       const chunk = s.buffer.shift(); s.length -= s.objectMode ? 1 : chunk.length;
+      s.didRead = true;
       st.emit('data', chunk);
     }
     if (s.flowing && !s.ended) pull(st);
@@ -93,7 +98,9 @@ export function stream(N) {
     else if (ev === 'readable') { s.flowing = false; tick(() => { pull(this); if (s.length) this.emit('readable'); maybeEnd(this); }); }
     return r;
   };
-  R.resume = function () { const s = this._r; if (!s.flowing) { s.flowing = true; this.emit('resume'); tick(() => flow(this)); } return this; };
+  // With a 'readable' listener, resume() leaves the stream to read() (Node's readableListening): got resumes a
+  // response it reads on 'readable'.
+  R.resume = function () { const s = this._r; if (!s.flowing) { s.flowing = this.listenerCount('readable') === 0; this.emit('resume'); tick(() => flow(this)); } return this; };
   R.pause = function () { if (this._r.flowing !== false) { this._r.flowing = false; this.emit('pause'); } return this; };
   R.isPaused = function () { return this._r.flowing === false; };
   R.pipe = function (dest, opts = {}) {
@@ -104,21 +111,26 @@ export function stream(N) {
     return dest;
   };
   R.unpipe = function (dest) { this._r.pipes = dest ? this._r.pipes.filter((d) => d !== dest) : []; this.removeAllListeners('data'); return this; };
+  // for await: what read() gives at each 'readable', as Node's iterator does -- not a flowing stream, so
+  // a stream that relays its consumer's pause and resume (got's Request) is not told to resume.
   R[Symbol.asyncIterator] = function () {
-    const st = this, queue = [], waiting = [];
-    let done = false, error = null;
-    st.on('data', (c) => { if (waiting.length) waiting.shift().resolve({ value: c, done: false }); else queue.push(c); st.pause(); });
-    st.once('end', () => { done = true; while (waiting.length) waiting.shift().resolve({ value: undefined, done: true }); });
-    st.once('error', (e) => { error = e; while (waiting.length) waiting.shift().reject(e); });
+    const st = this;
+    let error = null, done = false, wake = null;
+    const kick = () => { if (wake) { const w = wake; wake = null; w(); } };
+    const onEnd = () => { done = true; kick(); }, onError = (e) => { error = e; kick(); };
+    st.on('readable', kick); st.once('end', onEnd); st.once('error', onError); st.once('close', onEnd);
+    const cleanup = () => { st.removeListener('readable', kick); st.removeListener('end', onEnd); st.removeListener('error', onError); st.removeListener('close', onEnd); };
     return {
-      next() {
-        if (queue.length) { const v = queue.shift(); if (!queue.length) st.resume(); return Promise.resolve({ value: v, done: false }); }
-        if (error) return Promise.reject(error);
-        if (done) return Promise.resolve({ value: undefined, done: true });
-        st.resume();
-        return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      async next() {
+        for (;;) {
+          if (error) { cleanup(); throw error; }
+          const c = st.destroyed ? null : st.read();
+          if (c !== null) return { value: c, done: false };
+          if (done || st._r.endEmitted) { cleanup(); if (error) throw error; return { value: undefined, done: true }; }
+          await new Promise((r) => { wake = r; });
+        }
       },
-      return() { st.destroy(); return Promise.resolve({ value: undefined, done: true }); },
+      async return() { cleanup(); st.destroy(); return { value: undefined, done: true }; },
       [Symbol.asyncIterator]() { return this; },
     };
   };
@@ -130,6 +142,8 @@ export function stream(N) {
     return this._rs || (this._rs = view(this, this._r, { highWaterMark: () => this._r.hwm, destroyed: () => this.destroyed, errored: () => this._errored || null, errorEmitted: () => !!this._errored, closed: () => !!this.closed }));
   } });
   Object.defineProperty(R, 'readableEnded', { get() { return this._r.endEmitted; } });
+  Object.defineProperty(R, 'readableDidRead', { get() { return !!this._r.didRead; } });
+  Object.defineProperty(R, 'readableAborted', { get() { return !!((this.destroyed || this._errored) && !this._r.endEmitted); } });
   Object.defineProperty(R, 'readableLength', { get() { return this._r.length; } });
   Object.defineProperty(R, 'readableObjectMode', { get() { return this._r.objectMode; } });
   Object.defineProperty(R, 'readableHighWaterMark', { get() { return this._r.hwm; } });
@@ -153,7 +167,8 @@ export function stream(N) {
     if (typeof opts.destroy === 'function') this._destroy = opts.destroy;
     this.destroyed = false; this.writable = true; this._emitClose = opts.emitClose !== false;
   }
-  Object.setPrototypeOf(Writable.prototype, EE.prototype); Object.setPrototypeOf(Writable, EE);
+  Object.setPrototypeOf(Writable.prototype, Stream.prototype); Object.setPrototypeOf(Writable, Stream);
+  Writable.prototype.pipe = function () { this.destroy(N.nodeError(Error, 'ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable')); };
   const W = Writable.prototype;
   W._write = function (chunk, enc, cb) { if (this._writev) this._writev([{ chunk, encoding: enc }], cb); else throw N.nodeError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'The _write() method is not implemented'); };
   W._destroy = function (err, cb) { cb(err); };
@@ -230,7 +245,7 @@ export function stream(N) {
     if (opts.allowHalfOpen === false) this.once('end', () => this.end());
   }
   Object.setPrototypeOf(Duplex.prototype, Readable.prototype); Object.setPrototypeOf(Duplex, Readable);
-  for (const k of Object.getOwnPropertyNames(W)) if (k !== 'constructor' && k !== 'destroy' && k !== '_destroy' && !Object.prototype.hasOwnProperty.call(Duplex.prototype, k)) Object.defineProperty(Duplex.prototype, k, Object.getOwnPropertyDescriptor(W, k));
+  for (const k of Object.getOwnPropertyNames(W)) if (k !== 'constructor' && k !== 'pipe' && k !== 'destroy' && k !== '_destroy' && !Object.prototype.hasOwnProperty.call(Duplex.prototype, k)) Object.defineProperty(Duplex.prototype, k, Object.getOwnPropertyDescriptor(W, k));
 
   function Transform(opts = {}) {
     if (!(this instanceof Transform)) return new Transform(opts);
@@ -275,8 +290,6 @@ export function stream(N) {
     pipeline: (...s) => new Promise((res, rej) => pipeline(...s, (e) => (e ? rej(e) : res()))),
     finished: (st, o) => new Promise((res, rej) => finished(st, o, (e) => (e ? rej(e) : res()))),
   };
-  const Stream = function Stream(opts) { EE.call(this, opts); };
-  Object.setPrototypeOf(Stream.prototype, EE.prototype); Object.setPrototypeOf(Stream, EE);
   // The old streams' pipe (lib/internal/streams/legacy.js): data written on, a pause at a full destination, the end
   // passed on -- what a Stream that is no Readable pipes with (mute-stream, under inquirer).
   Stream.prototype.pipe = function (dest, options) {
@@ -299,7 +312,8 @@ export function stream(N) {
     return dest;
   };
   Object.assign(Stream, { Readable, Writable, Duplex, Transform, PassThrough, Stream, pipeline, finished, promises,
-    isReadable: (s) => !!(s && s._r && !s.destroyed && !s._r.endEmitted), isErrored: (s) => !!(s && s._errored), addAbortSignal: (sig, s) => s,
+    isReadable: (s) => !!(s && s._r && !s.destroyed && !s._r.endEmitted), isErrored: (s) => !!(s && s._errored),
+    isDisturbed: (s) => !!(s && (s.readableDidRead || s.readableAborted)),                // undici asks of its bodies addAbortSignal: (sig, s) => s,
     getDefaultHighWaterMark: (om) => (om ? 16 : 65536), setDefaultHighWaterMark: () => {} });
   N.stream = Stream;
 

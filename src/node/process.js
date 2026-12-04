@@ -412,4 +412,39 @@ export function process(N) {
   // ---- the globals a Node program finds -----------------------------------------------------------
   Object.assign(G, { process: proc, console, setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, setImmediate, clearImmediate, queueMicrotask, performance });
   G.global = G;
+
+  // The default locale is the process's, as ICU takes it in Node (LC_ALL, LC_MESSAGES, LANG; en-US when none
+  // or C), not the browser's: Intl's constructors and the toLocale*String methods given no locale use it.
+  {
+    const env = N.process.env, raw = env.LC_ALL || env.LC_MESSAGES || env.LANG;
+    const tag = (raw || 'C').split(/[.@]/)[0].replace(/_/g, '-');
+    let want = 'en-US';
+    if (tag && tag !== 'C' && tag !== 'POSIX') { try { want = Intl.getCanonicalLocales(tag)[0] || want; } catch { /* not a tag: en-US */ } }
+    const I = G.Intl;
+    if (I && new I.DateTimeFormat().resolvedOptions().locale !== want) {
+      const def = (l) => (l === undefined ? want : l);
+      for (const name of ['DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules', 'RelativeTimeFormat', 'ListFormat', 'DisplayNames', 'Segmenter', 'DurationFormat']) {
+        const C = I[name]; if (typeof C !== 'function') continue;
+        const callable = name === 'DateTimeFormat' || name === 'NumberFormat' || name === 'Collator';
+        const W = { [name]: function (locales, options) {
+          if (!new.target && !callable) return C(locales, options);        // throws as the original does
+          return Reflect.construct(C, [def(locales), options], new.target || W);
+        } }[name];
+        W.prototype = C.prototype;
+        Object.defineProperty(C.prototype, 'constructor', { value: W, writable: true, configurable: true });
+        W.supportedLocalesOf = C.supportedLocalesOf;
+        Object.defineProperty(W, 'length', { value: C.length });
+        Object.defineProperty(I, name, { value: W, writable: true, configurable: true, enumerable: false });
+      }
+      const wrap = (proto, k, n) => {
+        const f = proto[k]; if (typeof f !== 'function') return;
+        const g = { [k](...a) { if (a[n] === undefined) a[n] = want; return f.apply(this, a); } }[k];
+        Object.defineProperty(g, 'length', { value: f.length });
+        Object.defineProperty(proto, k, { value: g, writable: true, configurable: true, enumerable: false });
+      };
+      for (const k of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) wrap(Date.prototype, k, 0);
+      wrap(Number.prototype, 'toLocaleString', 0); wrap(G.BigInt.prototype, 'toLocaleString', 0);
+      wrap(String.prototype, 'localeCompare', 1);
+    }
+  }
 }

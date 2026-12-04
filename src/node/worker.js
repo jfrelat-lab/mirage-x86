@@ -31,11 +31,15 @@ const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, 
 const ST = 0, RUN = 0, REQ = 1, DONE = 2, FAIL = 3;
 const inNode = typeof globalThis.process === 'object' && !!globalThis.process.versions?.node && typeof globalThis.WorkerGlobalScope === 'undefined';
 
+// The kernel's strings are a byte a character (src/linux.js reads them so): argv and the environment are UTF-8,
+// decoded when they are bytes of it (a string given whole, as tools/node/mirage.mjs gives one, stays).
+const utf8 = (s) => { if (!/[\x80-\xff]/.test(s) || /[^\x00-\xff]/.test(s)) return s; try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(s, (c) => c.charCodeAt(0))); } catch { return s; } };
+
 function start(init, host) {
   const ctrl = new Int32Array(init.sab, 0, 16), buf = new Uint8Array(init.sab, 64, init.size);
   const wait = Atomics.wait, store = Atomics.store, notify = Atomics.notify, load = Atomics.load;
   const bridge = {
-    base: init.base, size: init.size, buf, argv: init.argv, envp: init.envp, exe: init.exe,
+    base: init.base, size: init.size, buf, argv: init.argv.map(utf8), envp: init.envp.map(utf8), exe: init.exe,
     sys(top, n, a, b, c, d, e, f) {
       ctrl[1] = n; ctrl[2] = a; ctrl[3] = b; ctrl[4] = c; ctrl[5] = d; ctrl[6] = e; ctrl[7] = f; ctrl[8] = top;
       store(ctrl, ST, REQ); notify(ctrl, ST);

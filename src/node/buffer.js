@@ -238,24 +238,63 @@ export function buffer(N) {
 
   // What a realm of the language alone lacks, the web's text classes among them.
   class TextEncoder { get encoding() { return 'utf-8'; } encode(s = '') { return N.utf8Encode(String(s)); } encodeInto(s, dst) { const b = N.utf8Encode(String(s)), n = Math.min(b.length, dst.length); dst.set(b.subarray(0, n)); return { read: s.length, written: n }; } }
+  // TextDecoder over the WHATWG labels of the encodings a full-ICU Node has that matter here: UTF-8, UTF-16
+  // both ways (@exodus/bytes, under jsdom, makes a fatal UTF-16BE one as it loads), windows-1252 (latin1's label).
+  const LABELS = {
+    'utf-8': ['unicode-1-1-utf-8', 'unicode11utf8', 'unicode20utf8', 'utf-8', 'utf8', 'x-unicode20utf8'],
+    'utf-16le': ['csunicode', 'iso-10646-ucs-2', 'ucs-2', 'unicode', 'unicodefeff', 'utf-16', 'utf-16le'],
+    'utf-16be': ['unicodefffe', 'utf-16be'],
+    'windows-1252': ['ansi_x3.4-1968', 'ascii', 'cp1252', 'cp819', 'csisolatin1', 'ibm819', 'iso-8859-1', 'iso-ir-100', 'iso8859-1', 'iso88591', 'iso_8859-1', 'iso_8859-1:1987', 'l1', 'latin1', 'us-ascii', 'windows-1252', 'x-cp1252'],
+  };
+  const ENCODING = {}; for (const [e, ls] of Object.entries(LABELS)) for (const l of ls) ENCODING[l] = e;
+  const CP1252 = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ';           // 0x80..0x9f
+  const invalidData = (enc) => N.nodeError(TypeError, 'ERR_ENCODING_INVALID_ENCODED_DATA', `The encoded data was not valid for encoding ${enc}`);
   class TextDecoder {
-    constructor(label = 'utf-8', opts = {}) { const l = String(label).toLowerCase(); this._enc = l === 'utf8' || l === 'utf-8' || l === 'unicode-1-1-utf-8' ? 'utf8' : l === 'latin1' || l === 'iso-8859-1' || l === 'ascii' || l === 'windows-1252' ? 'latin1' : l === 'utf-16le' || l === 'utf16le' ? 'utf16le' : null; if (!this._enc) throw new RangeError(`The "${label}" encoding is not supported`); this.fatal = !!opts.fatal; this.ignoreBOM = !!opts.ignoreBOM; this._pending = new Uint8Array(0); }
-    get encoding() { return this._enc === 'utf8' ? 'utf-8' : this._enc === 'latin1' ? 'windows-1252' : 'utf-16le'; }
+    #enc; #fatal; #ignoreBOM; #pending = new Uint8Array(0); #started = false;
+    constructor(label = 'utf-8', opts = {}) {
+      const enc = ENCODING[String(label).trim().toLowerCase()];
+      if (!enc) throw N.nodeError(RangeError, 'ERR_ENCODING_NOT_SUPPORTED', `The "${label}" encoding is not supported`);
+      this.#enc = enc; this.#fatal = !!(opts && opts.fatal); this.#ignoreBOM = !!(opts && opts.ignoreBOM);
+    }
+    get encoding() { return this.#enc; }
+    get fatal() { return this.#fatal; }
+    get ignoreBOM() { return this.#ignoreBOM; }
     decode(input, opts = {}) {
-      let u = input === undefined ? new Uint8Array(0) : input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-      if (this._pending.length) { const m = new Uint8Array(this._pending.length + u.length); m.set(this._pending); m.set(u, this._pending.length); u = m; this._pending = new Uint8Array(0); }
-      if (opts.stream && this._enc === 'utf8') {                         // an incomplete sequence at the end waits for the next call
-        let cut = u.length, k = u.length - 1, n = 0;
+      let u = input === undefined || input === null ? new Uint8Array(0) : input instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && input instanceof SharedArrayBuffer) ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      if (this.#pending.length) { const m = new Uint8Array(this.#pending.length + u.length); m.set(this.#pending); m.set(u, this.#pending.length); u = m; this.#pending = new Uint8Array(0); }
+      const stream = !!(opts && opts.stream), enc = this.#enc;
+      let cut = u.length;
+      if (stream && enc === 'utf-8') {                                    // an incomplete sequence at the end waits for the next call
+        let k = u.length - 1, n = 0;
         while (k >= 0 && n < 3 && (u[k] & 0xc0) === 0x80) { k--; n++; }
         if (k >= 0) { const c = u[k], need = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0; if (need > n) cut = k; }
-        this._pending = u.slice(cut); u = u.subarray(0, cut);
+      } else if (enc.startsWith('utf-16')) {
+        if (u.length & 1) { if (stream) cut = u.length - 1; else if (this.#fatal) throw invalidData(enc); }
+        if (stream && cut >= 2) {                                          // a high surrogate at the end waits for its pair
+          const hi = enc === 'utf-16le' ? u[cut - 1] : u[cut - 2];
+          if (hi >= 0xd8 && hi <= 0xdb) cut -= 2;
+        }
       }
-      let s = decode(u, this._enc, 0, u.length);
-      if (this.fatal && s.includes('�') && !N.utf8Decode(u).split('').every(() => true)) throw new TypeError('The encoded data was not valid for encoding utf-8');
-      if (!this.ignoreBOM && s.charCodeAt(0) === 0xfeff && !this._bomSeen) s = s.slice(1);
-      this._bomSeen = !!opts.stream;
+      if (cut < u.length) { this.#pending = u.slice(cut); u = u.subarray(0, cut); }
+      let s;
+      if (enc === 'utf-8') {
+        s = decode(u, 'utf8', 0, u.length);
+        if (this.#fatal && s.includes('�')) { const back = N.utf8Encode(s); if (back.length !== u.length || back.some((b, i) => b !== u[i])) throw invalidData('utf-8'); }
+      } else if (enc === 'windows-1252') {
+        s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192));
+        s = s.replace(/[\x80-\x9f]/g, (c) => CP1252[c.charCodeAt(0) - 0x80]);
+      } else {
+        const n = u.length & ~1, codes = new Uint16Array(n / 2), be = enc === 'utf-16be';
+        for (let i = 0; i < n; i += 2) codes[i / 2] = be ? (u[i] << 8) | u[i + 1] : u[i] | (u[i + 1] << 8);
+        s = ''; for (let i = 0; i < codes.length; i += 8192) s += String.fromCharCode(...codes.subarray(i, i + 8192));
+        if (n < u.length) s += '�';
+        s = s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, () => { if (this.#fatal) throw invalidData(enc); return '�'; });
+      }
+      if (!this.#ignoreBOM && !this.#started && s.charCodeAt(0) === 0xfeff) s = s.slice(1);
+      this.#started = stream && (this.#started || s.length > 0 || u.length > 0);
       return s;
     }
+    get [Symbol.toStringTag]() { return 'TextDecoder'; }
   }
   N.TextEncoder = TextEncoder; N.TextDecoder = TextDecoder;
 }
