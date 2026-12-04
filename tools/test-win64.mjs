@@ -1,0 +1,74 @@
+// test-win64.mjs — MIRAGE-WIN64's gate (docs/notes/win64.md): 64-bit Windows programs of our own
+// (tools/win64/src/*.c, built by tools/win64/build.sh with clang and tools/win64/link.mjs; the .exe files
+// committed) run on cpu64's interpreter and its recompiler, against the output and exit code they must give.
+//   node tools/test-win64.mjs
+import { readFileSync } from 'fs';
+import { runWin64 } from './win64/run.mjs';
+import { peHeader64 } from '../src/win64/pe64.js';
+import { parseCoff, link } from './win64/link.mjs';
+
+let fail = 0;
+const eq = (what, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) fail++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     got  ${JSON.stringify(got)}\n     want ${JSON.stringify(want)}`}`);
+};
+const exe = (n) => new Uint8Array(readFileSync(new URL(`./win64/${n}.exe`, import.meta.url)));
+
+// The images are what the test means them to be: linked at x64's default base, above 4 GB, so the loader
+// moves them; hello.exe with DIR64 fixups to apply, pebfile.exe with none and DYNAMIC_BASE.
+{
+  const h = peHeader64(exe('hello')), p = peHeader64(exe('pebfile'));
+  eq('win64: the test images are PE32+ at 140000000h; hello.exe has base relocations, pebfile.exe none',
+    [h.base.toString(16), h.dirs[5].size > 0, p.base.toString(16), p.dirs[5].size, (p.dllChars & 0x40) !== 0], ['140000000', true, '140000000', 0, true]);
+}
+
+const PROGRAMS = [
+  { name: 'hello', args: 'one two', status: 7,
+    out: 'hello, win64\nimage: MZ\ncmd: "C:\\hello.exe" one two\none two three\n' },
+  { name: 'pebfile', status: 0,
+    out: 'pebfile.exe ntdll.dll kernel32.dll \nlstrlenA: 16\nat 4: efg\n' },
+];
+for (const engine of ['interp', 'rec']) {
+  for (const p of PROGRAMS) {
+    const r = runWin64(exe(p.name), { path: `C:\\${p.name}.exe`, args: p.args || '', engine, max: 1e7 });
+    eq(`win64 ${engine}: ${p.name}.exe prints and exits as it must`, [r.ended, r.status, r.out, r.err], ['exit', p.status, p.out, '']);
+  }
+}
+
+// The linker on an object made here: a REL32 call to an import with no dllimport goes through a thunk
+// (jmp [rip+IAT]), an ADDR64 in .data gets its DIR64 fixup. (A COFF object by hand: one .text, one .data.)
+{
+  const coff = makeObject();
+  const img = link([parseCoff(coff, 't.obj')], { entry: 'start' }), h = peHeader64(img);
+  const r = runWin64(img, { path: 'C:\\t.exe', max: 1e5 });
+  eq('win64: link.mjs -- a thunk for a plain call to an import, a DIR64 fixup for an ADDR64', [r.ended, r.status, h.dirs[5].size > 0], ['exit', 42, true]);
+}
+
+console.log(fail ? `\n${fail} failed` : '\nall passed');
+process.exit(fail ? 1 : 0);
+
+/** A COFF object: start: sub rsp,28h; mov rax,[rip+ptr]; mov ecx,[rax]; call ExitProcess (REL32, no __imp_). */
+function makeObject() {
+  const text = [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x8b, 0x08, 0xe8, 0, 0, 0, 0, 0xcc];
+  const data = [0, 0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0];           // ptr (-> data+8), then the value 42
+  const b = [], u16 = (v) => b.push(v & 255, v >> 8), u32 = (v) => b.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
+  const name8 = (s) => { for (let i = 0; i < 8; i++) b.push(i < s.length ? s.charCodeAt(i) : 0); };
+  const hdr = 20, secs = hdr + 80, textAt = secs, textRel = textAt + text.length, dataAt = textRel + 20, dataRel = dataAt + data.length, sym = dataRel + 10;
+  u16(0x8664); u16(2); u32(0); u32(sym); u32(4); u16(0); u16(0);
+  name8('.text'); u32(0); u32(0); u32(text.length); u32(textAt); u32(textRel); u32(0); u16(2); u16(0); u32(0x60500020);
+  name8('.data'); u32(0); u32(0); u32(data.length); u32(dataAt); u32(dataRel); u32(0); u16(1); u16(0); u32(0xc0500040);
+  b.push(...text);
+  u32(7); u32(1); u16(4);                                          // REL32 -> .data (symbol 1)
+  u32(14); u32(3); u16(4);                                         // REL32 -> ExitProcess (symbol 3)
+  b.push(...data);
+  u32(0); u32(1); u16(1);                                          // ADDR64 -> .data, its addend 8 in place
+  const symbol = (s, value, sec, cls) => { name8(s); u32(value); u16(sec); u16(0); b.push(cls, 0); };
+  data[0] = 8;
+  b.splice(dataAt, data.length, ...data);
+  symbol('start', 0, 1, 2); symbol('.data', 0, 2, 3); symbol('.text', 0, 1, 3); symbol('ExitProc', 0, 0, 2);
+  // 'ExitProcess' is longer than 8: the string table, its size first.
+  b.splice(sym + 3 * 18, 8, 0, 0, 0, 0, 4, 0, 0, 0);
+  const str = 'ExitProcess\0'; u32(4 + str.length); for (const ch of str) b.push(ch.charCodeAt(0));
+  return Uint8Array.from(b);
+}

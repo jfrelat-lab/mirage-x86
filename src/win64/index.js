@@ -1,0 +1,257 @@
+// index.js — MIRAGE-WIN64 (docs/notes/win64.md): a 64-bit Windows program (PE32+, x86-64) on cpu64, every
+// DLL it imports made here (dll64.js) and answered by MIRAGE-WIN32's JavaScript (src/win32/api.js): none of
+// Microsoft's code, none of Wine's.
+//
+// Stage 1: one thread, a console program. The process lives in a MIRAGE-LINUX address space (src/linux.js's
+// page map, as linux64.js's programs do), below 2 GB, so every pointer the program hands an API is one the
+// Win32 HLE's 32-bit accessors (x.r32, x.str, x.write) can follow unchanged:
+//   - the image at its own base when that is below 2 GB, else moved to 400000h by its base relocations
+//     (an x64 linker's default base is 140000000h, above 4 GB; /DYNAMICBASE images carry the relocations);
+//   - the DLLs made here at Windows XP's bases (src/win32's BASES), their stubs `mov r10, rcx; mov eax, id;
+//     syscall; ret`;
+//   - the TEB at GS (gs:[30h] its own address, gs:[60h] the PEB), the PEB with its loader lists in their
+//     64-bit layout (LDR_DATA_TABLE_ENTRY's DllBase at 30h), the process parameters;
+//   - the stack below 130000h, RSP at the entry 8 below a 16-byte boundary (a return address into
+//     kernel32's ExitThread, as BaseThreadInitThunk's call leaves it).
+// A call into a stub: the x64 convention's arguments -- RCX (in R10 at the trap), RDX, R8, R9, then the stack
+// above the 32-byte shadow space ([RSP+28h] at the trap: the stub's return address is at [RSP]); floats and
+// doubles in XMM0-3 by position -- decoded by the function's own signature (i u p f d, as for Win32), and
+// its result in RAX (or XMM0 for a double).
+import { CPU64 } from '../cpu64/cpu.js';
+import { LxMemory } from '../cpu64/linux64.js';
+import { PageFault } from '../cpu64/memory.js';
+import { HLE_BASE } from '../hle/elfso.js';
+import { hleDispatch } from '../hle/index.js';
+import { BASES } from '../win32/index.js';
+import { makeDll64 } from './dll64.js';
+import { peHeader64, mapImage64, relocate64, readImports64, readExports64 } from './pe64.js';
+import { X64 } from './abi.js';
+
+const PAGE = 0x1000, TWO32 = 4294967296;
+export const STOP = -1;                                            // a RIP no instruction has: the run's end
+const LOW_LIMIT = 0x7fff0000;                                       // what a pointer of the process stays below
+const REBASE = 0x00400000;                                          // where an image linked above that goes
+const TEB = 0x7ffdc000, PEB = 0x7ffdf000;                           // TEB64 is 1838h bytes: two pages
+const STACK_TOP = 0x130000, STACK_RESERVE = 0x100000;
+const HEAP = 0x20000000, HEAP_END = 0x3f000000;                     // below lx's own allocations (40000000h)
+
+/** Whether `b` is a 64-bit Windows program. */
+export const isWin64 = (b) => peHeader64(b) !== null;
+
+/**
+ * Load the PE32+ `exe` into `lx` (installLinux's, on `machine`) with the API tables `apis` (win32Apis()'s, or
+ * [{ dll, fns: { name: [sig, fn, opts?] } }]). `opts`: path, args, backend, engine ('interp' | 'rec'), x87.
+ * Returns { cpu, x, win, modules, run(max) }: run executes until the process ends or `max` instructions retire,
+ * and answers 'exit' or 'limit'.
+ */
+export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', apis = [], backend = {}, engine = 'interp', x87 } = {}) {
+  const h = peHeader64(exe);
+  if (!h) throw new Error('mirage-win64: not a PE32+ x86-64 executable');
+  lx.prepareSpace();
+  const enc = new TextEncoder();
+  const rdU32 = (va) => { const b = lx.rdBytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
+  const w32 = (va, v) => lx.wrBytes(va, Uint8Array.of(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255));
+  const w64 = (va, v) => { w32(va, v % TWO32); w32(va + 4, Math.floor(v / TWO32)); };
+  const w16 = (va, v) => lx.wrBytes(va, Uint8Array.of(v & 255, (v >>> 8) & 255));
+  const io = {
+    map: (va, bytes) => { lx.mapRange(va & ~0xfff, va + Math.max(bytes.length, 1), true); lx.wrBytes(va, bytes); },
+    r32: rdU32, w32, str: (va) => lx.rdStr(va),
+  };
+
+  // ---- the image: at its base below 2 GB, else moved there --------------------------------------------
+  const fits = (a) => a >= 0x10000 && a + h.sizeImage <= LOW_LIMIT;
+  const base = fits(h.base) ? h.base : REBASE;
+  lx.lazy.push([base, base + h.sizeImage]);
+  mapImage64(io, exe, h, base);
+  relocate64(io, h, base);
+  if (base < HEAP_END && base + h.sizeImage > HEAP) throw new Error('mirage-win64: the image lies where the heap goes');
+
+  // ---- the heap: 16-byte aligned blocks (x64's HeapAlloc alignment), a 16-byte header holding the size ----
+  lx.lazy.push([HEAP, HEAP_END]);
+  let heapNext = HEAP;
+  const freeBySize = new Map();
+  const heapAlloc = (n) => {
+    const size = Math.ceil(Math.max(n, 1) / 16) * 16, free = freeBySize.get(size);
+    if (free && free.length) return free.pop();
+    if (heapNext + 16 + size > HEAP_END) throw new Error(`mirage-win64: the heap is full (${n} bytes asked)`);
+    const p = heapNext + 16; heapNext = p + size;
+    w32(p - 16, size);
+    return p;
+  };
+  const heapSize = (p) => (p ? rdU32(p - 16) : 0);
+  const heapFree = (p) => { if (!p) return; const s = heapSize(p); if (!freeBySize.has(s)) freeBySize.set(s, []); freeBySize.get(s).push(p); };
+  const ustr = (s) => { const p = heapAlloc(2 * s.length + 2); const b = new Uint8Array(2 * s.length + 2); for (let i = 0; i < s.length; i++) b[2 * i] = s.charCodeAt(i) & 255, b[2 * i + 1] = s.charCodeAt(i) >> 8; lx.wrBytes(p, b); return { p, len: 2 * s.length }; };
+  const unicodeString = (at, s) => { const u = ustr(s); w16(at, u.len); w16(at + 2, u.len + 2); w64(at + 8, u.p); };   // UNICODE_STRING64
+
+  // ---- the stack, the TEB and the PEB -------------------------------------------------------------------
+  lx.lazy.push([STACK_TOP - STACK_RESERVE, STACK_TOP]);
+  lx.mapRange(STACK_TOP - 0x4000, STACK_TOP, true);
+  lx.mapRange(TEB, PEB + PAGE, true);
+  w64(TEB + 0x00, 0); w64(TEB + 0x08, STACK_TOP); w64(TEB + 0x10, STACK_TOP - STACK_RESERVE);   // NT_TIB: no SEH chain on x64; StackBase, StackLimit
+  w64(TEB + 0x30, TEB);                                               // NtTib.Self
+  w64(TEB + 0x40, 0x100); w64(TEB + 0x48, 0x104);                     // ClientId: process, thread
+  w64(TEB + 0x60, PEB);                                               // ProcessEnvironmentBlock
+  w64(PEB + 0x10, base);                                              // ImageBaseAddress
+  const ldr = heapAlloc(0x58);                                        // PEB_LDR_DATA64
+  w32(ldr, 0x58); w32(ldr + 4, 1);
+  w64(PEB + 0x18, ldr);
+  const heads = [ldr + 0x10, ldr + 0x20, ldr + 0x30];                 // load, memory, initialisation order
+  for (const hd of heads) { w64(hd, hd); w64(hd + 8, hd); }
+  const link = (head, e) => { const lastA = rdU32(head + 8); w64(e, head); w64(e + 8, lastA); w64(lastA, e); w64(head + 8, e); };
+  const params = heapAlloc(0x400);                                    // RTL_USER_PROCESS_PARAMETERS64
+  w32(params, 0x400); w32(params + 4, 0x400); w32(params + 8, 1);     // MaximumLength, Length, NORMALIZED
+  unicodeString(params + 0x60, path);                                 // ImagePathName
+  unicodeString(params + 0x70, `"${path}"${args ? ' ' + args : ''}`); // CommandLine
+  w64(PEB + 0x20, params);
+  w64(PEB + 0x30, HEAP);                                              // ProcessHeap
+  w32(PEB + 0x118, 5); w32(PEB + 0x11c, 1); w16(PEB + 0x120, 2600);   // OSMajorVersion 5.1 (XP's, Win32's), build 2600
+  w32(PEB + 0x124, 2);                                                // OSPlatformId: VER_PLATFORM_WIN32_NT
+
+  const modules = new Map();
+  const addEntry = (mod, full, short, { init = true } = {}) => {     // LDR_DATA_TABLE_ENTRY64
+    const e = heapAlloc(0x100);
+    w64(e + 0x30, mod.base); w64(e + 0x38, mod.entry || 0); w32(e + 0x40, mod.size);
+    unicodeString(e + 0x48, full); unicodeString(e + 0x58, short);
+    w32(e + 0x68, init ? 0x80004 : 0x4000); w16(e + 0x6c, 0xffff);   // Flags, LoadCount
+    link(heads[0], e); link(heads[1], e + 0x10);
+    if (init) link(heads[2], e + 0x20);
+    mod.ldrEntry = e;
+  };
+
+  // ---- the DLLs made here: their functions, by id -------------------------------------------------------
+  const table = [], images = new Map(), dataInits = [];
+  for (const api of apis) {
+    const fns = Object.entries(api.fns).map(([name, [sig, fn, opt = {}]]) => {
+      const ad = X64[name];                                             // its x64 argument list, where it differs (abi.js)
+      table.push({ name: `${api.dll}!${name}`, sig: ad ? ad[0] : sig, fn: ad ? ad[1](fn) : fn });
+      return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, data: !!opt.data };
+    });
+    images.set(api.dll.toLowerCase(), { name: api.dll, fns });
+  }
+  let dllNext = 0x60000000;
+  const load = (name) => {
+    let key = name.toLowerCase().replace(/^.*[\\/]/, '');
+    if (!/\.[a-z0-9]+$/.test(key)) key += '.dll';
+    if (modules.has(key)) return modules.get(key);
+    const img = images.get(key);
+    if (!img) return null;                                            // a DLL of the program's own: stage 3
+    const mb = BASES[key] || (dllNext += 0x100000);
+    const d = makeDll64(img.name, img.fns, mb);
+    io.map(mb, d.bytes);
+    img.fns.forEach((f, i) => { if (f.data) dataInits.push({ at: mb + 0x1000 + i * 16, fn: table[f.id].fn }); });
+    const mod = { name: img.name, base: mb, size: d.bytes.length, exports: d.exports, byOrdinal: d.byOrdinal };
+    modules.set(key, mod);
+    addEntry(mod, `C:\\WINDOWS\\system32\\${img.name}`, img.name);
+    return mod;
+  };
+  const exeMod = { name: path.replace(/^.*\\/, ''), base, size: h.sizeImage, entry: base + h.entry, ...readExports64(io, h, base) };
+  addEntry(exeMod, path, exeMod.name, { init: false });
+  load('ntdll.dll'); load('kernel32.dll');
+
+  // ---- the imports: each IAT slot bound to its stub, or to a stub that names a function not made yet ----
+  let missingAt = 0, missingEnd = 0;
+  const missing = (what) => {
+    if (missingAt + 16 > missingEnd) { missingAt = missingEnd || 0x5ff00000; missingEnd = missingAt + PAGE; lx.mapRange(missingAt, missingEnd, true); }
+    table.push({ name: what, sig: '', fn: () => { throw new Error(`mirage-win64: ${what} is called and not made yet`); } });
+    const at = missingAt; missingAt += 16;
+    const v = (HLE_BASE + table.length - 1) >>> 0;
+    lx.wrBytes(at, Uint8Array.of(0x49, 0x89, 0xca, 0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0x0f, 0x05, 0xc3));
+    return at;
+  };
+  const unresolved = [];
+  for (const { dll, fns } of readImports64(io, h, base)) {
+    const mod = load(dll);
+    if (!mod) { unresolved.push(`${dll} (the whole DLL)`); continue; }
+    for (const f of fns) {
+      const what = `${dll}!${f.name ?? '#' + f.ordinal}`;
+      const at = (f.name !== undefined ? mod.exports.get(f.name) : mod.byOrdinal.get(f.ordinal)) || missing(what);
+      w64(f.slot, at);
+    }
+  }
+  if (unresolved.length) throw new Error(`mirage-win64: not made here: ${unresolved.join(', ')}`);
+  modules.set(exeMod.name.toLowerCase(), exeMod);
+
+  // ---- the CPU, and the calls into JavaScript ------------------------------------------------------------
+  const mem = new LxMemory(lx, machine.mem.u8);
+  const c = new CPU64(mem, { engine, x87 });
+  c.gsBase = TEB;
+  const win = {
+    base, path, args, modules, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, x64: true,
+    made: (name) => images.has(name.toLowerCase().replace(/^.*[\\/]/, '')),
+    proc: (mod, name) => (typeof name === 'number' ? mod.byOrdinal.get(name) : mod.exports.get(name)) || 0,
+    moduleAt: (b) => [...modules.values()].find((m) => m.base === b) || null,
+    moduleHolding: (a) => [...modules.values()].find((m) => a >= m.base && a < m.base + m.size) || null,
+    stackHolding: (a) => (a >= STACK_TOP - STACK_RESERVE && a < STACK_TOP ? { base: STACK_TOP - STACK_RESERVE, top: STACK_TOP } : null),
+    say: (t) => { if (lx.onOutput) lx.onOutput(2, enc.encode(`mirage-win64: ${t}\n`)); },
+  };
+  const x = hleDispatch(lx, machine.mem, machine.cpu, table, backend);
+  x.win = win; x.cpu64 = c;
+  for (const d of dataInits) { const v = d.fn(x); w64(d.at, typeof v === 'number' ? v >>> 0 : 0); }
+
+  let skew = 0;                                                        // guest time moved on while the thread waited
+  const tick = () => { machine.cpu.cycles = c.instret + skew; };
+  const ARG_REGS = [10, 2, 8, 9];                                     // RCX (moved to R10 by the stub), RDX, R8, R9
+  c.onSyscall = (cpu) => {
+    const id = (cpu.rl[0] >>> 0) - HLE_BASE, f = table[id];
+    if (!f) throw new Error(`mirage-win64: SYSCALL ${cpu.rl[0] >>> 0} at ${(cpu.rip - 2).toString(16)}, not a stub's`);
+    const sig = f.sig, rsp = cpu.get64(4), args = [];
+    for (let i = 0; i < sig.length; i++) {
+      const t = sig[i];
+      if (i < 4) {
+        if (t === 'f') args.push(cpu.xf32[4 * i]);
+        else if (t === 'd') args.push(cpu.xf64[2 * i]);
+        else if (t === 'L') args.push(cpu.get64(ARG_REGS[i]));        // a 64-bit integer by value (LARGE_INTEGER, SIZE_T)
+        else args.push(t === 'i' ? cpu.rl[ARG_REGS[i]] : cpu.rl[ARG_REGS[i]] >>> 0);
+      } else {
+        const at = rsp + 0x28 + 8 * (i - 4);
+        if (t === 'f') args.push(x.f32(at));
+        else if (t === 'd') args.push(x.f64(at));
+        else if (t === 'L') args.push(x.r32(at) + (x.r32(at + 4) | 0) * TWO32);
+        else args.push(t === 'i' ? x.r32(at) | 0 : x.r32(at));
+      }
+    }
+    tick();
+    if (backend.trace) backend.trace(f.name, args);
+    const r = f.fn(x, ...args);
+    mem.flush();                                                       // the call may have mapped or released pages
+    if (r === lx.BLOCK) {                                              // it waits: the SYSCALL again, the clock on to its deadline
+      cpu.rip -= 2;
+      if (lx.wake !== null && lx.wake > lx.mono()) skew += Math.ceil((lx.wake - lx.mono()) * (machine.cyclesPerSecond || 1e8));
+      return;
+    }
+    if (lx.done) { cpu.rip = STOP; return; }
+    if (r && typeof r === 'object') {
+      if ('st0' in r) { cpu.xf64[0] = r.st0; cpu.xf64[1] = 0; }       // a double: XMM0
+      if ('edx' in r) { cpu.rl[0] = r.eax | 0; cpu.rh[0] = r.edx | 0; }
+      return;
+    }
+    if (r === undefined) return;                                       // void: RAX as the stub left it
+    if (r < 0) { cpu.rl[0] = r | 0; cpu.rh[0] = -1; }                  // INVALID_HANDLE_VALUE, -1: sign-extended
+    else if (r >= TWO32) cpu.set64(0, r);
+    else { cpu.rl[0] = r | 0; cpu.rh[0] = 0; }
+  };
+
+  // ---- the entry point: RSP 8 below a 16-byte boundary, on a return into ExitThread ------------------------
+  const exitT = modules.get('kernel32.dll').exports.get('ExitThread') || modules.get('kernel32.dll').exports.get('ExitProcess') || 0;
+  let sp = STACK_TOP - 0x100;
+  sp -= 8; w64(sp, exitT);
+  c.set64(4, sp);
+  c.set64(3, PEB); c.set64(1, PEB);                                    // RCX, RBX: the PEB, as RtlUserThreadStart's
+  c.set64(2, base + h.entry);                                          // RDX: the entry point
+  c.rip = base + h.entry;
+  lx.done = false; lx.status = 0; lx.signal = 0;
+  lx.exe = path;
+
+  const run = (max = 1e10) => {
+    const end = c.instret + max;
+    while (!lx.done && c.rip !== STOP && c.instret < end) {
+      try { c.run(STOP, Math.min(1e6, end - c.instret)); } catch (e) {
+        if (e instanceof PageFault || (e && e.vector !== undefined)) { win.say(`fault at ${c.rip.toString(16)}: ${e.message}`); lx.exitProcess(0xc0000005); break; }
+        throw e;
+      }
+      tick();
+    }
+    return lx.done ? 'exit' : 'limit';
+  };
+  return { cpu: c, x, win, modules, run, base };
+}
