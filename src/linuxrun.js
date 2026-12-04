@@ -16,6 +16,31 @@ import { AudioOut } from './audio-out.js';
 /** An ELF64 x86-64 file: what cpu64 runs. */
 export const isElf64 = (b) => b.length > 18 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b[4] === 2 && b[18] === 62;
 
+/**
+ * Keep for an amd64 program (src/snapshot.js): the machine's graph has cpu64's processes, pages and clock
+ * (lx.x64, plain data), but the running CPU64 is the fresh machine's own object, not walked -- its
+ * registers go here, as a snapshot hook (JSON: each register file as its bytes), and come back into it.
+ * A process waiting in the queue holds a CPU64 of its own (a fork's child, an execve'd one): a moment with
+ * one cannot be taken back yet (the restore says so, and the page starts afresh).
+ */
+export function keepX64(lx, mc, snapHook) {
+  const bytes = (t) => Array.from(new Uint8Array(t.buffer, t.byteOffset, t.byteLength));
+  const typed = (like, b) => new like.constructor(Uint8Array.from(b).buffer);
+  snapHook(mc, 'x64', () => {
+    const x = lx.x64Save();
+    if (!x) return null;
+    const st = {};
+    for (const [f, v] of Object.entries(x.st)) st[f] = ArrayBuffer.isView(v) ? { b: bytes(v) } : v;
+    return { st, instret: x.cpu.instret };
+  }, (d) => {
+    if (!d || !lx.x64.cpu) return;
+    const c = lx.x64.cpu, st = {};
+    for (const [f, v] of Object.entries(d.st)) st[f] = v && v.b ? typed(c[f], v.b) : v;
+    lx.x64Restore({ cpu: c, st });
+    c.instret = d.instret;
+  });
+}
+
 /** A synchronous view of the image's tree, as lx.host wants it. */
 export function oasisHost(imgName) {
   const q = (p) => `p=${encodeURIComponent(p)}` + (imgName ? `&img=${encodeURIComponent(imgName)}` : '');
@@ -133,6 +158,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // A kept moment: the machine built as for a start (the same image, the same objects), then the kept
   // state written into it (src/snapshot.js). A Windows program's or an HLE library's state is not kept yet.
   const snap = await import('./snapshot.js');
+  if (lx.x64) keepX64(lx, mc, snap.snapHook);                          // an amd64 program's registers
   let resumed = null;
   if (moment) {
     if (win32 || hle) throw new Error('a kept moment of a Windows program or of HLE libraries cannot be taken back yet');

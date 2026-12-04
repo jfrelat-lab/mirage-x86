@@ -110,15 +110,17 @@
 <b>node tools/oasis.mjs pull</b> linux/doom-1994       fetch its layers into ~/.cache/oasis</pre>
   <section class="hub" id="docker">
     <h2>From Docker Hub</h2>
-    <p>An i386 image of Docker Hub's, run here with no Docker: its linux/386 manifest and layers come through
-      this site's relay (anonymous, Docker Hub's public <code>i386/</code> images only), its layers are laid
-      over one another in the page, and its own command starts on the Linux machine's console. Many images
-      need what MIRAGE-LINUX has not yet — a network, above all — and a server waits for clients it cannot get.</p>
-    <form id="hubForm"><input id="hubRef" name="ref" placeholder="i386/alpine" aria-label="A Docker Hub image: i386/name or i386/name:tag" autocomplete="off" spellcheck="false">
+    <p>An official image of Docker Hub's, run here with no Docker: <code>alpine</code> is its amd64 build, run on
+      MIRAGE's x86-64 CPU, <code>i386/alpine</code> its i386 one. Its manifest and layers come through this site's
+      relay (anonymous, Docker Hub's official images only, up to 64 MiB of layers), its layers are laid over one
+      another in the page, and its own command starts on the Linux machine's console. Many images need what
+      MIRAGE-LINUX has not yet — a network, above all — and a server waits for clients it cannot get.</p>
+    <form id="hubForm"><input id="hubRef" name="ref" placeholder="alpine" aria-label="A Docker Hub official image: name, name:tag, or i386/name for its i386 build" autocomplete="off" spellcheck="false">
       <button class="btn" type="submit">Look up</button></form>
-    <p>For instance <span class="ex" data-ex="i386/alpine">i386/alpine</span>, <span class="ex" data-ex="i386/busybox">i386/busybox</span>,
-      <span class="ex" data-ex="i386/python:3.12-alpine">i386/python:3.12-alpine</span>, <span class="ex" data-ex="i386/debian:bookworm-slim">i386/debian:bookworm-slim</span>.
-      On a computer: <code>node tools/oasis.mjs import docker://i386/alpine</code>.</p>
+    <p>For instance <span class="ex" data-ex="alpine">alpine</span>, <span class="ex" data-ex="debian:bookworm-slim">debian:bookworm-slim</span>,
+      <span class="ex" data-ex="python:3-alpine">python:3-alpine</span>, <span class="ex" data-ex="busybox">busybox</span> — or the i386 builds:
+      <span class="ex" data-ex="i386/alpine">i386/alpine</span>, <span class="ex" data-ex="i386/python:3.12-alpine">i386/python:3.12-alpine</span>.
+      On a computer: <code>node tools/oasis.mjs import docker://alpine</code>.</p>
     <div id="hubOut"></div>
   </section>
   <section class="kept" id="kept" hidden>
@@ -139,7 +141,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const REPO = 'https://github.com/jfrelat-lab/mirage-x86/blob/main/';
 const src = (s) => /^https?:/.test(s) ? `<a href="${esc(s)}">${esc(s)}</a>` : `<a href="${esc(REPO + s)}">${esc(s)}</a> <span class="name">(this repository)</span>`;
 const layer = (l) => {
-  if (l.docker) return ['docker', `the Docker Hub image <code>${esc(l.docker)}</code> (${esc(l.platform || 'linux/386')}): its layers from the registry, laid over one another`, '/'];
+  if (l.docker) return ['docker', `the Docker Hub image <code>${esc(l.docker)}</code> (${esc(l.platform || (String(l.docker).startsWith('i386/') ? 'linux/386' : 'linux/amd64'))}): its layers from the registry, laid over one another`, '/'];
   if (l.deb) return ['deb', src(l.deb), l.into ? '/' + l.into : '/'];
   if (l.tar) return ['tar', src(l.tar) + (l.strip ? ` <span class="name">(less its first ${l.strip === 1 ? 'directory' : l.strip + ' directories'})</span>` : '') + (l.integrity ? ` <span class="name">(checked: ${esc(l.integrity.split('-')[0])})</span>` : ''), l.into ? '/' + l.into : '/'];
   if (l.zip) return ['zip', src(l.zip), l.into || 'C:\\ (DOS) or /'];
@@ -188,22 +190,24 @@ document.getElementById('kept').addEventListener('click', async (ev) => {
   document.querySelectorAll(`.badge.home[data-home="${CSS.escape(b.dataset.forget)}"]`).forEach((el) => el.remove());
 });
 /*
- * FROM DOCKER HUB: an image looked up through the relay (src/oasis-docker.js) -- its linux/386 manifest,
- * its config -- and shown before it runs: the platform, its layers and their size, its command, user and
- * working directory, the digest that pins it. Run starts it on the Linux machine (machines.html?docker=).
+ * FROM DOCKER HUB: an image looked up through the relay (src/oasis-docker.js) -- its platform's manifest
+ * (linux/amd64 for an official image, linux/386 for i386/), its config -- and shown before it runs: the
+ * platform, its layers and their size, its command, user and working directory, the digest that pins it.
+ * Run starts it on the Linux machine (machines.html?docker=).
  */
 const hubOut = document.getElementById('hubOut'), hubRef = document.getElementById('hubRef');
 const lookUp = async (raw) => {
   const D = await import('./src/oasis-docker.js');
   hubOut.innerHTML = '<p>looking it up…</p>';
   try {
-    const { repo, ref } = D.dockerRef(raw.trim() || 'i386/alpine');
-    const { config, digest, manifest } = await D.dockerPull(D.relayClient('oasis-fetch'), repo, ref, 'linux/386', (t) => { hubOut.innerHTML = `<p>${esc(t)}…</p>`; }, { withLayers: false });
+    const { repo, ref, platform } = D.dockerRef(raw.trim() || 'alpine'), shown = D.dockerName(repo);
+    const { config, digest, manifest } = await D.dockerPull(D.relayClient('oasis-fetch'), repo, ref, platform, (t) => { hubOut.innerHTML = `<p>${esc(t)}…</p>`; }, { withLayers: false });
     const e = D.dockerEntry(config), c = config.config || {}, total = manifest.layers.reduce((n, l) => n + (l.size || 0), 0);
-    const name = repo, run = `machines.html?m=linux&docker=${encodeURIComponent(`${repo}:${ref}`)}`;
-    history.replaceState(null, '', `?docker=${encodeURIComponent(`${repo}:${ref}`)}#docker`);
+    const name = repo, run = `machines.html?m=linux&docker=${encodeURIComponent(`${shown}:${ref}`)}`;
+    history.replaceState(null, '', `?docker=${encodeURIComponent(`${shown}:${ref}`)}#docker`);
+    const hub = repo.startsWith('library/') ? `https://hub.docker.com/_/${shown}` : `https://hub.docker.com/r/${repo}`;
     const rows = [
-      ['image', `<code>${esc(repo)}:${esc(ref)}</code> · ${esc(config.os || 'linux')}/${esc(config.architecture || '386')}${config.created ? ` · built ${esc(String(config.created).slice(0, 10))}` : ''} · <a href="https://hub.docker.com/r/${esc(repo)}">on Docker Hub</a>`],
+      ['image', `<code>${esc(shown)}:${esc(ref)}</code> · ${esc(config.os || 'linux')}/${esc(config.architecture || '386')}${config.architecture === 'amd64' ? ' (x86-64, on cpu64)' : ''}${config.created ? ` · built ${esc(String(config.created).slice(0, 10))}` : ''} · <a href="${esc(hub)}">on Docker Hub</a>`],
       ['layers', `${manifest.layers.length}, ${size(total)} to fetch (compressed) — kept in this browser after the first run`],
       ['runs', `<code>${esc([e.run, ...(e.args || [])].join(' '))}</code> in <code>${esc(e.cwd)}</code>${e.user ? ` as <code>${esc(e.user)}</code>` : ' as root'}`],
       ['env', `<code>${esc(Object.entries(e.env).map(([k, v]) => `${k}=${v}`).join(' ')) || '—'}</code>`],

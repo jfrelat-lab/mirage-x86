@@ -385,6 +385,7 @@ async function linux(world = 'linux') {
     if (window.mirage && window.mirage.stop) window.mirage.stop();
     session = null;
     logEl.replaceChildren(); logPartial = '';                          // the log is the new program's
+    $('vmSpec').textContent = machine.spec;                            // a Docker image's line was its own
     history.replaceState(null, '', '?' + new URLSearchParams(q).toString());
   };
   /*
@@ -435,24 +436,28 @@ async function linux(world = 'linux') {
     document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
   };
   /*
-   * A Docker Hub image run in this page, with no Docker: "i386/alpine", "i386/python:3.12-alpine". Its
-   * manifest made here as `node tools/oasis.mjs import` makes it -- the linux/386 manifest's digest, the
-   * image's own entry, its shell on the page's console -- then built as any image is (src/oasis-docker.js
-   * through the relay). The address names it (?m=linux&docker=...), so a reload or a link starts it again.
+   * A Docker Hub image run in this page, with no Docker: "alpine", "python:3-alpine" (the official image's
+   * amd64 build, on cpu64), "i386/alpine" (its i386 build). Its manifest made here as `node tools/oasis.mjs
+   * import` makes it -- the platform's manifest's digest, the image's own entry, its shell on the page's
+   * console -- then built as any image is (src/oasis-docker.js through the relay). The address names it
+   * (?m=linux&docker=...), so a reload or a link starts it again.
    */
   const runDocker = async (ref, fail = (t) => { status.textContent = t; }) => {
     let D, img;
     try {
       D = await import('./oasis-docker.js');
-      const { repo, ref: tag } = D.dockerRef(ref);
-      replace({ m: world, docker: `${repo}${tag.startsWith('sha256:') ? '@' : ':'}${tag}` });
+      const { repo, ref: tag, platform } = D.dockerRef(ref), shown = D.dockerName(repo), amd64 = platform === 'linux/amd64';
+      replace({ m: world, docker: `${shown}${tag.startsWith('sha256:') ? '@' : ':'}${tag}` });
       over.hidden = true; setState('building', ''); showLog();
+      // The machine's line: an amd64 image's programs run on cpu64, x86-64 (src/cpu64/linux64.js).
+      $('vmSpec').textContent = amd64 ? 'x86-64 · 256 MB · ELF64 · Docker linux/amd64' : 'i686 · 256 MB · ELF · Docker linux/386';
       const { webIO } = await import('./oasis-web.js'), io = webIO({ onProgress: (t) => { status.textContent = t; log(t); } });
-      const { config, digest } = await D.dockerPull(io.docker, repo, tag, 'linux/386', (t) => { status.textContent = t; }, { withLayers: false });
+      const { config, digest } = await D.dockerPull(io.docker, repo, tag, platform, (t) => { status.textContent = t; }, { withLayers: false });
       const entry = { ...D.dockerEntry(config), console: 'page' };
       if (!entry.env.TERM) entry.env.TERM = 'linux';
-      img = { oasis: 1, name: `docker/${repo.slice(5)}:${tag}`, title: `${repo}:${tag}`, world: 'linux', machine: { cpu: 'pentium4', mem: 256 },
-        layers: [{ docker: `${repo}@${digest}`, platform: 'linux/386' }], entry, output: 'window' };
+      // i386's keep their names (docker/alpine:3.20); amd64's are told apart (docker/alpine:3.20-amd64): a kept moment is the machine's own
+      img = { oasis: 1, name: `docker/${repo.split('/')[1]}:${tag}${amd64 ? '-amd64' : ''}`, title: `${shown}:${tag}${amd64 ? ' (x86-64)' : ''}`, world: 'linux', machine: { cpu: 'pentium4', mem: 256 },
+        layers: [{ docker: `${repo}@${digest}`, platform }], entry, output: 'window' };
     } catch (e) { setState('failed', 'err'); log(String(e.message || e)); return fail(String(e.message || e)); }
     await runImage({ name: img.name, title: img.title }, img, () => runDocker(ref, fail), fail);
   };
@@ -591,7 +596,7 @@ async function linux(world = 'linux') {
         this page fetches its layers once, keeps them in your browser, and starts it.</p>` : `<p>The Windows machine answers the Win32 API in JavaScript — there is no Windows and no Microsoft DLL — and
         takes its programs from OASIS images, which bring their files from where their authors published them: id's FTP, scene.org,
         GitHub releases. Choose an image: this page fetches it once, keeps it in your browser, and starts it.</p>`}
-        <p class="dim">An i386 image from Docker Hub, here with no Docker: <a href="oasis.html#docker">the OASIS page</a> looks one up and starts it. On a computer, every image: <code>node tools/oasis.mjs serve --open</code></p>
+        <p class="dim">An official image from Docker Hub (amd64, or i386/), here with no Docker: <a href="oasis.html#docker">the OASIS page</a> looks one up and starts it. On a computer, every image: <code>node tools/oasis.mjs serve --open</code></p>
         <p><a href="oasis.html${m ? '#' + esc(m.name) : ''}">See ${m ? 'this image\'s' : 'each image\'s'} recipe →</a></p></div>`;
       for (const el of $('shelf').querySelectorAll('.card')) el.setAttribute('aria-selected', String(!!m && items[+el.dataset.i].id === m.name));
     };

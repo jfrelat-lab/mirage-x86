@@ -177,6 +177,33 @@ for (const c of INTERACTIVE.filter((x) => x.n.includes(pick) && !missing.include
   if (why.length) { fail++; console.log(`  x ${c.n}: ${why.join('; ')}`); } else pass++;
   if (flag('-v')) process.stdout.write(r.screen.replace(/^/gm, `    ${c.n}| `) + '\n');
 }
+// Keep (src/snapshot.js, as machines.html keeps a moment): alpine's shell at its prompt, a variable set and a
+// directory changed, kept and packed, then taken back into a machine built afresh as the page builds it -- the
+// running CPU64's registers through linuxrun.js's keepX64 hook -- and typed at: it goes on where it was.
+if ('alpine keep'.includes(pick) && !missing.includes('alpine') && have(IMAGES.alpine)) {
+  const { enableLinux64 } = await import('../src/cpu64/linux64.js'), snap = await import('../src/snapshot.js'), { keepX64 } = await import('../src/linuxrun.js');
+  const { host, env } = await hostOf('alpine');
+  const make = () => {
+    const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' }), lx = installLinux(mc, {}), o = { screen: '' };
+    lx.host = host; lx.chdir('/'); lx.epoch = 1700000000; lx.consoleStdio();
+    lx.console = { write: (b) => { o.screen += Buffer.from(b).toString('latin1'); } };
+    enableLinux64(lx, mc, { engine: 'rec' });
+    lx.load(lx.readFile('/bin/sh'), ['/bin/sh'], [...env, 'TERM=linux']);
+    keepX64(lx, mc, snap.snapHook);
+    return { mc, lx, o };
+  };
+  const settle = ({ mc, lx }) => { for (let n = 0; !lx.done && n < 20000; n++) { mc.runSlice(20000); if (mc.blocked) return; } };
+  const typeIn = (m, l) => { m.lx.ttyInput([...l + '\r'].map((ch) => ch.charCodeAt(0))); m.mc.blocked = false; settle(m); };
+  const a = make(); settle(a); typeIn(a, 'X=kept; cd /etc');
+  const bytes = await snap.packSnapshot(snap.saveMachine(a.mc), {});
+  a.mc.rec.reset();
+  const b = make(), { snap: kept } = await snap.unpackSnapshot(bytes);
+  snap.loadMachine(b.mc, kept); b.mc.blocked = false;
+  typeIn(b, 'echo $X $((6*7)); pwd'); typeIn(b, 'exit 3');
+  const got = b.o.screen.replace(/\x1b\[6n/g, '');
+  if (got === 'echo $X $((6*7)); pwd\r\nkept 42\r\n/etc\r\n/etc # exit 3\r\n' && b.lx.status === 3) pass++;
+  else { fail++; console.log(`  x alpine keep: after the restore ${JSON.stringify(got)}, status ${b.lx.done ? b.lx.status : 'running'}`); }
+}
 // The machine's instruction count (its clock) goes on through processes: three runs of /bin/true from the
 // shell count about three times what one adds to the shell alone, each process's last run included.
 if ('debian count'.includes(pick) && !missing.includes('debian') && have(IMAGES.debian)) {
