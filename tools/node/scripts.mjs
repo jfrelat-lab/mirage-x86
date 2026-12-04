@@ -950,4 +950,117 @@ const e = new assert.AssertionError({ actual: 1, expected: 2, operator: 'strictE
 console.log(e instanceof Error, Object.keys(e), e.name, Object.getOwnPropertyDescriptor(e, 'name').enumerable);
 ` } },
   esmeval: { files: { 'main.js': '' }, args: ['-e','import { sep } from "path"; console.log("eval as a module", sep, typeof require);'], runFile: false },
+  // node -i through a pipe: the REPL without a terminal (lib/repl.js): values inspected, `_`, `_error`, the
+  // `| ` of an unfinished expression, declarations that last, errors as "Uncaught", the dot commands.
+  resolvehooks: { files: { 'main.js': `
+// require.resolve's paths, require.resolve.paths, an extension a program registers, Module's hooks (ts-node's ways)
+const Module = require('module'), path = require('path');
+const req = Module.createRequire(__dirname + '/sub/x.js');
+try { req.resolve('./thing.ts'); } catch (e) { console.log('no .ts yet', e.code); }
+require.extensions['.ts'] = (m, f) => { m.exports = 'ts:' + path.basename(f); };
+console.log(path.relative(__dirname, req.resolve('./thing')), require('./sub/thing'));
+console.log(path.relative(__dirname, req.resolve('./thing.ts', { paths: ['/nonexistent', __dirname + '/sub'] })));
+console.log(req.resolve.paths('./thing').map((p) => path.relative(__dirname, p)), req.resolve.paths('fs'), req.resolve.paths('lodash')[0] === __dirname + '/sub/node_modules');
+const orig = Module._resolveFilename;
+Module._resolveFilename = function (r, ...rest) { return orig.call(this, r === 'alias' ? './sub/thing.ts' : r, ...rest); };
+console.log(require('alias'), path.basename(require.resolve('alias')));
+const load = Module._load; Module._load = function (r, ...rest) { if (r === 'virtual') return 'virtual!'; return load.call(this, r, ...rest); };
+console.log(require('virtual'));
+Module._preloadModules(['./sub/pre.js']);
+process.argv[1] = __dirname + '/sub/second.js'; Module.runMain();
+`, 'sub/thing.ts': 'x', 'sub/pre.js': "console.log('preloaded');\n", 'sub/second.js': "console.log('second main', require.main === module);\n" } },
+  keyobject: { files: { 'main.js': `
+// crypto's secret KeyObject: made, used for an HMAC, exported, compared
+const crypto = require('crypto');
+const k = crypto.createSecretKey(Buffer.from('s3cret'));
+console.log(k.type, k.symmetricKeySize, k.asymmetricKeyType, k instanceof crypto.KeyObject, Object.prototype.toString.call(k));
+console.log(crypto.createHmac('sha256', k).update('x').digest('hex'));
+console.log(k.export().toString(), k.export({ format: 'jwk' }), k.equals(crypto.createSecretKey('s3cret', 'utf8')));
+` } },
+  abortevents: { files: { 'main.js': `
+// events with AbortSignals: setMaxListeners on a signal, addAbortListener, events.on ended by a signal and by close
+const events = require('events'), { EventEmitter } = events;
+const ac = new AbortController();
+events.setMaxListeners(20, ac.signal);
+console.log(events.getEventListeners(ac.signal, 'abort').length);
+const d = events.addAbortListener(ac.signal, (e) => console.log('aborted', e.type));
+console.log(typeof d[Symbol.dispose]);
+(async () => {
+  const em = new EventEmitter();
+  setTimeout(() => { em.emit('tick', 1); em.emit('tick', 2, 'b'); em.emit('end'); }, 1);
+  for await (const v of events.on(em, 'tick', { close: ['end'] })) console.log('tick', v);
+  console.log('closed');
+  const em2 = new EventEmitter(), ac2 = new AbortController();
+  setTimeout(() => { em2.emit('x', 'one'); ac2.abort(); }, 1);
+  try { for await (const v of events.on(em2, 'x', { signal: ac2.signal })) console.log('x', v); } catch (e) { console.log(e.name, e.code); }
+  ac.abort();
+  const done = new AbortController(); done.abort();
+  events.addAbortListener(done.signal, () => console.log('already aborted, later'));
+  console.log('sync end');
+})();
+` } },
+  legacypipe: { files: { 'main.js': `
+// Stream.prototype.pipe, the old one: a bare Stream that emits data, piped into a writable (mute-stream's base)
+const { Stream, Writable } = require('stream');
+const src = new Stream(); src.readable = true;
+const out = new Writable({ write(c, e, cb) { console.log('got', String(c)); cb(); } });
+out.on('pipe', (s) => console.log('pipe event', s === src));
+src.pipe(out);
+src.emit('data', 'a'); src.emit('data', Buffer.from('b'));
+src.emit('end');
+out.on('finish', () => console.log('finished'));
+` } },
+  als: { files: { 'main.js': `
+// AsyncLocalStorage: run, nested, exit, enterWith; an AsyncResource keeps the store it was made in
+const { AsyncLocalStorage, AsyncResource } = require('async_hooks');
+const als = new AsyncLocalStorage();
+console.log(als.getStore());
+let res;
+als.run({ id: 1 }, () => {
+  console.log(als.getStore());
+  res = new AsyncResource('x');
+  als.run({ id: 2 }, () => console.log('nested', als.getStore()));
+  als.exit(() => console.log('exit', als.getStore()));
+  console.log('back', als.getStore());
+});
+console.log('outside', als.getStore());
+res.runInAsyncScope(() => console.log('resource', als.getStore()));
+const bound = AsyncLocalStorage.bind(() => als.getStore());
+als.enterWith({ id: 3 });
+console.log('entered', als.getStore(), bound());
+const snap = als.run({ id: 4 }, () => AsyncLocalStorage.snapshot());
+console.log('snapshot', snap(() => als.getStore()));
+` } },
+  keypress: { files: { 'main.js': `
+// readline's keypress events, and a terminal Interface: its line editing over the keys it is sent
+const readline = require('readline'), { PassThrough } = require('stream');
+const input = new PassThrough();
+readline.emitKeypressEvents(input);
+input.on('keypress', (s, k) => console.log(JSON.stringify(s), k.name, k.ctrl, k.meta, k.shift, JSON.stringify(k.sequence)));
+input.write('a\\x1b[A\\x03\\x1bb\\r\\x7fZ');
+const inp = new PassThrough(), chunks = [];
+const out = new (require('stream').Writable)({ write(c, e, cb) { chunks.push(String(c)); cb(); } });
+out.isTTY = true; out.columns = 80;
+const rl = readline.createInterface({ input: inp, output: out, terminal: true, prompt: '> ' });
+rl.on('line', (l) => console.log('line', JSON.stringify(l)));
+rl.on('history', (h) => console.log('history', h));
+rl.prompt();
+inp.write('helo\\x1b[Dl\\x1b[F!\\r');
+inp.write('second\\x17first\\r');
+inp.write('\\x1b[A\\x1b[A\\r');
+setTimeout(() => { rl.close(); console.log(JSON.stringify(chunks.join(''))); }, 5);
+` } },
+  channelref: { files: { 'main.js': `
+// The IPC channel's counted references (execa's): the parent waits on its child while a count is held
+const { fork } = require('child_process');
+if (process.argv[2] === 'kid') {
+  process.channel.refCounted();
+  process.once('message', (m) => { console.log('kid got', m); setTimeout(() => { console.log('released'); process.channel.unrefCounted(); }, 10); });
+} else {
+  const c = fork(__filename, ['kid']);
+  console.log(typeof c.channel.refCounted, typeof c.channel.unrefCounted);
+  setTimeout(() => c.send('hi'), 20);
+  c.on('exit', (code) => console.log('kid exit', code));
+}
+` } },
 };

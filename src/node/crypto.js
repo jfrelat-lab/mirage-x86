@@ -124,7 +124,19 @@ export function crypto(N) {
     return new Uint8Array(out.buffer);
   };
   const HASHES = { md5: [md5, 64], sha1: [sha1, 64], sha256: [sha256, 64], sha224: [(m) => sha256(m, [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4], 28), 64], sha512: [sha512, 128] };
-  const bytesOf = (v, enc) => (typeof v === 'string' ? N.Buffer.from(v, enc || 'utf8') : v instanceof Uint8Array ? v : new Uint8Array(v.buffer || v, v.byteOffset || 0, v.byteLength));
+  // A secret key as an object (createSecretKey): what jsonwebtoken signs its HMACs with. No asymmetric key: no OpenSSL.
+  class KeyObject {
+    constructor(type, data) { if (type !== 'secret') throw N.nodeError(TypeError, 'ERR_INVALID_ARG_VALUE', `The argument 'type' is invalid. Received '${type}'`); this._type = type; this._data = data; }
+    get type() { return this._type; }
+    get symmetricKeySize() { return this._data.length; }
+    get asymmetricKeyType() { return undefined; }
+    export(o = {}) { return o.format === 'jwk' ? { kty: 'oct', k: N.Buffer.from(this._data).toString('base64url') } : N.Buffer.from(this._data); }
+    equals(o) { return o instanceof KeyObject && o._type === this._type && N.Buffer.from(o._data).equals(N.Buffer.from(this._data)); }
+    get [Symbol.toStringTag]() { return 'KeyObject'; }
+  }
+  const createSecretKey = (key, enc) => new KeyObject('secret', N.Buffer.from(typeof key === 'string' ? N.Buffer.from(key, enc || 'utf8') : key instanceof KeyObject ? key._data : key));
+  const noAsymmetric = (name) => () => { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `crypto.${name}: no asymmetric keys in MIRAGE`); };
+  const bytesOf = (v, enc) => (v instanceof KeyObject ? v._data : typeof v === 'string' ? N.Buffer.from(v, enc || 'utf8') : v instanceof Uint8Array ? v : new Uint8Array(v.buffer || v, v.byteOffset || 0, v.byteLength));
   const hashFn = (alg) => {
     const h = HASHES[String(alg).toLowerCase().replace('-', '')];
     if (!h) { const e = new Error('Digest method not supported'); e.code = 'ERR_OSSL_EVP_UNSUPPORTED'; throw e; }
@@ -194,6 +206,7 @@ export function crypto(N) {
     timingSafeEqual: (a, b) => { if (a.length !== b.length) throw N.nodeError(RangeError, 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH', 'Input buffers must have the same byte length'); let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; },
     createCipheriv: notHere('createCipheriv'), createDecipheriv: notHere('createDecipheriv'), generateKeyPairSync: notHere('generateKeyPairSync'), scryptSync: notHere('scryptSync'), createSign: notHere('createSign'), createVerify: notHere('createVerify'),
     constants: {},
+    KeyObject, createSecretKey, createPrivateKey: noAsymmetric('createPrivateKey'), createPublicKey: noAsymmetric('createPublicKey'),
   };
   N.cryptoModule.webcrypto = { getRandomValues, randomUUID: uuid, subtle: {} };
   N.webcrypto = N.cryptoModule.webcrypto;

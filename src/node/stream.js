@@ -277,7 +277,27 @@ export function stream(N) {
   };
   const Stream = function Stream(opts) { EE.call(this, opts); };
   Object.setPrototypeOf(Stream.prototype, EE.prototype); Object.setPrototypeOf(Stream, EE);
-  Stream.prototype.pipe = R.pipe;
+  // The old streams' pipe (lib/internal/streams/legacy.js): data written on, a pause at a full destination, the end
+  // passed on -- what a Stream that is no Readable pipes with (mute-stream, under inquirer).
+  Stream.prototype.pipe = function (dest, options) {
+    const source = this;
+    let ended = false;
+    const ondata = (chunk) => { if (dest.writable && dest.write(chunk) === false && source.pause) source.pause(); };
+    const ondrain = () => { if (source.readable && source.resume) source.resume(); };
+    const onend = () => { if (ended) return; ended = true; dest.end(); };
+    const onclose = () => { if (ended) return; ended = true; if (typeof dest.destroy === 'function') dest.destroy(); };
+    const onerror = function (er) { cleanup(); if (this.listenerCount('error') === 0) this.emit('error', er); };
+    const cleanup = () => {
+      source.removeListener('data', ondata); dest.removeListener('drain', ondrain); source.removeListener('end', onend); source.removeListener('close', onclose);
+      source.removeListener('error', onerror); dest.removeListener('error', onerror); source.removeListener('end', cleanup); source.removeListener('close', cleanup); dest.removeListener('close', cleanup);
+    };
+    source.on('data', ondata); dest.on('drain', ondrain);
+    if (dest !== N.process.stdout && dest !== N.process.stderr && (!options || options.end !== false)) { source.on('end', onend); source.on('close', onclose); }
+    source.on('error', onerror); dest.on('error', onerror);
+    source.on('end', cleanup); source.on('close', cleanup); dest.on('close', cleanup);
+    dest.emit('pipe', source);
+    return dest;
+  };
   Object.assign(Stream, { Readable, Writable, Duplex, Transform, PassThrough, Stream, pipeline, finished, promises,
     isReadable: (s) => !!(s && s._r && !s.destroyed && !s._r.endEmitted), isErrored: (s) => !!(s && s._errored), addAbortSignal: (sig, s) => s,
     getDefaultHighWaterMark: (om) => (om ? 16 : 65536), setDefaultHighWaterMark: () => {} });

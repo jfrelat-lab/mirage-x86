@@ -122,12 +122,51 @@ export function events(N) {
       if (signal) addTo(signal, 'abort', onAbort, true);
     });
   };
-  EventEmitter.on = (em, name) => {
+  // events.on: an async iterator of an event's arguments, as lib/events.js makes it -- ended by an 'error' (thrown), by
+  // one of opts.close, by return(), or by opts.signal (an AbortError): execa reads a child's output so.
+  EventEmitter.on = (em, name, opts = {}) => {
+    const { signal, close = [] } = opts;
+    if (signal?.aborted) throw abortError(signal);
     const queue = [], waiting = [];
-    em.on(name, (...args) => { if (waiting.length) waiting.shift()({ value: args, done: false }); else queue.push(args); });
-    return { [Symbol.asyncIterator]() { return this; }, next() { return queue.length ? Promise.resolve({ value: queue.shift(), done: false }) : new Promise((r) => waiting.push(r)); }, return() { return Promise.resolve({ value: undefined, done: true }); } };
+    let error = null, finished = false;
+    const listener = (...args) => { if (waiting.length) waiting.shift().resolve({ value: args, done: false }); else queue.push(args); };
+    const onError = (err) => { if (waiting.length) waiting.shift().reject(err); else error = err; it.return(); };
+    const onClose = () => { finished = true; cleanup(); while (waiting.length) waiting.shift().resolve({ value: undefined, done: true }); };
+    const onAbort = () => onError(abortError(signal));
+    const cleanup = () => {
+      removeFrom(em, name, listener);
+      if (name !== 'error' && typeof em.removeListener === 'function') em.removeListener('error', onError);
+      for (const c of close) removeFrom(em, c, onClose);
+      if (signal) removeFrom(signal, 'abort', onAbort);
+    };
+    addTo(em, name, listener, false);
+    if (name !== 'error' && typeof em.on === 'function') em.on('error', onError);
+    for (const c of close) addTo(em, c, onClose, false);
+    if (signal) addTo(signal, 'abort', onAbort, true);
+    const it = {
+      next() {
+        if (queue.length) return Promise.resolve({ value: queue.shift(), done: false });
+        if (error) { const e = error; error = null; return Promise.reject(e); }
+        if (finished) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      },
+      return() { if (!finished) { finished = true; cleanup(); } while (waiting.length) waiting.shift().resolve({ value: undefined, done: true }); return Promise.resolve({ value: undefined, done: true }); },
+      throw(err) { error = err; cleanup(); return Promise.reject(err); },
+      [Symbol.asyncIterator]() { return this; },
+    };
+    return it;
   };
-  EventEmitter.getEventListeners = (em, name) => em.listeners(name);
-  EventEmitter.setMaxListeners = (n, ...targets) => { if (!targets.length) EventEmitter.defaultMaxListeners = n; else for (const t of targets) t.setMaxListeners(n); };
+  EventEmitter.getEventListeners = (em, name) => (typeof em.listeners === 'function' ? em.listeners(name) : []);
+  // On an EventTarget (an AbortSignal: listr2, execa) there is no count to set: nothing warns of a leak there.
+  EventEmitter.setMaxListeners = (n, ...targets) => { if (!targets.length) EventEmitter.defaultMaxListeners = n; else for (const t of targets) if (typeof t.setMaxListeners === 'function') t.setMaxListeners(n); };
+  EventEmitter.getMaxListeners = (t) => (typeof t.getMaxListeners === 'function' ? t.getMaxListeners() : EventEmitter.defaultMaxListeners);
+  EventEmitter.addAbortListener = (signal, listener) => {
+    if (signal === undefined) throw N.invalidArg('signal', 'an instance of AbortSignal', signal);
+    if (typeof listener !== 'function') throw N.invalidArg('listener', 'of type function', listener);
+    let remove = () => {};
+    if (signal.aborted) N.nextTick(() => listener());
+    else { signal.addEventListener('abort', listener, { once: true }); remove = () => signal.removeEventListener('abort', listener); }
+    return { __proto__: null, [Symbol.dispose]() { remove(); } };
+  };
   N.EventEmitter = EventEmitter;
 }

@@ -433,20 +433,91 @@ export function modules(N) {
   };
   querystring.decode = querystring.parse; querystring.encode = querystring.stringify;
 
+  // Keys from a terminal's bytes, as Node's emitKeypressEvents names them: { sequence, name, ctrl, meta,
+  // shift }, the escape sequences of an xterm (CSI and SS3, with their modifiers) and the control keys.
+  const CSI_NAMES = { A: 'up', B: 'down', C: 'right', D: 'left', E: 'clear', F: 'end', H: 'home', P: 'f1', Q: 'f2', R: 'f3', S: 'f4', Z: 'tab' };
+  const TILDE_NAMES = { 1: 'home', 2: 'insert', 3: 'delete', 4: 'end', 5: 'pageup', 6: 'pagedown', 7: 'home', 8: 'end', 15: 'f5', 17: 'f6', 18: 'f7', 19: 'f8', 20: 'f9', 21: 'f10', 23: 'f11', 24: 'f12' };
+  const parseKeys = (s) => {
+    const keys = [];
+    for (let i = 0; i < s.length;) {
+      const start = i, key = { sequence: '', name: undefined, ctrl: false, meta: false, shift: false };
+      let c = s[i++];
+      if (c === '\x1b' && i < s.length && (s[i] === '[' || s[i] === 'O')) {      // CSI or SS3
+        const intro = s[i++];
+        let params = '';
+        while (i < s.length && /[\d;<=>?]/.test(s[i])) params += s[i++];
+        const fin = i < s.length ? s[i++] : '';
+        const parts = params.split(';'), mod = parts.length > 1 ? (+parts[parts.length - 1] || 1) - 1 : intro === 'O' && params ? (+params || 1) - 1 : 0;
+        key.ctrl = !!(mod & 4); key.meta = !!(mod & 10); key.shift = !!(mod & 1);
+        key.code = intro + params + fin;
+        key.name = fin === '~' ? TILDE_NAMES[+parts[0]] : CSI_NAMES[fin];
+        if (fin === 'Z') key.shift = true;
+      } else if (c === '\x1b' && i < s.length) {                                // meta and a key
+        const d = s[i++];
+        key.meta = true;
+        if (d === '\x7f' || d === '\b') key.name = 'backspace';
+        else if (d === '\r') key.name = 'return';
+        else if (/[a-z]/.test(d)) key.name = d;
+        else if (/[A-Z]/.test(d)) { key.name = d.toLowerCase(); key.shift = true; }
+        else if (d === '\x1b') { key.name = 'escape'; }
+      } else {
+        if (c >= '\ud800' && c < '\udc00' && i < s.length) c += s[i++];
+        if (c === '\r') key.name = 'return';
+        else if (c === '\n') key.name = 'enter';
+        else if (c === '\t') key.name = 'tab';
+        else if (c === '\b' || c === '\x7f') key.name = 'backspace';
+        else if (c === '\x1b') { key.name = 'escape'; }
+        else if (c === ' ') key.name = 'space';
+        else if (c < ' ') { key.name = String.fromCharCode(c.charCodeAt(0) + 96); key.ctrl = true; }
+        else if (/^[a-z0-9]$/.test(c)) key.name = c;
+        else if (/^[A-Z]$/.test(c)) { key.name = c.toLowerCase(); key.shift = true; }
+      }
+      key.sequence = s.slice(start, i);
+      keys.push([key.sequence.length === 1 || key.name === undefined ? key.sequence : undefined, key]);
+    }
+    return keys;
+  };
+  const KEYPRESS = Symbol('keypress-decoder');
+  // An interface given is told when the keys come from a chunk of several (a paste): there a tab is a
+  // tab, not a completion, and a character typed mid-line is written without redrawing it, as Node does.
+  const emitKeypressEvents = (stream, iface = {}) => {
+    if (stream[KEYPRESS]) return;
+    const dec = new N.StringDecoder('utf8');
+    stream[KEYPRESS] = dec;
+    const onData = (b) => {
+      if (stream.listenerCount('keypress') === 0) return;
+      const keys = parseKeys(typeof b === 'string' ? b : dec.write(b));
+      if (keys.length) iface.isCompletionEnabled = false;
+      keys.forEach(([s, key], i) => { if (i === keys.length - 1) iface.isCompletionEnabled = true; stream.emit('keypress', s, key); });
+    };
+    const onNew = (ev) => { if (ev === 'keypress') { stream.on('data', onData); stream.removeListener('newListener', onNew); } };
+    if (stream.listenerCount('keypress') > 0) stream.on('data', onData); else stream.on('newListener', onNew);
+  };
+  // What a string takes on a terminal: East Asian wide characters two columns, combining marks none.
+  const charWidth = (cp) => (cp < 32 || (cp >= 0x7f && cp < 0xa0) || (cp >= 0x300 && cp < 0x370) || cp === 0x200b ? 0
+    : (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff)
+      || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd) ? 2 : 1);
+  const stripVT = (s) => s.replace(/\x1b\[[\d;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '');
   // ---- readline -----------------------------------------------------------------------------------
+  // Lines from a stream; on a terminal (terminal: true, by default when the output is a TTY) a line editor
+  // as lib/internal/readline/interface.js is one: raw mode, the keys decoded (emitKeypressEvents), the line
+  // redrawn with the cursor where it is, history on the arrows, Ctrl+A/E/U/K/W, Ctrl+C a 'SIGINT', Ctrl+D
+  // at an empty line the end, Tab the completer's.
   class Interface extends N.EventEmitter {
     constructor(input, output, completer, terminal) {
       super();
+      const opts = input && input.input ? input : {};
       if (input && input.input) ({ input, output, completer, terminal } = input);
-      const opts = arguments[0] && arguments[0].input ? arguments[0] : {};
-      this.input = input; this.output = output; this.terminal = !!terminal; this.line = ''; this.closed = false; this.history = [];
+      this.input = input; this.output = output; this.completer = completer;
+      this.terminal = terminal === undefined ? !!(output && output.isTTY) : !!terminal;
+      this.line = ''; this.cursor = 0; this.closed = false; this.history = [];
       this._prompt = opts.prompt ?? '> '; this._pending = ''; this._questions = []; this._paused = false;
       this._crlfDelay = opts.crlfDelay ?? 100;
       this._onData = (chunk) => this._feed(typeof chunk === 'string' ? chunk : this._decoder.write(chunk));
       this._onEnd = () => { if (this._pending.length) { const l = this._pending; this._pending = ''; this._line(l); } this.close(); };
       this._decoder = new N.StringDecoder('utf8');
-      input.on('data', this._onData); input.on('end', this._onEnd);
-      if (typeof input.resume === 'function') input.resume();
+      if (this.terminal) this._ttyStart(opts);
+      else { input.on('data', this._onData); input.on('end', this._onEnd); if (typeof input.resume === 'function') input.resume(); }
     }
     _feed(s) {
       this._pending += s;
@@ -458,29 +529,194 @@ export function modules(N) {
       }
     }
     _line(l) {
-      if (this._questions.length) { const cb = this._questions.shift(); cb(l); return; }
+      if (this._questions.length) { const cb = this._questions.shift(); if (this._oldPrompt !== undefined) { this._prompt = this._oldPrompt; this._oldPrompt = undefined; } cb(l); return; }
       this.emit('line', l);
     }
     setPrompt(p) { this._prompt = p; }
     getPrompt() { return this._prompt; }
-    prompt() { if (this.closed) throw N.nodeError(Error, 'ERR_USE_AFTER_CLOSE', 'readline was closed'); if (this.output) this.output.write(this._prompt); if (this._paused) this.resume(); }
+    prompt(preserveCursor) {
+      if (this.closed) throw N.nodeError(Error, 'ERR_USE_AFTER_CLOSE', 'readline was closed');
+      if (this._paused) this.resume();
+      if (this.terminal) { if (!preserveCursor) this.cursor = 0; this._refreshLine(); }
+      else if (this.output) this.output.write(this._prompt);
+    }
     question(q, opts, cb) {
       if (typeof opts === 'function') cb = opts;
       if (this.closed) throw N.nodeError(Error, 'ERR_USE_AFTER_CLOSE', 'readline was closed');
+      if (this.terminal) { if (this._oldPrompt === undefined) this._oldPrompt = this._prompt; this._prompt = q; this._questions.push(cb); this.prompt(); return; }
       if (this.output) this.output.write(q);
       this._questions.push(cb);
     }
-    write(d) { if (this.closed) throw N.nodeError(Error, 'ERR_USE_AFTER_CLOSE', 'readline was closed'); if (typeof d === 'string') this._feed(d); }
+    write(d, key) {
+      if (this.closed) throw N.nodeError(Error, 'ERR_USE_AFTER_CLOSE', 'readline was closed');
+      if (this.terminal) { if (key) this._ttyWrite(d, key); else if (typeof d === 'string') for (const [s, k] of parseKeys(d)) this._ttyWrite(s, k); return; }
+      if (typeof d === 'string') this._feed(d);
+    }
     pause() { if (!this._paused) { this._paused = true; this.input.pause(); this.emit('pause'); } return this; }
     resume() { if (this._paused) { this._paused = false; this.input.resume(); this.emit('resume'); } return this; }
     close() {
       if (this.closed) return;
       this.closed = true;
       this.input.removeListener('data', this._onData); this.input.removeListener('end', this._onEnd);
+      if (this._onKeypress) { this.input.removeListener('keypress', this._onKeypress); if (typeof this.input.setRawMode === 'function') this.input.setRawMode(false); }
       if (typeof this.input.pause === 'function') this.input.pause();
       this.emit('close');
     }
-    getCursorPos() { return { rows: 0, cols: this.line.length }; }
+    // ---- a terminal's line editor (terminal: true): the keys in raw mode, the line drawn by us -------
+    _ttyStart(opts) {
+      this.cursor = 0; this.prevRows = 0; this.historyIndex = -1; this._savedLine = '';
+      this.historySize = opts.historySize ?? 30; this.history = Array.isArray(opts.history) ? opts.history.slice() : [];
+      this.removeHistoryDuplicates = !!opts.removeHistoryDuplicates;
+      this.completer = typeof opts.completer === 'function' ? opts.completer : this.completer;
+      this.isCompletionEnabled = true;
+      emitKeypressEvents(this.input, this);
+      this._onKeypress = (s, key) => { try { this._ttyWrite(s, key); } catch (e) { this.emit('error', e); } };
+      this.input.on('keypress', this._onKeypress); this.input.on('end', this._onEnd);
+      if (typeof this.input.setRawMode === 'function') this.input.setRawMode(true);
+      if (typeof this.input.resume === 'function') this.input.resume();
+    }
+    _out(s) { if (this.output) this.output.write(s); }
+    _cols() { return (this.output && this.output.columns) || Infinity; }
+    _displayPos(str) {
+      let offset = 0, rows = 0; const col = this._cols();
+      for (const ch of stripVT(str)) {
+        if (ch === '\n') { rows += Math.ceil(offset / col) || 1; offset = 0; continue; }
+        const w = charWidth(ch.codePointAt(0));
+        if (w === 2 && (offset + 1) % col === 0) offset++;                     // a wide one does not split
+        offset += w;
+      }
+      const cols = offset % col;
+      return { cols, rows: rows + (offset - cols) / col };
+    }
+    getCursorPos() { return this.terminal ? this._displayPos(this._prompt + this.line.slice(0, this.cursor)) : { rows: 0, cols: this.line.length }; }
+    _refreshLine() {
+      const line = this._prompt + this.line, disp = this._displayPos(line), cur = this.getCursorPos();
+      let o = '';
+      if (this.prevRows > 0) o += `\x1b[${this.prevRows}A`;
+      o += '\x1b[1G\x1b[0J' + line;
+      if (disp.cols === 0) o += ' ';
+      o += `\x1b[${cur.cols + 1}G`;
+      if (disp.rows - cur.rows > 0) o += `\x1b[${disp.rows - cur.rows}A`;
+      this.prevRows = cur.rows;
+      this._out(o);
+    }
+    _moveCursor(dx) {
+      if (dx === 0) return;
+      const old = this.getCursorPos();
+      this.cursor = Math.max(0, Math.min(this.line.length, this.cursor + dx));
+      const now = this.getCursorPos();
+      if (now.rows === old.rows) { const d = now.cols - old.cols; if (d) this._out(d > 0 ? `\x1b[${d}C` : `\x1b[${-d}D`); }
+      else this._refreshLine();
+    }
+    _insert(s) {
+      if (this.cursor < this.line.length) { this.line = this.line.slice(0, this.cursor) + s + this.line.slice(this.cursor); this.cursor += s.length; if (this.isCompletionEnabled === false) this._out(s); else this._refreshLine(); }
+      else { this.line += s; this.cursor += s.length; if (this.getCursorPos().cols === 0) this._refreshLine(); else this._out(s); }
+    }
+    _charLen(at, back) {
+      const c = this.line.charCodeAt(back ? at - 1 : at);
+      if (back) return c >= 0xdc00 && c < 0xe000 && at > 1 ? 2 : 1;
+      return c >= 0xd800 && c < 0xdc00 && at + 1 < this.line.length ? 2 : 1;
+    }
+    _deleteLeft() { if (this.cursor > 0 && this.line.length > 0) { const n = this._charLen(this.cursor, true); this.line = this.line.slice(0, this.cursor - n) + this.line.slice(this.cursor); this.cursor -= n; this._refreshLine(); } }
+    _deleteRight() { if (this.cursor < this.line.length) { const n = this._charLen(this.cursor, false); this.line = this.line.slice(0, this.cursor) + this.line.slice(this.cursor + n); this._refreshLine(); } }
+    _wordLeft() { if (this.cursor > 0) { const m = /(?:[^\w\s]+|\w+)?\s*$/.exec(this.line.slice(0, this.cursor)); this._moveCursor(-(m[0].length || 1)); } }
+    _wordRight() { if (this.cursor < this.line.length) { const after = this.line.slice(this.cursor), m = /^\s*(?:[^\w\s]+|\w+)/.exec(after); this._moveCursor(m ? m[0].length : after.length); } }
+    _deleteWordLeft() { if (this.cursor > 0) { const m = /(?:[^\w\s]+|\w+)?\s*$/.exec(this.line.slice(0, this.cursor)), n = m[0].length || 1; this.line = this.line.slice(0, this.cursor - n) + this.line.slice(this.cursor); this.cursor -= n; this._refreshLine(); } }
+    _deleteWordRight() { if (this.cursor < this.line.length) { const after = this.line.slice(this.cursor), m = /^\s*(?:[^\w\s]+|\w+)/.exec(after); this.line = this.line.slice(0, this.cursor) + after.slice(m ? m[0].length : after.length); this._refreshLine(); } }
+    _historyMove(dir) {                                                      // dir 1: older, -1: newer
+      if (!this.history.length) return;
+      if (this.historyIndex === -1) this._savedLine = this.line;
+      const i = this.historyIndex + dir;
+      if (i < -1 || i >= this.history.length) return;
+      this.historyIndex = i;
+      this.line = i === -1 ? this._savedLine : this.history[i]; this.cursor = this.line.length;
+      this._refreshLine();
+    }
+    _addHistory() {
+      if (this.line.length === 0 || this.historySize === 0) return this.line;
+      if (this.line.trim().length === 0) return this.line;
+      if (this.history.length === 0 || this.history[0] !== this.line) {
+        if (this.removeHistoryDuplicates) { const d = this.history.indexOf(this.line); if (d !== -1) this.history.splice(d, 1); }
+        this.history.unshift(this.line);
+        if (this.history.length > this.historySize) this.history.pop();
+      }
+      this.historyIndex = -1;
+      this.emit('history', this.history);
+      return this.line;
+    }
+    clearLine() { this._moveCursor(Infinity); this._out('\r\n'); this.line = ''; this.cursor = 0; this.prevRows = 0; }
+    _ttyLine() { const l = this._addHistory(); this.clearLine(); this._line(l); }
+    _complete() {
+      const self = this, before = this.line.slice(0, this.cursor);
+      const done = (err, r) => {
+        if (err || !r || !r[0] || !r[0].length) return;
+        const [list, sub] = r, prefix = list.reduce((p, c) => { let i = 0; while (i < p.length && i < c.length && p[i] === c[i]) i++; return p.slice(0, i); });
+        if (prefix.length > sub.length) { self._insert(prefix.slice(sub.length)); return; }
+        if (list.length > 1) {
+          const w = Math.max(...list.map((x) => x.length)) + 2, per = Math.max(1, Math.floor(Math.min(self._cols(), 160) / w));
+          let o = '\r\n';
+          for (let i = 0; i < list.length; i++) o += (i % per === per - 1 || i === list.length - 1 ? list[i] + '\r\n' : list[i].padEnd(w));
+          self._out(o + '\r\n'); self.prevRows = 0; self._refreshLine();
+        }
+      };
+      const r = this.completer.length === 2 ? void this.completer(before, done) : this.completer(before);
+      if (r && typeof r.then === 'function') r.then((x) => done(null, x), done); else if (r !== undefined) done(null, r);
+    }
+    _ttyWrite(s, key) {
+      key = key || {};
+      const prev = this._lastKey; this._lastKey = key.name;
+      if (key.name === 'escape') return;
+      if (key.ctrl && key.shift) return;
+      if (key.ctrl) {
+        switch (key.name) {
+          case 'c': if (this.listenerCount('SIGINT') > 0) this.emit('SIGINT'); else this.close(); return;
+          case 'd': if (this.cursor === 0 && this.line.length === 0) this.close(); else this._deleteRight(); return;
+          case 'h': this._deleteLeft(); return;
+          case 'u': this.line = this.line.slice(this.cursor); this.cursor = 0; this._refreshLine(); return;
+          case 'k': this.line = this.line.slice(0, this.cursor); this._refreshLine(); return;
+          case 'a': this._moveCursor(-Infinity); return;
+          case 'e': this._moveCursor(Infinity); return;
+          case 'b': this._moveCursor(-this._charLen(this.cursor, true)); return;
+          case 'f': this._moveCursor(this._charLen(this.cursor, false)); return;
+          case 'l': this._out('\x1b[1;1H\x1b[0J'); this.prevRows = 0; this._refreshLine(); return;
+          case 'n': this._historyMove(-1); return;
+          case 'p': this._historyMove(1); return;
+          case 'w': case 'backspace': this._deleteWordLeft(); return;
+          case 'delete': this._deleteWordRight(); return;
+          case 'left': this._wordLeft(); return;
+          case 'right': this._wordRight(); return;
+          case 'z': return;
+          default: return;
+        }
+      }
+      if (key.meta) {
+        switch (key.name) {
+          case 'b': this._wordLeft(); return;
+          case 'f': this._wordRight(); return;
+          case 'd': case 'delete': this._deleteWordRight(); return;
+          case 'backspace': this._deleteWordLeft(); return;
+          default: return;
+        }
+      }
+      switch (key.name) {
+        case 'return': this._sawReturn = true; this._ttyLine(); return;
+        case 'enter': if (this._sawReturn && prev === 'return') { this._sawReturn = false; return; } this._ttyLine(); return;
+        case 'backspace': this._deleteLeft(); return;
+        case 'delete': this._deleteRight(); return;
+        case 'tab': if (typeof this.completer === 'function' && this.isCompletionEnabled) { this._complete(); return; } this._insert('\t'); return;
+        case 'left': this._moveCursor(-this._charLen(this.cursor, true)); return;
+        case 'right': this._moveCursor(this._charLen(this.cursor, false)); return;
+        case 'home': this._moveCursor(-Infinity); return;
+        case 'end': this._moveCursor(Infinity); return;
+        case 'up': this._historyMove(1); return;
+        case 'down': this._historyMove(-1); return;
+        default:
+          if (typeof s === 'string' && s && !(s.length === 1 && s < ' ')) {
+            const lines = s.split(/\r\n|\n|\r/);
+            for (let i = 0; i < lines.length; i++) { if (i > 0) this._ttyLine(); this._insert(lines[i]); }
+          }
+      }
+    }
     [Symbol.asyncIterator]() {
       const queue = [], waiting = [];
       let done = false;
@@ -497,7 +733,7 @@ export function modules(N) {
     clearScreenDown: (s, cb) => { s.write('\x1b[0J'); if (cb) N.nextTick(cb); return true; },
     cursorTo: (s, x, y, cb) => { if (typeof y === 'function') { cb = y; y = undefined; } s.write(y === undefined ? `\x1b[${x + 1}G` : `\x1b[${y + 1};${x + 1}H`); if (cb) N.nextTick(cb); return true; },
     moveCursor: (s, dx, dy, cb) => { let o = ''; if (dx) o += dx > 0 ? `\x1b[${dx}C` : `\x1b[${-dx}D`; if (dy) o += dy > 0 ? `\x1b[${dy}B` : `\x1b[${-dy}A`; if (o) s.write(o); if (cb) N.nextTick(cb); return true; },
-    emitKeypressEvents: () => {},
+    emitKeypressEvents,
   };
   readline.promises = { Interface, createInterface: (...a) => { const rl = new Interface(...a); const q = rl.question.bind(rl); rl.question = (query, opts) => new Promise((resolve) => q(query, opts, resolve)); return rl; } };
 
@@ -548,16 +784,30 @@ export function modules(N) {
   // vm: a context is its object, seen first by the code's names (`with` over a proxy), then this realm's globals;
   // `this` is the object and a name assigned without a declaration lands on it. Not a new realm: the builtins
   // are this one's. Enough for jest's environment (runInContext('this'), module wrappers run in it).
-  // async_hooks' AsyncResource: one scope (MIRAGE keeps no async contexts), its ids, bind and emitDestroy (fastify's body parser).
+  // async_hooks: the stores of AsyncLocalStorage, as they are at a call: run() changes them for its call, and an
+  // AsyncResource (bind, snapshot) keeps those of where it was made for its own calls (inquirer's hooks, its
+  // bound handlers). Not carried through timers and promises: MIRAGE keeps no async contexts there.
+  let alsContext = new Map();
+  const inContext = (ctx, f, t, a) => { const prev = alsContext; alsContext = ctx; try { return f.apply(t, a); } finally { alsContext = prev; } };
+  class AsyncLocalStorage {
+    run(s, f, ...a) { const c = new Map(alsContext); c.set(this, s); return inContext(c, f, undefined, a); }
+    exit(f, ...a) { const c = new Map(alsContext); c.delete(this); return inContext(c, f, undefined, a); }
+    getStore() { return alsContext.get(this); }
+    enterWith(s) { alsContext = new Map(alsContext); alsContext.set(this, s); }
+    disable() { if (alsContext.has(this)) { alsContext = new Map(alsContext); alsContext.delete(this); } }
+    static bind(f) { return AsyncResource.bind(f); }
+    static snapshot() { const c = alsContext; return (f, ...a) => inContext(c, f, undefined, a); }
+  }
+  const AsyncResource = asyncResource();
   function asyncResource() {
     let ids = 1;
     return class AsyncResource {
-      #id = ++ids; #trigger;
+      #id = ++ids; #trigger; #ctx = alsContext;
       constructor(type, o) { this.type = type; this.#trigger = (typeof o === 'number' ? o : o?.triggerAsyncId) ?? 1; }
       asyncId() { return this.#id; }
       triggerAsyncId() { return this.#trigger; }
       emitDestroy() { return this; }
-      runInAsyncScope(f, t, ...a) { return f.apply(t, a); }
+      runInAsyncScope(f, t, ...a) { return inContext(this.#ctx, f, t, a); }
       bind(f, t) { const r = this, b = function (...a) { return r.runInAsyncScope(f, t === undefined ? this : t, ...a); }; Object.defineProperties(b, { length: { value: f.length }, name: { value: 'bound' } }); return b; }
       static bind(f, type, t) { return new this(type || 'bound-anonymous-fn').bind(f, t); }
     };
@@ -789,7 +1039,7 @@ export function modules(N) {
     // One process, the primary: no worker is forked (fork throws), but what a process manager sets up first is there (pm2's setupMaster).
     cluster: Object.assign(new N.EventEmitter(), { isPrimary: true, isMaster: true, isWorker: false, settings: {}, workers: {}, SCHED_NONE: 1, SCHED_RR: 2, schedulingPolicy: 2,
       setupPrimary(o = {}) { this.settings = { ...this.settings, ...o }; const s = this.settings; N.nextTick(() => this.emit('setup', s)); }, setupMaster(o) { this.setupPrimary(o); },
-      fork() { throw Object.assign(new Error('cluster.fork is not supported in MIRAGE: one process serves'), { code: 'ERR_NOT_SUPPORTED' }); }, disconnect(cb) { if (cb) N.nextTick(cb); } }), perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage: class AsyncLocalStorage { run(s, f, ...a) { this._s = s; try { return f(...a); } finally { this._s = undefined; } } getStore() { return this._s; } enterWith(s) { this._s = s; } }, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource: asyncResource() },
+      fork() { throw Object.assign(new Error('cluster.fork is not supported in MIRAGE: one process serves'), { code: 'ERR_NOT_SUPPORTED' }); }, disconnect(cb) { if (cb) N.nextTick(cb); } }), perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource },
     diagnostics_channel: diagnostics(),
     punycode: { toASCII: (s) => s, toUnicode: (s) => s }, inspector: notYet('inspector'), repl: notYet('repl'), sea: { isSea: () => false }, test: notYet('test'), wasi: notYet('wasi'), trace_events: notYet('trace_events'), domain: notYet('domain'),
   };
@@ -800,7 +1050,8 @@ export function modules(N) {
   const isDir = (p) => { const s = N.fsio.statAt(p, 0, 'stat', { throwIfNoEntry: false }); return !!s && s.isDirectory(); };
   const EXTS = ['.js', '.json', '.node', '.cjs', '.mjs'];
   const readPkg = (dir) => { const p = dir + '/package.json'; if (!isFile(p)) return null; try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { e.path = p; e.message = `Error parsing ${p}: ${e.message}`; throw e; } };
-  const asFile = (p) => { if (isFile(p)) return p; for (const e of ['.js', '.json', '.node']) if (isFile(p + e)) return p + e; return null; };
+  const probeExts = () => Object.keys(Module._extensions).filter((e) => e !== '.cjs' && e !== '.mjs');   // as Node: .js .json .node, then those a program registered
+  const asFile = (p) => { if (isFile(p)) return p; for (const e of probeExts()) if (isFile(p + e)) return p + e; return null; };
   const asDir = (p) => {
     const pkg = readPkg(p);
     if (pkg && typeof pkg.main === 'string' && pkg.main) { const m = path.resolve(p, pkg.main); const r = asFile(m) || asIndex(m); if (r) return r; }
@@ -886,6 +1137,12 @@ export function modules(N) {
   Module.globalPaths = [...(N.process.env.HOME ? [N.process.env.HOME + '/.node_modules', N.process.env.HOME + '/.node_libraries'] : []), path.resolve(N.process.execPath, '../../lib/node')];
   Module._load = (request, parent, isMain) => load(request, parent, !!isMain);
   Module._findPath = (request, paths = []) => { for (const p of paths) { try { return resolveFilename(path.resolve(p, request), null); } catch { /* the next */ } } try { return resolveFilename(request, null); } catch { return false; } };
+  Module.runMain = (main = N.process.argv[1]) => N.runMain(main);
+  Module._preloadModules = (requests) => {                              // -r's modules, as from a module in the cwd
+    if (!requests || !requests.length) return;
+    const m = new Module('internal/preload'); m.paths = Module._nodeModulePaths(N.process.cwd());
+    const req = makeRequire(m); for (const r of requests) req(r);
+  };
   Module.syncBuiltinESMExports = () => {}; Module.register = () => {}; Module.enableCompileCache = () => ({ status: 0 }); Module.findPackageJSON = () => undefined;
   Module.Module = Module;
   builtins.module = Module;
@@ -929,15 +1186,27 @@ export function modules(N) {
     const require = (id) => {
       if (typeof id !== 'string') throw N.invalidArg('id', 'of type string', id);
       if (id === '') throw N.nodeError(TypeError, 'ERR_INVALID_ARG_VALUE', "The argument 'id' must be a non-empty string. Received ''");
-      return load(id, m, false);
+      return Module._load(id, m, false);                                   // through the hooks a program may have set
     };
-    require.resolve = (req, opts) => { const r = resolveFilename(req, opts && opts.paths ? { filename: opts.paths[0] + '/x' } : m); return r.startsWith('node:') && !req.startsWith('node:') ? req : r; };
-    require.resolve.paths = (req) => (req in builtins ? null : []);
+    require.resolve = (req, opts) => {
+      let r;
+      if (opts && opts.paths && !(req in builtins) && !req.startsWith('node:')) {     // each path is a base, as if the request came from a file there
+        for (const p of opts.paths) { try { r = resolveFilename(req, { filename: path.resolve(p, 'x') }); break; } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; } }
+        if (r === undefined) throw notFound(req, m);
+      } else r = Module._resolveFilename(req, m, false, opts);
+      return r.startsWith('node:') && !req.startsWith('node:') ? req : r;
+    };
+    require.resolve.paths = (req) => {
+      if (req in builtins || req.startsWith('node:')) return null;
+      const base = m.filename ? path.dirname(m.filename) : N.process.cwd();
+      if (req.startsWith('./') || req.startsWith('../') || req === '.' || req === '..') return [base];
+      return Module._nodeModulePaths(base);
+    };
     require.main = N.mainModule; require.cache = Module._cache; require.extensions = Module._extensions;
     return require;
   };
   const load = (request, parent, isMain) => {
-    const filename = resolveFilename(request, parent);
+    const filename = Module._resolveFilename(request, parent, isMain);
     if (filename.startsWith('node:') || filename in builtins) return builtins[filename.replace(/^node:/, '')];
     const cached = Module._cache[filename];
     if (cached) return cached.exports;

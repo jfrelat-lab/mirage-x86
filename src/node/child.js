@@ -152,7 +152,7 @@ export function child(N) {
   // `owner` is the ChildProcess (the parent's side) or process (the child's): send, connected, disconnect,
   // channel and the 'message' and 'disconnect' events are put on it. `refd`: whether it keeps the loop alive.
   const channel = (owner, rfd, wfd, refd) => {
-    let buf = '', unrefd = false, open = true, stop = null;
+    let buf = '', unrefd = false, open = true, stop = null, counted = 0;
     const dec = new N.StringDecoder('utf8');
     sys(55, rfd, 4, 0x800);                                                  // F_SETFL O_NONBLOCK
     const gone = () => {
@@ -170,7 +170,7 @@ export function child(N) {
         owner.emit('message', m, undefined);
       }
     };
-    stop = N.watch({ fd: rfd, events: 1, get ref() { return !unrefd && refd(); }, ready: () => {
+    stop = N.watch({ fd: rfd, events: 1, get ref() { return !unrefd && (refd() || counted > 0); }, ready: () => {
       const b = Buffer.allocUnsafe(65536);
       for (;;) {
         let k; try { k = N.fsio.readSync(rfd, b, 0, 65536, null); } catch (e) { if (e.code === 'EAGAIN') return; k = 0; }
@@ -179,7 +179,8 @@ export function child(N) {
       }
     } });
     owner.connected = true;
-    owner.channel = { fd: rfd, ref() { unrefd = false; return this; }, unref() { unrefd = true; return this; }, hasRef() { return !unrefd && refd(); } };
+    owner.channel = { fd: rfd, ref() { unrefd = false; return this; }, unref() { unrefd = true; return this; }, hasRef() { return !unrefd && (refd() || counted > 0); },
+      refCounted() { counted++; }, unrefCounted() { if (counted > 0) counted--; } };   // what holds the loop as Node counts it (execa's IPC)
     owner.send = function send(message, handle, options, cb) {
       if (typeof handle === 'function') { cb = handle; handle = undefined; } else if (typeof options === 'function') { cb = options; options = undefined; }
       if (message === undefined) throw nodeError(TypeError, 'ERR_MISSING_ARGS', 'The "message" argument must be specified');
