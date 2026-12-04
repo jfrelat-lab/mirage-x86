@@ -34,3 +34,7 @@ tools/recomp/out/
 # glibc programs and Debian's files for tools/test-x64-elf.mjs (--build-glibc), never committed
 tools/x64-glibc/bin/
 tools/x64-glibc/root/
+
+# the x86-64 Linux kernel's source and build, and the initramfs (tools/x64-linux/build.sh), never committed
+tools/x64-linux/work/
+tools/x64-linux/out/

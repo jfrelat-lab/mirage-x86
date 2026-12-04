@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - Node programs can fork processes that message their parent, so Vitest and Jest run their tests.
 - Mocha's, Fastify's and Hono's examples, and sql.js, give the same output as on Node.
+- The 64-bit CPU can run an operating system: a 64-bit Linux kernel boots to a shell (not in a page yet).
 - OASIS Live opens a project's folder from your computer, picked or dropped on the page.
 - OASIS Live has a file tree; a project opens on its package.json and its main file.
 - Linux programs start sooner, and code that rotates and multiplies runs faster.

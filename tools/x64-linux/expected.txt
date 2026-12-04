@@ -1,0 +1,27 @@
+MIRAGE-INIT: Linux 6.12.120 x86_64
+sh: can't access tty; job control turned off
+~ # uname -a
+Linux (none) 6.12.120 #1 Fri Dec  4 12:59:48 UTC 2026 x86_64 GNU/Linux
+~ # echo $((6 * 7)) $HOME
+42 /
+~ # ls /
+[1;34mbin[m   [1;34mdev[m   [1;34metc[m   [1;32minit[m  [1;34mproc[m  [1;34mroot[m  [1;34msbin[m  [1;34msys[m   [1;34mtmp[m
+~ # cat /proc/cmdline
+console=ttyS0
+~ # seq 1 100 | wc -l
+100
+~ # echo hello > /tmp/f; cat /tmp/f; ls -l /tmp/f | wc -w
+hello
+9
+~ # sha256sum /bin/busybox
+5543fc0634b116aa52195a6fae8166f65f2b0003c724b2e3219f2f5b925cac01  /bin/busybox
+~ # for i in 1 2 3; do echo loop $i; done
+loop 1
+loop 2
+loop 3
+~ # sh -c "exit 3"; echo status $?
+status 3
+~ # grep -c processor /proc/cpuinfo
+1
+~ # echo END-OF-TEST-$((40 + 2))
+END-OF-TEST-42
