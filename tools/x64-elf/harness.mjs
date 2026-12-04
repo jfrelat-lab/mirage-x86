@@ -11,6 +11,7 @@ import { ARITH } from '../../src/cpu64/alu.js';
  * with / is an absolute path). `stdin`: bytes for fd 0 (left out, empty).
  * `x87`: cpu64's x87 model ('double' or 'exact'; left out, CPU64's default, which is 'double').
  * `engine`: 'interp' or 'rec' (left out, CPU64's default).
+ * `loader`: (lx, machine, k, { x87, engine }) => load(bytes, argv, env), for programs that are not ELF (Mach-O).
  * Returns { status, signal, stdout (bytes), stderr, trace (syscall names), instret, fault, unimplemented }.
  */
 export function runElf64(elf, argv, opts = {}) {
@@ -24,7 +25,7 @@ export function runElf64(elf, argv, opts = {}) {
 }
 
 /** A fresh MIRAGE-LINUX machine with `elf` loaded, not yet run: { k, lx, out }. */
-function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, stdin = null } = {}) {
+function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, stdin = null, loader = null } = {}) {
   const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' });
   const out = [[], [], []];
   const lx = installLinux(mc, { onOutput: (fd, b) => { out[fd === 2 ? 2 : 1].push(...b); if (onOutput) onOutput(fd, b); } });
@@ -35,7 +36,8 @@ function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/ro
   if (stdin) { lx.stdin = stdin; lx.stdinPos = 0; }
   const k = installLinux64(lx, mc, { x87, engine });
   k.trace = [];
-  k.load(elf, argv, env);
+  if (loader) loader(lx, mc, k, { x87, engine })(elf, argv, env);           // another format's loader (tools/test-macos.mjs: Mach-O)
+  else k.load(elf, argv, env);
   return { k, lx, out };
 }
 

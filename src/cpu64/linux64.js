@@ -679,6 +679,9 @@ export function installLinux64(lx, machine, opts = {}) {
     // PRIVATE_EXPEDITED and its REGISTER (musl's ld.so registers at start-up, dlopen issues one).
     324: (a) => (a[0] === 0 ? 1 | 8 | 16 : a[0] === 1 || a[0] === 8 || a[0] === 16 ? 0 : -EINVAL),
   };
+  // The table and the marker for "RAX is set already", for a layer that adds calls of its own (src/macos: the HLE
+  // libSystem's functions trap here by numbers no Linux call has, and come back through the same waits and signals).
+  k.X = X; k.KEEP = KEEP; k.syscall = (c) => syscall(c);
 
   /** SYSCALL: RAX the number, RDI RSI RDX R10 R8 R9 the arguments; RCX and R11 were set by the CPU. */
   const syscall = (c) => {
