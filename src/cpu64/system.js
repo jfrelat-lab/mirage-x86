@@ -221,7 +221,7 @@ export class SysCPU64 extends CPU64 {
       case SYS.INVLPG: {
         this.needCpl0(op);
         const a = this.ea(op);
-        this.mem.flush();
+        this.mem.invlpg(a);
         const p = Math.floor(a / 4096);
         if (this.codePages.has(p)) this.smc(p * 4096, 1);
         return next;

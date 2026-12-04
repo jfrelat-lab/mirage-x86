@@ -15,8 +15,9 @@
 // user accesses (the set in use follows CPL: setUser). A slot holds the page number as its tag (a
 // double, NaN when empty) and the RAM offset of the frame. A read fills the read set, a write the
 // write set once the walk has set the Dirty bit, so a hit needs no further check. Only RAM is ever
-// cached: a device page takes the slow path on every access. Any CR3 or CR4 write, a CR0 write and
-// INVLPG empty the whole TLB (global pages are not kept: emptying more than needed is always allowed).
+// cached: a device page takes the slow path on every access. Any CR3 or CR4 write and a CR0 write
+// empty the whole TLB (global pages are not kept: emptying more than needed is always allowed);
+// INVLPG empties the slots of the 2 MiB around its page (all of them once a 1 GiB page was cached).
 //
 // Self-modifying code, by physical page: the CPU marks the frames it decodes from (codePage), and a
 // marked frame is never in the write set, so the first store into it takes the slow path, which
@@ -53,7 +54,9 @@ export class PagedMemory {
     this.code = new Uint8Array(ramSize / PAGE);   // frames holding decoded instructions
     this.onCodeWrite = null;                 // (frame) => void
     this.mmio = [];                          // { base, size, read(off, n), write(off, n, v) }
-    this.stats = { walks: 0, flushes: 0, mmio: 0 };
+    this.huge = false;                       // a 1 GiB page is in the TLB: INVLPG empties it all
+    this.wide = true;                        // p() takes any canonical address (rec.js's bulk REP MOVS/STOS)
+    this.stats = { walks: 0, flushes: 0, invlpgs: 0, mmio: 0 };
   }
 
   /** CPL 3 (user) or not: picks the TLB sets. */
@@ -65,7 +68,23 @@ export class PagedMemory {
   /** Empty the TLB. */
   flush() {
     this.supR.fill(NaN); this.supW.fill(NaN); this.usrR.fill(NaN); this.usrW.fill(NaN);
+    this.huge = false;
     this.stats.flushes++;
+  }
+  /**
+   * INVLPG: forget the translation of the page holding `a`, which may have come from a 2 MiB page:
+   * every slot of the aligned 2 MiB around it is checked (a 4 KiB entry of the TLB never spans
+   * two of them). After a 1 GiB page was cached, the whole TLB goes.
+   */
+  invlpg(a) {
+    if (this.huge) { this.flush(); return; }
+    const o = a & 0xfff, pn = (a - o) / PAGE, first = pn - (((pn % 512) + 512) % 512);
+    const sets = [this.supR, this.supW, this.usrR, this.usrW];
+    for (let k = 0; k < 512; k++) {
+      const n = first + k, i = n & TLB_MASK;
+      for (const t of sets) if (t[i] === n) t[i] = NaN;
+    }
+    this.stats.invlpgs++;
   }
 
   /** A device at physical [base, base + size). */
@@ -137,6 +156,7 @@ export class PagedMemory {
       const top = (eh & 0xfffff) * TWO32;
       if (lvl === 3) return top + ((el & ~0xfff) >>> 0) + (lo & 0xfff);
       if (lvl === 2) return top + ((el & 0xffe00000) >>> 0) + (lo & 0x1fffff);
+      this.huge = true;
       return top + ((el & 0xc0000000) >>> 0) + (lo & 0x3fffffff);
     }
     return 0;                                                  // not reached

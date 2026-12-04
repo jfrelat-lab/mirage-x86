@@ -103,7 +103,7 @@ const expectPF = (fn, code, name) => {
   t.map(0x600000, 0x800000, 7, 0x200000);                         // a 2 MiB page
   const K = -0x80000000;                                          // 0xffffffff80000000
   t.map(K, 0x400000, 3, 0x200000);
-  t.map(0x40000000, 0, 3, 0x40000000);                            // a 1 GiB page onto RAM at 0
+  const pdpte = t.map(0x40000000, 0, 3, 0x40000000);              // a 1 GiB page onto RAM at 0
   m.pw32(0x200010, 0x11223344); m.pw32(0x800000 + 0x12345, 0x55667788); m.pw32(0x400000 + 0x1234, 0x99aabbcc | 0);
   ok(m.r32(0x400010) === 0x11223344, '4K read');
   ok(m.r32(0x612345) === 0x55667788, '2M read');
@@ -157,6 +157,22 @@ const expectPF = (fn, code, name) => {
   t.map(0x400000 + 4096 * 4096, 0x206000, 7);
   m.pw32(0x206000, 0x13579bdf);
   ok(m.r32(0x400000) === 0x0badf00d && m.r32(0x400000 + 4096 * 4096) === 0x13579bdf && m.r32(0x400000) === 0x0badf00d, 'colliding TLB slots');
+  // INVLPG of one 4 KiB page of a 2 MiB page forgets the whole 2 MiB; and only it.
+  const pde = t.map(0xa00000, 0x800000, 3, 0x200000);
+  m.pw32(0x800000 + 0x5000, 0x5555); m.pw32(0xc00000 + 0x5000, 0x6666); m.pw32(0xa00000 + 0x5000, 0x7777);
+  m.r32(0xa00000 + 0x5000); m.r32(0xa00000 + 0x1000); m.r32(0x400000);
+  t.w64(pde, 0xc00000 | 0x83, 0);
+  t.map(0x400000, 0x205000, 7); m.pw32(0x205000, 0x0badf00d);
+  m.invlpg(0xa00000 + 0x1000);
+  ok(m.r32(0xa00000 + 0x5000) === 0x6666, 'INVLPG in a 2M page forgets its other 4K pages', hex(m.r32(0xa00000 + 0x5000)));
+  t.map(0x400000, 0x206000, 7);
+  ok(m.r32(0x400000) === 0x0badf00d, 'and keeps the other translations');
+  m.flush();
+  ok(m.r32(0x40000000 + 0x200010) === 0x11223344, 'a 1G page, cached');
+  t.w64(pdpte, 0x40000000 | 0x83, 0);                             // now onto nothing
+  m.invlpg(0x40000000);
+  ok(m.r32(0x40000000 + 0x200010) === -1, 'INVLPG anywhere in a cached 1G page forgets all of it');
+  t.w64(pdpte, 0x83, 0); m.flush();
   // Paging off: identity.
   m.paging = false; m.flush();
   ok(m.r32(0x205000) === 0x0badf00d, 'paging off: linear is physical');

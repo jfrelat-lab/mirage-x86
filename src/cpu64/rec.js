@@ -212,7 +212,7 @@ const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS
 /**
  * A string instruction from a block (registers written back around it). REP MOVS and REP STOS
  * forwards on 64-bit pointers, over a memory that gives its bytes (`m.u8`, `m.p(a, write)` -> the
- * byte's offset), go a page at a time: the elements that lie whole within the destination's page
+ * byte's offset; below 4 GB, or anywhere when `m.wide`, as paging.js's), go a page at a time: the elements that lie whole within the destination's page
  * (and the source's) are stored with fill/copyWithin, then RCX RSI RDI are advanced past them, so a
  * fault on the next page leaves them where the interpreter would. A chunk that meets decoded code,
  * an element across a page, a destination that starts inside the source (a repeated pattern) or a
@@ -232,7 +232,7 @@ function strOp(cpu, op) {
     if (kind === STR.MOVS) k = Math.min(k, Math.floor((PAGE - (s & (PAGE - 1))) / n));
     const len = k * n;
     let dp = -1, sp = -1;
-    if (k > 0 && d >= 0 && d + len <= TWO32 && s >= 0 && s + len <= TWO32 && !(d < cpu.codeHi && d + len > cpu.codeLo)) {
+    if (k > 0 && (m.wide || (d >= 0 && d + len <= TWO32 && s >= 0 && s + len <= TWO32)) && !(d < cpu.codeHi && d + len > cpu.codeLo)) {
       try {
         dp = m.p(d, true);
         if (m.p(d + len - 1, true) !== dp + len - 1) dp = -1;
