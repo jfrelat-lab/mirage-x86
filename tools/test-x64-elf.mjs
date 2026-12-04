@@ -7,6 +7,7 @@
 //   node tools/test-x64-elf.mjs --lock       # re-record the system call sequences (MIRAGE's, see below)
 //   node tools/test-x64-elf.mjs --no-lockstep  # skip the recompiler/interpreter lockstep runs
 //   node tools/test-x64-elf.mjs --build-glibc  # build the glibc programs, copy Debian's files (Docker; local only)
+//   node tools/test-x64-elf.mjs --build-go     # build the Go programs of tools/x64-go/src (Docker; local only)
 //   node tools/test-x64-elf.mjs --only=glibc   # the cases whose name starts so (with --capture too)
 //
 // Every program runs on both of cpu64's engines, the interpreter and the recompiler (rec.js), each
@@ -17,7 +18,8 @@
 // The binaries are committed beside their sources, so the gate needs no Docker.
 // The glibc cases (stage 8) are the exception: Debian's glibc, libraries and programs are not committed,
 // only their expectations; --build-glibc makes tools/x64-glibc/bin and root (gitignored), and without
-// them the gate skips those cases and says so.
+// them the gate skips those cases and says so. So are the Go ones (stage 9): tools/x64-go/src is ours, standard
+// library only, built static by the official golang image (--build-go) into x64-go/bin, gitignored.
 //
 // Compared, per program: stdout byte for byte, the exit status, and the sequence of system call
 // names. stdout and the status are the oracle's: the same binary run in the amd64 container. The
@@ -44,7 +46,7 @@ const ENV = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root', 'MIRAGE_TEST=yes
 const THREADS = ['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex'];
 // glibc (below): x64-dyn's two, x64-elf's static programs built again against glibc, x64-glibc/src's own.
 const GLIBC_FROM_ELF = ['args', 'floats', 'malloc', 'files', 'sort', 'sha256', 'jmp', 'signals', 'clock', 'auxv', 'mapcode'];
-const GLIBC_PROGS = ['hello', 'dl', ...GLIBC_FROM_ELF, 'stdio', 'strings', 'locale', 'spawn', 'libm'];
+const GLIBC_PROGS = ['hello', 'dl', ...GLIBC_FROM_ELF, 'stdio', 'strings', 'locale', 'spawn', 'libm', 'faults', 'waitid', 'epoll', 'mman'];
 const GLIBC_ARGS = { hello: ['a'], args: ['one', 'two words', ''], auxv: ['x'] };
 const GLIBC_HW = {
   floats: { x87exact: true, hw: ['inf -inf nan ', 'inf -inf -nan '], hwWhy: 'as floats (musl)' },
@@ -54,6 +56,12 @@ const GLIBC_HW = {
       + 'sees what the child wrote, and posix_spawn of a missing program returns ENOENT (glibc 2.36 spawni.c: the child writes its execve '
       + 'error into args.err). Under Rosetta for Linux the child does not share the memory: the parent reads 0, posix_spawn returns 0 and '
       + 'the child exits 127 (SPAWN_ERROR).',
+  },
+  faults: {
+    hw: [0, 1].flatMap((alt) => [[`write read-only: sig 11 code 1 addr right alt ${alt}`, `write read-only: sig 11 code 2 addr right alt ${alt}`],
+      [`ud2: sig 4 code 1 addr right alt ${alt}`, `ud2: sig 4 code 2 addr right alt ${alt}`]]),
+    hwWhy: 'a write to a present read-only page is SEGV_ACCERR (2) and #UD is ILL_ILLOPN (2) on Linux (arch/x86/mm/fault.c '
+      + 'bad_area_access_error; arch/x86/kernel/traps.c do_error_trap for X86_TRAP_UD). Rosetta for Linux reports SEGV_MAPERR and ILL_ILLOPC (1).',
   },
 };
 const GLIBC_LIBS = ['libc.so.6', 'libm.so.6', 'libgcc_s.so.1', 'libselinux.so.1', 'libpcre2-8.so.0', 'libacl.so.1', 'libattr.so.1', 'libgmp.so.10'];
@@ -77,6 +85,10 @@ const DEBIAN = [
   ['pipes', '/bin/sh', '-c', 'seq 1 200 | grep 7 | sed -e "s/7/seven/" | head -n 5 | cut -c1-6 | sort | uniq -c | md5sum; '
     + 'echo b a c | tr " " "\\n" | sort > /tmp/s; cat /tmp/s | tail -n 2; mkdir -p /tmp/d/e; cp /tmp/s /tmp/d/e/t; ls /tmp/d/e; rm -r /tmp/d; ls /tmp; basename /a/b/c.txt .txt'],
 ];
+// Go (stage 9): static, CGO_ENABLED=0, built by golang:1.25-bookworm (amd64). Each its own program in /w (exec runs
+// itself again as its child). goroutines, timers, exec and http run several threads; signals needs preemption by
+// SIGURG on the signal stack and faults turned into panics.
+const GO_PROGS = [['hello', ['a', 'b c']], ['goroutines'], ['timers'], ['signals'], ['maps'], ['exec'], ['http'], ['gc']];
 const CASES = [
   { name: 'hello' },
   { name: 'args', args: ['one', 'two words', ''] },
@@ -121,14 +133,17 @@ const CASES = [
   ...GLIBC_PROGS.map((file) => ({ name: 'glibc ' + file, file, glibc: true, untraced: true, args: GLIBC_ARGS[file], ...GLIBC_HW[file] })),
   ...THREADS.map((name) => ({ name: 'glibc ' + name, file: name, glibc: true, untraced: true })),
   ...DEBIAN.map(([name, path, ...args]) => ({ name: 'debian ' + name, path, args, glibc: true, untraced: true })),
+  ...GO_PROGS.map(([file, args]) => ({ name: 'go ' + file, file, go: true, untraced: true, args })),
 ];
 
 const DYN = join(dirname(fileURLToPath(import.meta.url)), 'x64-dyn'), LDSO = '/lib/ld-musl-x86_64.so.1';
 const GLIBC = join(dirname(fileURLToPath(import.meta.url)), 'x64-glibc'), GIMAGE = 'mirage-oracle-glibc';
 const ROOT = join(GLIBC, 'root');
 const haveGlibc = existsSync(join(ROOT, 'lib64', 'ld-linux-x86-64.so.2')) && existsSync(join(GLIBC, 'bin'));
+const GO = join(dirname(fileURLToPath(import.meta.url)), 'x64-go'), GOIMAGE = 'golang:1.25-bookworm';
+const haveGo = GO_PROGS.every(([f]) => existsSync(join(GO, 'bin', f)));
 const fileOf = (c) => c.file || c.name;
-const binOf = (c) => join(c.glibc ? GLIBC : c.dyn ? DYN : DIR, 'bin');
+const binOf = (c) => join(c.go ? GO : c.glibc ? GLIBC : c.dyn ? DYN : DIR, 'bin');
 const progOf = (c) => c.path || '/w/' + fileOf(c);
 const argvOf = (c) => [progOf(c), ...(c.args || [])];
 const bytes = (p) => new Uint8Array(readFileSync(p));
@@ -140,6 +155,7 @@ const walk = (dir, at = '') => readdirSync(join(dir, at), { withFileTypes: true 
  * x64-dyn/bin in /w; for a glibc one, x64-glibc/root at / and every file of x64-glibc/bin in /w.
  */
 const filesOf = (c) => {
+  if (c.go) return new Map([[fileOf(c), bytes(join(GO, 'bin', fileOf(c)))]]);
   if (c.glibc) return new Map([...walk(ROOT).map(([p, f]) => [p, bytes(f)]), ...readdirSync(join(GLIBC, 'bin')).map((f) => [f, bytes(join(GLIBC, 'bin', f))])]);
   if (c.dyn) return new Map([[LDSO, bytes(join(DYN, 'lib', 'ld-musl-x86_64.so.1'))], ...readdirSync(join(DYN, 'bin')).map((f) => [f, bytes(join(DYN, 'bin', f))])]);
   return new Map();
@@ -162,6 +178,15 @@ if (flag('--build-glibc')) {
   process.exit(0);
 }
 
+if (flag('--build-go')) {
+  const progs = GO_PROGS.map(([f]) => f).join(' ');
+  const sh = `set -e; mkdir -p ../bin; for p in ${progs}; do go build -trimpath -ldflags="-s -w" -o ../bin/$p ./$p; done`;
+  execFileSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${GO}:/t`, '-w', '/t/src', '-e', 'CGO_ENABLED=0', '-e', 'GOCACHE=/t/.cache',
+    '-e', 'GOTOOLCHAIN=local', '-e', 'GOFLAGS=-buildvcs=false', GOIMAGE, 'sh', '-c', sh], { stdio: 'inherit' });
+  console.log('built', readdirSync(join(GO, 'bin')).join(' '));
+  process.exit(0);
+}
+
 if (flag('--build')) {
   const sh = 'for f in src/*.c; do gcc -static -no-pie -O2 -s -o bin/$(basename $f .c) $f -lm || exit 1; done';
   execFileSync('docker', ['build', '--platform', 'linux/amd64', '-q', '-t', IMAGE, DIR], { stdio: 'inherit' });
@@ -178,7 +203,7 @@ const expected = (() => { try { return JSON.parse(readFileSync(EXPECTED, 'utf8')
 
 const elfOf = (c) => bytes(c.path ? join(ROOT, c.path) : join(binOf(c), fileOf(c)));
 /** The cases this run has: --only's, and the glibc ones only when x64-glibc has been built. */
-const ACTIVE = CASES.filter((c) => c.name.startsWith(only) && (!c.glibc || haveGlibc || flag('--capture')));
+const ACTIVE = CASES.filter((c) => c.name.startsWith(only) && (!c.glibc || haveGlibc || flag('--capture')) && (!c.go || haveGo || flag('--capture')));
 const skipped = CASES.filter((c) => c.name.startsWith(only) && !ACTIVE.includes(c));
 
 if (flag('--capture')) {
@@ -186,10 +211,10 @@ if (flag('--capture')) {
   const run = (copy, prog) => `mkdir -p /w && cp ${copy} /w/ && cd /w && exec env -i ` + ENV.map((e) => `'${e}'`).join(' ') + ` "${prog}" "$@"`;
   for (const c of ACTIVE) {
     const cmd = run(c.dyn || c.glibc ? '/src/*' : '"/src/$0"', c.path || '/w/$0');
-    const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${binOf(c)}:/src:ro`, c.glibc ? GIMAGE : IMAGE, 'sh', '-c', cmd, fileOf(c), ...(c.args || [])]);
+    const r = spawnSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${binOf(c)}:/src:ro`, c.go ? GOIMAGE : c.glibc ? GIMAGE : IMAGE, 'sh', '-c', cmd, fileOf(c), ...(c.args || [])]);
     const e = expected[c.name] || (expected[c.name] = {});
     e.argv = argvOf(c); e.stdout = r.stdout.toString('latin1'); e.status = r.status;
-    e.stdoutFrom = c.glibc ? 'linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)' : 'linux/amd64 alpine (OrbStack, Rosetta 2)';
+    e.stdoutFrom = c.go ? `linux/amd64 ${GOIMAGE} (OrbStack, Rosetta 2)` : c.glibc ? 'linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)' : 'linux/amd64 alpine (OrbStack, Rosetta 2)';
     console.log(`${c.name}: status ${r.status}, ${r.stdout.length} bytes${r.stderr.length ? ', stderr: ' + r.stderr.toString().trim() : ''}`);
   }
   writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + '\n');
@@ -252,7 +277,9 @@ if (!flag('--no-lockstep')) {
   }
   console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter`);
 }
-if (skipped.length) console.log(`  skipped ${skipped.length} glibc cases: tools/x64-glibc is not built (node tools/test-x64-elf.mjs --build-glibc, Docker)`);
+const skippedGlibc = skipped.filter((c) => c.glibc).length, skippedGo = skipped.filter((c) => c.go).length;
+if (skippedGlibc) console.log(`  skipped ${skippedGlibc} glibc cases: tools/x64-glibc is not built (node tools/test-x64-elf.mjs --build-glibc, Docker)`);
+if (skippedGo) console.log(`  skipped ${skippedGo} Go cases: tools/x64-go is not built (node tools/test-x64-elf.mjs --build-go, Docker)`);
 if (hwUsed) for (const c of CASES.filter((k) => k.hw)) console.log(`  hw override (${c.name}): ${c.hwWhy}`);
 if (CASES.some((k) => k.x87exact)) console.log(`  floats in the double x87 model: long double formatting (musl's, glibc's) differs from Linux (expected.json stdoutDouble); in the exact model it matches`);
 console.log(`x86-64 ELF programs vs Linux: ${pass}/${pass + fail} runs passed (${((performance.now() - t0) / 1000).toFixed(1)} s)`);

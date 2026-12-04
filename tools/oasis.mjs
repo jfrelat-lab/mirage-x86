@@ -7,6 +7,10 @@
 //   node tools/oasis.mjs pull <image>               fetch and unpack its remote layers into the cache
 //   node tools/oasis.mjs import docker://i386/<name>[:tag] [--as=<image>] [--platform=linux/386]
 //                                                   an image of Docker Hub's, pulled from its registry (no Docker)
+//   node tools/oasis.mjs import docker-local://<name>[:tag] [--as=<image>]
+//                                                   an image the local Docker has (docker image save; nothing
+//                                                   fetched): amd64 ones run on cpu64 (src/cpu64/linux64.js).
+//                                                   Written as linux/local-docker-<name>-<arch>.json, kept local
 //   node tools/oasis.mjs run <image> [args...]      run it (pulls first if needed); --user=<name> names the Linux user
 //                                                   (default $OASIS_USER, else this computer's login)
 //   node tools/oasis.mjs serve [--open]             every image, for machines.html (Linux images need it)
@@ -64,7 +68,7 @@ const isUrl = (s) => /^https?:\/\//.test(s);
 const local = (s) => resolve(ROOT, s);
 const layerKey = (l) => createHash('sha256').update(JSON.stringify(l)).digest('hex').slice(0, 16);
 const cacheDir = (l) => join(CACHE, 'layers', layerKey(l));
-const needsPull = (l) => (l.tar || l.deb || l.docker || l.lha || l.wise || l.didi || l.busybox || l.member || ((l.zip || l.file || l.gz) && isUrl(l.zip || l.file || l.gz)));
+const needsPull = (l) => (l.tar || l.deb || l.docker || l.dockerLocal || l.lha || l.wise || l.didi || l.busybox || l.member || ((l.zip || l.file || l.gz) && isUrl(l.zip || l.file || l.gz)));
 
 async function fetchBytes(src) {
   if (!isUrl(src)) return readFileSync(local(src));
@@ -151,6 +155,23 @@ async function pullLayer(l) {
     const { repo, ref } = dockerRef(l.docker);
     const { layers } = await dockerPull(registryClient(), repo, ref, l.platform || 'linux/386', (t) => process.stderr.write(`oasis: ${t}\n`));
     for (const { bytes } of layers) await dockerLayer(Buffer.from(bytes), dir);
+  } else if (l.dockerLocal) {
+    // An image of the local Docker daemon, by its id: `docker image save` writes its layers (and manifest.json, which
+    // orders them), laid over one another as the registry's are. Nothing is fetched; the image must be there.
+    const want = l.platform || 'linux/amd64', ref = l.id || l.dockerLocal;
+    const plat = spawnSync('docker', ['image', 'inspect', '-f', '{{.Os}}/{{.Architecture}}', ref], { encoding: 'utf8' });
+    if (plat.status !== 0) throw new Error(`oasis: the local Docker has no image ${ref} (docker pull --platform ${want} ${l.dockerLocal})`);
+    if (plat.stdout.trim() !== want) throw new Error(`oasis: the local ${ref} is ${plat.stdout.trim()}, not ${want}`);
+    const tmp = mkdtempSync(join(tmpdir(), 'oasis-save-')), file = join(tmp, 'image.tar');
+    try {
+      const r = spawnSync('docker', ['image', 'save', '-o', file, ref], { stdio: ['ignore', 'inherit', 'inherit'] });
+      if (r.status !== 0) throw new Error(`oasis: docker image save ${ref} failed`);
+      const { tarEntries } = await import(join(ROOT, 'src', 'oasis-layers.js'));
+      const entries = new Map(tarEntries(readFileSync(file)).map((e) => [e.path, e]));
+      const manifest = JSON.parse(Buffer.from(entries.get('manifest.json').data).toString('utf8'));
+      process.stderr.write(`oasis: ${l.dockerLocal}: ${manifest[0].Layers.length} layers from the local Docker\n`);
+      for (const p of manifest[0].Layers) await dockerLayer(Buffer.from(entries.get(p).data), dir);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
   } else if (l.deb) undeb(await fetchBytes(l.deb), l.into ? join(dir, l.into) : dir);
   else if (l.tar) { const b = await fetchBytes(l.tar); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.tar); untar(/\.(tgz|gz)$/.test(l.tar) ? gunzipSync(b) : b, l.into ? join(dir, l.into) : dir, { strip: l.strip || 0 }); }
   else if (l.busybox) {                // a static busybox, and a link per applet as `busybox --install -s` makes
@@ -270,7 +291,7 @@ async function linuxRoot(img) {
     chain = chainStep(chain, l);
     if (l.run) dirs.push(await runLayer(l, { dirs: [...dirs], files, links, mkdirs }, runDir(chain)));
     else if (l.dir) dirs.push(local(l.dir));
-    else if (l.tar || l.deb || l.docker || l.lha || l.wise || l.didi || l.busybox || (l.zip && (l.member || l.files))) dirs.push(await pullLayer(l));
+    else if (l.tar || l.deb || l.docker || l.dockerLocal || l.lha || l.wise || l.didi || l.busybox || (l.zip && (l.member || l.files))) dirs.push(await pullLayer(l));
     else if (unpacked(l)) dirs.push(await pullLayer(unpacked(l)));
     else if (l.gz || l.file) {
       const src = l.gz || l.file;
@@ -491,7 +512,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     else if (cmd === 'pull') { await pull(findImage(name)); console.error('oasis: pulled'); }
     // import docker://i386/<name>[:tag]: an OASIS image of a Docker Hub image, pinned by its digest, its
     // entry the image's own (Entrypoint and Cmd, WorkingDir, Env), then pulled -- no Docker needed.
-    else if (cmd === 'import') {
+    else if (cmd === 'import' && !name.startsWith('docker-local://')) {
       const { dockerRef, dockerPull, registryClient, dockerEntry } = await import(join(ROOT, 'src', 'oasis-docker.js'));
       const { repo, ref } = dockerRef(name), platform = (rest.find((a) => a.startsWith('--platform=')) || '--platform=linux/386').slice(11);
       const as = (rest.find((a) => a.startsWith('--as=')) || '').slice(5) || `linux/docker-${repo.split('/')[1]}${ref === 'latest' || ref.startsWith('sha256:') ? '' : '-' + ref.replace(/[^A-Za-z0-9_.-]/g, '-')}`;
@@ -514,6 +535,32 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (!img.entry.env.TERM) img.entry.env.TERM = 'linux';              // the console it is shown on (the VGA text screen)
       writeFileSync(p, JSON.stringify(img, null, 2) + '\n');
       console.error(`oasis: pulled; run it with node tools/oasis.mjs run ${as}`);
+    }
+    // import docker-local://<name>[:tag]: an OASIS image of one the local Docker has (any architecture it runs:
+    // amd64 on cpu64), its entry the image's own, pinned by the local image id. Nothing is fetched.
+    else if (cmd === 'import' && name.startsWith('docker-local://')) {
+      const { dockerEntry } = await import(join(ROOT, 'src', 'oasis-docker.js'));
+      const ref = name.slice(15), r = spawnSync('docker', ['image', 'inspect', ref], { encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`oasis: the local Docker has no image ${ref}`);
+      const info = JSON.parse(r.stdout)[0], platform = `${info.Os}/${info.Architecture}`;
+      const base = ref.replace(/^.*\//, '').replace(/[^A-Za-z0-9_.-]/g, '-').replace(/-latest$/, '');
+      const as = (rest.find((a) => a.startsWith('--as=')) || '').slice(5) || `linux/local-docker-${base}-${info.Architecture}`;
+      const entry = { ...dockerEntry({ config: info.Config }), console: 'page' };
+      if (!entry.env.TERM) entry.env.TERM = 'linux';
+      const img = { oasis: 1, title: `${ref} from the local Docker (${platform})`, year: Number(String(info.Created || '').slice(0, 4)) || new Date().getFullYear(),
+        author: `Docker, ${ref}`, world: 'linux', machine: { cpu: 'pentium4', mem: 256 }, layers: [{ dockerLocal: ref, id: info.Id, platform }], entry, output: 'window',
+        notes: `Imported by node tools/oasis.mjs import docker-local://${ref}: the local Docker's image ${info.Id} (docker image save), its layers laid over one another; nothing fetched. Local only: not for the published index.` };
+      const p = join(IMAGES, as + '.json');
+      mkdirSync(dirname(p), { recursive: true });
+      await pull(img);
+      if (!img.entry.run.startsWith('/')) {                                  // a command found on the image's PATH, as Docker finds it
+        const root = cacheDir(img.layers[0]), dirs = (img.entry.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin').split(':');
+        const hit = dirs.map((d) => `${d.replace(/\/$/, '')}/${img.entry.run}`).find((f) => existsSync(join(root, f)) || isLink(join(root, f)));
+        if (!hit) throw new Error(`oasis: ${img.entry.run} is not on the image's PATH`);
+        img.entry.run = hit;
+      }
+      writeFileSync(p, JSON.stringify(img, null, 2) + '\n');
+      console.error(`oasis: wrote ${relative(ROOT, p)}; run it with node tools/oasis.mjs run ${as}`);
     }
     else if (cmd === 'index') { writeFileSync(join(ROOT, 'oasis', 'index.json'), indexText()); console.error('oasis: wrote oasis/index.json'); }
     else if (cmd === 'serve') {

@@ -1662,7 +1662,7 @@
    "-1a",
    "/w"
   ],
-  "stdout": ".\n..\nargs\nauxv\nclock\ndl\nfiles\nfloats\nhello\njmp\nlibm\nlocale\nmalloc\nmapcode\nplug.so\nsha256\nsignals\nsort\nspawn\nstdio\nstrings\nthr_atomic\nthr_cancel\nthr_cond\nthr_futex\nthr_join\nthr_signal\nthr_tls\n",
+  "stdout": ".\n..\nargs\nauxv\nclock\ndl\nepoll\nfaults\nfiles\nfloats\nhello\njmp\nlibm\nlocale\nmalloc\nmapcode\nmman\nplug.so\nsha256\nsignals\nsort\nspawn\nstdio\nstrings\nthr_atomic\nthr_cancel\nthr_cond\nthr_futex\nthr_join\nthr_signal\nthr_tls\nwaitid\n",
   "status": 0,
   "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
  },
@@ -1760,6 +1760,104 @@
    "printf \"3\\n10\\n2\\nb\\na\\n\" | sort -n | cat -n; env -i A=1 B=2 /bin/env; seq 5 | sed -n \"2,4p\" | tr \"\\n\" +; echo; grep -c ELF /bin/dash; echo $?"
   ],
   "stdout": "     1\ta\n     2\tb\n     3\t2\n     4\t3\n     5\t10\nA=1\nB=2\n2+3+4+\n1\n0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "go hello": {
+  "argv": [
+   "/w/hello",
+   "a",
+   "b c"
+  ],
+  "stdout": "hello from Go\nargs [\"a\" \"b c\"]\nHOME=/root MIRAGE_TEST=yes\nlinux amd64\nwd /w <nil>\n",
+  "status": 3,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go goroutines": {
+  "argv": [
+   "/w/goroutines"
+  ],
+  "stdout": "GOMAXPROCS was set: true\nsum of sums 1641997500\nmutex 8000 atomic 16000\npipeline 42925\nselect 3 3\nfib [610 987 1597 2584 4181 6765]\nonce\ncond 4\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go timers": {
+  "argv": [
+   "/w/timers"
+  ],
+  "stdout": "slept at least 20ms: true and less than 2s: true\nafter fired\nticks 5\nafterfunc\ncontext: context deadline exceeded\nstopped: true\nreset fired\n10 20 30 40 \n2023-11-14T22:13:20Z Tuesday 318\n1.23456789s\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go signals": {
+  "argv": [
+   "/w/signals"
+  ],
+  "stdout": "preempted the spinner\ngot user defined signal 1\ngot hangup\nignored SIGUSR2\nnil: runtime error: invalid memory address or nil pointer dereference\ndivide: runtime error: integer divide by zero\nagain nil: true\nagain nil: true\nagain nil: true\nrecovered: assignment to entry in nil map\nrecovered: runtime error: index out of range [6] with length 3\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go maps": {
+  "argv": [
+   "/w/maps"
+  ],
+  "stdout": "1234 [k0 k1 k10 k100 k1000] 44424 44416\ndeleted: true 1233\nmap[1:a 2:b 3:c]\n21 70.0000\n[1 2 5 5 6 9] 4\n[{\"X\":1,\"Y\":2,\"name\":\"a\",\"Tags\":[\"x\"]},{\"X\":2,\"Y\":0,\"Tags\":null},{\"X\":3,\"Y\":1,\"name\":\"c\",\"Tags\":null}]\n<nil> true false\nmap[a:[1 2.5 x <nil> true] b:map[c:1000]]\nHÃLLO WÃRLD [a b c] ababab 5\n[a b c] true 4\n0-1-2-3-4-\n3.141592653589793 \"tab\\there\" -ff\n1.0000000000000002 1.4142135623730951 0.8414709848078965 2.718281828459045 2.302585092994046 1.4142135623730951 -2 +Inf -1.7976931348623157e+308\n0003.142|go    |ff|6869|10|101|1.234568e+05|1E-10\n30414093201713378043612608166064768844377641568960512000000000000\n1/2 499445072\n09f3891c78d8261e508e985d612a4649f4c82c56c8dafd397530a29c2e4d43ed\n264a25c3945983e6ab89b5b221628c04\neDg2LTY0IGluIGEgcGFnZQ==\n[[a@b.com a b] [c@d.com c d]]\nmail home:me\nX=1 Y=2 Name=p Tags=[] \nfloat64 3.5\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go exec": {
+  "argv": [
+   "/w/exec"
+  ],
+  "stdout": "output \"child says a b MODE=test\\n\" err <nil>\nupper \"THROUGH STDIN\\n\" err <nil>\nexit code 7 stderr to stderr\nread: line 1\nread: line 2\nread: line 3\nwait: <nil> 0\nmissing: fork/exec /no/such/program: no such file or directory\nlookpath: exec: \"nosuchprogram\": executable file not found in $PATH\nover os.Pipe\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go http": {
+  "argv": [
+   "/w/http"
+  ],
+  "stdout": "200 \"yes\" hello gopher via GET\n200 {\"keys\":[\"a\",\"b\",\"c\"],\"sum\":42}\nhello 0 via GET\nhello 1 via GET\nhello 2 via GET\nhello 3 via GET\nhello 4 via GET\n404 Not Found\nRAW TCP\nserver closed\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "go gc": {
+  "argv": [
+   "/w/gc"
+  ],
+  "stdout": "trees 68881 12274\nround 0 496 true\nround 1 528 true\nround 2 560 true\ngoroutines [8000 8000 8000 8000 8000 8000 8000 8000]\ngc ran: true freed: true\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 golang:1.25-bookworm (OrbStack, Rosetta 2)"
+ },
+ "glibc faults": {
+  "argv": [
+   "/w/faults"
+  ],
+  "stdout": "read nothing: sig 11 code 1 addr right alt 0\nwrite read-only: sig 11 code 1 addr right alt 0\ndivide by zero: sig 8 code 1 addr right alt 0\nud2: sig 4 code 1 addr right alt 0\nread nothing: sig 11 code 1 addr right alt 1\nwrite read-only: sig 11 code 1 addr right alt 1\ndivide by zero: sig 8 code 1 addr right alt 1\nud2: sig 4 code 1 addr right alt 1\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc waitid": {
+  "argv": [
+   "/w/waitid"
+  ],
+  "stdout": "exited, nowait: r 0 code 1 status 5 pid right\nexited, again: r 0 code 1 status 5 pid right\nrunning, nohang: r 0 code 0 status 0 pid 0\nkilled: r 0 code 2 status 15 pid right\nfrom a thread: right, exit 9\nnone left: r -1 ECHILD\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc epoll": {
+  "argv": [
+   "/w/epoll"
+  ],
+  "stdout": "et empty: 0\net written: 1, again: 0\nread 2: 2, after a partial read: 0\nmore written: 1, again: 0\nread: 5, read: -1, then: 0\nafter EAGAIN, written: 1\nlt: 1, again: 1\nlt drained: 0\neventfd: 1, again: 0\neventfd read 8 1, then: 0\nlistener: 1, again: 0\naccepted 1, then EAGAIN\nsecond connection: 1\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "glibc mman": {
+  "argv": [
+   "/w/mman"
+  ],
+  "stdout": "before: 86016\ndontneed: 0 -> 28672 0 28672\nwritten again: 9\nwillneed: 0 -> 28672\nread-only reads: 0\nmprotect: 0 -> 5\n",
   "status": 0,
   "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
  }

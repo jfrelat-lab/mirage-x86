@@ -78,6 +78,10 @@ export function lockstepElf64(elf, argv, opts = {}) {
     const eb = step(B, b, ea ? n + 1 : n);
     blocks++;
     if (ea !== eb) { diff = `block at 0x${from.toString(16)}: fault ${ea} want ${eb}`; break; }
+    // The RFLAGS bits dead where the code goes on take the interpreter's values, before a switch saves them
+    // or a signal frame does (Go's asyncPreempt PUSHFQs them, POPFQs them back): what nothing reads would
+    // otherwise come back later as a difference. The live ones are compared below, or when the thread resumes.
+    if (a.rip !== STOP && b.rip === a.rip) { const dead = ~(~ARITH | a.rec.liveIn(a.rip, STOP)); a.flags = (a.flags & ~dead) | (b.flags & dead); }
     A.k.preempt(); B.k.preempt();                                // the same instret on both: the same switch
     a = A.k.cpu; b = B.k.cpu;                                    // an execve's new CPU64
     mask = ~ARITH | a.rec.liveIn(a.rip, STOP);

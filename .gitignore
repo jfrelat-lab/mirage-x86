@@ -38,3 +38,7 @@ tools/x64-glibc/root/
 # the x86-64 Linux kernel's source and build, and the initramfs (tools/x64-linux/build.sh), never committed
 tools/x64-linux/work/
 tools/x64-linux/out/
+
+# Go programs for tools/test-x64-elf.mjs (--build-go) and the build's cache, never committed
+tools/x64-go/bin/
+tools/x64-go/.cache/

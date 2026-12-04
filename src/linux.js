@@ -740,7 +740,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   lx.rootPid = 1; lx.procs = []; lx.orphans = new Map(); lx.sliceStart = 0; lx.blockRun = 0;
   const QUANTUM = () => 0.02 * (machine.cyclesPerSecond || 1e8);         // 20 ms of guest time
   const TLS_A = GDT_BASE + TLS_MIN * 8, TLS_Z = GDT_BASE + (TLS_MIN + TLS_ENTRIES) * 8;
-  const snapshot = () => ({
+  const snapshot = () => {
+    // Where the address space's next mapping goes, its reservations and its break are the process's: the
+    // threads put aside keep them as this one leaves them. restore takes them from the thread that ran last
+    // only when it shares the space; after another process ran, from the thread's own copy -- which, left
+    // behind, gave a Go program run from a shell addresses its other threads had mapped since.
+    for (const q of lx.procs) if (q.vm === lx.vm) Object.assign(q, { brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps });
+    return snap();
+  };
+  const snap = () => ({
     pid: lx.pid, ppid: lx.ppid, vm: lx.vm, pages: lx.pages, brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps, wake: lx.wake,
     fds: shareFds(), cloexec: lx.cloexec, cwd: lx.cwd, exe: lx.exe, sig: lx.sigHandlers.slice(), zombies: lx.zombies,
     sigInfo: lx.sigInfo.slice(), sigBlocked: lx.sigBlocked.slice(), sigPend: new Set(lx.sigPend), sigSaved: lx.sigSaved,
@@ -838,7 +846,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    *  ends the process. Its code stays for whoever waits for it (lx.threadExits). */
   lx.threadExits = new Map();
   lx.exitThread = (code) => {
-    if (lx.clearTid) { try { wr32(lx.clearTid, 0); } catch { /* unmapped already */ } futexWake(lx.clearTid, 1); lx.clearTid = 0; }   // CLONE_CHILD_CLEARTID
+    if (lx.clearTid) { try { wr32(lx.clearTid, 0); } catch { /* unmapped already */ } futexWake(fkey(lx.clearTid), 1); lx.clearTid = 0; }   // CLONE_CHILD_CLEARTID
     lx.threadExits.set(lx.pid, code >>> 0);
     lx.held.delete(lx.pid);
     let next = lx.procs.findIndex((q) => q.vm === lx.vm && !lx.held.has(q.pid));
@@ -949,6 +957,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * FUTEX_CLOCK_REALTIME (100h) change nothing here: one address space, one clock.
    */
   const futexWaiters = lx.futexWaiters = new Map(), futexWoken = lx.futexWoken = new Set();
+  // A futex word is known by its address space and address: two processes of one program (a fork, an
+  // execve of the same binary: Go's os/exec) wait on the same addresses, and one's wake is not the other's.
+  const fkey = lx.futexKey = (a) => lx.vm * 4294967296 + (a >>> 0);
   const futexWake = (addr, n) => {
     const q = futexWaiters.get(addr); if (!q) return 0;
     let k = 0; while (q.length && k < n) { futexWoken.add(q.shift()); k++; }
@@ -956,8 +967,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return k;
   };
   const futex = (uaddr, op, val, timeout, uaddr2, val3) => {
-    const cmd = op & 0x7f, addr = uaddr >>> 0;
-    if (addr & 3) return -E.EINVAL;                                       // a futex word is aligned
+    const cmd = op & 0x7f, at = uaddr >>> 0, addr = fkey(at);
+    if (at & 3) return -E.EINVAL;                                         // a futex word is aligned
     if (cmd === 0 || cmd === 9) {
       if (lx.fwait) {                                                     // the wait running again
         if (futexWoken.delete(lx.pid)) { lx.fwait = null; return 0; }
@@ -968,7 +979,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         if (lx.fwait.until !== null && (lx.wake === null || lx.wake > lx.fwait.until)) lx.wake = lx.fwait.until;
         return BLOCK;
       }
-      if ((rd32(addr) | 0) !== (val | 0)) return -11;                      // EAGAIN: it changed already
+      if ((rd32(at) | 0) !== (val | 0)) return -11;                        // EAGAIN: it changed already
       let until = null;
       if (timeout) {
         const t = rd32(timeout) + rd32(timeout + 4) / 1e9;
@@ -982,12 +993,12 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }
     if (cmd === 1 || cmd === 10) return futexWake(addr, val >>> 0);
     if (cmd === 3 || cmd === 4) {
-      if (cmd === 4 && (rd32(addr) | 0) !== (val3 | 0)) return -11;
+      if (cmd === 4 && (rd32(at) | 0) !== (val3 | 0)) return -11;
       const woken = futexWake(addr, val >>> 0), q = futexWaiters.get(addr) || [], moved = q.splice(0, timeout >>> 0);
       if (!q.length) futexWaiters.delete(addr);
       if (moved.length) {
-        const q2 = futexWaiters.get(uaddr2 >>> 0) || futexWaiters.set(uaddr2 >>> 0, []).get(uaddr2 >>> 0);
-        for (const tid of moved) { q2.push(tid); const th = lx.procs.find((x) => x.pid === tid); if (th && th.fwait) th.fwait.addr = uaddr2 >>> 0; }
+        const k2 = fkey(uaddr2), q2 = futexWaiters.get(k2) || futexWaiters.set(k2, []).get(k2);
+        for (const tid of moved) { q2.push(tid); const th = lx.procs.find((x) => x.pid === tid); if (th && th.fwait) th.fwait.addr = k2; }
       }
       return woken + moved.length;
     }
@@ -998,7 +1009,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     let key = null;
     for (const k of lx.zombies.keys()) if (pid <= 0 || pid === k) { key = k; break; }
     if (key === null) {
-      const kids = lx.procs.some((q) => q.ppid === lx.pid && (pid <= 0 || q.pid === pid));
+      const me = lx.tgid ?? lx.pid;                                       // a child of any thread of the process (fork's ppid is the tgid)
+      const kids = lx.procs.some((q) => q.ppid === me && q.tgid !== me && (pid <= 0 || q.pid === pid));
       if (!kids) return -E.ECHILD;
       return (options & 1) ? 0 : BLOCK;                                   // WNOHANG, or wait for it
     }
@@ -1798,6 +1810,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return bytes.length;
   };
   const doRead = (fd, buf, n, at) => {
+    const r = readAt(fd, buf, n, at);
+    if (typeof r === 'number' && r > 0 && fds[fd] && fds[fd].etQuiet) fds[fd].etLen = etAvail(fds[fd]);   // what is left: more than that is news
+    return r;
+  };
+  const readAt = (fd, buf, n, at) => {
     const f = fdOf(fd);
     let src;
     if (f.tfd) {
@@ -2194,6 +2211,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (f.sk.st !== 'listening') return -E.EINVAL;
       if (!f.sk.q.length) return (f.flags & 0x800) ? -E.EAGAIN : BLOCK;
       const sk = f.sk.q.shift(); sk.pending = false;
+      if (f.etQuiet) f.etLen = f.sk.q.length;
       if (sk.inet) putAddr(sk.peer, addr, lenp);                             // the client's address and port
       else if (addr && lenp) wr32(lenp, 2), wrBytes(addr, Uint8Array.of(1, 0));   // the client is unnamed
       return newFd({ sk, flags: 2 | (flags & 0x800) }, 0, (flags & 0x80000) !== 0);
@@ -2267,10 +2285,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       : f.node && f.node.dev === 'tty' ? lx.ttyIn.length > 0 : f.node && f.node.dev === 'mice' ? lx.miceIn.length > 0 : f.node && f.node.dev === 'mouse' ? lx.mouseIn.length > 0 : true);
   /*
    * epoll (libuv's event loop: node): an interest list per epoll fd, fd -> { events, lo, hi } (the 64-bit
-   * data the program gave). Readiness is poll's, level-triggered (EPOLLET is taken as level: a loop that
-   * drains its fds sees the same); EPOLLONESHOT disables an entry once reported, until EPOLL_CTL_MOD.
+   * data the program gave). Readiness is poll's, level-triggered; EPOLLONESHOT disables an entry once
+   * reported, until EPOLL_CTL_MOD. EPOLLET (Go's netpoller): a condition is reported once, then not again
+   * until something new comes -- more to read (data, connections) than was left when it was reported or
+   * last read or accepted from (`etLen`) -- or the entry is modified (`etQuiet` on the open file: the bits
+   * reported and not re-armed).
+   * Taken as level, Go's poller woke for ever on a pipe's write end, always writable.
    * EPOLLIN 1, EPOLLOUT 4, EPOLLERR 8, EPOLLHUP 10h; struct epoll_event is 12 bytes on i386 (packed).
    */
+  const etAvail = (f) => (f.pp ? f.pp.buf.length : f.sk ? (f.sk.st === 'listening' ? f.sk.q.length : f.sk.rx.length) : f.efd ? f.efd.count : 0);
   const epReady = (ep) => {
     const out = [];
     for (const [fd, e] of ep.list) {
@@ -2279,6 +2302,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if ((e.events & 1) && fdReadable(f)) rev |= 1;
       if (e.events & 4) rev |= 4;
       if (f.sk && f.sk.st === 'connected' && (!f.sk.peer || !sockOpen(f.sk.peer))) rev |= 0x10;
+      if (e.events & 0x80000000) {                                        // EPOLLET: what was reported waits for a new edge
+        if ((f.etQuiet & 1) && etAvail(f) > (f.etLen || 0)) f.etQuiet &= ~1;
+        rev &= ~f.etQuiet;
+      }
       if (rev) out.push([fd, e, rev]);
     }
     return out;
@@ -2288,7 +2315,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (max <= 0) return -E.EINVAL;
     const ready = epReady(f.ep).slice(0, max);
     if (!ready.length && timeout !== 0 && (timeout < 0 || !expired(timeout / 1000))) return BLOCK;
-    ready.forEach(([fd, e, rev], i) => { wr32(evs + 12 * i, rev); wr32(evs + 12 * i + 4, e.lo); wr32(evs + 12 * i + 8, e.hi); if (e.events & 0x40000000) e.off = true; });
+    ready.forEach(([fd, e, rev], i) => {
+      wr32(evs + 12 * i, rev); wr32(evs + 12 * i + 4, e.lo); wr32(evs + 12 * i + 8, e.hi);
+      if (e.events & 0x40000000) e.off = true;
+      if (e.events & 0x80000000) { fds[fd].etQuiet |= rev; fds[fd].etLen = etAvail(fds[fd]); }
+    });
     return ready.length;
   };
   // poll: like select, on struct pollfd { fd, events, revents } — POLLIN 1, POLLOUT 4, POLLHUP 10h, POLLNVAL 20h.
@@ -2380,7 +2411,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   const pipe = (ptr, flags = 0) => {
     const pp = { buf: [] }, ce = (flags & 0x80000) !== 0;
-    const r = newFd({ pp, rd: true }, 0, ce), w = newFd({ pp, rd: false }, 0, ce);
+    // pipe2's O_NONBLOCK: each end's (an empty read answers EAGAIN, as fcntl's F_SETFL makes it).
+    const nb = (rd) => (flags & 0x800 ? { flags: 0x800 | (rd ? 0 : 1) } : {});
+    const r = newFd({ pp, rd: true, ...nb(true) }, 0, ce), w = newFd({ pp, rd: false, ...nb(false) }, 0, ce);
     wr32(ptr, r); wr32(ptr + 4, w); return 0;
   };
   const readlink = (path, base, buf, size) => {
@@ -2493,6 +2526,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       const list = f.ep.list, has = list.has(fd);
       if (op === 2) { if (!has) return -E.ENOENT; list.delete(fd); return 0; }              // EPOLL_CTL_DEL
       const e = { events: rd32(ev), lo: rd32(ev + 4), hi: rd32(ev + 8), off: false };
+      fds[fd].etQuiet = 0;                                                  // added or modified: every condition is news
       if (op === 1) { if (has) return -E.EEXIST; list.set(fd, e); return 0; }                // EPOLL_CTL_ADD
       if (op === 3) { if (!has) return -E.ENOENT; list.set(fd, e); return 0; }               // EPOLL_CTL_MOD
       return -E.EINVAL;

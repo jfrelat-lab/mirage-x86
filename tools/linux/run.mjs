@@ -88,6 +88,8 @@ if (process.env.MIRAGE_LXHZ) lx.hz = Number(process.env.MIRAGE_LXHZ) || 0;   // 
 let home = JSON.parse(process.env.MIRAGE_LXENV || '{}').HOME || '/root';
 if (process.env.MIRAGE_LXRUNAS) { const u = lx.runAs(process.env.MIRAGE_LXRUNAS); extraEnv.push(`USER=${u.name}`, `LOGNAME=${u.name}`); if (!JSON.parse(process.env.MIRAGE_LXENV || '{}').HOME) home = u.home; }
 else if (process.env.MIRAGE_LXUSER) { const u = lx.setUser(process.env.MIRAGE_LXUSER); extraEnv.push(`USER=${u}`, `LOGNAME=${u}`); }   // the user's name (oasis run: the host's)
+// An x86-64 program (an amd64 image's): cpu64's recompiler over the same kernel (src/cpu64/linux64.js).
+if (image.length > 18 && image[4] === 2 && image[18] === 62) (await import('../../src/cpu64/linux64.js')).enableLinux64(lx, mc, { engine: process.env.MIRAGE_X64ENGINE || 'rec' });
 lx.load(image, [ROOT || SPEC ? prog : '/w/' + basename(prog), ...args], ['PATH=/usr/local/bin:/usr/bin:/bin', `HOME=${home}`, 'LANG=C', ...extraEnv.filter((kv) => !kv.startsWith('HOME='))]);
 // A guest second as the guest's clock counts it (lx.mono): 18.2 PIT ticks were 3.3 million cycles,
 // a thirtieth of one — MIRAGE_LXSECS=600 stopped after 20 of the program's seconds.
@@ -121,7 +123,9 @@ lx.wasmWait = true;                             // a WebAssembly program's reads
 while (!lx.done && mc.cpu.cycles < LIMIT) { mc.runSlice(200000); if (mc.pending) await lx.settle(); if (shoot) shoot(); record(); }
 if (process.env.MIRAGE_LXSTATS) {               // what a benchmark's score is made of: instructions and host time
   const n = mc.cpu.cycles - cyc0, s = (performance.now() - hostT0) / 1000;
-  console.error(`mirage-linux: ${(n / 1e6).toFixed(1)} M instructions in ${s.toFixed(2)} s of host time, ${(n / s / 1e6).toFixed(0)} M a second, ${(n / (mc.rec.stats.exec - exec0)).toFixed(1)} a dispatch`);
+  const x64 = lx.x64 && lx.x64.cpu, d = x64 ? x64.rec && x64.rec.stats : null;   // an x86-64 program: cpu64's count (instructions retired)
+  console.error(`mirage-linux: ${(n / 1e6).toFixed(1)} M instructions in ${s.toFixed(2)} s of host time, ${(n / s / 1e6).toFixed(0)} M a second, ${x64 ? 'x86-64' : (n / (mc.rec.stats.exec - exec0)).toFixed(1) + ' a dispatch'}`);
+  if (d) console.error(`mirage-linux: x86-64: ${(x64.instret / 1e6).toFixed(1)} M retired by the last program; recompiler ${JSON.stringify(d)}`);
   const st = mc.rec.stats;                       // what the recompiler did for it: translations, flushes of its cache, invalidations by writes
   console.error(`mirage-linux: ${st.compiles} blocks compiled (${st.memoHits} from the memo), ${st.flushes} cache flushes, ${st.invalidations} invalidations, ${st.t2compiles} tier-2 regions`);
 }
@@ -156,4 +160,5 @@ if (COMMIT && lx.done && !lx.signal && lx.status === 0) {      // an OASIS `run`
   console.error(`mirage-linux: committed ${c.files.length} files, ${c.dirs.length} directories, ${c.links.length} links, ${c.removed.length} removals -> ${COMMIT}`);
 }
 if (process.env.MIRAGE_LXTRACE && lx.unimplemented.size) console.error('unanswered system calls:', [...lx.unimplemented].map(([n, c]) => `${n}x${c}`).join(' '));
+if (process.env.MIRAGE_LXTRACE && lx.x64 && lx.x64.unimplemented.size) console.error('unanswered x86-64 system calls:', [...lx.x64.unimplemented].map(([n, c]) => `${n}x${c}`).join(' '));
 process.exitCode = lx.status;

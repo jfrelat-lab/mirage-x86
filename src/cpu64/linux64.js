@@ -31,7 +31,7 @@ export const STOP = -1;                      // a RIP no instruction has: cpu.ru
  * model quirks for family 6. MIRAGE's own string stays the CPU64 default (src/cpu.js's rule).
  */
 const VENDOR = 'AuthenticAMD';
-const EFAULT = 14, ENOSYS = 38, EINVAL = 22, EINTR = 4;
+const EFAULT = 14, ENOSYS = 38, EINVAL = 22, EINTR = 4, ENOMEM = 12;
 const VFORK_WAIT = 0x7f00;                   // no system call: a CLONE_VFORK parent's wait for its child (cloneProcess)
 const QUANTUM_CHECK = 1e5;                   // instructions between two looks at the quantum (linux.js's: 20 ms of guest time)
 
@@ -85,14 +85,20 @@ export const SYSCALL_NAMES = {
   0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap',
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
   18: 'pwrite64', 19: 'readv', 20: 'writev', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise', 34: 'pause', 127: 'rt_sigpending', 130: 'rt_sigsuspend',
-  32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 74: 'fsync',
+  32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 73: 'flock', 74: 'fsync',
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
   128: 'rt_sigtimedwait', 158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
   228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
-  293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 324: 'membarrier', 332: 'statx', 334: 'rseq', 439: 'faccessat2',
+  293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 324: 'membarrier', 332: 'statx', 334: 'rseq', 247: 'waitid', 434: 'pidfd_open', 439: 'faccessat2', 157: 'prctl',
+  213: 'epoll_create', 291: 'epoll_create1', 233: 'epoll_ctl', 232: 'epoll_wait', 281: 'epoll_pwait', 284: 'eventfd', 290: 'eventfd2',
+  41: 'socket', 53: 'socketpair', 49: 'bind', 42: 'connect', 50: 'listen', 43: 'accept', 288: 'accept4', 51: 'getsockname', 52: 'getpeername',
+  54: 'setsockopt', 55: 'getsockopt', 44: 'sendto', 45: 'recvfrom', 48: 'shutdown', 46: 'sendmsg', 47: 'recvmsg',
+  109: 'setpgid', 111: 'getpgrp', 112: 'setsid', 121: 'getpgid', 124: 'getsid', 105: 'setuid', 106: 'setgid', 113: 'setreuid', 114: 'setregid',
+  115: 'getgroups', 116: 'setgroups', 117: 'setresuid', 118: 'getresuid', 119: 'setresgid', 120: 'getresgid', 91: 'fchmod', 268: 'fchmodat',
+  92: 'chown', 93: 'fchown', 94: 'lchown', 260: 'fchownat', 280: 'utimensat', 98: 'getrusage', 271: 'ppoll', 23: 'select', 270: 'pselect6',
   99: 'sysinfo', 221: 'fadvise64', 435: 'clone3', 27: 'mincore', 81: 'fchdir', 137: 'statfs', 138: 'fstatfs', 204: 'sched_getaffinity', 326: 'copy_file_range',
 };
 
@@ -104,7 +110,8 @@ export const SYSCALL_NAMES = {
 export function installLinux64(lx, machine, opts = {}) {
   const SYS = lx.SYS, u8 = machine.mem.u8;
   const mem = new LxMemory(lx, u8);
-  const k = { cpu: null, mem, trace: null, unimplemented: new Map(), blockRun: 0, skew: 0, waiting: new Map() };
+  const k = { cpu: null, mem, trace: null, unimplemented: new Map(), blockRun: 0, skew: 0, waiting: new Map(), active: false, pausable: false, paused: null };
+  lx.x64 = k;
   /*
    * The guest's clock is the retired-instruction count (lx.now and lx.mono read machine.cpu.cycles), plus
    * `k.skew`: the time the clock was moved on while every process waited for a deadline (a sleep, a
@@ -131,6 +138,7 @@ export function installLinux64(lx, machine, opts = {}) {
   const load = (c, st) => { for (const f of ARCH) c[f].set(st[f]); for (const f of ARCH_N) c[f] = st[f]; };
   lx.x64Save = () => (k.cpu ? { cpu: k.cpu, st: save(k.cpu) } : null);
   lx.x64Restore = (x) => {
+    k.active = !!x;                                                             // an i386 process runs next, or an x86-64 one
     if (!x) return;
     if (k.cpu && x.cpu !== k.cpu) { x.cpu.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
     load(x.cpu, x.st); k.cpu = x.cpu; mem.flush();
@@ -190,16 +198,42 @@ export function installLinux64(lx, machine, opts = {}) {
   k.sigFrom = new Map();
   const blocked = (s) => s !== 9 && s !== 19 && (((s <= 32 ? lx.sigBlocked[0] >>> (s - 1) : lx.sigBlocked[1] >>> (s - 33)) & 1) === 1);
   const mcRegs = [8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 3, 2, 0, 1, 4];      // sigcontext's order: r8-r15 rdi rsi rbp rbx rdx rax rcx rsp
-  const sigFrame = (c, sig, h) => {
+  /*
+   * The alternate signal stack (sigaltstack), per thread: { sp, size } or none. A handler with SA_ONSTACK runs
+   * there unless the thread is on it already (arch/x86/kernel/signal.c get_sigframe). Go's handler checks that
+   * it runs on the stack its thread gave (adjustSignalStack), and throws otherwise.
+   */
+  k.alt = new Map();
+  const SA_ONSTACK = 0x08000000, SS_ONSTACK = 1, SS_DISABLE = 2;
+  const onAlt = (sp) => { const s = k.alt.get(lx.pid); return !!s && sp > s.sp && sp <= s.sp + s.size; };
+  const sigaltstack = (ss, old, s64) => {
+    const cur = k.alt.get(lx.pid), sp = k.cpu.get64(4), on = onAlt(sp);
+    if (ss) {
+      const flags = rd32(ss + 8), size = rd64(ss + 16);
+      if (on) return -1;                                                        // EPERM: not while on it
+      if (flags & SS_DISABLE) k.alt.delete(lx.pid);
+      else if (flags & ~0x80000000) return -EINVAL;                             // SS_AUTODISARM alone is allowed
+      else if (size < 2048) return -ENOMEM;                                     // MINSIGSTKSZ
+      else k.alt.set(lx.pid, { sp: rd64(ss), size });
+    }
+    if (old) wr(old, le(8, cur ? [cur.sp, on ? SS_ONSTACK : 0, cur.size] : [0, SS_DISABLE, 0]));
+    return 0;
+  };
+  /** `fault`: [si_code, si_addr] of a signal the CPU raised (SIGSEGV, SIGFPE, SIGILL), else the sender's (kill, tkill). */
+  const sigFrame = (c, sig, h, fault = null) => {
     const info = lx.sigInfo[sig] || { flags: 0, mask: [0, 0], restorer: 0 };
     const old = lx.sigSaved || lx.sigBlocked; lx.sigSaved = null;
-    const f = Math.floor((c.get64(4) - 128 - 440) / 16) * 16 - 8;
-    const w = [info.flags & SA_RESTORER ? info.restorer : 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];   // pretcode; uc_flags, uc_link; uc_stack (SS_DISABLE)
+    const rsp = c.get64(4), alt = k.alt.get(lx.pid), toAlt = (info.flags & SA_ONSTACK) && alt && !onAlt(rsp);
+    const f = Math.floor(((toAlt ? alt.sp + alt.size : rsp - 128) - 440) / 16) * 16 - 8;
+    const ss = alt ? [alt.sp % TWO32 >>> 0, Math.floor(alt.sp / TWO32), toAlt || onAlt(rsp) ? SS_ONSTACK : 0, 0, alt.size >>> 0, 0] : [0, 0, SS_DISABLE, 0, 0, 0];
+    const w = [info.flags & SA_RESTORER ? info.restorer : 0, 0, 0, 0, 0, 0, ...ss];   // pretcode; uc_flags, uc_link; uc_stack
     for (const r of mcRegs) w.push(c.rl[r] >>> 0, c.rh[r] >>> 0);
-    w.push(c.rip % TWO32 >>> 0, Math.floor(c.rip / TWO32), c.flags >>> 0, 0, 0x33, 0x2b << 16, 0, 0, 0, 0, old[0], 0, 0, 0, 0, 0);   // rip flags; cs gs fs ss; err trapno oldmask cr2 fpstate
+    const cr2 = fault ? fault[1] : 0;
+    w.push(c.rip % TWO32 >>> 0, Math.floor(c.rip / TWO32), c.flags >>> 0, 0, 0x33, 0x2b << 16, 0, 0, 0, 0, old[0], 0, cr2 % TWO32 >>> 0, Math.floor(cr2 / TWO32), 0, 0);   // rip flags; cs gs fs ss; err trapno oldmask cr2 fpstate
     for (let i = 0; i < 16; i++) w.push(0);                                   // reserved
-    const from = k.sigFrom.get(lx.pid + ':' + sig) || [0, 0, 0]; k.sigFrom.delete(lx.pid + ':' + sig);
-    w.push(old[0], old[1], sig, 0, from[0], 0, from[1], from[2]);              // uc_sigmask; siginfo: signo errno code, si_pid si_uid
+    const from = fault ? [fault[0], fault[1] % TWO32 >>> 0, Math.floor(fault[1] / TWO32)] : k.sigFrom.get(lx.pid + ':' + sig) || [0, 0, 0];
+    if (!fault) k.sigFrom.delete(lx.pid + ':' + sig);
+    w.push(old[0], old[1], sig, 0, from[0], 0, from[1], from[2]);              // uc_sigmask; siginfo: signo errno code, si_pid si_uid (or si_addr)
     while (w.length < 110) w.push(0);
     wr(f, le(4, w));
     lx.fpuFrames.set(f, { fpr: c.fpr.slice(), xu8: c.xu8.slice(), mxcsr: c.mxcsr, fcw: c.fcw, fsw: c.fsw, ftw: c.ftw });   // x87 and SSE only
@@ -306,6 +340,27 @@ export function installLinux64(lx, machine, opts = {}) {
   };
   /** Mapped or unmapped behind the CPU's back (a library's code, MAP_FIXED over code run before): its decoded and translated blocks go. */
   const dropCode = (a, n) => { const c = k.cpu; if (n > 0 && a < c.codeHi && a + n > c.codeLo) c.smc(a, n); };
+  /**
+   * waitid (Go's os.Process.Wait asks it first, WNOWAIT, then reaps with wait4): P_ALL or P_PID, WEXITED, with
+   * WNOHANG and WNOWAIT; the child's end as a siginfo (SIGCHLD; CLD_EXITED and the status, or CLD_KILLED and the
+   * signal). linux.js's zombies: the process's, every thread's.
+   */
+  const waitid = (idtype, id, info, options) => {
+    if ((idtype !== 0 && idtype !== 1) || !(options & 4)) return -EINVAL;       // P_ALL, P_PID; WEXITED
+    let key = null;
+    for (const z of lx.zombies.keys()) if (idtype === 0 || z === id) { key = z; break; }
+    if (key === null) {
+      const me = lx.tgid ?? lx.pid;
+      if (!lx.procs.some((q) => q.ppid === me && q.tgid !== me && (idtype === 0 || q.pid === id))) return -10;   // ECHILD
+      if (!(options & 1)) return lx.BLOCK;                                      // WNOHANG: none yet, si_pid 0
+      if (info) wr(info, new Uint8Array(128));
+      return 0;
+    }
+    const st = lx.zombies.get(key);
+    if (!(options & 0x01000000)) lx.zombies.delete(key);                        // WNOWAIT: it stays to be reaped
+    if (info) wr(info, le(4, [17, 0, st & 0x7f ? 2 : 1, 0, key, 0, st & 0x7f ? st & 0x7f : (st >> 8) & 0xff, ...new Array(25).fill(0)]));
+    return 0;
+  };
   /** A NULL-ended array of 8-byte pointers (all below 4 GB here) as an i386 one of 4-byte pointers at `at`. */
   const ptrs32 = (p, at) => {
     if (!p) return 0;
@@ -313,7 +368,10 @@ export function installLinux64(lx, machine, opts = {}) {
     wr(at, le(4, [...w, 0])); return at;
   };
   const load32 = lx.load;
-  lx.load = (elf, argv, envp) => (elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[4] === 2 && elf[18] === 62 ? k.load(elf, argv, envp) : load32(elf, argv, envp));
+  lx.load = (elf, argv, envp) => {
+    if (elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[4] === 2 && elf[18] === 62) return k.load(elf, argv, envp);
+    k.active = false; return load32(elf, argv, envp);
+  };
 
   /** An i386 call by number, errors (thrown errno numbers) as -errno. */
   const call = (n, ...a) => {
@@ -371,6 +429,15 @@ export function installLinux64(lx, machine, opts = {}) {
     wr(SCRATCH, le(4, words)); return 0;
   };
 
+  /** An x86-64 timespec or timeval (two longs) at `p` as an i386 one (two ints) in the scratch page; 0 stays 0. */
+  const ts32 = (p) => { if (!p) return 0; wr(SCRATCH + 0x90, le(4, [rd32(p), rd32(p + 8)])); return SCRATCH + 0x90; };
+  /** An x86-64 struct msghdr (name 8, namelen 4+4, iov 8, iovlen 8, control 8, controllen 8, flags) as an i386 one at SCRATCH + 0x200, its iovecs at SCRATCH. */
+  const msg = (m) => {
+    const cnt = rd32(m + 24), r = iovIn(rd32(m + 16), cnt);
+    if (r) return r;
+    wr(SCRATCH + 0x200, le(4, [rd32(m), rd32(m + 8), SCRATCH, cnt, 0, 0, 0])); return 0;
+  };
+
   // The x86-64 calls: (args as [lo, hi] pairs read from the registers) -> result (a number, -errno).
   // `a[i]` is argument i's low 32 bits, `s64(i)` the whole signed value.
   const X = {
@@ -392,10 +459,22 @@ export function installLinux64(lx, machine, opts = {}) {
       if (off % PAGE) return -EINVAL;
       const r = call(192, a[0], a[1], a[2], a[3], a[4], off / PAGE);
       if (r > 0) dropCode(r, a[1]);
+      // linux.js maps every page writable; without PROT_WRITE a write must fault (SEGV_ACCERR), as mprotect makes it.
+      if (r > 0 && !(a[2] & 2)) call(125, r, a[1], a[2]);
       return r;
     },
     10: (a) => call(125, a[0], a[1], a[2]),                                     // mprotect
-    11: (a) => { dropCode(a[0], a[1]); return call(91, a[0], a[1]); },         // munmap
+    11: (a) => {                                                                // munmap
+      dropCode(a[0], a[1]);
+      const r = call(91, a[0], a[1]);
+      // The mapping last made, unmapped: its addresses are free again. Go reserves 64 MiB at a hint, unmaps it
+      // when the kernel put it elsewhere, and tries the next of 128 hints; never given back, they would fill
+      // the 2 GiB between 0x40000000 and the stack (a kernel's allocator reuses every hole; this, the top one).
+      const end = a[0] + Math.ceil(a[1] / PAGE) * PAGE;
+      if (r === 0 && end === lx.mmapNext && a[0] >= 0x40000000) lx.mmapNext = a[0];
+      return r;
+    },
+    157: () => -EINVAL,                                                         // prctl: PR_SET_VMA (Go names its mappings) and the rest
     12: (a) => call(45, a[0]),                                                  // brk
     13: (a) => {                                                                // rt_sigaction: { handler, flags, restorer, mask } of 8 bytes each
       const [sig, act, oact] = a;
@@ -421,7 +500,17 @@ export function installLinux64(lx, machine, opts = {}) {
     34: () => call(29),                                                         // pause
     127: (a) => call(176, a[0]),                                                // rt_sigpending: the same 8-byte set
     130: (a) => call(179, a[0]),                                                // rt_sigsuspend
-    28: () => 0,                                                                // madvise
+    28: (a) => {                                                                // madvise
+      // MADV_DONTNEED: a private page reads as zeros afterwards (a kernel drops it; the next touch maps a
+      // zero page). Go's scavenger and glibc's free give memory back this way and count on it. A shared
+      // page keeps its contents (it comes back from what backs it). The rest is advice.
+      if (a[2] === 4) dropCode(a[0], a[1]);
+      if (a[2] === 4) for (let va = a[0]; va < a[0] + a[1]; va += PAGE) {
+        const pg = lx.pages.get(va >>> 12);
+        if (pg && !pg.phys) u8.fill(0, pg.frame, pg.frame + PAGE);
+      }
+      return 0;
+    },
     32: (a) => call(41, a[0]), 33: (a) => call(63, a[0], a[1]),                // dup, dup2
     40: (a) => {                                                                // sendfile: read then write, through the scratch page
       const [out, inp, offp, cnt] = a, buf = SCRATCH + 0x1000, n = Math.min(cnt, SCRATCH_SIZE - 0x1000);
@@ -451,6 +540,7 @@ export function installLinux64(lx, machine, opts = {}) {
     // clone: a thread (CLONE_VM), or a process (CLONE_VM with CLONE_VFORK and without CLONE_THREAD is one)
     56: (a, s64) => ((a[0] & 0x100) && (a[0] & 0x14000) !== 0x4000 ? thread(a, s64) : cloneProcess(a, s64)),
     435: () => -ENOSYS,                                                         // clone3: glibc falls back to clone
+    434: () => -ENOSYS,                                                         // pidfd_open: Go's os/exec goes on with wait4
     221: () => 0,                                                               // fadvise64: advice, taken as read
     99: (a) => {                                                                // sysinfo: i386's 64 bytes (4-byte longs) re-laid as 112
       const r = call(116, SCRATCH); if (r < 0) return r;
@@ -468,6 +558,7 @@ export function installLinux64(lx, machine, opts = {}) {
       return r;
     },
     61: (a) => { const r = call(114, a[0], a[1], a[2], 0); if (a[3] && typeof r === 'number' && r > 0) wr(a[3], new Uint8Array(144)); return r; },   // wait4: struct rusage zeroed, as for i386
+    247: (a) => waitid(a[0], a[1] | 0, a[2], a[3]),                             // waitid
     62: (a) => kill(a[0] | 0, a[1]),                                            // kill
     200: (a) => tkill(a[0], a[1]), 234: (a) => (a[0] === (lx.tgid ?? lx.pid) ? tkill(a[1], a[2]) : -3),   // tkill, tgkill: one thread (ESRCH: not ours)
     128: (a) => sigwait(a[0], a[1]),                                           // rt_sigtimedwait (a timeout: not yet)
@@ -476,6 +567,7 @@ export function installLinux64(lx, machine, opts = {}) {
       const m = new TextEncoder().encode('x86_64\0'); wr(a[0] + 4 * 65, m); return 0;
     },
     72: (a) => call(221, a[0], a[1], a[2]),                                     // fcntl
+    73: () => 0,                                                                // flock: granted (linux.js keeps no locks; go's lockedfile takes them)
     74: (a) => call(118, a[0]), 75: (a) => call(148, a[0]),                    // fsync, fdatasync
     77: (a) => call(93, a[0], a[1]),                                            // ftruncate
     79: (a) => call(183, a[0], a[1]),                                           // getcwd
@@ -500,7 +592,7 @@ export function installLinux64(lx, machine, opts = {}) {
       wr(a[1], le(4, w)); return 0;
     },
     102: () => call(199), 104: () => call(200), 107: () => call(201), 108: () => call(202),   // getuid, getgid, geteuid, getegid
-    131: () => 0,                                                               // sigaltstack
+    131: (a) => sigaltstack(a[0], a[1]),                                        // sigaltstack
     158: (a, s64) => {                                                          // arch_prctl
       const c = k.cpu;
       switch (a[0]) {
@@ -547,6 +639,42 @@ export function installLinux64(lx, machine, opts = {}) {
     302: (a) => call(340, a[0], a[1], a[2], a[3]),                             // prlimit64: struct rlimit64, the same
     318: (a) => call(355, a[0], a[1], a[2]),                                    // getrandom
     334: () => -ENOSYS,                                                         // rseq: glibc goes on without it
+    // epoll and eventfd (Go's netpoller, its timers' sleeps): struct epoll_event is packed on x86-64, 12 bytes as on i386.
+    213: (a) => call(254, a[0]), 291: (a) => call(329, a[0]),                 // epoll_create, epoll_create1
+    233: (a) => call(255, a[0], a[1], a[2], a[3]),                             // epoll_ctl
+    232: (a) => call(256, a[0], a[1], a[2], a[3]),                             // epoll_wait
+    281: (a) => call(319, a[0], a[1], a[2], a[3]),                             // epoll_pwait (its signal mask left, as i386's)
+    284: (a) => call(323, a[0]), 290: (a) => call(328, a[0], a[1]),            // eventfd, eventfd2
+    // Sockets: linux.js's (AF_UNIX, and AF_INET streams on the loopback), the i386 socket calls one by one.
+    41: (a) => call(359, a[0], a[1], a[2]), 53: (a) => call(360, a[0], a[1], a[2], a[3]),   // socket, socketpair
+    49: (a) => call(361, a[0], a[1], a[2]), 42: (a) => call(362, a[0], a[1], a[2]),        // bind, connect
+    50: (a) => call(363, a[0], a[1]), 43: (a) => call(364, a[0], a[1], a[2], 0),           // listen, accept
+    288: (a) => call(364, a[0], a[1], a[2], a[3]),                                          // accept4
+    51: (a) => call(367, a[0], a[1], a[2]), 52: (a) => call(368, a[0], a[1], a[2]),        // getsockname, getpeername
+    54: () => 0, 55: (a) => call(365, a[0], a[1], a[2], a[3], a[4]),                       // setsockopt, getsockopt
+    44: (a) => call(369, a[0], a[1], a[2], a[3], a[4], a[5]),                              // sendto
+    45: (a) => call(371, a[0], a[1], a[2], a[3], a[4], a[5]),                              // recvfrom
+    48: (a) => call(373, a[0], a[1]),                                                       // shutdown
+    46: (a) => msg(a[1], false) || call(370, a[0], SCRATCH + 0x200, a[2]),                 // sendmsg
+    47: (a) => { const r = msg(a[1], true) || call(372, a[0], SCRATCH + 0x200, a[2]); if (typeof r === 'number' && r >= 0) wr(a[1] + 48, le(4, [0])); return r; },   // recvmsg: no ancillary data, no flags
+    // Process groups and sessions (a shell's job control; Go's os/exec with Setsid, its telemetry child), identities
+    // (the 32-bit uid calls of i386: the same ints), owners and modes.
+    109: (a) => call(57, a[0], a[1]), 111: () => call(65), 112: () => call(66),  // setpgid, getpgrp, setsid
+    121: (a) => call(132, a[0]), 124: (a) => call(147, a[0]),                  // getpgid, getsid
+    105: (a) => call(213, a[0]), 106: (a) => call(214, a[0]),                  // setuid, setgid
+    113: (a) => call(203, a[0], a[1]), 114: (a) => call(204, a[0], a[1]),     // setreuid, setregid
+    115: (a) => call(205, a[0], a[1]), 116: (a) => call(206, a[0], a[1]),     // getgroups, setgroups
+    117: (a) => call(208, a[0], a[1], a[2]), 118: (a) => call(209, a[0], a[1], a[2]),   // setresuid, getresuid
+    119: (a) => call(210, a[0], a[1], a[2]), 120: (a) => call(211, a[0], a[1], a[2]),   // setresgid, getresgid
+    91: (a) => call(94, a[0], a[1]), 268: (a) => call(306, a[0], a[1], a[2]),  // fchmod, fchmodat
+    92: (a) => call(212, a[0], a[1], a[2]), 93: (a) => call(207, a[0], a[1], a[2]), 94: (a) => call(198, a[0], a[1], a[2]),   // chown, fchown, lchown
+    260: () => 0,                                                               // fchownat: owners are not kept (linux.js's chown, i386's too)
+    280: (a) => call(412, a[0], a[1], a[2], a[3]),                             // utimensat: timespec64, utimensat_time64's
+    98: (a) => { if (a[1]) wr(a[1], new Uint8Array(144)); return 0; },         // getrusage: nothing counted, as wait4's
+    // poll's and select's timeouts: x86-64's timespec and timeval are two longs, i386's two ints.
+    271: (a) => call(309, a[0], a[1], ts32(a[2], 1e9)),                        // ppoll (its signal mask left)
+    23: (a) => call(142, a[0], a[1], a[2], a[3], ts32(a[4], 1e6)),            // select
+    270: (a) => call(308, a[0], a[1], a[2], a[3], ts32(a[4], 1e9)),           // pselect6
     // membarrier: one thread runs at a time here, so every barrier holds already. QUERY answers GLOBAL,
     // PRIVATE_EXPEDITED and its REGISTER (musl's ld.so registers at start-up, dlopen issues one).
     324: (a) => (a[0] === 0 ? 1 | 8 | 16 : a[0] === 1 || a[0] === 8 || a[0] === 16 ? 0 : -EINVAL),
@@ -573,7 +701,13 @@ export function installLinux64(lx, machine, opts = {}) {
       if (lx.procs.length && ++k.blockRun <= lx.procs.length) { lx.yieldTo(); return; }
       k.blockRun = 0;                                                           // every process waits
       const w = lx.firstWake();
-      if (w === Infinity || lx.realTime) throw new Error(`linux64: ${name} would wait, and nobody else can run`);
+      if (w === Infinity || lx.realTime) {
+        // Input, or the wall clock: the machine's loop gives the time back and runs again later (the page's, run.mjs's),
+        // as linux.js's lx.syscall does for i386 (machine.blocked). The run stops at the SYSCALL, retried then.
+        if (!k.pausable) throw new Error(`linux64: ${name} would wait, and nobody else can run`);
+        k.paused = c.rip; c.rip = STOP; machine.blocked = true;
+        return;
+      }
       const cps = machine.cyclesPerSecond || 1e8;
       let at = Math.ceil(w * cps);                                              // a deadline: the guest's clock goes to it,
       if (at / cps < w) at++;                                                   // where lx.mono() sees it passed (1.4 * 1e8 is not exact)
@@ -649,6 +783,9 @@ export function installLinux64(lx, machine, opts = {}) {
       if (ih.type !== 3) throw new Error(`linux64: the interpreter ${iname} is not position-independent`);
     }
     lx.prepareSpace();
+    // /proc/self/exe, as linux.js's load says it (execve then names the file it opened): Go finds GOROOT by it.
+    const a0 = argv[0] || 'a.out';
+    lx.exe = a0.startsWith('/') ? a0 : lx.cwd.replace(/\/$/, '') + '/' + a0;
     const { phdr, top } = mapImage(elf, h, bias);
     let start = h.entry + bias, base = 0;
     if (ih) {
@@ -686,7 +823,7 @@ export function installLinux64(lx, machine, opts = {}) {
 
     const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, vendor: VENDOR });
     if (k.cpu) c.instret = k.cpu.instret;                                      // execve: the machine's count goes on
-    k.cpu = c;
+    k.cpu = c; k.active = true;
     c.set64(4, sp);
     c.rip = start;
     c.onSyscall = syscall;
@@ -698,22 +835,41 @@ export function installLinux64(lx, machine, opts = {}) {
    *  way once its quantum is spent, between two instructions (here, two blocks). run calls it between
    *  slices; the lockstep harness after each block, on both machines. */
   k.preempt = () => {
-    if (!lx.procs.length || lx.done || k.cpu.rip === STOP) return;
-    const sw = lx.switches;
-    tick(k.cpu); machine.preempt();
-    if (lx.switches !== sw) k.blockRun = 0;                                     // it was computing, not waiting: not everyone waits
+    if (lx.done || k.cpu.rip === STOP) return;
+    if (lx.procs.length) {
+      const sw = lx.switches;
+      tick(k.cpu); machine.preempt();
+      if (lx.switches !== sw) k.blockRun = 0;                                   // it was computing, not waiting: not everyone waits
+    }
+    k.deliver();
+  };
+  /**
+   * A signal another thread sent this one (Go's sysmon preempts a goroutine with tgkill SIGURG) while it computed:
+   * taken between two slices, as a kernel takes it on the way back to user mode, unless the thread waits in a
+   * system call (its SYSCALL rewound), where the retried call takes it, with EINTR or a restart.
+   */
+  k.deliver = () => {
+    const c = k.cpu;
+    if (!lx.sigPend.size || lx.done || c.rip === STOP || k.waiting.get(lx.pid) === c.rip) return;
+    if (takeSignals(c) && lx.done) c.rip = STOP;
   };
 
   /** Run until the program exits or `max` instructions retire. A fault ends it with its signal. */
   k.run = (max = 1e10) => {
     const end = k.cpu.instret + max;
-    while (!lx.done && k.cpu.instret < end) {
+    while (!lx.done && k.active && k.cpu.instret < end) {
       const c = k.cpu;                                                          // another process's after a switch or an execve
       try {
+        k.deliver();
         c.run(STOP, Math.min(QUANTUM_CHECK, end - c.instret));
+        if (k.paused !== null) { k.cpu.rip = k.paused; k.paused = null; tick(k.cpu); return 'wait'; }   // every process waits
         k.preempt();
       } catch (e) { if (!k.faulted(e, c)) throw e; }
+      // A switch or an execve inside the run took the count as it was then: what c retired after it, up to
+      // the run's end, is the machine's too (else the clock fell behind at each process's last run).
+      if (k.cpu !== c && k.cpu.instret < c.instret) k.cpu.instret = c.instret;
     }
+    if (k.cpu.rip !== STOP) tick(k.cpu);                                      // the machine's count, for whoever runs it
     return lx.done ? 'exit' : 'limit';
   };
   /**
@@ -724,10 +880,45 @@ export function installLinux64(lx, machine, opts = {}) {
   k.faulted = (e, c) => {
     const sig = e instanceof PageFault ? 11 : e instanceof CpuFault ? (e.vector === 0 ? 8 : e.vector === 6 ? 4 : 11) : 0;
     if (!sig) return false;
+    // A handler that does not block the signal runs, with RIP at the faulting instruction and si_code the
+    // kernel's: SEGV_MAPERR or SEGV_ACCERR with si_addr, FPE_INTDIV, ILL_ILLOPN, SI_KERNEL for #GP. Go turns
+    // a nil dereference and a division by zero into panics so. Blocked or default, the signal ends the process.
+    const h = lx.sigHandlers[sig] || 0;
+    if (h > 1 && !blocked(sig) && c === k.cpu) {
+      const addr = e instanceof PageFault ? e.addr ?? 0 : 0;
+      const code = e instanceof PageFault ? (addr >= 0 && addr < TWO32 && lx.phys(addr) >= 0 ? 2 : 1) : sig === 8 ? 1 : sig === 4 ? 2 : 0x80;
+      sigFrame(c, sig, h, [code, addr]);
+      return true;
+    }
     const at = { sig, rip: c.rip, what: e.message };
     lx.exit(0, sig);
     if (lx.done) k.fault = at;
     return true;
   };
+  k.active = true;
   return k;
+}
+
+/**
+ * MIRAGE-LINUX `lx` on `machine` runs x86-64 programs too: the first ELF64 file lx.load is given (the entry, or an
+ * execve's) installs installLinux64, and from then the machine's slices (machine.runSlice: the page's loop,
+ * tools/linux/run.mjs's) run cpu64 while an x86-64 process holds the CPU, a slice's blocks taken as about 50
+ * instructions each. When every process waits for input or the wall clock, the slice ends with machine.blocked,
+ * as for i386. `opts`: installLinux64's (engine 'rec' for speed).
+ */
+export function enableLinux64(lx, machine, opts = {}) {
+  const load = lx.load;
+  lx.load = (elf, argv, envp) => {
+    if (!(elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[4] === 2 && elf[18] === 62)) return load(elf, argv, envp);
+    lx.load = load;                                                             // installLinux64 wraps the i386 loader itself
+    const k = installLinux64(lx, machine, opts);
+    k.pausable = true;
+    const slice32 = machine.runSlice.bind(machine);
+    machine.runSlice = (maxBlocks = 100000) => {
+      if (!k.active || !k.cpu) return slice32(maxBlocks);
+      machine.blocked = false;
+      return k.run(maxBlocks * 50);
+    };
+    return lx.load(elf, argv, envp);
+  };
 }

@@ -13,6 +13,9 @@ import { VtConsole } from './vtconsole.js';
 import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
 
+/** An ELF64 x86-64 file: what cpu64 runs. */
+export const isElf64 = (b) => b.length > 18 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b[4] === 2 && b[18] === 62;
+
 /** A synchronous view of the image's tree, as lx.host wants it. */
 export function oasisHost(imgName) {
   const q = (p) => `p=${encodeURIComponent(p)}` + (imgName ? `&img=${encodeURIComponent(imgName)}` : '');
@@ -121,6 +124,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     const image = lx.readFile(e.run);
     if (!image) throw new Error(`${e.run}: not in the image`);
     await lx.prepareWasm(image);
+    // An amd64 image's program (an ELF64 x86-64 file): cpu64 runs it (src/cpu64/linux64.js), its recompiler,
+    // over the same kernel. Loaded only then, as the 32-bit machine does not need it.
+    if (isElf64(image)) (await import('./cpu64/linux64.js')).enableLinux64(lx, mc, { engine: 'rec' });
     lx.load(image, [e.run, ...(e.args || [])], env);
   }
 
