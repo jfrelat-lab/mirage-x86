@@ -794,6 +794,18 @@ export async function load(url, ctx, next) {
 `, 'second.mjs': `
 export async function load(url, ctx, next) { const r = await next(url, ctx); if (url.endsWith('.txt')) r.source = String(r.source).replace('hello', 'HELLO'); return r; }
 `, 'note.txt': 'hello hooks\n', 'pre.mjs': 'globalThis.preloaded = "pre";\n' }, args: ['--import', './pre.mjs', 'main.mjs'], runFile: false },
+  portref: { files: { 'main.js': `
+// A MessagePort with a 'message' listener keeps the program alive until it is closed or unref()d, as
+// tinypool's pool waits on one for a forked worker's answer; ref() after unref() holds it again.
+const { MessageChannel } = require('worker_threads');
+const a = new MessageChannel(), b = new MessageChannel();
+a.port1.on('message', (m) => { console.log('a got', m); a.port1.close(); });
+setTimeout(() => a.port2.postMessage('late'), 50);
+b.port1.on('message', () => {}); b.port1.unref();
+const c = new MessageChannel(); c.port1.on('message', (m) => { console.log('c got', m); c.port1.close(); }); c.port1.unref(); c.port1.ref();
+setTimeout(() => c.port2.postMessage('later'), 80);
+process.on('exit', () => console.log('exit', b.port1.hasRef(), a.port1.hasRef()));
+` } },
   ttyproto: { files: { 'main.js': `
 // tty's WriteStream as a class, its prototype's methods (tsx asks WriteStream.prototype.hasColors()).
 const tty = require('tty'), P = tty.WriteStream.prototype;

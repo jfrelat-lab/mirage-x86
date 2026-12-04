@@ -393,6 +393,13 @@
    "second.mjs": "\nexport async function load(url, ctx, next) { const r = await next(url, ctx); if (url.endsWith('.txt')) r.source = String(r.source).replace('hello', 'HELLO'); return r; }\n"
   }
  },
+ "portref": {
+  "out": "a got late\nc got later\nexit false false\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A MessagePort with a 'message' listener keeps the program alive until it is closed or unref()d, as\n// tinypool's pool waits on one for a forked worker's answer; ref() after unref() holds it again.\nconst { MessageChannel } = require('worker_threads');\nconst a = new MessageChannel(), b = new MessageChannel();\na.port1.on('message', (m) => { console.log('a got', m); a.port1.close(); });\nsetTimeout(() => a.port2.postMessage('late'), 50);\nb.port1.on('message', () => {}); b.port1.unref();\nconst c = new MessageChannel(); c.port1.on('message', (m) => { console.log('c got', m); c.port1.close(); }); c.port1.unref(); c.port1.ref();\nsetTimeout(() => c.port2.postMessage('later'), 80);\nprocess.on('exit', () => console.log('exit', b.port1.hasRef(), a.port1.hasRef()));\n"
+  }
+ },
  "ttyproto": {
   "out": "function function false 1\ntrue 24 4 false\n",
   "status": 0,

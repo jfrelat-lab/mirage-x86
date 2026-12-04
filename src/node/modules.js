@@ -1066,8 +1066,9 @@ export function modules(N) {
   const messaging = () => {
     const unpack = (b) => N.builtins.v8.deserialize(N.Buffer.from(b.buffer, b.byteOffset, b.length));
     class MessagePort extends N.EventEmitter {
-      constructor() { super(); this._q = []; this._other = null; this._closed = false; this._started = false; this._ref = true;
-        this.on('newListener', (e) => { if (e === 'message') { this._started = true; N.nextTick(() => this._drain()); } });
+      constructor() { super(); this._q = []; this._other = null; this._closed = false; this._started = false; this._ref = true; this._held = false;
+        this.on('newListener', (e) => { if (e === 'message') { this._started = true; N.nextTick(() => { this._hold(); this._drain(); }); } });
+        this.on('removeListener', (e) => { if (e === 'message') N.nextTick(() => this._hold()); });
         // its state out of sight, as a native port's: JSON.stringify gives {} (tinypool sends one to a forked child)
         for (const k of Object.keys(this)) Object.defineProperty(this, k, { enumerable: false }); }
       postMessage(v) {
@@ -1077,9 +1078,11 @@ export function modules(N) {
       /** What the other thread sent, into the queue. */
       _pull() { if (this._remote) for (let b; (b = ring.take(this._remote.rx));) this._q.push(unpack(b)); }
       _drain() { this._pull(); if (!this._started) return; while (this._q.length && this.listenerCount('message')) { const m = this._q.shift(); this.emit('message', m); if (typeof this.onmessage === 'function') this.onmessage({ data: m }); } }
+      // A port with a 'message' listener, ref'd and open, keeps the program alive, as Node's does (tinypool's ref and unref).
+      _hold() { const h = !this._closed && this._ref && this.listenerCount('message') > 0; if (h !== this._held) { this._held = h; N.refs += h ? 1 : -1; } }
       start() { this._started = true; this._drain(); }
-      close() { if (this._closed) return; this._closed = true; if (this._remote) { this._remote.close(); N.timers.setImmediate(() => this.emit('close')); return; } const o = this._other; N.timers.setImmediate(() => { this.emit('close'); if (o && !o._closed) { o._closed = true; o.emit('close'); } }); }
-      ref() { this._ref = true; return this; } unref() { this._ref = false; return this; } hasRef() { return this._ref; }
+      close() { if (this._closed) return; this._closed = true; this._hold(); if (this._remote) { this._remote.close(); N.timers.setImmediate(() => this.emit('close')); return; } const o = this._other; N.timers.setImmediate(() => { this.emit('close'); if (o && !o._closed) { o._closed = true; o._hold(); o.emit('close'); } }); }
+      ref() { this._ref = true; this._hold(); return this; } unref() { this._ref = false; this._hold(); return this; } hasRef() { return !this._closed && this._ref && this.listenerCount('message') > 0; }
       addEventListener(t, f) { this.on(t, t === 'message' ? (m) => f({ data: m, type: 'message' }) : f); } removeEventListener() {}
     }
     N.MessagePort = MessagePort;

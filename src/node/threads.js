@@ -87,7 +87,7 @@ export function threads(N) {
       const peer = p._other;
       for (const m of p._q.splice(0)) N.portRing.put(toIt, N.builtins.v8.serialize(m, true));
       if (peer) remote(peer, id, toIt, fromIt, link);
-      p._closed = true;
+      p._closed = true; p._hold();
       marks.set(p, { __miragePort: { id, rx: toIt, tx: fromIt } });
     }
     return { value: walk(value, (x) => marks.get(x)), transfer: transfer.filter((x) => !isPort(x)), ported: true };
@@ -102,7 +102,7 @@ export function threads(N) {
   /** A link's own kinds: a port's wake-up or end. */
   const portKind = (kind, value) => {
     if (kind === WAKE) { const p = ports.get(value); if (p) p._drain(); return true; }
-    if (kind === SHUT) { const p = ports.get(value); if (p) { ports.delete(value); p._closed = true; p.emit('close'); } return true; }
+    if (kind === SHUT) { const p = ports.get(value); if (p) { ports.delete(value); p._closed = true; p._hold(); p.emit('close'); } return true; }
     return false;
   };
 
