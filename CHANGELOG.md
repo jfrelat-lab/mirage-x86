@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Node programs can fork processes that message their parent, so Vitest and Jest run their tests.
 - Mocha's, Fastify's and Hono's examples, and sql.js, give the same output as on Node.
 - 64-bit macOS command-line programs written in C run from the command-line tool, their system library made anew (not in a page yet).
+- 64-bit macOS programs can start other programs, use signals and run threads.
 - The 64-bit CPU can run an operating system: a 64-bit Linux kernel boots to a shell (not in a page yet).
 - OASIS Live opens a project's folder from your computer, picked or dropped on the page.
 - OASIS Live has a file tree; a project opens on its package.json and its main file.

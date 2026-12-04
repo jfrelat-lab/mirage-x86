@@ -65,5 +65,21 @@
   "stdout": "constructor runs first\nconstructor 42\nrebased alpha beta gamma 3\nqsort sorted 1: -4994 -4986 -102 4987\nbsearch 1\nbsearch missing 0x0\napple:2 banana:5 fig:3 kiwi:4 pear:1 \n2 1 0\n15 19 7 11 3 2 14 10 6 18 21 1 5 9 13 17 16 0 8 4 20 12\n31 23 27 7 3 11 35 39 15 19 14 6 22 18 30 34 26 2 38 10 25 1 5 9 13 17 21 29 33 37 8 20 32 4 16 12 36 40 0 28 24\n31 27 23 55 19 51 59 7 47 43 3 11 39 35 15 14 2 6 10 18 22 26 30 34 38 42 46 50 54 58 29 33 53 13 37 1 41 9 45 49 21 57 17 25 5 44 0 32 56 8 48 36 24 20 12 40 28 4 52 16\n2 3 4 1 0 5 9 6 7 8 10 11 12 13 14 15 16 17 22 18 19 20 21 23 25 26 27 28 24 29 34 30 31 32 33 35 36 37 38 39 40 41 42 43 44\nsorted input 0 49, comparisons 10280 then 107\ntime after 2020: 1\ngettimeofday close to time: 1 usec ok 1\nmonotonic moves forward: 1 1\ntimebase nonzero 1\ngmtime 2023-11-14 22:13:20 wday 2 yday 317\nstrftime [2023-11-14 22:13:20 Tue Nov 318 Tuesday November 23 14 PM 10 %]\nlocaltime 22:13 zone UTC gmtoff 0\nmktime 946684800 normalised 2000-1-1 0:0:0 wday 6\ntimegm 1700000000\ndifftime 90.0\nasctime Tue Nov 14 22:13:20 2023\nerrno after close(-1): 9\nerrno reset: 0\nrand repeats: 1\nabs 5 labs 6 llabs 7 div 3 2\nlongjmp 99\nbigframe 2\npid positive 1\nbuffered, flushed by exitatexit 2 (first)\natexit 1 (last)\n",
   "status": 5,
   "stdoutFrom": "macOS under Rosetta 2"
+ },
+ "procs": {
+  "argv": [
+   "./procs"
+  ],
+  "stdout": "buffered before fork, printed twice\nchild: getpid differs 1\nbuffered before fork, printed twice\nwaitpid same 1 exited 1 status 3\nexec'd child: argc 3 arg [hello]\nparent read 51 bytes:\nthrough the pipe\nthrough the pipe\nthrough the pipe\nexec'd child exited 9\nraise: handler saw 30 (SIGUSR1 is 30)\nkill self: 30\nsigaction SA_SIGINFO: sig 31 si_signo 31\nblocked: 0\npending: 1\nunblocked: 30\nsigaction query: handler is ours 1\nignored, still here\nchild signaled 1 by 15 (SIGTERM 15)\nchild signaled 1 by 15 (SIGTERM 15)\nchild aborted: signaled 1 by 6\nchild signaled by 10 (SIGBUS 10)\nwaitpid no child: -1 errno 10\n",
+  "status": 0,
+  "stdoutFrom": "macOS under Rosetta 2"
+ },
+ "threads": {
+  "argv": [
+   "./threads"
+  ],
+  "stdout": "joined 0: 8101\njoined 1: 9202\njoined 2: 10303\njoined 3: 11404\ncounter 4000, main's tls still 5\nproduced 20100 consumed 20100\nonce ran 1 time(s), seen done by 3\nself equal 1, other equal 0\ndetached thread ran\n",
+  "status": 0,
+  "stdoutFrom": "macOS under Rosetta 2"
  }
 }

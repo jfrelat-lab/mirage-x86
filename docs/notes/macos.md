@@ -94,3 +94,58 @@ insufficient").
 and `misc` used PALIGNR (66 0F 3A 0F) at once. cpu64 has SSE2 at most, so the test programs are built
 with `-march=x86-64`. Real macOS binaries need SSSE3 and SSE4.1 in cpu64 first — the next step, with its
 oracle cases (Unicorn and Rosetta, `test-x64-uc.mjs`).
+
+## Stage 2: processes, signals, pthreads
+
+`src/macos/ls-signal.js` and `ls-thread.js`, on linux64's processes and threads; two more programs.
+
+**Processes.** fork and vfork are linux.js's fork; the child gets its own copy of libSystem's state
+(heap bookkeeping, FILE buffers, atexit list: `x.forkState`, a structuredClone keyed by address space),
+so a buffer not flushed before fork prints twice, as on the Mac. libSystem's static data is allocated per
+address space too. execve/execv/execvp (PATH searched in libSystem) go through linux.js's execve, which
+now asks `lx.otherFormat` before refusing a file that is not ELF; the loader flushes cpu64's page
+translations once the new program's pages are mapped (else the old program's stay in the TLB). waitpid
+and wait give Darwin's statuses: the signal numbers in them are translated.
+
+**Signals.** Darwin numbers 31 signals and not as Linux does (SIGUSR1 is 30, SIGBUS 10, SIGCHLD 20...):
+a table both ways, the masks translated bit by bit, the sa_flags too. The kernel is never given the
+program's handler: it gets a trampoline stub (`__mirage_sigtramp`, as Darwin's libc gives the kernel
+`_sigtramp`) and a restorer that calls rt_sigreturn; the trampoline calls the handler with Darwin's
+number and a Darwin siginfo_t. signal() is BSD's (SA_RESTART). What the oracle settled: Darwin's abort
+flushes stdio before SIGABRT.
+
+**pthreads.** A thread is linux64's clone (CLONE_VM | CLONE_THREAD ...) on a new 512 KiB stack whose top
+holds a stub's address: the child returns from the trap into it, and the stub calls the start routine,
+then exits the thread with its result. One thread runs at a time and switches only between calls or at
+the end of a quantum, so a mutex is its owner's thread id in the program's pthread_mutex_t, and a thread
+that must wait (a held mutex, a condition variable, a join, a pthread_once in progress) answers BLOCK and
+is tried again on its next turn. Condition variables keep their waiters in JavaScript; keys are per
+thread; thread-local variables (`__thread`: TLV descriptors bound to `_tlv_bootstrap`) get a block per
+thread copied from the image's template.
+
+`procs` (fork with a buffered stdout, waitpid's statuses, a pipe, execv of itself, signal/sigaction with
+SA_SIGINFO, raise, kill, sigprocmask and sigpending, SIG_IGN, children ended by SIGTERM, abort and
+SIGBUS) and `threads` (a contended mutex, a producer and two consumers on a condition variable,
+pthread_once raced, `__thread` per thread, keys, a detached thread) print what this Mac prints, on both
+engines. Lockstep follows the first process only (it stops at the first fork).
+
+Not yet: alarm and setitimer (linux64 has neither for x86-64 programs), sigaltstack, posix_spawn,
+pthread_cond_timedwait waits by retrying (no wake-up at the deadline when every thread waits), process-
+shared mutexes, pthread_kill, thread cancellation, Darwin's `ucontext` (the handler's third argument is
+Linux's).
+
+## Next
+
+1. SSSE3 and SSE4.1 in cpu64, with oracle cases: clang's default macOS target needs them, so most real
+   macOS x86-64 binaries do.
+2. C++: a program using vector, map, string and an exception imports from libc++ `operator new/delete`,
+   `basic_string::append`, the std exception classes (constructors, destructors, vtables, typeinfo) and
+   from libc++abi `__cxa_allocate_exception`, `__cxa_throw`, `__cxa_begin_catch`/`end_catch`,
+   `__gxx_personality_v0`, `_Unwind_Resume`. libc++'s templates are in the program; what is imported is
+   a few hundred functions, but exceptions need an unwinder that reads `__unwind_info` and `__eh_frame`
+   and calls the personality routine in the program: the long part. iostream adds locale machinery.
+3. Go's darwin/amd64: Go is not on this Mac, and the brief allows no download -- a Go toolchain (or
+   prebuilt Go binaries) is needed. Go calls libSystem through `syscall` trampolines (libc_*_trampoline,
+   bound by name), so the HLE route is the same; it needs pthread_create with attributes, sigaltstack,
+   kevent/kqueue for its netpoller, and `mach_*` calls for its timers.
+4. The "Mac" machine on the site, as described above.

@@ -1031,7 +1031,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (!ib) return -E.ENOENT;
       bytes = ib;
     }
-    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !isHleNode(bytes)) return -E.ENOEXEC;
+    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !isHleNode(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
     if (isWasm(bytes)) {                                                 // compiled before anything of the old program goes
       let m; try { m = wasmModule(bytes); } catch { return -E.ENOEXEC; }
       if (m === BLOCK) return BLOCK;
@@ -1067,7 +1067,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       bytes = lx.readFile(line.trim().split(/\s+/)[0]);
       if (!bytes) return -E.ENOENT;
     }
-    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !isHleNode(bytes)) return -E.ENOEXEC;
+    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !isHleNode(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
     if (isWasm(bytes)) { let m; try { m = wasmModule(bytes); } catch { return -E.ENOEXEC; } if (m === BLOCK) return BLOCK; }
     for (const m of map) if (m >= 0 && !fds[m]) return -E.EBADF;
     const me = lx.pid, own = map.map((m) => (m >= 0 ? fds[m] : undefined));

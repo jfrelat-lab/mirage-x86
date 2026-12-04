@@ -132,9 +132,12 @@ export function installMacOS(lx, machine, k, opts = {}) {
     return r;
   };
 
-  // ---- libSystem's data: a bump allocator in LIB's data pages (never freed: statics) ----
-  let dataNext = DATA;
-  x.data = (n, align = 16) => { dataNext = Math.ceil(dataNext / align) * align; const a = dataNext; dataNext += n; if (dataNext > DATA_END) throw new Error('macos: libSystem data full'); return a; };
+  // ---- libSystem's data: a bump allocator in LIB's data pages (never freed: statics), per address space ----
+  x.data = (n, align = 16) => {
+    const s = x.st(), a = Math.ceil(s.dataNext / align) * align;
+    s.dataNext = a + n; if (s.dataNext > DATA_END) throw new Error('macos: libSystem data full');
+    return a;
+  };
   x.scratch = 0;                                     // set at load: a 64 KiB buffer for the kernel calls' bytes
 
   // ---- per address space state ----
@@ -274,6 +277,7 @@ export function installMacOS(lx, machine, k, opts = {}) {
     }
     lx.mapRange(LIB, DATA_END, true);
     lx.mapRange(LX_SCRATCH, LX_SCRATCH + 0x10000, true);                       // linux64's page for re-laid structs
+    mem.flush();                                                             // execve: no translation of the old program's pages kept
     lx.brkStart = lx.brk = Math.ceil(top / PAGE) * PAGE;
     // The stubs: every id known so far (more come as binds name them; their pages are LIB's, mapped whole).
     const code = new Uint8Array(0x10000).fill(0xcc);
@@ -284,9 +288,8 @@ export function installMacOS(lx, machine, k, opts = {}) {
     u8w(SP.start, stubBytes(START));
     u8w(SP.mainRet, [0x89, 0xc7, ...stubBytes(MAIN_RET)]);                  // mov edi, eax: exit(main's result)
     u8w(SP.ret, [0xc3]);
-    dataNext = DATA;
+    states.set(lx.vm, { dataNext: DATA });
     x.scratch = x.data(0x10000, PAGE);
-    states.set(lx.vm, {});
     lib.$init(m, { argv, envp, slide });                                     // libSystem's data, its state for this process
     // Fixups: rebases slid, binds to the stubs and data.
     const w64 = (a, v) => { const p = lx.phys(a); u8w(a, le32(v % TWO32 >>> 0).concat(le32(Math.floor(v / TWO32)))); return p; };
@@ -306,7 +309,7 @@ export function installMacOS(lx, machine, k, opts = {}) {
       if (s.type === 0x16) for (let a = s.addr + slide; a < s.addr + slide + s.size; a += 4) inits.push(text.vmaddr + slide + x.r32(a));
     }
     // The stack: argc, argv, envp, then the "apple" strings (executable_path=), as the kernel leaves it for dyld.
-    lx.mapRange(STACK_TOP - STACK_SIZE, STACK_TOP, true);
+    lx.mapRange(STACK_TOP - STACK_SIZE, STACK_TOP, true); mem.flush();
     let sp = STACK_TOP;
     const pushStrs = (list) => {
       const out = [];
@@ -347,5 +350,6 @@ export function installMacOS(lx, machine, k, opts = {}) {
   // lx.load: a Mach-O here, anything else as before (linux64's ELF64, linux.js's i386).
   const load0 = lx.load;
   lx.load = (b, argv, envp) => (isMachO64(b) ? load(b, argv, envp) : load0(b, argv, envp));
+  lx.otherFormat = (b) => isMachO64(b);                                     // execve's format check: a Mach-O runs too
   return { load, x, lib };
 }

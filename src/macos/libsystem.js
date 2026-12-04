@@ -3,16 +3,19 @@
 // (`$data`: name -> address in libSystem's data pages). Each function takes the call's arguments (`A`, see
 // darwin.js) and answers a number, a BigInt, { d } for a double in XMM0, KEEP, BLOCK -- or is a generator
 // that yields calls into the program. The groups are in ls-mem.js (heap, string.h), ls-stdio.js, ls-proc.js
-// (errno, the process, the environment, files), ls-misc.js (time, sorting, ctype, conversions, libm).
+// (errno, the process, the environment, files), ls-misc.js (time, sorting, ctype, conversions, libm),
+// ls-signal.js (fork, exec, wait, signals), ls-thread.js (pthreads, thread-local variables).
 
 import { addMem } from './ls-mem.js';
 import { addStdio, FILE_SIZE } from './ls-stdio.js';
 import { addProc } from './ls-proc.js';
 import { addMisc } from './ls-misc.js';
+import { addSignal } from './ls-signal.js';
+import { addThread } from './ls-thread.js';
 
 export function makeLibSystem(x) {
   const L = { $data: {} };
-  addMem(x, L); addStdio(x, L); addProc(x, L); addMisc(x, L);
+  addMem(x, L); addStdio(x, L); addProc(x, L); addMisc(x, L); addSignal(x, L); addThread(x, L);
 
   /** A new program in this address space: libSystem's data and state, before its binds. */
   L.$init = () => {
@@ -30,6 +33,7 @@ export function makeLibSystem(x) {
     D.__progname = x.prognameVar = ptr(0);
     x.tmBuf = x.data(64); x.strBuf = x.data(1024); x.strtokSave = ptr(0);
     x.utcName = x.data(8); x.putStr(x.utcName, 'UTC');
+    x.signalInit();
   };
   /** The stack is built: argc, argv, envp, the program's name. */
   L.$start = ({ argc, argv, envp, progname }) => {

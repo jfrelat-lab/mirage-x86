@@ -39,6 +39,8 @@ const CASES = [
   { name: 'files' },
   { name: 'misc' },
   { name: 'misc-1013', src: 'misc', flags: ['-mmacosx-version-min=10.13'] },
+  { name: 'procs' },
+  { name: 'threads' },
 ];
 const flag = (f) => process.argv.includes(f);
 const only = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7);
@@ -78,7 +80,8 @@ const t0 = performance.now();
 for (const c of ACTIVE) for (const engine of ['interp', 'rec']) {
   const e = expected[c.name];
   if (!e) { console.log(`  ? ${c.name}: no expectation (--capture)`); fail++; continue; }
-  const r = runElf64(new Uint8Array(readFileSync(binOf(c))), argvOf(c), { env: ENV, engine, loader: macLoader });
+  const bin = new Uint8Array(readFileSync(binOf(c)));
+  const r = runElf64(bin, argvOf(c), { env: ENV, engine, loader: macLoader, files: new Map([[c.name, bin]]) });   // in /w, as on the Mac
   const out = Buffer.from(r.stdout).toString('latin1'), status = r.signal ? 128 + r.signal : r.status, why = [];
   if (out !== e.stdout) {
     const a = out.split('\n'), b = e.stdout.split('\n'), i = a.findIndex((l, j) => l !== b[j]);
@@ -92,7 +95,8 @@ for (const c of ACTIVE) for (const engine of ['interp', 'rec']) {
 let blocks = 0;
 if (!flag('--no-lockstep')) {
   for (const c of ACTIVE) {
-    const r = lockstepElf64(new Uint8Array(readFileSync(binOf(c))), argvOf(c), { env: ENV, loader: macLoader });
+    const bin = new Uint8Array(readFileSync(binOf(c)));
+    const r = lockstepElf64(bin, argvOf(c), { env: ENV, loader: macLoader, files: new Map([[c.name, bin]]) });
     blocks += r.blocks;
     if (r.diff) { fail++; console.log(`  x ${c.name} lockstep: ${r.diff}`); } else pass++;
   }

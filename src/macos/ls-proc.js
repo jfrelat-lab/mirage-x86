@@ -58,7 +58,7 @@ export function addProc(x, L) {
     _exit: (A) => x.sys(231, A.i(0)), _Exit: (A) => x.sys(231, A.i(0)),
     atexit: (A) => { x.st().atexit.push({ fn: A.p(0), arg: null }); return 0; },
     __cxa_atexit: (A) => { x.st().atexit.push({ fn: A.p(0), arg: A.p(1) }); return 0; },
-    abort: () => x.abort(),
+    abort: () => { x.flushAll(); return x.abort(); },             // Darwin's abort flushes stdio first
     __stack_chk_fail: () => { x.writeFd(2, 'stack smashing detected\n'); return x.abort(); },
     __assert_rtn: (A) => {
       x.flushAll();
