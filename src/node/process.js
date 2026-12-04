@@ -252,6 +252,8 @@ export function process(N) {
   proc.setUncaughtExceptionCaptureCallback = () => {}; proc.hasUncaughtExceptionCaptureCallback = () => false;
   proc.report = { getReport: () => ({ header: { glibcVersionRuntime: '2.36' } }) };
   proc.allowedNodeEnvironmentFlags = new Set();
+  proc.sourceMapsEnabled = false;                                      // --enable-source-maps (tsx turns it on and off)
+  proc.setSourceMapsEnabled = (v) => { if (typeof v !== 'boolean') throw N.invalidArg('val', 'of type boolean', v); proc.sourceMapsEnabled = v; };
   proc.constrainedMemory = () => 0; proc.availableMemory = () => 1 << 30;
   proc.getActiveResourcesInfo = () => [...[...timers].map(() => 'Timeout'), ...immediates.map(() => 'Immediate')];
   proc.loadEnvFile = () => { throw N.nodeError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'process.loadEnvFile is not available in MIRAGE yet'); };
@@ -259,6 +261,7 @@ export function process(N) {
   // How many colours a terminal has, as lib/internal/tty.js reads the environment (FORCE_COLOR, NO_COLOR,
   // TERM, COLORTERM): OASIS Live's terminal says xterm-256color.
   const TERM_ENVS = { eterm: 4, cons25: 4, console: 4, cygwin: 4, dtterm: 4, gnome: 4, hurd: 4, jfbterm: 4, konsole: 4, kterm: 4, mlterm: 4, mosh: 24, putty: 4, st: 4, 'rxvt-unicode-24bit': 24, terminator: 24, 'xterm-kitty': 24 };
+  N.colorDepth = (env) => colorDepth(env);   // tty.WriteStream's (src/node/modules.js)
   const colorDepth = (env = proc.env) => {
     if (env.FORCE_COLOR !== undefined) return { '': 4, 1: 4, true: 4, 2: 8, 3: 24 }[env.FORCE_COLOR] ?? 1;
     if (env.NODE_DISABLE_COLORS !== undefined || env.NO_COLOR !== undefined || env.TERM === 'dumb') return 1;

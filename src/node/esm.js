@@ -464,9 +464,9 @@ export function esm(N) {
     return rec;
   };
   const CODE = (body, async) => `with(__mS){return ${async ? 'async ' : ''}function*(__mX,__mI,__mM){'use strict';`;
-  const esmRecord = (file, src) => {
-    if (records.has(file)) return records.get(file);
-    const rec = newRecord(file, 'esm', file, toURL(file));
+  const esmRecord = (file, src, key = file) => {
+    if (records.has(key)) return records.get(key);
+    const rec = newRecord(key, 'esm', file, toURL(file));
     src = src ?? fs.readFileSync(file, 'utf8');
     if (src.charCodeAt(0) === 0xfeff) src = src.slice(1);
     if (src.startsWith('#!')) src = '//' + src.slice(2);
@@ -481,12 +481,107 @@ export function esm(N) {
       const post = m.renameDefault === 'value' ? "\n;if((typeof __mD==='function')&&(__mD.name==='__mD'))Object.defineProperty(__mD,'name',{value:'default'});" : '';
       rec.async = async;
       rec.fn = N.bridge.compile(CODE(m.body, async) + pre + m.body + post + '\n}}', rec.url, ['__mS']);
-    } catch (e) { records.delete(file); throw e; }
+    } catch (e) { records.delete(key); throw e; }
     rec.status = 'new';
     return rec;
   };
+  /*
+   * module.register's hooks (resolve, load, initialize), as Node runs them: in a thread of their own (a
+   * worker thread of src/node/threads.js, its code hookServer below), the loader asking them through
+   * the thread's link and waiting in Atomics.wait for the answer, taken by receiveMessageOnPort -- so an
+   * async hook (tsx's, which awaits esbuild) answers a loader that is synchronous. The chain: the last
+   * registered first, each one's next the one before it, the last next MIRAGE's own resolve and load.
+   */
+  let hooks = null;
+  const HOOKS = Symbol.for('mirage.node.hooks');
+  const hooksThread = () => {
+    if (hooks) return hooks;
+    const wt = builtins.worker_threads, ch = new wt.MessageChannel(), ia = new Int32Array(new SharedArrayBuffer(4));
+    const w = new wt.Worker('', { eval: true, workerData: { port: ch.port2, ia }, transferList: [ch.port2], [HOOKS]: true });
+    w.unref();
+    hooks = {
+      call(msg, transfer) {
+        const seq = Atomics.load(ia, 0);
+        w.postMessage(msg, transfer);
+        while (Atomics.load(ia, 0) === seq) Atomics.wait(ia, 0, seq);
+        const r = wt.receiveMessageOnPort(ch.port1);
+        if (!r) throw new Error('MIRAGE: the module hooks\' thread did not answer');
+        if (r.message.error !== undefined) throw r.message.error;
+        return r.message.value;
+      },
+    };
+    return hooks;
+  };
+  const register = (spec, parentURL, opts) => {
+    if (parentURL && typeof parentURL === 'object' && !(parentURL instanceof URL)) { opts = parentURL; parentURL = undefined; }
+    opts = opts || {};
+    parentURL = String(parentURL ?? opts.parentURL ?? 'data:');
+    spec = String(spec instanceof URL ? spec.href : spec);
+    let url;
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(spec)) url = spec;
+    else if (/^\.{0,2}\//.test(spec)) url = new URL(spec, parentURL).href;
+    else url = resolve(spec, parentURL.startsWith('file:') ? N.fileURLToPath(parentURL) : N.process.cwd() + '/[eval]').url;
+    hooksThread().call({ op: 'register', url, data: opts.data }, opts.transferList || []);
+  };
+  /** spec from `parent` (a file), through the hooks: the record, its graph loaded. */
+  const hookedRecord = (spec, parent, attrs) => {
+    const parentURL = parent && !parent.endsWith('/[eval]') && !parent.endsWith('/[eval1]') ? toURL(parent) : undefined;
+    const r = hooks.call({ op: 'resolve', spec, context: { conditions: CONDS.slice(), importAttributes: attrs, parentURL } });
+    if (r.url.startsWith('node:')) return builtinRecord(r.url.slice(5));
+    const l = hooks.call({ op: 'load', url: r.url, context: { conditions: CONDS.slice(), format: r.format ?? undefined, importAttributes: attrs } });
+    const file = N.fileURLToPath(r.url.replace(/[?#].*$/, '')), key = r.url.includes('?') ? file + r.url.slice(r.url.indexOf('?')) : file;
+    if (l.format === 'builtin') return builtinRecord(r.url.replace(/^node:/, ''));
+    if (l.format === 'json') return records.get(key) || jsonRecord(file);
+    if (l.format === 'commonjs' || l.format === 'commonjs-typescript') return cjsRecord(file);
+    if (records.has(key)) return records.get(key);
+    const src = l.source == null ? fs.readFileSync(file, 'utf8') : typeof l.source === 'string' ? l.source : N.utf8Decode(new Uint8Array(l.source.buffer || l.source, l.source.byteOffset || 0, l.source.byteLength));
+    const rec = esmRecord(file, src, key);
+    rec.requests = rec.mod.requests.map((q) => ({ ...q, rec: null }));
+    try { for (const q of rec.requests) q.rec = recordFor(q.spec, file, q.attrs); } catch (e) { records.delete(key); throw e; }
+    return rec;
+  };
+  /** The hooks' thread: its own resolve and load the chain's end. */
+  const hookServer = () => {
+    const wt = builtins.worker_threads, { port, ia } = wt.workerData, chain = [];
+    const parentOf = (ctx) => (ctx && ctx.parentURL && String(ctx.parentURL).startsWith('file:') ? N.fileURLToPath(ctx.parentURL) : N.process.cwd() + '/[eval]');
+    const own = {
+      resolve: async (spec, ctx) => {
+        let r;   // a file of no known extension: its format left to the load hooks, as Node leaves it
+        try { r = resolve(spec, parentOf(ctx)); } catch (e) { if (e.code !== 'ERR_UNKNOWN_FILE_EXTENSION') throw e; return { url: resolve(spec, parentOf(ctx), true).url, format: undefined, shortCircuit: true }; }
+        return r.builtin !== undefined ? { url: r.url, format: 'builtin', shortCircuit: true } : { url: r.url, format: r.format, shortCircuit: true }; },
+      load: async (url, ctx) => {
+        if (url.startsWith('node:')) return { format: 'builtin', source: null, shortCircuit: true };
+        const file = N.fileURLToPath(url.replace(/[?#].*$/, ''));
+        const format = (ctx && ctx.format) || formatOf(file);
+        return { format, source: fs.readFileSync(file), shortCircuit: true };
+      },
+    };
+    const step = (kind, i) => (a, ctx = {}) => {
+      for (let j = i; j >= 0; j--) if (typeof chain[j][kind] === 'function') return chain[j][kind](a, ctx, step(kind, j - 1));
+      return own[kind](a, ctx);
+    };
+    const answer = (value, error) => { port.postMessage(error !== undefined ? { error } : { value }); Atomics.add(ia, 0, 1); Atomics.notify(ia, 0); };
+    wt.parentPort.on('message', async (m) => {
+      try {
+        if (m.op === 'register') {
+          const ns = await dynamicImport(m.url, N.process.cwd() + '/[eval]');
+          if (typeof ns.initialize === 'function') await ns.initialize(m.data);
+          chain.push({ resolve: ns.resolve, load: ns.load });
+          answer(undefined);
+        } else if (m.op === 'resolve') {
+          const r = await step('resolve', chain.length - 1)(m.spec, m.context);
+          answer({ url: String(r.url), format: r.format ?? null });
+        } else {
+          const r = await step('load', chain.length - 1)(m.url, m.context);
+          answer({ format: r.format, source: r.source == null ? null : typeof r.source === 'string' ? r.source : new Uint8Array(r.source.buffer || r.source, r.source.byteOffset || 0, r.source.byteLength) });
+        }
+      } catch (e) { answer(undefined, e); }
+    });
+  };
+
   /** The record of spec imported from `parent` with import attributes `attrs`, its graph loaded. */
   const recordFor = (spec, parent, attrs = {}) => {
+    if (hooks) return hookedRecord(spec, parent, attrs);
     const r = resolve(spec, parent);
     if (r.builtin !== undefined) return builtinRecord(r.builtin);
     if (attrs.type !== undefined && attrs.type !== 'json') throw err(TypeError, 'ERR_IMPORT_ATTRIBUTE_UNSUPPORTED', `Import attribute "type" with value "${attrs.type}" is not supported`);
@@ -594,7 +689,7 @@ export function esm(N) {
   /** The main module, when it is an ES module: run, its failure an uncaught exception. */
   const runMain = (file, src) => {
     let rec;
-    try { rec = recordOf(file, 'module', src); N.esmMain = rec; ready(rec); } catch (e) { N.uncaught(e); return; }
+    try { rec = hooks && src === undefined ? recordFor(toURL(file), N.process.cwd() + '/[eval1]') : recordOf(file, 'module', src); N.esmMain = rec; ready(rec); } catch (e) { N.uncaught(e); return; }
     let p;
     try { p = evaluate(rec); } catch (e) { N.uncaught(e); return; }
     if (p) p.catch((e) => N.uncaught(e));
@@ -625,6 +720,6 @@ export function esm(N) {
     Object.defineProperty(F, 'length', { value: 1 });
     Object.defineProperty(G, 'Function', { value: F, writable: true, configurable: true, enumerable: false });
   }
-  N.esm = { isModuleSyntax, formatOf, requireESM, runMain, cjsDynamic, dynamicImport, isNamespace: (v) => namespaces.has(v), lex, transform };
+  N.esm = { isModuleSyntax, formatOf, requireESM, runMain, cjsDynamic, dynamicImport, register, hookServer, hooked: () => !!hooks, isNamespace: (v) => namespaces.has(v), lex, transform };
   if (N.util && N.util.types) N.util.types.isModuleNamespaceObject = (v) => namespaces.has(v);
 }

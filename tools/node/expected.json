@@ -374,6 +374,47 @@
    "main.js": "\n// A worker from code (eval), one that exits with its code, one terminated, an ES module, an ArrayBuffer\n// transferred and back, a bad path, one unref()d that keeps nothing alive.\nconst { Worker } = require('worker_threads');\nconst path = require('path');\nconst step = (i) => new Promise((res) => {\n  if (i === 0) { const w = new Worker(`const { parentPort, workerData } = require('worker_threads'); parentPort.postMessage([workerData * 2, process.argv.length, typeof __filename]);`, { eval: true, workerData: 21, argv: ['a', 'b'] });\n    w.on('message', (m) => console.log('eval', JSON.stringify(m))); w.on('exit', (c) => { console.log('eval exit', c); res(); }); }\n  if (i === 1) { const w = new Worker('./exit3.js'); w.on('exit', (c) => { console.log('exit3', c); res(); }); }\n  if (i === 2) { const w = new Worker('./forever.js'); w.on('online', () => w.terminate().then((c) => { console.log('terminated', c); res(); })); }\n  if (i === 3) { const w = new Worker(new URL('file://' + path.join(__dirname, 'esm.mjs'))); w.on('message', (m) => console.log('esm', m)); w.on('exit', (c) => { console.log('esm exit', c); res(); }); }\n  if (i === 4) { const ab = new ArrayBuffer(8); new Uint8Array(ab)[0] = 9; const w = new Worker('./echo.js'); w.postMessage(ab, [ab]); console.log('transferred', ab.byteLength);\n    w.once('message', (m) => { console.log('echo', new Uint8Array(m)[0]); w.terminate(); }); w.on('exit', () => res()); }\n  if (i === 5) { try { new Worker('w.js'); } catch (e) { console.log(e.code); } res(); }\n  if (i === 6) { const w = new Worker('./forever.js'); w.unref(); console.log('unref'); res(); }\n});\n(async () => { for (let i = 0; i < 7; i++) await step(i); console.log('end'); })();\n"
   }
  },
+ "readpipe": {
+  "out": "file null true\nready\nstdin null 5 hello\nend null 0\nchild exit 0\n",
+  "status": 0,
+  "files": {
+   "child.js": "\nconst fs = require('fs');\nconst b = Buffer.alloc(16);\nfs.read(0, b, 0, 16, null, (err, n) => { console.log('stdin', err, n, b.toString('utf8', 0, n)); fs.read(0, b, 0, 16, null, (e2, n2) => console.log('end', e2, n2)); });\nfs.readFile(__filename, 'utf8', (err, s) => { console.log('file', err, s.length > 10); setTimeout(() => console.log('ready'), 10); });\n",
+   "main.js": "\n// fs.read of a pipe with nothing in it yet (Go's WebAssembly reads its stdin so: esbuild-wasm's service)\n// waits without holding the program: its other callbacks, file reads, timers, go on meanwhile.\nconst { spawn } = require('child_process');\nconst c = spawn(process.execPath, ['child.js'], { stdio: ['pipe', 'pipe', 'inherit'] });\nlet out = '';\nc.stdout.on('data', (d) => { out += d; if (out.endsWith('ready\\n')) c.stdin.end('hello'); });\nc.on('close', (code) => console.log(out + 'child exit ' + code));\n"
+  }
+ },
+ "modhooks": {
+  "out": "42 8\nT:HELLO hooks\nfunction pre\nfrom hooks: ready T\n",
+  "status": 0,
+  "files": {
+   "hooks.mjs": "\nlet tag;\nexport async function initialize(data) { tag = data.tag; data.port.postMessage('ready ' + tag); }\nexport async function resolve(spec, ctx, next) {\n  if (spec === 'virtual:answer') return { url: 'file:///virtual/answer.mjs', shortCircuit: true };\n  return next(spec, ctx);\n}\nexport async function load(url, ctx, next) {\n  await new Promise((r) => setTimeout(r, 5));\n  if (url === 'file:///virtual/answer.mjs') return { format: 'module', source: 'export default 42; export const twice = (n) => n * 2;', shortCircuit: true };\n  if (url.endsWith('.txt')) { const r = await next(url, { ...ctx, format: 'module' }); return { format: 'module', source: 'export default ' + JSON.stringify(tag + ':' + String(r.source).trim()) }; }\n  return next(url, ctx);\n}\n",
+   "main.mjs": "\n// module.register's hooks, async as tsx's are: a virtual module resolved, a .txt file loaded as a module,\n// initialize's data with a port, the chain (the last registered first), and --import running it first.\nimport { register } from 'node:module';\nimport { MessageChannel } from 'node:worker_threads';\nconst { port1, port2 } = new MessageChannel();\nport1.on('message', (m) => { console.log('from hooks:', m); port1.close(); });\nregister('./hooks.mjs', import.meta.url, { data: { tag: 'T', port: port2 }, transferList: [port2] });\nregister('./second.mjs', import.meta.url);\nconst v = await import('virtual:answer');\nconsole.log(v.default, v.twice(4));\nconst t = await import('./note.txt');\nconsole.log(t.default);\nconsole.log(typeof (await import('node:path')).join, globalThis.preloaded);\n",
+   "note.txt": "hello hooks\n",
+   "pre.mjs": "globalThis.preloaded = \"pre\";\n",
+   "second.mjs": "\nexport async function load(url, ctx, next) { const r = await next(url, ctx); if (url.endsWith('.txt')) r.source = String(r.source).replace('hello', 'HELLO'); return r; }\n"
+  }
+ },
+ "ttyproto": {
+  "out": "function function false 1\ntrue 24 4 false\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// tty's WriteStream as a class, its prototype's methods (tsx asks WriteStream.prototype.hasColors()).\nconst tty = require('tty'), P = tty.WriteStream.prototype;\nconsole.log(typeof tty.WriteStream, typeof tty.ReadStream.prototype.setRawMode, P.hasColors(), P.getColorDepth());\nconsole.log(P.hasColors(256, { TERM: 'xterm-256color' }), P.getColorDepth({ COLORTERM: 'truecolor' }), P.getColorDepth({ TERM: 'xterm' }), P.hasColors({ TERM: 'dumb' }));\n"
+  }
+ },
+ "unrefpipes": {
+  "out": "parent done\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A child and its pipes unref()d hold the program no longer (esbuild's service): it ends.\n// sees its stdin's end and ends too.\nconst { spawn } = require('child_process');\nconst c = spawn(process.execPath, ['-e', \"process.stdin.on('data', () => {}); process.stdin.on('end', () => {})\"], { stdio: ['pipe', 'pipe', 'inherit'] });\nc.stdout.on('data', () => {});\nc.unref(); c.stdin.unref(); c.stdout.unref();\nsetTimeout(() => console.log('parent done'), 20);\n"
+  }
+ },
+ "workersync": {
+  "out": "wait ok\n{\"sum\":3,\"first\":[\"x\",\"function\",\"queued before it left\"]}\nwait ok\ntrue no  Uint8Array 200000\nundefined\nlater port {\"from\":\"worker\",\"n\":3}\nexit 1\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A synchronous call to a worker, as esbuild's transformSync and synckit make one: a MessagePort sent in\n// workerData, the parent blocked in Atomics.wait while the worker answers on it, the answer taken by\n// receiveMessageOnPort; an error with its properties; a port sent later in a message, listened to.\nconst { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');\nconst { port1, port2 } = new MessageChannel();\nport1.postMessage('queued before it left');\nconst w = new Worker('./w.js', { workerData: { port: port2, tag: 'x' }, transferList: [port2] });\nconst call = (args) => {\n  const ia = new Int32Array(new SharedArrayBuffer(4));\n  w.postMessage({ ia, args });\n  console.log('wait', Atomics.wait(ia, 0, 0, 5000));\n  const r = receiveMessageOnPort(port1);\n  return r && r.message;\n};\nconsole.log(JSON.stringify(call([1, 2])));\nconst e = call(['bad']); console.log(e.reject instanceof Error, e.reject.message, Object.keys(e.reject).join(), e.big.constructor.name, e.big.length);\nconsole.log(receiveMessageOnPort(port1));\nconst ch = new MessageChannel();\nch.port1.on('message', (m) => { console.log('later port', JSON.stringify(m)); ch.port1.close(); w.terminate(); });\nw.postMessage({ later: ch.port2 }, [ch.port2]);\nw.on('exit', (c) => console.log('exit', c));\n",
+   "w.js": "\nconst { parentPort, workerData } = require('worker_threads');\nconst port = workerData.port;\nconst first = [workerData.tag, typeof port.postMessage, require('worker_threads').receiveMessageOnPort(port).message];\nparentPort.on('message', (m) => {\n  if (m.later) { m.later.postMessage({ from: 'worker', n: 3 }); return; }\n  if (m.args[0] === 'bad') port.postMessage({ reject: Object.assign(new TypeError('no'), { code: 'E_NO' }), big: Buffer.alloc(200000, 7) });\n  else port.postMessage({ sum: m.args[0] + m.args[1], first });\n  Atomics.add(m.ia, 0, 1); Atomics.notify(m.ia, 0);\n});\n"
+  }
+ },
  "workerwait": {
   "out": "parent got waiting\nnotified 1\nworker saw [ 'ok', 1 ]\nexit 0\n",
   "status": 0,

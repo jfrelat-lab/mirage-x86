@@ -750,6 +750,98 @@ const step = (i) => new Promise((res) => {
     'esm.mjs': `import { parentPort } from 'worker_threads'; parentPort.postMessage(import.meta.url.endsWith('esm.mjs'));
 `, 'echo.js': `require('worker_threads').parentPort.on('message', (m) => require('worker_threads').parentPort.postMessage(m, [m]))
 ` } },
+  readpipe: { files: { 'main.js': `
+// fs.read of a pipe with nothing in it yet (Go's WebAssembly reads its stdin so: esbuild-wasm's service)
+// waits without holding the program: its other callbacks, file reads, timers, go on meanwhile.
+const { spawn } = require('child_process');
+const c = spawn(process.execPath, ['child.js'], { stdio: ['pipe', 'pipe', 'inherit'] });
+let out = '';
+c.stdout.on('data', (d) => { out += d; if (out.endsWith('ready\\n')) c.stdin.end('hello'); });
+c.on('close', (code) => console.log(out + 'child exit ' + code));
+`, 'child.js': `
+const fs = require('fs');
+const b = Buffer.alloc(16);
+fs.read(0, b, 0, 16, null, (err, n) => { console.log('stdin', err, n, b.toString('utf8', 0, n)); fs.read(0, b, 0, 16, null, (e2, n2) => console.log('end', e2, n2)); });
+fs.readFile(__filename, 'utf8', (err, s) => { console.log('file', err, s.length > 10); setTimeout(() => console.log('ready'), 10); });
+` } },
+  modhooks: { files: { 'main.mjs': `
+// module.register's hooks, async as tsx's are: a virtual module resolved, a .txt file loaded as a module,
+// initialize's data with a port, the chain (the last registered first), and --import running it first.
+import { register } from 'node:module';
+import { MessageChannel } from 'node:worker_threads';
+const { port1, port2 } = new MessageChannel();
+port1.on('message', (m) => { console.log('from hooks:', m); port1.close(); });
+register('./hooks.mjs', import.meta.url, { data: { tag: 'T', port: port2 }, transferList: [port2] });
+register('./second.mjs', import.meta.url);
+const v = await import('virtual:answer');
+console.log(v.default, v.twice(4));
+const t = await import('./note.txt');
+console.log(t.default);
+console.log(typeof (await import('node:path')).join, globalThis.preloaded);
+`, 'hooks.mjs': `
+let tag;
+export async function initialize(data) { tag = data.tag; data.port.postMessage('ready ' + tag); }
+export async function resolve(spec, ctx, next) {
+  if (spec === 'virtual:answer') return { url: 'file:///virtual/answer.mjs', shortCircuit: true };
+  return next(spec, ctx);
+}
+export async function load(url, ctx, next) {
+  await new Promise((r) => setTimeout(r, 5));
+  if (url === 'file:///virtual/answer.mjs') return { format: 'module', source: 'export default 42; export const twice = (n) => n * 2;', shortCircuit: true };
+  if (url.endsWith('.txt')) { const r = await next(url, { ...ctx, format: 'module' }); return { format: 'module', source: 'export default ' + JSON.stringify(tag + ':' + String(r.source).trim()) }; }
+  return next(url, ctx);
+}
+`, 'second.mjs': `
+export async function load(url, ctx, next) { const r = await next(url, ctx); if (url.endsWith('.txt')) r.source = String(r.source).replace('hello', 'HELLO'); return r; }
+`, 'note.txt': 'hello hooks\n', 'pre.mjs': 'globalThis.preloaded = "pre";\n' }, args: ['--import', './pre.mjs', 'main.mjs'], runFile: false },
+  ttyproto: { files: { 'main.js': `
+// tty's WriteStream as a class, its prototype's methods (tsx asks WriteStream.prototype.hasColors()).
+const tty = require('tty'), P = tty.WriteStream.prototype;
+console.log(typeof tty.WriteStream, typeof tty.ReadStream.prototype.setRawMode, P.hasColors(), P.getColorDepth());
+console.log(P.hasColors(256, { TERM: 'xterm-256color' }), P.getColorDepth({ COLORTERM: 'truecolor' }), P.getColorDepth({ TERM: 'xterm' }), P.hasColors({ TERM: 'dumb' }));
+` } },
+  unrefpipes: { files: { 'main.js': `
+// A child and its pipes unref()d hold the program no longer (esbuild's service): it ends.
+// sees its stdin's end and ends too.
+const { spawn } = require('child_process');
+const c = spawn(process.execPath, ['-e', "process.stdin.on('data', () => {}); process.stdin.on('end', () => {})"], { stdio: ['pipe', 'pipe', 'inherit'] });
+c.stdout.on('data', () => {});
+c.unref(); c.stdin.unref(); c.stdout.unref();
+setTimeout(() => console.log('parent done'), 20);
+` } },
+  workersync: { files: { 'main.js': `
+// A synchronous call to a worker, as esbuild's transformSync and synckit make one: a MessagePort sent in
+// workerData, the parent blocked in Atomics.wait while the worker answers on it, the answer taken by
+// receiveMessageOnPort; an error with its properties; a port sent later in a message, listened to.
+const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
+const { port1, port2 } = new MessageChannel();
+port1.postMessage('queued before it left');
+const w = new Worker('./w.js', { workerData: { port: port2, tag: 'x' }, transferList: [port2] });
+const call = (args) => {
+  const ia = new Int32Array(new SharedArrayBuffer(4));
+  w.postMessage({ ia, args });
+  console.log('wait', Atomics.wait(ia, 0, 0, 5000));
+  const r = receiveMessageOnPort(port1);
+  return r && r.message;
+};
+console.log(JSON.stringify(call([1, 2])));
+const e = call(['bad']); console.log(e.reject instanceof Error, e.reject.message, Object.keys(e.reject).join(), e.big.constructor.name, e.big.length);
+console.log(receiveMessageOnPort(port1));
+const ch = new MessageChannel();
+ch.port1.on('message', (m) => { console.log('later port', JSON.stringify(m)); ch.port1.close(); w.terminate(); });
+w.postMessage({ later: ch.port2 }, [ch.port2]);
+w.on('exit', (c) => console.log('exit', c));
+`, 'w.js': `
+const { parentPort, workerData } = require('worker_threads');
+const port = workerData.port;
+const first = [workerData.tag, typeof port.postMessage, require('worker_threads').receiveMessageOnPort(port).message];
+parentPort.on('message', (m) => {
+  if (m.later) { m.later.postMessage({ from: 'worker', n: 3 }); return; }
+  if (m.args[0] === 'bad') port.postMessage({ reject: Object.assign(new TypeError('no'), { code: 'E_NO' }), big: Buffer.alloc(200000, 7) });
+  else port.postMessage({ sum: m.args[0] + m.args[1], first });
+  Atomics.add(m.ia, 0, 1); Atomics.notify(m.ia, 0);
+});
+` } },
   workerwait: { files: { 'main.js': `
 // A worker waiting with Atomics.waitAsync (thread-stream 3.x and later) for what its parent writes.
 const { Worker } = require('worker_threads');

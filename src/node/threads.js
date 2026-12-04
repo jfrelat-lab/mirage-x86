@@ -52,6 +52,61 @@ export function threads(N) {
     };
   };
 
+  /*
+   * A MessagePort of worker_threads' (src/node/modules.js) sent to the other side: the port that goes is
+   * replaced in the value by { __miragePort } -- its id and the two rings its pair will talk through --
+   * and the one that stays talks through them from now on (what was queued for the leaving one goes
+   * first). The link carries wake-ups (WAKE: a port's id) and ends (SHUT). Ports leave once: one that came
+   * from another thread does not travel further.
+   */
+  const WAKE = 3, WITH_PORTS = 4, SHUT = 5;
+  const ports = new Map();                                                // id -> this side's port
+  let nextPort = 1;
+  const remote = (p, id, tx, rx, link) => {
+    Object.defineProperty(p, '_remote', { value: { id, tx, rx, wake: () => { const l = link(); if (l) l.post(WAKE, id); }, close: () => { ports.delete(id); const l = link(); if (l) l.post(SHUT, id); } }, configurable: true });
+    p._other = null; ports.set(id, p);
+  };
+  const isPort = (x) => { const MP = N.MessagePort; return !!MP && x instanceof MP; };
+  const walk = (v, f, seen = new Map()) => {
+    if (!v || typeof v !== 'object') return v;
+    const r = f(v); if (r !== undefined) return r;
+    if (seen.has(v)) return seen.get(v);
+    const proto = Object.getPrototypeOf(v);
+    if (Array.isArray(v)) { const a = []; seen.set(v, a); for (const x of v) a.push(walk(x, f, seen)); return a; }
+    if (proto !== Object.prototype && proto !== null) return v;
+    const o = {}; seen.set(v, o); for (const k of Object.keys(v)) o[k] = walk(v[k], f, seen); return o;
+  };
+  /** { value, transfer, ported } with this side's ports out of both, made remote. */
+  const exportPorts = (value, transfer, link) => {
+    const leaving = transfer.filter(isPort);
+    if (!leaving.length) return { value, transfer, ported: false };
+    const marks = new Map();
+    for (const p of leaving) {
+      if (p._remote) throw nodeError(Error, 'ERR_NOT_SUPPORTED', 'MIRAGE: a MessagePort from another thread cannot be sent on');
+      const id = `${proc.pid}.${nextPort++}`, toIt = N.portRing.make(), fromIt = N.portRing.make();
+      const peer = p._other;
+      for (const m of p._q.splice(0)) N.portRing.put(toIt, N.builtins.v8.serialize(m, true));
+      if (peer) remote(peer, id, toIt, fromIt, link);
+      p._closed = true;
+      marks.set(p, { __miragePort: { id, rx: toIt, tx: fromIt } });
+    }
+    return { value: walk(value, (x) => marks.get(x)), transfer: transfer.filter((x) => !isPort(x)), ported: true };
+  };
+  /** The ports in a value that came, made this side's. */
+  const importPorts = (value, link) => walk(value, (x) => {
+    const d = x.__miragePort;
+    if (!d || typeof d !== 'object' || typeof d.id !== 'string') return undefined;
+    const p = new N.MessagePort(); remote(p, d.id, d.tx, d.rx, link); N.nextTick(() => p._drain());
+    return p;
+  });
+  /** A link's own kinds: a port's wake-up or end. */
+  const portKind = (kind, value) => {
+    if (kind === WAKE) { const p = ports.get(value); if (p) p._drain(); return true; }
+    if (kind === SHUT) { const p = ports.get(value); if (p) { ports.delete(value); p._closed = true; p.emit('close'); } return true; }
+    return false;
+  };
+
+  const listOf = (t) => (Array.isArray(t) ? t : t && t.transfer ? t.transfer : []);
   const transferOf = (options) => {
     const list = options && options.transferList;
     if (list === undefined) return [];
@@ -89,8 +144,9 @@ export function threads(N) {
 
       const counts = new Int32Array(new SharedArrayBuffer(8));
       const token = `${proc.pid}.${this.threadId}.${Math.random().toString(36).slice(2)}`;
-      const setup = { workerData: options.workerData, threadId: this.threadId, pid: proc.pid, ppid: proc.ppid, name: options.name ? String(options.name) : '', counts, eval: code !== null, file: file || '[worker eval]' };
-      const port = bridge.newThread(token, setup, transferOf(options));
+      const sent = exportPorts(options.workerData, transferOf(options), () => this._link);
+      const setup = { workerData: sent.value, ports: sent.ported, hooks: !!options[Symbol.for('mirage.node.hooks')], threadId: this.threadId, pid: proc.pid, ppid: proc.ppid, name: options.name ? String(options.name) : '', counts, eval: code !== null, file: file || '[worker eval]' };
+      const port = bridge.newThread(token, setup, sent.transfer);
       const [p2cR, p2cW] = pipe(), [c2pR, c2pW] = pipe();
       const envSrc = options.env === undefined || options.env === SHARE_ENV ? proc.env : options.env;
       const envPairs = [];
@@ -105,7 +161,9 @@ export function threads(N) {
       this._link = link({
         port, rfd: c2pR, wfd: p2cW, counts, out: 0, ref: () => false,
         on: (kind, value) => {
-          if (kind === USER) this.emit('message', value);
+          if (portKind(kind, value)) return;
+          if (kind === WITH_PORTS) this.emit('message', importPorts(value, () => this._link));
+          else if (kind === USER) this.emit('message', value);
           else if (kind === ONLINE) this.emit('online');
           else if (kind === ERROR) this.emit('error', value);
         },
@@ -129,7 +187,8 @@ export function threads(N) {
     }
     postMessage(value, transfer) {
       if (this._exited) return;
-      this._link.post(USER, value, Array.isArray(transfer) ? transfer : transfer && transfer.transfer ? transfer.transfer : undefined);
+      const s = exportPorts(value, listOf(transfer), () => this._link);
+      this._link.post(s.ported ? WITH_PORTS : USER, s.value, s.transfer);
     }
     terminate(cb) {
       const p = this._exited ? Promise.resolve(this._exitCode) : new Promise((res) => { this._waiters.push(res); try { this._cp.kill('SIGKILL'); } catch { /* gone */ } });
@@ -143,7 +202,7 @@ export function threads(N) {
 
   // ---- the thread's side ----------------------------------------------------------------------------
   const me = bridge.thread;
-  let parentPort = null, workerData = null, threadId = 0;
+  let parentPort = null, workerData = null, threadId = 0, threadLink = null;
   if (me) {
     const setup = me.setup;
     delete proc.env.MIRAGE_NODE_THREAD;
@@ -151,7 +210,7 @@ export function threads(N) {
     workerData = setup.workerData === undefined ? null : setup.workerData; threadId = setup.threadId;
     let refd = true;
     class ParentPort extends EventEmitter {
-      postMessage(value, transfer) { lk.post(USER, value, Array.isArray(transfer) ? transfer : transfer && transfer.transfer ? transfer.transfer : undefined); }
+      postMessage(value, transfer) { const s = exportPorts(value, listOf(transfer), () => lk); lk.post(s.ported ? WITH_PORTS : USER, s.value, s.transfer); }
       start() {} close() { lk.end(); N.timers.setImmediate(() => this.emit('close')); }
       ref() { refd = true; return this; } unref() { refd = false; return this; } hasRef() { return refd; }
       addEventListener(t, f) { this.on(t, t === 'message' ? (m) => f({ data: m, type: 'message' }) : f); }
@@ -159,10 +218,10 @@ export function threads(N) {
     }
     parentPort = new ParentPort();
     // The parent's 'message' listener keeps the thread alive, as Node's does; the parent gone, so is it.
-    const lk = link({
+    const lk = threadLink = link({
       port: me.port, rfd: 3, wfd: 4, counts: setup.counts, out: 1,
       ref: () => refd && parentPort.listenerCount('message') > 0,
-      on: (kind, value) => { if (kind === USER) { parentPort.emit('message', value); if (typeof parentPort.onmessage === 'function') parentPort.onmessage({ data: value }); } },
+      on: (kind, value) => { if (portKind(kind, value)) return; if (kind === WITH_PORTS) { kind = USER; value = importPorts(value, () => lk); } if (kind === USER) { parentPort.emit('message', value); if (typeof parentPort.onmessage === 'function') parentPort.onmessage({ data: value }); } },
       gone: () => proc.reallyExit(1),
     });
     N.workerUncaught = (e) => { try { lk.post(ERROR, e); } catch { lk.post(ERROR, new Error(String(e))); } };
@@ -170,7 +229,9 @@ export function threads(N) {
   }
 
   N.workerThreads = {
-    Worker, isMainThread: !me, parentPort, workerData, threadId, SHARE_ENV,
+    Worker, isMainThread: !me, parentPort, threadId, SHARE_ENV,
+    // its ports made when it is first read: after src/node/modules.js has made MessagePort
+    get workerData() { if (me && me.setup.ports) { me.setup.ports = false; workerData = importPorts(workerData, () => threadLink); } return workerData; },
     isInternalThread: false,
   };
 }

@@ -835,7 +835,7 @@ export function modules(N) {
     const INDEX = /^(0|[1-9]\d*)$/;
     const int32 = (v) => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
     const cloneError = (v) => new Error(`${typeof v === 'symbol' ? v.toString() : typeof v === 'function' ? String(v) : `#<${Object.prototype.toString.call(v).slice(8, -1)}>`} could not be cloned.`);
-    const serialize = (value) => {
+    const serialize = (value, clone = false) => {                         // clone: as structuredClone, a Buffer a Uint8Array
       const out = [0xff, 15], ids = new Map();
       const u8 = (b) => out.push(b);
       const varint = (n) => { n = Number(n); do { let b = n % 128; n = Math.floor(n / 128); if (n) b |= 0x80; u8(b); } while (n); };
@@ -873,7 +873,7 @@ export function modules(N) {
         if (/^(WeakMap|WeakSet|Promise|WeakRef|SharedArrayBuffer)$/.test(cls) || (G.MessagePort && v instanceof G.MessagePort)) throw cloneError(v);
         ids.set(v, ids.size);
         if (ArrayBuffer.isView(v)) {
-          const i = v instanceof N.Buffer ? 10 : VIEWS.findIndex((c) => c && cls === c.name);
+          const i = v instanceof N.Buffer ? (clone ? 1 : 10) : VIEWS.findIndex((c) => c && cls === c.name);
           if (i < 0) throw cloneError(v);
           tag('\\'); varint(i); varint(v.byteLength); return raw(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
         }
@@ -1020,22 +1020,74 @@ export function modules(N) {
    * worker_threads' MessageChannel and MessagePort within one thread (a Worker is src/node/threads.js): a
    * message structured-cloned and delivered on a later turn to the other port's 'message' listeners, held
    * until one is added (or start()); receiveMessageOnPort takes the next one at once.
+   *
+   * A port sent to a worker thread (in workerData or a transfer list) leaves for another node process: the
+   * pair then talks through two rings in shared memory, one a direction (`_remote`: tx, rx), each message
+   * in V8's serialization, with a wake-up through the thread's link (src/node/threads.js) for the other
+   * side's listeners. So receiveMessageOnPort answers at once what the other thread sent, to a thread that
+   * blocked in Atomics.wait meanwhile too -- esbuild's and synckit's synchronous calls.
    */
+  const ring = {
+    make: () => new SharedArrayBuffer(4096, { maxByteLength: 1 << 30 }),
+    lock(h) { while (Atomics.compareExchange(h, 0, 0, 1) !== 0); },
+    /** A message's bytes appended, [length][bytes], after a header [lock, end, start]. */
+    put(sab, bytes) {
+      const h = new Int32Array(sab, 0, 4); ring.lock(h);
+      try {
+        const end = h[1], need = 20 + end + bytes.length;
+        if (need > sab.byteLength) sab.grow(Math.min(sab.maxByteLength, Math.max(need, sab.byteLength * 2)));
+        new DataView(sab).setUint32(16 + end, bytes.length, true); new Uint8Array(sab).set(bytes, 20 + end); h[1] = end + 4 + bytes.length;
+      } finally { Atomics.store(h, 0, 0); }
+    },
+    /** The next message's bytes, or null. */
+    take(sab) {
+      const h = new Int32Array(sab, 0, 4); ring.lock(h);
+      try {
+        if (h[2] >= h[1]) return null;
+        const at = h[2], n = new DataView(sab).getUint32(16 + at, true), out = new Uint8Array(sab).slice(20 + at, 20 + at + n);
+        h[2] = at + 4 + n; if (h[2] === h[1]) h[1] = h[2] = 0;
+        return out;
+      } finally { Atomics.store(h, 0, 0); }
+    },
+  };
+  N.portRing = ring;
+  // tty's ReadStream and WriteStream: what a program asks of their prototypes (tsx: WriteStream.prototype.hasColors()).
+  let ttyMade = null;
+  const ttyStreams = () => ttyMade ||= (() => {
+    class ReadStream extends N.stream.Readable { constructor(fd) { super(); this.fd = fd; this.isTTY = true; this.isRaw = false; } setRawMode(m) { this.isRaw = !!m; return this; } }
+    class WriteStream extends N.stream.Writable { constructor(fd) { super(); this.fd = fd; this.isTTY = true; } }
+    Object.assign(WriteStream.prototype, {
+      getColorDepth(env) { return N.colorDepth(env); },
+      hasColors(count, env) { if (count === undefined || typeof count === 'object') { env = count; count = 16; } return count <= 2 ** N.colorDepth(env); },
+      getWindowSize() { return [this.columns || 80, this.rows || 24]; },
+    });
+    return { ReadStream, WriteStream };
+  })();
   const messaging = () => {
+    const unpack = (b) => N.builtins.v8.deserialize(N.Buffer.from(b.buffer, b.byteOffset, b.length));
     class MessagePort extends N.EventEmitter {
       constructor() { super(); this._q = []; this._other = null; this._closed = false; this._started = false; this._ref = true;
         this.on('newListener', (e) => { if (e === 'message') { this._started = true; N.nextTick(() => this._drain()); } });
         // its state out of sight, as a native port's: JSON.stringify gives {} (tinypool sends one to a forked child)
         for (const k of Object.keys(this)) Object.defineProperty(this, k, { enumerable: false }); }
-      postMessage(v) { const o = this._other; if (this._closed || !o || o._closed) return; o._q.push(G.structuredClone(v)); N.timers.setImmediate(() => o._drain()); }
-      _drain() { if (!this._started) return; while (this._q.length && this.listenerCount('message')) { const m = this._q.shift(); this.emit('message', m); if (typeof this.onmessage === 'function') this.onmessage({ data: m }); } }
+      postMessage(v) {
+        if (this._remote) { if (!this._closed) { ring.put(this._remote.tx, N.builtins.v8.serialize(v, true)); this._remote.wake(); } return; }
+        const o = this._other; if (this._closed || !o || o._closed) return; o._q.push(G.structuredClone(v)); N.timers.setImmediate(() => o._drain());
+      }
+      /** What the other thread sent, into the queue. */
+      _pull() { if (this._remote) for (let b; (b = ring.take(this._remote.rx));) this._q.push(unpack(b)); }
+      _drain() { this._pull(); if (!this._started) return; while (this._q.length && this.listenerCount('message')) { const m = this._q.shift(); this.emit('message', m); if (typeof this.onmessage === 'function') this.onmessage({ data: m }); } }
       start() { this._started = true; this._drain(); }
-      close() { if (this._closed) return; this._closed = true; const o = this._other; N.timers.setImmediate(() => { this.emit('close'); if (o && !o._closed) { o._closed = true; o.emit('close'); } }); }
+      close() { if (this._closed) return; this._closed = true; if (this._remote) { this._remote.close(); N.timers.setImmediate(() => this.emit('close')); return; } const o = this._other; N.timers.setImmediate(() => { this.emit('close'); if (o && !o._closed) { o._closed = true; o.emit('close'); } }); }
       ref() { this._ref = true; return this; } unref() { this._ref = false; return this; } hasRef() { return this._ref; }
       addEventListener(t, f) { this.on(t, t === 'message' ? (m) => f({ data: m, type: 'message' }) : f); } removeEventListener() {}
     }
+    N.MessagePort = MessagePort;
     class MessageChannel { constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._other = this.port2; this.port2._other = this.port1; } }
-    const receiveMessageOnPort = (p) => (p._q.length ? { message: p._q.shift() } : undefined);
+    const receiveMessageOnPort = (p) => {
+      if (!p._q.length && p._remote) { const b = ring.take(p._remote.rx); if (b) return { message: unpack(b) }; }
+      return p._q.length ? { message: p._q.shift() } : undefined;
+    };
     const env = new Map();
     return { MessageChannel, MessagePort, receiveMessageOnPort, BroadcastChannel: class BroadcastChannel extends N.EventEmitter { constructor(name) { super(); this.name = name; } postMessage() {} close() {} ref() { return this; } unref() { return this; } },
       SHARE_ENV: Symbol.for('nodejs.worker_threads.SHARE_ENV'), markAsUntransferable() {}, isMarkedAsUntransferable: () => false, markAsUncloneable() {}, moveMessagePortToContext: (p) => p,
@@ -1058,7 +1110,7 @@ export function modules(N) {
     assert, 'assert/strict': assert.strict, buffer: N.bufferModule, child_process: N.childProcess || notYet('child_process'), console: N.console, constants: { ...os.constants.errno, ...N.signals, ...fs.constants },
     crypto: N.cryptoModule, events: N.EventEmitter, fs, 'fs/promises': fs.promises, module: null, os, path, 'path/posix': path, 'path/win32': path, process: N.process, querystring,
     readline, 'readline/promises': readline.promises, stream: N.stream, 'stream/promises': N.stream.promises, string_decoder: { StringDecoder: N.StringDecoder },
-    timers: { ...N.timers, promises: timersPromises }, 'timers/promises': timersPromises, tty: { isatty: (fd) => N.scope(() => N.sys(54, fd, 0x5401, N.alloc(64)) >= 0), ReadStream: N.stream.Readable, WriteStream: N.stream.Writable },
+    timers: { ...N.timers, promises: timersPromises }, 'timers/promises': timersPromises, tty: { isatty: (fd) => N.scope(() => N.sys(54, fd, 0x5401, N.alloc(64)) >= 0), ReadStream: ttyStreams().ReadStream, WriteStream: ttyStreams().WriteStream },
     url, util, 'util/types': types, v8: v8Module(),
     worker_threads: { ...messaging(), ...N.workerThreads },
     zlib: notYet('zlib'), http: notYet('http'), https: notYet('https'), net: notYet('net'), dgram: notYet('dgram'), dns: notYet('dns'), tls: notYet('tls'),
@@ -1172,7 +1224,7 @@ export function modules(N) {
     const m = new Module('internal/preload'); m.paths = Module._nodeModulePaths(N.process.cwd());
     const req = makeRequire(m); for (const r of requests) req(r);
   };
-  Module.syncBuiltinESMExports = () => {}; Module.register = () => {}; Module.enableCompileCache = () => ({ status: 0 }); Module.findPackageJSON = () => undefined;
+  Module.syncBuiltinESMExports = () => {}; Module.register = (...a) => N.esm.register(...a); Module.enableCompileCache = () => ({ status: 0 }); Module.findPackageJSON = () => undefined;
   Module.Module = Module;
   builtins.module = Module;
 
@@ -1252,6 +1304,7 @@ export function modules(N) {
   N.runMain = (file) => {
     const filename = resolveFilename(path.resolve(file), null), ext = path.extname(filename);
     const type = ext === '.mjs' ? 'module' : ext === '.js' || ext === '' ? typeOfPackage(filename) : 'commonjs';
+    if (N.esm.hooked()) { N.esm.runMain(filename); return; }   // module.register's hooks: the main module through them, as Node
     if (type === 'module' || (type === undefined && N.esm.isModuleSyntax(stripBOM(fs.readFileSync(filename, 'utf8'))))) { N.esm.runMain(filename); return; }
     load(path.resolve(file), null, true);
   };

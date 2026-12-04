@@ -113,13 +113,13 @@ export function child(N) {
 
   // ---- a pipe's end, as a stream -------------------------------------------------------------------
   const reader = (fd) => {
-    let stop = null, closed = false;
+    let stop = null, closed = false, refd = true;
     const shut = () => { if (stop) { stop(); stop = null; } if (!closed) { closed = true; close(fd); } };
     const s = new N.stream.Readable({
       highWaterMark: 65536,
       read() {
         if (stop || closed) return;
-        stop = N.watch({ fd, events: 1, ready: () => {
+        stop = N.watch({ fd, events: 1, get ref() { return refd; }, ready: () => {
           stop(); stop = null;
           const b = Buffer.allocUnsafe(65536);
           let n;
@@ -129,7 +129,8 @@ export function child(N) {
       },
       destroy(err, cb) { shut(); cb(err); },
     });
-    s.fd = fd; s.ref = () => s; s.unref = () => s;
+    // unref: its wait for data holds the loop no longer (esbuild's service, whose answers come only when asked)
+    s.fd = fd; s.ref = () => { refd = true; return s; }; s.unref = () => { refd = false; return s; };
     return s;
   };
   const writer = (fd) => {

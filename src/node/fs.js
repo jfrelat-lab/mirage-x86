@@ -325,6 +325,7 @@ export function fs(N) {
   // ---- callbacks and promises: the same work, answered on the loop's next turn --------------------
   // (an immediate: where Node's thread pool answers, after the microtasks of the code that asked)
   const done = (f) => N.timers.setImmediate(f);
+  const regular = (fd) => { try { const s = fstatSync(fd); return s.isFile() || s.isDirectory(); } catch { return true; } };
   const fsmod = { constants, Stats, Dirent, F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, ...sync };
   const promises = { constants };
   for (const [name, f] of Object.entries(sync)) {
@@ -337,7 +338,13 @@ export function fs(N) {
       const cb = args.pop();
       if (typeof cb !== 'function') throw N.invalidArg('cb', 'of type function', cb);
       // The work itself on that turn too, as the thread pool does it after the code that asked (tar's file
-      // appears only then).
+      // appears only then). A read of a pipe, a socket or a terminal waits in the loop until there is
+      // something to read: the thread pool's read blocks a thread of its own, not the program (Go's
+      // WebAssembly reads its stdin so, esbuild-wasm's service, while it opens and reads files).
+      if (base === 'read' && typeof args[0] === 'number' && !regular(args[0])) {
+        const stop = N.watch({ fd: args[0], events: 1, ready: () => { stop(); done(() => { let r, err = null; try { r = f(...args); } catch (e) { err = e; } if (err) cb(err); else cb(null, r, args[1]); }); } });
+        return;
+      }
       done(() => {
         let r, err = null;
         try { r = f(...args); } catch (e) { err = e; }

@@ -17,11 +17,14 @@ export function main(N) {
     else if (a.startsWith('--print=')) { opts.eval = a.slice(8); opts.print = true; }
     else if (a === '-c' || a === '--check') opts.check = true;
     else if (a === '-i' || a === '--interactive') opts.interactive = true;
-    else if (a === '-r' || a === '--require') { (opts.preload ||= []).push(argv[++i]); }
-    else if (/^--(input-type|max-old-space-size|stack-size|title|unhandled-rejections|conditions|loader|import|env-file|experimental-[\w-]+|no-[\w-]+|trace-[\w-]+|enable-source-maps|preserve-symlinks|throw-deprecation|pending-deprecation|expose-gc|harmony[\w-]*)(=.*)?$/.test(a)) {
+    else if (a === '-r' || a === '--require') { (opts.preload ||= []).push(argv[++i]); proc.execArgv.push(a, argv[i]); }
+    else if (a.startsWith('--require=')) { (opts.preload ||= []).push(a.slice(10)); proc.execArgv.push(a); }
+    else if (a === '--import' || a.startsWith('--import=')) { (opts.imports ||= []).push(a === '--import' ? argv[++i] : a.slice(9)); if (a === '--import') proc.execArgv.push(a, opts.imports.at(-1)); else proc.execArgv.push(a); }
+    else if (/^--(input-type|max-old-space-size|stack-size|title|unhandled-rejections|conditions|loader|env-file|experimental-[\w-]+|no-[\w-]+|trace-[\w-]+|enable-source-maps|preserve-symlinks|throw-deprecation|pending-deprecation|expose-gc|harmony[\w-]*)(=.*)?$/.test(a)) {
       if (a === '--no-deprecation') proc.noDeprecation = true;
       if (a === '--no-warnings') proc.env.NODE_NO_WARNINGS = '1';
-      if (/^--(input-type|title|conditions|loader|import|env-file|stack-size|max-old-space-size|unhandled-rejections)$/.test(a)) i++;
+      if (a === '--enable-source-maps') proc.sourceMapsEnabled = true;
+      if (/^--(input-type|title|conditions|loader|env-file|stack-size|max-old-space-size|unhandled-rejections)$/.test(a)) i++;
       proc.execArgv.push(a);
     } else { N.write(2, `${argv[0]}: bad option: ${a}\n`); N.exit(9); }
   }
@@ -29,6 +32,12 @@ export function main(N) {
   proc.argv0 = argv[0];
   const run = () => {
     for (const p of opts.preload || []) N.Module.createRequire(proc.cwd() + '/[preload]')(p);
+    // --import: each module imported, in order, before the main one runs (as Node: after the --require ones)
+    if (opts.imports && opts.imports.length) {
+      const spec = opts.imports.shift();
+      N.esm.dynamicImport(spec, proc.cwd() + '/[eval1]').then(() => { opts.preload = []; try { run(); } catch (e) { N.uncaught(e); } }, (e) => N.uncaught(e));
+      return;
+    }
     // The REPL: asked for (-i, with -e's code run in it first), or no script with a terminal for its input.
     const script = rest.length && rest[0] !== '-';
     if (!script && !N.bridge.thread && (opts.interactive || (opts.eval === null && proc.stdin.isTTY))) {
@@ -50,6 +59,8 @@ export function main(N) {
       N.evalScript(src, '[stdin]');
     }
   };
+  // module.register's thread (src/node/esm.js): it serves the hooks, no script of its own
+  if (N.bridge.thread && N.bridge.thread.setup.hooks) { try { N.esm.hookServer(); } catch (e) { N.uncaught(e); } return N.loop(); }
   try { run(); } catch (e) { N.uncaught(e); }
   return N.loop();
 }
