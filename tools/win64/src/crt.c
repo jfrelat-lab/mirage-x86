@@ -6,12 +6,20 @@
  *    many times, its result read back;
  *  - malloc: blocks aligned to two pointers, 16 bytes on x64 (MOVAPS-safe), 8 on i386, as Windows' heaps align them;
  *  - __declspec(thread): the TLS directory (tools/win64/link.mjs makes it), gs:[58h], the index; a TLS
- *    callback the loader calls before the entry point, with the module and DLL_PROCESS_ATTACH.
+ *    callback the loader calls before the entry point, with the module and DLL_PROCESS_ATTACH;
+ *  - a thread (CreateThread): its own copy of the __declspec(thread) variable, from the template (the TLS
+ *    directory's, through its TEB's gs:[58h]); a TlsAlloc slot of its own; its parameter, its exit code.
  * link: --dll msvcrt.dll=printf,sprintf,qsort,malloc,free */
 typedef unsigned long DWORD;
 typedef __SIZE_TYPE__ size_t;
 #define WINAPI __stdcall
 __declspec(dllimport) void WINAPI ExitProcess(unsigned);
+__declspec(dllimport) void *WINAPI CreateThread(void *, size_t, DWORD (WINAPI *)(void *), void *, DWORD, DWORD *);
+__declspec(dllimport) DWORD WINAPI WaitForSingleObject(void *, DWORD);
+__declspec(dllimport) int WINAPI GetExitCodeThread(void *, DWORD *);
+__declspec(dllimport) DWORD WINAPI TlsAlloc(void);
+__declspec(dllimport) int WINAPI TlsSetValue(DWORD, void *);
+__declspec(dllimport) void *WINAPI TlsGetValue(DWORD);
 __declspec(dllimport) int printf(const char *, ...);
 __declspec(dllimport) int sprintf(char *, const char *, ...);
 __declspec(dllimport) void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
@@ -35,7 +43,18 @@ static void *seenModule;
 static DWORD seenReason;
 static int seenCounter;
 static void __stdcall onTls(void *module, DWORD reason, void *reserved) {
+  if (reason != 1) return;                                       /* DLL_PROCESS_ATTACH only (a thread's attach: not here yet) */
   seenModule = module; seenReason = reason; seenCounter = tlsCounter; tlsCounter += 2;
+}
+
+static DWORD slot;
+static int threadSaw, threadSlotWas;
+static DWORD WINAPI worker(void *param) {
+  threadSaw = tlsCounter;                                        /* the template's 40: its own copy */
+  tlsCounter += (int)(size_t)param;
+  threadSlotWas = (int)(size_t)TlsGetValue(slot);                /* a new thread's slots are empty */
+  TlsSetValue(slot, (void *)9);
+  return (DWORD)(tlsCounter * 2 + (int)(size_t)TlsGetValue(slot));
 }
 #pragma section(".CRT$XLB", read)
 __declspec(allocate(".CRT$XLB")) void (__stdcall *const tlsCallback)(void *, DWORD, void *) = onTls;
@@ -62,5 +81,13 @@ void start(void) {
   printf("malloc: %s\n", aligned ? "aligned to two pointers" : "misaligned");
 
   printf("tls: callback %s, reason %lu, saw %d, now %d\n", seenModule ? "called" : "not called", seenReason, seenCounter, tlsCounter);
+
+  slot = TlsAlloc();
+  TlsSetValue(slot, (void *)7);
+  void *t = CreateThread(0, 0, worker, (void *)5, 0, 0);
+  WaitForSingleObject(t, 0xffffffff);
+  DWORD code = 0;
+  GetExitCodeThread(t, &code);
+  printf("thread: saw %d, slot was %d, exit %lu; main's %d, slot %d\n", threadSaw, threadSlotWas, code, tlsCounter, (int)(size_t)TlsGetValue(slot));
   ExitProcess(3);
 }

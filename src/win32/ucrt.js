@@ -104,9 +104,17 @@ export function cprintf(x, fmt, ap, wide = false) {
 }
 const expo = (a, pr) => { const [m, e] = a.toExponential(Math.min(pr, 100)).split('e'); const n = +e; return `${m}e${n < 0 ? '-' : '+'}${String(Math.abs(n)).padStart(2, '0')}`; };
 
-/** C's scanf over the string `s`, storing through the pointers at `ap`; the fields assigned, or -1 at once at the end. */
-export function cscanf(x, s, fmt, ap) {
-  let at = 0, n = 0;
+/**
+ * C's scanf over the string `s`, storing through the pointers at `ap`; the fields assigned, or -1 at once at the
+ * end. `info.at`, when given: how much of `s` it read (fscanf leaves the file there).
+ */
+export function cscanf(x, s, fmt, ap, info = null) {
+  let at = 0;
+  const r = scan();
+  if (info) info.at = at;
+  return r;
+  function scan() {
+  let n = 0;
   const ptr = () => { const p = x.r32(ap); ap += x.abi ? x.abi.slot : 4; return p; };
   for (let i = 0; i < fmt.length; i++) {
     const f = fmt[i];
@@ -142,6 +150,7 @@ export function cscanf(x, s, fmt, ap) {
     if (!skip) n++;
   }
   return n;
+  }
 }
 
 /**
@@ -452,6 +461,15 @@ export function ucrtApis({ st, send }) {
     __stdio_common_vsnprintf_s: ['uupuuppp', (x, lo, hi, buf, n, max, fmt, loc, ap) => { const s = cprintf(x, x.str(fmt), ap), k = Math.min(s.length, n - 1, max >>> 0); setStr(x, buf, s.slice(0, k)); return k < s.length ? -1 : k; }, cd],
     __stdio_common_vfprintf: ['uupppp', (x, lo, hi, F, fmt, loc, ap) => { const r = fileOf(x, F), s = cprintf(x, x.str(fmt), ap); if (r) out(x, r, enc(s)); return s.length; }, cd],
     __stdio_common_vsscanf: ['uupuppp', (x, lo, hi, buf, n, fmt, loc, ap) => cscanf(x, x.str(buf, n === 0xffffffff ? 1 << 20 : n), x.str(fmt), ap), cd],
+    // fscanf: the file's next bytes scanned as sscanf scans a string, the file left after what it read.
+    __stdio_common_vfscanf: ['uupppp', (x, lo, hi, F, fmt, loc, ap) => {
+      const start = stdio.ftell[1](x, F); let s = '';
+      for (let c; s.length < 0x10000 && (c = fgetc(x, F)) >= 0;) s += String.fromCharCode(c);
+      const info = {}, n = cscanf(x, s, x.str(fmt), ap, info);
+      if (start >= 0) stdio.fseek[1](x, F, start + info.at, 0);
+      if (n < 0) fileOf(x, F).eof = true;
+      return n;
+    }, cd],
     fopen: ['pp', (x, name, mode) => { const m = x.str(mode), h = open(x, x.str(name), m); if (!h) { x.w32(errnoP(x), 2); return 0; } return fileBlock(x, { h, text: !m.includes('b') }); }, cd],   // ENOENT
     fclose: ['p', (x, F) => { const r = fileOf(x, F); if (!r) return -1; if (r.cons === undefined) free(x, F); return 0; }, cd],
     fread: ['puup', (x, buf, size, n, F) => {

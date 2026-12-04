@@ -303,16 +303,22 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   // ---- the API's context, and the stack at the entry point -----------------------------------------
   // ---- threads: each its TEB (below the first, as XP places them) and its stack, on lx.spawnThread --------
   let threads = 0;
+  let threadExitStub = 0;
   const createThread = (start, param) => {
     const n = ++threads, teb = TEB - n * PAGE, top = THREAD_STACKS + n * STACK_RESERVE;
     lx.mapRange(teb, teb + PAGE, true);
     lx.lazy.push([top - STACK_RESERVE, top]);
     w32(teb + 0x00, 0xffffffff); w32(teb + 0x04, top); w32(teb + 0x08, top - 0x3000);
     w32(teb + 0x18, teb); w32(teb + 0x20, 0x100); w32(teb + 0x30, PEB);
-    // The thread's first frame: its parameter, and a return into ExitThread with what it returns.
+    // The thread's first frame: its parameter, and a return into a stub that calls ExitThread with what it
+    // returned (push eax; mov eax, ExitThread; call eax), as XP's BaseThreadStart -- GetExitCodeThread's answer.
     const exitT = modules.get('kernel32.dll').exports.get('ExitThread') || 0;
+    if (!threadExitStub) {
+      threadExitStub = heapAlloc(8);
+      for (const [i, b] of [0x50, 0xb8, exitT & 255, (exitT >>> 8) & 255, (exitT >>> 16) & 255, exitT >>> 24, 0xff, 0xd0].entries()) lx.wrBytes(threadExitStub + i, Uint8Array.of(b));
+    }
     let sp = top - 16;
-    w32(sp, exitT); w32(sp + 4, param >>> 0); w32(sp + 8, 0);
+    w32(sp, threadExitStub); w32(sp + 4, param >>> 0); w32(sp + 8, 0);
     tlsBlocks(teb);
     const tid = lx.spawnThread({ eip: start, esp: sp, fsIndex: FS_SEL >> 3, fsBase: teb });
     w32(teb + 0x24, tid);

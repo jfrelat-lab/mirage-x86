@@ -368,12 +368,12 @@ export function d3d9Apis(st) {
     const base = iface, v8 = props.v8 ?? (props.devPtr && objs.get(props.devPtr >>> 0) ? !!objs.get(props.devPtr >>> 0).v8 : false);
     if (v8 && METHODS[iface.replace(/9$/, '8')]) iface = iface.replace(/9$/, '8');
     if (!vtables.has(iface)) {
-      const mod = x.win.load(/8$/.test(iface) ? 'd3d8.dll' : 'd3d9.dll'), ms = METHODS[iface], v = x.win.heapAlloc(ms.length * 4);
-      ms.forEach(([n], i) => x.w32(v + 4 * i, mod.exports.get(`${iface}::${n}`)));
+      const mod = x.win.load(/8$/.test(iface) ? 'd3d8.dll' : 'd3d9.dll'), ms = METHODS[iface], k = x.abi.slot, v = x.win.heapAlloc(ms.length * k);   // 8-byte entries on x64
+      ms.forEach(([n], i) => x.abi.wr(v + k * i, mod.exports.get(`${iface}::${n}`)));
       vtables.set(iface, v);
     }
     const p = x.win.heapAlloc(16);
-    x.w32(p, vtables.get(iface));
+    x.abi.wr(p, vtables.get(iface));
     objs.set(p, { iface, base, ref: 1, ...props, v8 });
     return p;
   };
@@ -402,7 +402,7 @@ export function d3d9Apis(st) {
   };
   // ---- the methods ----------------------------------------------------------------------------------
   const unknown = {
-    QueryInterface: (x, self, riid, pp) => { if (pp) x.w32(pp, 0); return E_NOINTERFACE; },
+    QueryInterface: (x, self, riid, pp) => { if (pp) x.abi.wr(pp, 0); return E_NOINTERFACE; },
     AddRef: (x, self) => ++o(self).ref,
     Release: (x, self) => {
       const ob = o(self); if (!ob) return 0;
@@ -418,7 +418,7 @@ export function d3d9Apis(st) {
     },
   };
   const resource = {
-    GetDevice: (x, self, pp) => { const d = o(self).devPtr; o(d).ref++; x.w32(pp, d); return S_OK; },
+    GetDevice: (x, self, pp) => { const d = o(self).devPtr; o(d).ref++; x.abi.wr(pp, d); return S_OK; },
     SetPrivateData: () => S_OK, GetPrivateData: () => D3DERR_NOTAVAILABLE, FreePrivateData: () => S_OK,
     SetPriority: () => 0, GetPriority: () => 0, PreLoad: () => 0,
     GetType: (x, self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
@@ -427,13 +427,17 @@ export function d3d9Apis(st) {
   };
   const levelSize = (t, l) => [Math.max(1, t.w >> l), Math.max(1, t.h2 >> l)];
   // A lock: guest memory the program writes into, handed to the model at the unlock.
+  // D3DPRESENT_PARAMETERS' k-th field: seven UINTs, then hDeviceWindow -- a pointer, 8-aligned and 8 bytes
+  // on x64 -- then six more UINTs.
+  const ppAt = (x, k) => (x.abi.slot === 4 || k < 7 ? 4 * k : k === 7 ? 32 : 40 + 4 * (k - 8));
+  // D3DLOCKED_RECT: Pitch, then pBits (at 8 on x64).
   const lockRect = (x, ob, pLocked, pRect) => {
     const bpp = BPP[ob.format] || 4;
     if (!ob.mem) ob.mem = galloc(x, ob.w * ob.h * bpp);
     const r = pRect ? [x.r32(pRect) | 0, x.r32(pRect + 4) | 0, x.r32(pRect + 8) | 0, x.r32(pRect + 12) | 0] : null;
     ob.locked = r;
     x.w32(pLocked, ob.w * bpp);
-    x.w32(pLocked + 4, ob.mem + (r ? (r[1] * ob.w + r[0]) * bpp : 0));
+    x.abi.wr(pLocked + x.abi.slot, ob.mem + (r ? (r[1] * ob.w + r[0]) * bpp : 0));
     return S_OK;
   };
   const unlockRect = (x, ob, write) => {
@@ -451,7 +455,7 @@ export function d3d9Apis(st) {
         t.surfaces[l] = make(x, 'IDirect3DSurface9', { h: t.dev.getSurfaceLevel(t.h, l), dev: t.dev, devPtr: t.devPtr, tex: self, level: l, w, h2: hh, format: t.format, usage: t.usage, pool: t.pool });
         o(t.surfaces[l]).ref = 0;
       }
-      o(t.surfaces[l]).ref++; x.w32(pp, t.surfaces[l]); return S_OK;
+      o(t.surfaces[l]).ref++; x.abi.wr(pp, t.surfaces[l]); return S_OK;
     },
     LockRect: (x, self, l, pLocked, pRect) => { const t = o(self); t.lv ??= []; const [w, hh] = levelSize(t, l); t.lv[l] ??= { w, h: hh, format: t.format }; return lockRect(x, t.lv[l], pLocked, pRect); },
     UnlockRect: (x, self, l) => { const t = o(self); return unlockRect(x, t.lv[l], (r, b, pitch) => { captured(x, t, l, -1, b); t.dev.textureWrite(t.h, l, null, b, pitch); }); },
@@ -468,7 +472,7 @@ export function d3d9Apis(st) {
     GetFrontBufferData: () => S_OK,
     GetRasterStatus: (x, self, p) => device.GetRasterStatus(x, o(self).devPtr, 0, p),
     GetDisplayMode: (x, self, p) => device.GetDisplayMode(x, o(self).devPtr, 0, p),
-    GetDevice: (x, self, pp) => { const d = o(self).devPtr; o(d).ref++; x.w32(pp, d); return S_OK; },
+    GetDevice: (x, self, pp) => { const d = o(self).devPtr; o(d).ref++; x.abi.wr(pp, d); return S_OK; },
     GetPresentParameters: (x, self, p) => { const q = o(o(self).devPtr).params; x.write(p, new Uint8Array(56)); x.w32(p, q.width); x.w32(p + 4, q.height); x.w32(p + 8, q.backBufferFormat); x.w32(p + 12, q.backBufferCount); x.w32(p + 32, q.windowed ? 1 : 0); x.w32(p + 52, q.presentInterval || 0); return S_OK; },
   };
   const cube = {
@@ -487,7 +491,7 @@ export function d3d9Apis(st) {
     x.backend.textureCapture({ seq: texSeq++, texture: t.h ?? t.id ?? 0, iface: face < 0 ? 'texture' : 'cube', face, level, w, h, format: t.format }, Uint8Array.from(bytes));
   };
   const surface = {
-    GetContainer: (x, self, riid, pp) => { const s = o(self); if (!s.tex) return E_NOINTERFACE; o(s.tex).ref++; x.w32(pp, s.tex); return S_OK; },
+    GetContainer: (x, self, riid, pp) => { const s = o(self); if (!s.tex) return E_NOINTERFACE; o(s.tex).ref++; x.abi.wr(pp, s.tex); return S_OK; },
     GetDesc: (x, self, p) => { const s = o(self); return surfDesc(x, p, { format: s.format, usage: s.usage, pool: s.pool, w: s.w, h: s.h2 }); },
     LockRect: (x, self, pLocked, pRect) => {
       const s = o(self), lk = s.lk ??= { w: s.w, h: s.h2, format: s.format };
@@ -503,7 +507,7 @@ export function d3d9Apis(st) {
       const b = o(self);
       if (!b.mem) b.mem = galloc(x, b.length);
       b.lock = [off, size || b.length - off];
-      x.w32(pp, b.mem + off); return S_OK;
+      x.abi.wr(pp, b.mem + off); return S_OK;
     },
     Unlock: (x, self) => { const b = o(self), [off, n] = b.lock; b.dev.bufferWrite(b.h, off, x.bytes(b.mem + off, n)); return S_OK; },
     GetDesc: (x, self, p) => { const b = o(self); x.write(p, new Uint8Array(24)); x.w32(p, b.format); x.w32(p + 4, b.base === 'IDirect3DVertexBuffer9' ? 6 : 7);
@@ -532,7 +536,7 @@ export function d3d9Apis(st) {
     GetAdapterMonitor: () => 1,
     // D3DPRESENT_PARAMETERS: a windowed device's zero size is its window's client area.
     CreateDevice: (x, self, ad, type, hwnd, flags, pp, ppDev, v8 = false) => {
-      const r = (k) => x.r32(pp + 4 * k), windowed = !!r(8);
+      const r = (k) => x.r32(pp + ppAt(x, k)), windowed = !!r(8);
       let w = r(0), hh = r(1);
       if (!w || !hh) { w = st.w || 640; hh = st.h || 480; x.w32(pp, w); x.w32(pp + 4, hh); }
       const params = { width: w, height: hh, backBufferFormat: r(2) || 22, backBufferCount: r(3) || 1, autoDepthStencilFormat: r(9) ? r(10) : 0, windowed, presentInterval: r(13) };
@@ -542,14 +546,14 @@ export function d3d9Apis(st) {
       const p = make(x, 'IDirect3DDevice9', { dev, d3d: self, params, created: [ad, type, hwnd, flags], v8 });
       o(p).devPtr = p;
       o(self).ref++;
-      x.w32(ppDev, p); return S_OK;
+      x.abi.wr(ppDev, p); return S_OK;
     },
   };
   const D = (self) => o(self).dev;
   const res = (x, self, iface, hd, props) => { const p = make(x, iface, { h: hd, dev: D(self), devPtr: self, ...props }); return p; };
   const device = {
     TestCooperativeLevel: () => S_OK, GetAvailableTextureMem: () => 512 << 20, EvictManagedResources: () => S_OK,
-    GetDirect3D: (x, self, pp) => { const d = o(self).d3d; o(d).ref++; x.w32(pp, d); return S_OK; },
+    GetDirect3D: (x, self, pp) => { const d = o(self).d3d; o(d).ref++; x.abi.wr(pp, d); return S_OK; },
     GetDeviceCaps: (x, self, p) => { x.write(p, model(x).getDeviceCaps()); return S_OK; },
     GetDisplayMode: (x, self, sw, p) => { const q = o(self).params; x.w32(p, q.width); x.w32(p + 4, q.height); x.w32(p + 8, 60); x.w32(p + 12, q.backBufferFormat); return S_OK; },
     GetCreationParameters: (x, self, p) => { const c = o(self).created; c.forEach((v, i) => x.w32(p + 4 * i, v)); return S_OK; },
@@ -564,7 +568,7 @@ export function d3d9Apis(st) {
       return S_OK;
     },
     GetRasterStatus: (x, self, sw, p) => { x.w32(p, 0); x.w32(p + 4, 0); return S_OK; },
-    Reset: (x, self, pp) => { const r = (k) => x.r32(pp + 4 * k), q = o(self).params; q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q }); return S_OK; },
+    Reset: (x, self, pp) => { const r = (k) => x.r32(pp + ppAt(x, k)), q = o(self).params; q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q }); return S_OK; },
     // Present: a vsynced swap with one frame in flight, as gdi32's SwapBuffers (api.js).
     Present: (x, self) => {
       const now = x.lx.mono();
@@ -576,16 +580,16 @@ export function d3d9Apis(st) {
       return S_OK;
     },
     // The implicit swap chain: its methods are the device's (.kkrieger asks for it to present).
-    GetSwapChain: (x, self, i, pp) => { x.w32(pp, i ? 0 : (o(self).swap ??= make(x, 'IDirect3DSwapChain9', { devPtr: self }))); if (!i) o(o(self).swap).ref++; return i ? D3DERR_INVALIDCALL : S_OK; },
+    GetSwapChain: (x, self, i, pp) => { x.abi.wr(pp, i ? 0 : (o(self).swap ??= make(x, 'IDirect3DSwapChain9', { devPtr: self }))); if (!i) o(o(self).swap).ref++; return i ? D3DERR_INVALIDCALL : S_OK; },
     GetNumberOfSwapChains: () => 1,
-    GetBackBuffer: (x, self, sw, i, type, pp) => { const q = o(self).params; x.w32(pp, byHandle(x, D(self), D(self).getBackBuffer(sw, i), 'IDirect3DSurface9', { devPtr: self, implicit: true, w: q.width, h2: q.height, format: q.backBufferFormat, usage: 1 })); return S_OK; },
+    GetBackBuffer: (x, self, sw, i, type, pp) => { const q = o(self).params; x.abi.wr(pp, byHandle(x, D(self), D(self).getBackBuffer(sw, i), 'IDirect3DSurface9', { devPtr: self, implicit: true, w: q.width, h2: q.height, format: q.backBufferFormat, usage: 1 })); return S_OK; },
     CreateTexture: (x, self, w, hh, levels, usage, fmt, pool, pp) => {
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n)) n++; }
-      x.w32(pp, res(x, self, 'IDirect3DTexture9', D(self).createTexture(w, hh, levels, usage, fmt, pool), { w, h2: hh, levels: n, usage, format: fmt, pool })); return S_OK;
+      x.abi.wr(pp, res(x, self, 'IDirect3DTexture9', D(self).createTexture(w, hh, levels, usage, fmt, pool), { w, h2: hh, levels: n, usage, format: fmt, pool })); return S_OK;
     },
     // A surface in system memory, to read a render target back into (GetRenderTargetData): PRISM's model
     // keeps it as a render target of its own, so StretchRect and the readback work on it.
-    CreateOffscreenPlainSurface: (x, self, w, hh, fmt, pool, pp) => { x.w32(pp, res(x, self, 'IDirect3DSurface9', D(self).createRenderTarget(w, hh, fmt, 0, 0, 1), { w, h2: hh, format: fmt, usage: 0, pool })); return S_OK; },
+    CreateOffscreenPlainSurface: (x, self, w, hh, fmt, pool, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DSurface9', D(self).createRenderTarget(w, hh, fmt, 0, 0, 1), { w, h2: hh, format: fmt, usage: 0, pool })); return S_OK; },
     // UpdateTexture(system-memory texture, default-pool texture): each level the program wrote (locked) in the
     // first, into the second. SDL 2's Direct3D 9 renderer streams its textures so (Chocolate Doom's frames).
     UpdateTexture: (x, self, src, dst) => {
@@ -600,20 +604,20 @@ export function d3d9Apis(st) {
     GetRenderTargetData: (x, self, src, dst) => { D(self).stretchRect(o(src).h, null, o(dst).h, null, 0); return S_OK; },
     CreateCubeTexture: (x, self, edge, levels, usage, fmt, pool, pp) => {
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
-      x.w32(pp, res(x, self, 'IDirect3DCubeTexture9', null, { id: 0x10000 + texSeq, w: edge, h2: edge, levels: n, usage, format: fmt, pool })); return S_OK;
+      x.abi.wr(pp, res(x, self, 'IDirect3DCubeTexture9', null, { id: 0x10000 + texSeq, w: edge, h2: edge, levels: n, usage, format: fmt, pool })); return S_OK;
     },
-    CreateVertexBuffer: (x, self, len, usage, fvf, pool, pp) => { x.w32(pp, res(x, self, 'IDirect3DVertexBuffer9', D(self).createVertexBuffer(len, usage, fvf, pool), { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
-    CreateIndexBuffer: (x, self, len, usage, fmt, pool, pp) => { x.w32(pp, res(x, self, 'IDirect3DIndexBuffer9', D(self).createIndexBuffer(len, usage, fmt, pool), { length: len, usage, pool, format: fmt })); return S_OK; },
-    CreateRenderTarget: (x, self, w, hh, fmt, ms, q, lockable, pp) => { x.w32(pp, res(x, self, 'IDirect3DSurface9', D(self).createRenderTarget(w, hh, fmt, ms, q, lockable), { w, h2: hh, format: fmt, usage: 1 })); return S_OK; },
-    CreateDepthStencilSurface: (x, self, w, hh, fmt, ms, q, discard, pp) => { x.w32(pp, res(x, self, 'IDirect3DSurface9', D(self).createDepthStencilSurface(w, hh, fmt, ms, q, discard), { w, h2: hh, format: fmt, usage: 2 })); return S_OK; },
+    CreateVertexBuffer: (x, self, len, usage, fvf, pool, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DVertexBuffer9', D(self).createVertexBuffer(len, usage, fvf, pool), { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
+    CreateIndexBuffer: (x, self, len, usage, fmt, pool, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DIndexBuffer9', D(self).createIndexBuffer(len, usage, fmt, pool), { length: len, usage, pool, format: fmt })); return S_OK; },
+    CreateRenderTarget: (x, self, w, hh, fmt, ms, q, lockable, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DSurface9', D(self).createRenderTarget(w, hh, fmt, ms, q, lockable), { w, h2: hh, format: fmt, usage: 1 })); return S_OK; },
+    CreateDepthStencilSurface: (x, self, w, hh, fmt, ms, q, discard, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DSurface9', D(self).createDepthStencilSurface(w, hh, fmt, ms, q, discard), { w, h2: hh, format: fmt, usage: 2 })); return S_OK; },
     StretchRect: (x, self, src, pSr, dst, pDr, filter) => {
       const rect = (p) => (p ? [x.r32(p) | 0, x.r32(p + 4) | 0, x.r32(p + 8) | 0, x.r32(p + 12) | 0] : null);
       return D(self).stretchRect(h(src), rect(pSr), h(dst), rect(pDr), filter) || S_OK;
     },
     SetRenderTarget: (x, self, i, s) => { if (i === 0) o(self).rt0 = s && o(s) ? { w: o(s).w, h: o(s).h2 } : null; return D(self).setRenderTarget(i, h(s)) || S_OK; },
-    GetRenderTarget: (x, self, i, pp) => { const hd = D(self).getRenderTarget(i), q = o(self).params; x.w32(pp, byHandle(x, D(self), hd, 'IDirect3DSurface9', { devPtr: self, implicit: true, w: q.width, h2: q.height, format: q.backBufferFormat, usage: 1 })); return hd ? S_OK : 0x8876086c; },
+    GetRenderTarget: (x, self, i, pp) => { const hd = D(self).getRenderTarget(i), q = o(self).params; x.abi.wr(pp, byHandle(x, D(self), hd, 'IDirect3DSurface9', { devPtr: self, implicit: true, w: q.width, h2: q.height, format: q.backBufferFormat, usage: 1 })); return hd ? S_OK : 0x8876086c; },
     SetDepthStencilSurface: (x, self, s) => D(self).setDepthStencilSurface(h(s)) || S_OK,
-    GetDepthStencilSurface: (x, self, pp) => { const hd = D(self).getDepthStencilSurface(), q = o(self).params; x.w32(pp, byHandle(x, D(self), hd, 'IDirect3DSurface9', { devPtr: self, implicit: true, w: q.width, h2: q.height, format: q.autoDepthStencilFormat, usage: 2 })); return hd ? S_OK : 0x8876086c; },
+    GetDepthStencilSurface: (x, self, pp) => { const hd = D(self).getDepthStencilSurface(), q = o(self).params; x.abi.wr(pp, byHandle(x, D(self), hd, 'IDirect3DSurface9', { devPtr: self, implicit: true, w: q.width, h2: q.height, format: q.autoDepthStencilFormat, usage: 2 })); return hd ? S_OK : 0x8876086c; },
     BeginScene: (x, self) => D(self).beginScene() || S_OK,
     EndScene: (x, self) => D(self).endScene() || S_OK,
     Clear: (x, self, count, pRects, flags, color, z, stencil) => {
@@ -694,12 +698,12 @@ export function d3d9Apis(st) {
         const e = p + 8 * n;
         els.push({ stream: x.r16(e), offset: x.r16(e + 2), type: x.r8(e + 4), method: x.r8(e + 5), usage: x.r8(e + 6), usageIndex: x.r8(e + 7) });
       }
-      x.w32(pp, res(x, self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els), { bytes: x.bytes(p, 8 * (n + 1)) })); return S_OK;
+      x.abi.wr(pp, res(x, self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els), { bytes: x.bytes(p, 8 * (n + 1)) })); return S_OK;
     },
     SetVertexDeclaration: (x, self, d) => { o(self).fvf = 0; return D(self).setVertexDeclaration(h(d)) || S_OK; },
     SetFVF: (x, self, fvf) => { o(self).fvf = fvf; return D(self).setFVF(fvf) || S_OK; },
-    CreateVertexShader: (x, self, p, pp) => { const t = shaderTokens(x, p); x.w32(pp, res(x, self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
-    CreatePixelShader: (x, self, p, pp) => { const t = shaderTokens(x, p); x.w32(pp, res(x, self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
+    CreateVertexShader: (x, self, p, pp) => { const t = shaderTokens(x, p); x.abi.wr(pp, res(x, self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
+    CreatePixelShader: (x, self, p, pp) => { const t = shaderTokens(x, p); x.abi.wr(pp, res(x, self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
     SetVertexShader: (x, self, s) => D(self).setVertexShader(h(s)) || S_OK,
     SetPixelShader: (x, self, s) => D(self).setPixelShader(h(s)) || S_OK,
     SetVertexShaderConstantF: (x, self, start, p, n) => D(self).setVertexShaderConstantF(start, floats(x, p, 4 * n)) || S_OK,
@@ -712,7 +716,7 @@ export function d3d9Apis(st) {
     SetStreamSourceFreq: () => S_OK,
     SetIndices: (x, self, b) => D(self).setIndices(h(b)) || S_OK,
     // Queries: an event is done as soon as it is asked; others are not here.
-    CreateQuery: (x, self, type, pp) => { if (type !== 8) return D3DERR_NOTAVAILABLE; if (pp) x.w32(pp, make(x, 'IDirect3DQuery9', { type, devPtr: self })); return S_OK; },
+    CreateQuery: (x, self, type, pp) => { if (type !== 8) return D3DERR_NOTAVAILABLE; if (pp) x.abi.wr(pp, make(x, 'IDirect3DQuery9', { type, devPtr: self })); return S_OK; },
   };
 
   // ---- D3DX ---------------------------------------------------------------------------------------
@@ -755,7 +759,7 @@ export function d3d9Apis(st) {
     if (!pp) return D3DERR_INVALIDCALL;
     const cap = 32, mem = galloc(x, 64 * cap), tmp = galloc(x, 64);
     math.D3DXMatrixIdentity[1](x, mem);
-    x.w32(pp, make(x, 'ID3DXMatrixStack', { mem, tmp, cap, depth: 0 }));
+    x.abi.wr(pp, make(x, 'ID3DXMatrixStack', { mem, tmp, cap, depth: 0 }));
     return S_OK;
   };
   const CLASS = { 0: 0, 1: 0, 2: 2, 3: 3 };
@@ -803,11 +807,11 @@ export function d3d9Apis(st) {
     for (let d = pDefines; d && x.r32(d); d += 8) defs += `#define ${x.str(x.r32(d))} ${x.str(x.r32(d + 4))}\n`;
     const profile = x.str(pProfile), entry = x.str(pEntry), blob = hlslBlob(profile, entry, defs + x.strN(src, srcLen));
     const bytes = new Uint8Array(blob.buffer), buf = blobObj(x, bytes);
-    x.w32(ppShader, buf);
-    if (ppErrors) x.w32(ppErrors, 0);
+    x.abi.wr(ppShader, buf);
+    if (ppErrors) x.abi.wr(ppErrors, 0);
     if (ppTable) {
       const m = model(x), consts = m.hlslConstants ? m.hlslConstants(blob) : [];
-      x.w32(ppTable, make(x, 'ID3DXConstantTable', { consts, ps: profile.startsWith('ps'), version: blob[0], ptr: o(buf).ptr, size: bytes.length }));
+      x.abi.wr(ppTable, make(x, 'ID3DXConstantTable', { consts, ps: profile.startsWith('ps'), version: blob[0], ptr: o(buf).ptr, size: bytes.length }));
     }
     return S_OK;
   };
@@ -823,7 +827,7 @@ export function d3d9Apis(st) {
     o(devPtr).ref++;
     return make(x, 'ID3DXMesh', { devPtr, faces, verts, options, fvf, stride, vb, ib, attr });
   };
-  const ref = (x, p, pp) => { o(p).ref++; x.w32(pp, p); return S_OK; };
+  const ref = (x, p, pp) => { o(p).ref++; x.abi.wr(pp, p); return S_OK; };
   const mesh = {
     DrawSubset: (x, self, id) => {
       const m = o(self), d = D(m.devPtr);
@@ -843,7 +847,7 @@ export function d3d9Apis(st) {
     GetVertexBuffer: (x, self, pp) => ref(x, o(self).vb, pp), GetIndexBuffer: (x, self, pp) => ref(x, o(self).ib, pp),
     LockVertexBuffer: (x, self, flags, pp) => buffer.Lock(x, o(self).vb, 0, 0, pp, flags), UnlockVertexBuffer: (x, self) => buffer.Unlock(x, o(self).vb),
     LockIndexBuffer: (x, self, flags, pp) => buffer.Lock(x, o(self).ib, 0, 0, pp, flags), UnlockIndexBuffer: (x, self) => buffer.Unlock(x, o(self).ib),
-    LockAttributeBuffer: (x, self, flags, pp) => { x.w32(pp, o(self).attr); return S_OK; }, UnlockAttributeBuffer: () => S_OK,
+    LockAttributeBuffer: (x, self, flags, pp) => { x.abi.wr(pp, o(self).attr); return S_OK; }, UnlockAttributeBuffer: () => S_OK,
     GetAttributeTable: (x, self, p, pN) => { if (pN) x.w32(pN, 0); return S_OK; },          // none until Optimize makes one
     // ConvertAdjacencyToPointReps as Wine's: each vertex represented by the lowest index its shared edges
     // carry over, propagated across the faces forwards, then backwards.
@@ -919,7 +923,7 @@ export function d3d9Apis(st) {
       mesh.LockIndexBuffer(x, c, 0, pl); const ib = x.r32(pl);
       idx.forEach((v, i) => (w2 === 4 ? x.w32(ib + 4 * i, v) : x.w16(ib + 2 * i, v))); mesh.UnlockIndexBuffer(x, c);
       x.write(n.attr, x.bytes(m.attr, 4 * m.faces));
-      x.w32(pp, c); return S_OK;
+      x.abi.wr(pp, c); return S_OK;
     },
   };
   const meshIndices = (x, self) => {
@@ -977,12 +981,12 @@ export function d3d9Apis(st) {
   // D3DXFillTexture's function is called. The evaluation is the device model's (PRISM's d3d9.js draws it
   // on the GPU, HLSL's tx-only noise() included); Wine leaves D3DXFillTextureTX a stub.
   const textureShader = {
-    GetFunction: (x, self, pp) => { x.w32(pp, blobObj(x, new Uint8Array(o(self).tokens.buffer))); return S_OK; },
+    GetFunction: (x, self, pp) => { x.abi.wr(pp, blobObj(x, new Uint8Array(o(self).tokens.buffer))); return S_OK; },
     SetDefaults: () => S_OK,
   };
   const createTextureShader = (x, pFn, pp) => {
     if (!pFn || !pp) return D3DERR_INVALIDCALL;
-    x.w32(pp, make(x, 'ID3DXTextureShader', { tokens: shaderTokens(x, pFn) })); return S_OK;
+    x.abi.wr(pp, make(x, 'ID3DXTextureShader', { tokens: shaderTokens(x, pFn) })); return S_OK;
   };
   const fillTextureTX = (x, pTex, pTs) => {
     const t = o(pTex), ts = o(pTs); if (!t || !ts) return D3DERR_INVALIDCALL;
@@ -1030,7 +1034,7 @@ export function d3d9Apis(st) {
     if (!pp) return D3DERR_INVALIDCALL;
     const offsets = galloc(x, 64 * Math.max(1, nBones)), id = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     const bones = Array.from({ length: nBones }, (_, i) => { x.write(offsets + 64 * i, new Uint8Array(id.buffer)); return { v: new Uint32Array(0), w: new Float32Array(0), name: 0, offset: offsets + 64 * i }; });
-    x.w32(pp, make(x, 'ID3DXSkinInfo', { verts, fvf, bones })); return S_OK;
+    x.abi.wr(pp, make(x, 'ID3DXSkinInfo', { verts, fvf, bones })); return S_OK;
   };
   // D3DXCreatePolygon as Wine's: the centre and `sides` corners on a circle in z = 0, the first at +y, each
   // side `length` long, normals +z; face i is (0, i+1, i+2), the last closing on corner 1. Its adjacency:
@@ -1051,9 +1055,9 @@ export function d3d9Apis(st) {
     if (ppAdj) {
       const adj = new Uint32Array(3 * sides);
       for (let i = 0; i < sides; i++) adj.set([(i + sides - 1) % sides, 0xffffffff, (i + 1) % sides], 3 * i);
-      x.w32(ppAdj, blobObj(x, new Uint8Array(adj.buffer)));
+      x.abi.wr(ppAdj, blobObj(x, new Uint8Array(adj.buffer)));
     }
-    ob.ref = 1; x.w32(ppMesh, m);
+    ob.ref = 1; x.abi.wr(ppMesh, m);
     return S_OK;
   };
   // D3DXCreateBox as Wine's: a unit cube scaled, four corners a side (-x, +y, +x, -y, +z, -z), each side
@@ -1070,8 +1074,8 @@ export function d3d9Apis(st) {
     const pp = x.win.heapAlloc(4);
     mesh.LockVertexBuffer(x, m, 0, pp); x.write(x.r32(pp), new Uint8Array(v.buffer)); mesh.UnlockVertexBuffer(x, m);
     mesh.LockIndexBuffer(x, m, 0, pp); x.write(x.r32(pp), new Uint8Array(idx.buffer)); mesh.UnlockIndexBuffer(x, m);
-    if (ppAdj) x.w32(ppAdj, blobObj(x, new Uint8Array(Uint32Array.from(BOX_ADJ).buffer)));
-    o(m).ref = 1; x.w32(ppMesh, m);
+    if (ppAdj) x.abi.wr(ppAdj, blobObj(x, new Uint8Array(Uint32Array.from(BOX_ADJ).buffer)));
+    o(m).ref = 1; x.abi.wr(ppMesh, m);
     return S_OK;
   };
   // D3DXCreateText: the text in the font selected into `hdc`, a mesh of XYZ | NORMAL in ems
@@ -1091,7 +1095,7 @@ export function d3d9Apis(st) {
     mesh.LockIndexBuffer(x, m, 0, pp); x.write(x.r32(pp), new Uint8Array(tm.faces.buffer)); mesh.UnlockIndexBuffer(x, m);
     // GLYPHMETRICSFLOAT: black box x, y, origin x, y, cell increment x, y
     if (pGM) tm.metrics.forEach((g, i) => x.write(pGM + 24 * i, new Uint8Array(new Float32Array([g.blackBoxX, g.blackBoxY, g.originX, g.originY, g.cellIncX, 0]).buffer)));
-    o(m).ref = 1; x.w32(ppMesh, m);
+    o(m).ref = 1; x.abi.wr(ppMesh, m);
     return S_OK;
   };
   const latin1 = (x, p) => { let s = ''; for (let c; (c = x.r8(p)); p++) s += String.fromCharCode(c); return s; };
@@ -1155,7 +1159,7 @@ export function d3d9Apis(st) {
     mesh.LockVertexBuffer(x, out, 0, pl); x.write(x.r32(pl), vb); mesh.UnlockVertexBuffer(x, out);
     mesh.LockIndexBuffer(x, out, 0, pl); x.write(x.r32(pl), new Uint8Array(ib.buffer)); mesh.UnlockIndexBuffer(x, out);
     x.write(ob.attr, new Uint8Array(attrs.buffer));
-    x.w32(ppOut, out); return S_OK;
+    x.abi.wr(ppOut, out); return S_OK;
   };
   // D3DXFillTexture(texture, function, data): the program's function called for each texel of each level,
   // (D3DXVECTOR4 *out, const D3DXVECTOR2 *coord, const D3DXVECTOR2 *texelSize, void *data), stdcall, the
@@ -1204,7 +1208,7 @@ export function d3d9Apis(st) {
     D3DXCreateBox: ['pfffpp', createBox],
     D3DXCreateMeshFVF: ['uuuupp', (x, faces, verts, options, fvf, dev, pp) => {
       if (!faces || !verts || !dev || !pp || (!(options & 1) && verts > 0x10000)) return D3DERR_INVALIDCALL;
-      x.w32(pp, meshFVF(x, faces, verts, options, fvf, dev)); return S_OK;
+      x.abi.wr(pp, meshFVF(x, faces, verts, options, fvf, dev)); return S_OK;
     }],
     D3DXCreatePolygon: ['pfupp', createPolygon],
     D3DXCreateTextA: ['pppffppp', (x, dev, hdc, p, ...r) => createText(x, dev, hdc, p && latin1(x, p), ...r)],
@@ -1291,7 +1295,7 @@ export function d3d9Apis(st) {
     BeginStateBlock: () => S_OK, EndStateBlock: (x, self, p) => { x.w32(p, 1); return S_OK; }, CreateStateBlock: (x, self, t, p) => { x.w32(p, 1); return S_OK; },
     ApplyStateBlock: () => S_OK, CaptureStateBlock: () => S_OK, DeleteStateBlock: () => S_OK,
     SetTexture: (x, self, stage, t) => { (o(self).tex8 ??= [])[stage] = t; return device.SetTexture(x, self, stage, t); },
-    GetTexture: (x, self, stage, pp) => { const t = (o(self).tex8 || [])[stage] || 0; if (t && o(t)) o(t).ref++; x.w32(pp, t); return S_OK; },
+    GetTexture: (x, self, stage, pp) => { const t = (o(self).tex8 || [])[stage] || 0; if (t && o(t)) o(t).ref++; x.abi.wr(pp, t); return S_OK; },
     SetTextureStageState: (x, self, stage, t, v) => { (o(self).tss8 ??= new Map()).set(stage * 64 + t, v >>> 0); return SAMPLER8[t] ? device.SetSamplerState(x, self, stage, SAMPLER8[t], v) : device.SetTextureStageState(x, self, stage, t, v); },
     GetTextureStageState: (x, self, stage, t, p) => { x.w32(p, (o(self).tss8 && o(self).tss8.get(stage * 64 + t)) || 0); return S_OK; },
     ValidateDevice: device.ValidateDevice, GetInfo: () => 1,                                  // S_FALSE: nothing to tell

@@ -30,12 +30,12 @@ export function dsoundApis() {
   let heard = null;                                     // the buffer the sound source reads
   const make = (x, iface, props) => {
     if (!vtables.has(iface)) {
-      const mod = x.win.load('dsound.dll'), ms = METHODS[iface], v = x.win.heapAlloc(ms.length * 4);
-      ms.forEach(([n], i) => x.w32(v + 4 * i, mod.exports.get(`${iface}::${n}`)));
+      const mod = x.win.load('dsound.dll'), ms = METHODS[iface], k = x.abi.slot, v = x.win.heapAlloc(ms.length * k);   // 8-byte entries on x64
+      ms.forEach(([n], i) => x.abi.wr(v + k * i, mod.exports.get(`${iface}::${n}`)));
       vtables.set(iface, v);
     }
     const p = x.win.heapAlloc(16);
-    x.w32(p, vtables.get(iface));
+    x.abi.wr(p, vtables.get(iface));
     objs.set(p, { iface, ref: 1, ...props });
     return p;
   };
@@ -73,8 +73,8 @@ export function dsoundApis() {
     // without, rather than calling a method a vtable here does not have.
     QueryInterface: (x, self, riid, pp) => {
       const g = guid(x, riid);
-      if (!SELF.has(g)) { if (pp) x.w32(pp, 0); x.win.say(`dsound: QueryInterface(${g}): no such interface here`); return E_NOINTERFACE; }
-      if (pp) x.w32(pp, self); o(self).ref++; return S_OK;
+      if (!SELF.has(g)) { if (pp) x.abi.wr(pp, 0); x.win.say(`dsound: QueryInterface(${g}): no such interface here`); return E_NOINTERFACE; }
+      if (pp) x.abi.wr(pp, self); o(self).ref++; return S_OK;
     },
     AddRef: (x, self) => ++o(self).ref,
     Release: (x, self) => { const ob = o(self); if (!ob) return 0; if (--ob.ref > 0) return ob.ref; if (heard === ob) heard = null; objs.delete(self >>> 0); return 0; },
@@ -87,11 +87,11 @@ export function dsoundApis() {
         if (!primary && (!fmt || fmt.tag !== 1 || (fmt.bits !== 8 && fmt.bits !== 16) || !bytes)) return DSERR_INVALIDPARAM;
         const mem = primary ? 0 : x.win.heapAlloc(bytes);
         if (mem) x.write(mem, new Uint8Array(bytes));
-        x.w32(pp, make(x, 'IDirectSoundBuffer8', { primary, size: bytes, mem, fmt: fmt || { tag: 1, ch: 2, rate: 44100, align: 4, bits: 16 }, playing: false, pos: 0, pos0: 0, t0: 0, read: 0, loop: false, vol: 0, pan: 0 }));
+        x.abi.wr(pp, make(x, 'IDirectSoundBuffer8', { primary, size: bytes, mem, fmt: fmt || { tag: 1, ch: 2, rate: 44100, align: 4, bits: 16 }, playing: false, pos: 0, pos0: 0, t0: 0, read: 0, loop: false, vol: 0, pan: 0 }));
         return S_OK;
       },
       GetCaps: (x, self, p) => { const n = x.r32(p); x.write(p + 4, new Uint8Array(Math.max(0, n - 4))); x.w32(p + 4, 0x0f00); return S_OK; },
-      DuplicateSoundBuffer: (x, self, src, pp) => { x.w32(pp, make(x, 'IDirectSoundBuffer8', { ...o(src), ref: 1, playing: false })); return S_OK; },
+      DuplicateSoundBuffer: (x, self, src, pp) => { x.abi.wr(pp, make(x, 'IDirectSoundBuffer8', { ...o(src), ref: 1, playing: false })); return S_OK; },
       SetCooperativeLevel: () => S_OK, Compact: () => S_OK, GetSpeakerConfig: (x, self, p) => { x.w32(p, 5); return S_OK; },   // DSSPEAKER_STEREO
       SetSpeakerConfig: () => S_OK, Initialize: () => S_OK, VerifyCertification: (x, self, p) => { x.w32(p, 0); return S_OK; },
     },
@@ -121,8 +121,8 @@ export function dsoundApis() {
         if (flags & 2) n = b.size;                             // DSBLOCK_ENTIREBUFFER
         off %= b.size; n = Math.min(n, b.size);
         const first = Math.min(n, b.size - off);
-        x.w32(pp1, b.mem + off); x.w32(pn1, first);
-        if (pp2) x.w32(pp2, first < n ? b.mem : 0);
+        x.abi.wr(pp1, b.mem + off); x.w32(pn1, first);
+        if (pp2) x.abi.wr(pp2, first < n ? b.mem : 0);
         if (pn2) x.w32(pn2, n - first);
         return S_OK;
       },
@@ -145,8 +145,8 @@ export function dsoundApis() {
   const sigOf = (s) => 'p' + 'u'.repeat(+s);
   const fns = {
     // DirectSoundCreate8(guid, ppDS8, outer) and DirectSoundCreate: the one device.
-    DirectSoundCreate8: ['ppp', (x, guid, pp) => { x.w32(pp, make(x, 'IDirectSound8', {})); return S_OK; }, { ordinal: 11 }],
-    DirectSoundCreate: ['ppp', (x, guid, pp) => { x.w32(pp, make(x, 'IDirectSound8', {})); return S_OK; }, { ordinal: 1 }],
+    DirectSoundCreate8: ['ppp', (x, guid, pp) => { x.abi.wr(pp, make(x, 'IDirectSound8', {})); return S_OK; }, { ordinal: 11 }],
+    DirectSoundCreate: ['ppp', (x, guid, pp) => { x.abi.wr(pp, make(x, 'IDirectSound8', {})); return S_OK; }, { ordinal: 1 }],
     // The devices, listed: none beyond the default one a NULL GUID opens (SDL 2 opens that one). No
     // capture device: DSERR_NODRIVER. SDL 2 takes DirectSound only when all four are exported.
     DirectSoundEnumerateA: ['pp', () => S_OK, { ordinal: 2 }], DirectSoundEnumerateW: ['pp', () => S_OK, { ordinal: 3 }],

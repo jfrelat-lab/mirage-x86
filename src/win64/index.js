@@ -27,6 +27,7 @@ import { makeDll64 } from './dll64.js';
 import { peHeader64, mapImage64, relocate64, readImports64, readExports64 } from './pe64.js';
 import { adapt64, abi64, with64 } from './abi.js';
 import { makeHeap, HEAP_BASE } from '../win32/heap.js';
+import { win64Threads } from './threads.js';
 
 const PAGE = 0x1000, TWO32 = 4294967296;
 export const STOP = -1;                                            // a RIP no instruction has: the run's end
@@ -207,7 +208,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     if (zero) lx.wrBytes(block + (end - start), new Uint8Array(zero));
     const callbacks = [];
     for (let a = cbs; a && r64(a); a += 8) callbacks.push(r64(a));
-    const m = { base: at, block, callbacks };
+    const m = { base: at, block, callbacks, start, end, zero };          // the template, for the threads made later
     tlsMods.push(m);
     return m;
   }
@@ -228,12 +229,16 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     stackHolding: (a) => (a >= STACK_TOP - STACK_RESERVE && a < STACK_TOP ? { base: STACK_TOP - STACK_RESERVE, top: STACK_TOP } : null),
     say,
   };
+  // Threads (src/win64/threads.js): CreateThread's, each with its TEB, stack and TLS; linux.js switches them.
+  const k32 = modules.get('kernel32.dll').exports;
+  win.createThread = win64Threads({ lx, c, mem, teb: TEB, peb: PEB, tlsMods, heapAlloc, w64, exitThread: k32.get('ExitThread') || 0 });
   const x = hleDispatch(lx, machine.mem, machine.cpu, table, backend);
   x.win = win; x.cpu64 = c;
-  x.abi = abi64(x, c, { teb: TEB });
+  x.abi = abi64(x, c);
   for (const d of dataInits) { if (d.inPlace) { d.fn(x, d.at); continue; } const v = d.fn(x); w64(d.at, typeof v === 'number' ? v >>> 0 : 0); }   // sized ones filled in place
 
   let skew = 0;                                                        // guest time moved on while the thread waited
+  let blockRun = 0;                                                    // waits in a row: all the threads wait when it passes their count
   const tick = () => { machine.cpu.cycles = c.instret + skew; };
   const ARG_REGS = [10, 2, 8, 9];                                     // RCX (moved to R10 by the stub), RDX, R8, R9
   c.onSyscall = (cpu) => {
@@ -260,14 +265,25 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     }
     tick();
     if (backend.trace) backend.trace(f.name, args);
+    const sw = lx.switches;
     const r = f.fn(x, ...args);
     mem.flush();                                                       // the call may have mapped or released pages
-    if (r === lx.BLOCK) {                                              // it waits: the SYSCALL again, the clock on to its deadline
+    if (lx.done) { cpu.rip = STOP; return; }
+    if (lx.switches !== sw) { blockRun = 0; return; }                  // ExitThread: the next thread's registers are in
+    if (r === lx.BLOCK) {                                              // it waits: the SYSCALL again on its next turn
       cpu.rip -= 2;
-      if (lx.wake !== null && lx.wake > lx.mono()) skew += Math.ceil((lx.wake - lx.mono()) * (machine.cyclesPerSecond || 1e8));
+      if (lx.procs.length && ++blockRun <= lx.procs.length) { lx.yieldTo(); return; }   // another thread runs meanwhile
+      blockRun = 0;                                                    // every thread waits: the clock on to the first deadline
+      const w = lx.firstWake();
+      if (w !== Infinity && w > lx.mono()) skew += Math.ceil((w - lx.mono()) * (machine.cyclesPerSecond || 1e8));
       return;
     }
-    if (lx.done) { cpu.rip = STOP; return; }
+    blockRun = 0; lx.wake = null;                                      // a wait's deadline is its own
+    if (lx.yieldAfter) { lx.yieldAfter = false; if (lx.procs.length) { setResult(cpu, r); lx.yieldTo(); return; } }   // Sleep(0)
+    setResult(cpu, r);
+  };
+  /** An API's result into RAX (a double into XMM0; { eax, edx } a 64-bit one; undefined: RAX as it is). */
+  const setResult = (cpu, r) => {
     if (r && typeof r === 'object') {
       if ('st0' in r) { cpu.xf64[0] = r.st0; cpu.xf64[1] = 0; }       // a double: XMM0
       if ('edx' in r) { cpu.rl[0] = r.eax | 0; cpu.rh[0] = r.edx | 0; }
@@ -319,11 +335,13 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   const run = (max = 1e10) => {
     const end = c.instret + max;
     while (!lx.done && c.rip !== STOP && c.instret < end) {
-      try { c.run(STOP, Math.min(1e6, end - c.instret)); } catch (e) {
+      try { c.run(STOP, Math.min(lx.procs.length ? 1e5 : 1e6, end - c.instret)); } catch (e) {
         if (e instanceof PageFault || (e && e.vector !== undefined)) { win.say(`fault at ${c.rip.toString(16)}: ${e.message}`); lx.exitProcess(0xc0000005); break; }
         throw e;
       }
       tick();
+      // The clock's preemption (linux.js's): a thread that computes without waiting gives way after its quantum.
+      if (lx.procs.length && !lx.done && c.rip !== STOP) { const s = lx.switches; machine.preempt(); if (lx.switches !== s) blockRun = 0; }
     }
     return lx.done ? 'exit' : 'limit';
   };

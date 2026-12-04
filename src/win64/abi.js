@@ -75,7 +75,7 @@ export function with64(dll, fns) {
  * A pointer of the process is below 2 GB: a slot's low half is the whole of it (rd); a value written is
  * sign-extended (wr), as a negative LRESULT or a handle of -1 must be.
  */
-export function abi64(x, c, { teb }) {
+export function abi64(x, c) {
   const TEB_TLS = 0x1480;                                            // TEB64.TlsSlots: 64 of 8 bytes
   const high = (v) => (v < 0 ? -1 : v >= TWO32 ? Math.floor(v / TWO32) : 0);
   const wr = (a, v) => { x.w32(a, v >>> 0); x.w32(a + 4, high(v)); };
@@ -107,6 +107,6 @@ export function abi64(x, c, { teb }) {
       f.id = c.rl[0] >>> 0;
       return f;
     },
-    tlsSlot: (i) => teb + TEB_TLS + 8 * i,
+    tlsSlot: (i) => c.gsBase + TEB_TLS + 8 * i,                       // the running thread's TEB (GS)
   };
 }

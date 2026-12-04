@@ -174,6 +174,19 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     GetSystemPowerStatus: ['p', (x, p) => { x.write(p, Uint8Array.of(1, 128, 255, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)); return 1; }],
   };
   // A WNDCLASS(EX)W as its A twin: the same fields, the menu and class names (or atoms) narrowed.
+  /*
+   * WNDCLASS(EX) as x64 lays it out -- the procedure, handles and names 8 bytes, 8-aligned -- copied into i386's
+   * layout for the code that registers it (`fn`'s argument); on i386, the structure itself. [x64, i386] offsets.
+   */
+  const CLASS64 = [[0, 0], [8, 4], [16, 8], [20, 12], [24, 16], [32, 20], [40, 24], [48, 28], [56, 32], [64, 36]];
+  const CLASSEX64 = [[4, 4], [8, 8], [16, 12], [20, 16], [24, 20], [32, 24], [40, 28], [48, 32], [56, 36], [64, 40], [72, 44]];
+  st.wndClass32 = (x, wc, ex, fn) => {
+    if (x.abi.slot === 4) return fn(wc);
+    const t = x.win.heapAlloc(48);
+    for (const [a, b] of ex ? CLASSEX64 : CLASS64) x.w32(t + b, x.r32(wc + a));
+    if (ex) x.w32(t, 48);
+    try { return fn(t); } finally { x.win.heapFree(t); }
+  };
   const classA = (x, wc, size, menuAt, nameAt, fn) => {
     const t = x.win.heapAlloc(size), keep = [];
     x.write(t, x.bytes(wc, size));
@@ -201,8 +214,8 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     DdeCreateStringHandleA: ['upi', () => 0xdde1], DdeFreeStringHandle: ['up', () => 1],
     DdeConnect: ['uppp', () => 0], DdeDisconnect: ['p', () => 1], DdeClientTransaction: ['puppuuup', () => 0],
     SendInput: ['upi', (x, n) => n],
-    RegisterClassW: ['p', (x, wc) => superOf(x, wc, x.r32(wc + 36), true, classA(x, wc, 40, 32, 36, (t) => A(user32, 'RegisterClassA')(x, t)))],
-    RegisterClassExW: ['p', (x, wc) => superOf(x, wc, x.r32(wc + 40), true, classA(x, wc, 48, 36, 40, (t) => A(user32, 'RegisterClassExA')(x, t)))],
+    RegisterClassW: ['p', (x, w0) => st.wndClass32(x, w0, false, (wc) => superOf(x, w0, x.r32(wc + 36), true, classA(x, wc, 40, 32, 36, (t) => st.regClassA(x, t))))],
+    RegisterClassExW: ['p', (x, w0) => st.wndClass32(x, w0, true, (wc) => superOf(x, w0, x.r32(wc + 40), true, classA(x, wc, 48, 36, 40, (t) => st.regClassExA(x, t))))],
     UnregisterClassW: ['pp', () => 1],
     // Only a class the program registered: SDL asks before it registers its own.
     // GetClassInfoExW: as GetClassInfoExA, a system class's (BUTTON, EDIT...) too -- Unreal Tournament's
@@ -245,6 +258,15 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     PostThreadMessageW: ['uuuu', (x, t, m, wp, lp) => A(user32, 'PostThreadMessageA')(x, t, m, wp, lp)],
     GetWindowLongW: ['pi', (x, h, i) => A(user32, 'GetWindowLongA')(x, h, i)],
     SetWindowLongW: ['pii', (x, h, i, v) => A(user32, 'SetWindowLongA')(x, h, i, v)],
+    // x64's user32 exports the LONG_PTR forms (i386's are macros of the plain ones): the same values, a
+    // process's pointers being below 2 GB; GWLP_WNDPROC, GWLP_USERDATA and a window's extra bytes alike.
+    GetWindowLongPtrA: ['pi', (x, h, i) => A(user32, 'GetWindowLongA')(x, h, i)],
+    GetWindowLongPtrW: ['pi', (x, h, i) => A(user32, 'GetWindowLongA')(x, h, i)],
+    SetWindowLongPtrA: ['pii', (x, h, i, v) => A(user32, 'SetWindowLongA')(x, h, i, v)],
+    SetWindowLongPtrW: ['pii', (x, h, i, v) => A(user32, 'SetWindowLongA')(x, h, i, v)],
+    GetClassLongPtrA: ['pi', (x, h, i) => A(user32, 'GetClassLongA')(x, h, i)],
+    GetClassLongPtrW: ['pi', (x, h, i) => A(user32, 'GetClassLongA')(x, h, i)],
+    SetClassLongPtrW: ['pii', (x, h, i, v) => A(user32, 'SetClassLongA')(x, h, i, v)],
     SetPropW: ['ppp', (x, h, n, v) => nameA(x, n, (a) => A(user32, 'SetPropA')(x, h, a, v))],
     GetPropW: ['pp', (x, h, n) => nameA(x, n, (a) => A(user32, 'GetPropA')(x, h, a))],
     RemovePropW: ['pp', (x, h, n) => nameA(x, n, (a) => A(user32, 'RemovePropA')(x, h, a))],
@@ -508,10 +530,16 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     SetFilePointerEx: ['piipu', (x, h, lo, hi, out, how) => { const r = A(kernel32, 'SetFilePointer')(x, h, lo, 0, how); if (r === -1) return 0; if (out) { x.w32(out, r); x.w32(out + 4, 0); } return 1; }],
     CancelIo: ['p', () => 1], GetOverlappedResult: ['pppi', () => 0], DeviceIoControl: ['pupupupp', () => 0],
     CreateToolhelp32Snapshot: ['uu', () => -1], Process32First: ['pp', () => 0], Process32Next: ['pp', () => 0],
-    // A semaphore: an event, signalled while its count is above zero (WaitForSingleObject takes one).
-    CreateSemaphoreA: ['piip', (x, sa, initial) => A(kernel32, 'CreateEventA')(x, 0, 0, initial > 0 ? 1 : 0, 0)],
-    CreateSemaphoreW: ['piip', (x, sa, initial) => A(kernel32, 'CreateEventA')(x, 0, 0, initial > 0 ? 1 : 0, 0)],
-    ReleaseSemaphore: ['pip', (x, h, n, prev) => { if (prev) x.w32(prev, 0); return A(kernel32, 'SetEvent')(x, h); }],
+    // Semaphores: a count, each wait that ends taking one of it (api.js's WaitFor*Object*); signalled while it is
+    // above zero. ReleaseSemaphore adds to it, its maximum not passed (ERROR_TOO_MANY_POSTS, 298).
+    CreateSemaphoreA: ['piip', (x, sa, initial, max) => st.newEvent({ sem: true, count: Math.max(0, initial), max, set: initial > 0 })],
+    CreateSemaphoreW: ['piip', (x, sa, initial, max) => st.newEvent({ sem: true, count: Math.max(0, initial), max, set: initial > 0 })],
+    ReleaseSemaphore: ['pip', (x, h, n, prev) => {
+      const s = st.events.get(h); if (!s || !s.sem) return A(kernel32, 'SetEvent')(x, h);
+      if (n <= 0 || s.count + n > s.max) { A(kernel32, 'SetLastError')(x, 298); return 0; }
+      if (prev) x.w32(prev, s.count);
+      s.count += n; s.set = true; return 1;
+    }],
     GetCommandLineW: ['', (x) => (st.cmdW ||= (() => { const s = x.str(A(kernel32, 'GetCommandLineA')(x)), b = wbytes(s), p = x.win.heapAlloc(b.length); x.write(p, b); return p; })())],
     GetProfileIntW: ['ppi', (x, sec, key, def) => def],
     GetProfileStringW: ['ppppu', (x, sec, key, def, buf, n) => putW(x, buf, n, def ? wstr(x, def) : '')],

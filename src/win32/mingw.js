@@ -117,14 +117,22 @@ export function mingwApis({ st, kernel32, send }) {
     x.write(out, new Uint8Array(280)); x.w32(out, x.r32(fd)); x.w32(out + 16, x.r32(fd + 32));
     x.write(out + 20, x.bytes(fd + 44, 260));
   };
-  const viaFind = (x, out, call) => {
+  const finddata64 = (x, fd, out) => {
+    x.write(out, new Uint8Array(304)); x.w32(out, x.r32(fd)); x.w32(out + 32, x.r32(fd + 32)); x.w32(out + 36, x.r32(fd + 28));
+    x.write(out + 40, x.bytes(fd + 44, 260));
+  };
+  const viaFind = (x, out, call, fill = finddata) => {
     const fd = x.win.heapAlloc(320);
-    try { const r = call(fd); if (r && r !== 0xffffffff && r !== -1) finddata(x, fd, out); return r; } finally { x.win.heapFree(fd); }
+    try { const r = call(fd); if (r && r !== 0xffffffff && r !== -1) fill(x, fd, out); return r; } finally { x.win.heapFree(fd); }
   };
   const crt = {
     _findfirst: ['pp', (x, pat, out) => { const h = viaFind(x, out, (fd) => A(kernel32, 'FindFirstFileA')(x, pat, fd)); return h === -1 || h === 0xffffffff ? -1 : h; }, cd],
     _findnext: ['ip', (x, h, out) => (viaFind(x, out, (fd) => A(kernel32, 'FindNextFileA')(x, h, fd)) ? 0 : -1), cd],
     _findclose: ['i', () => 0, cd],
+    // _findfirst64/_findnext64: struct __finddata64_t -- attrib, then 8-byte times at 8, 16, 24, the size at 32,
+    // name[260] at 40 (the same at both widths). The handle an intptr_t: -1 sign-extended on x64.
+    _findfirst64: ['pp', (x, pat, out) => { const h = viaFind(x, out, (fd) => A(kernel32, 'FindFirstFileA')(x, pat, fd), finddata64); return h === -1 || h === 0xffffffff ? -1 : h; }, cd],
+    _findnext64: ['ip', (x, h, out) => (viaFind(x, out, (fd) => A(kernel32, 'FindNextFileA')(x, h, fd), finddata64) ? 0 : -1), cd],
   };
   return { kernel32: k32, msvcrt: crt };
 }

@@ -501,7 +501,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
         return timedWait(x, ms);
       }
       if (ev) {                                                       // an event: signalled, or wait for SetEvent
-        if (ev.set) { done(x); if (!ev.manual) ev.set = false; return 0; }
+        if (ev.set) { done(x); if (ev.sem) ev.set = --ev.count > 0; else if (!ev.manual) ev.set = false; return 0; }   // a semaphore: one of its count
         return timedWait(x, ms);
       }
       if (h < 0x2000 || h >= 0x3000) return 0;
@@ -880,7 +880,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     WaitForMultipleObjects: ['upiu', (x, n, hs, all, ms) => {
       const hs_ = Array.from({ length: n }, (_, i) => x.r32(hs + 4 * i));
       const ready = (h) => { const ev = st.events.get(h); return ev ? ev.set || (ev.mutex && ev.owner === x.lx.pid) : h >= 0x2000 && h < 0x3000 && x.lx.threadExits.has(h - 0x2000); };
-      const take = (h) => { const ev = st.events.get(h); if (ev && ev.mutex) { ev.set = false; ev.owner = x.lx.pid; ev.count++; } else if (ev && !ev.manual) ev.set = false; };
+      const take = (h) => { const ev = st.events.get(h); if (ev && ev.mutex) { ev.set = false; ev.owner = x.lx.pid; ev.count++; } else if (ev && ev.sem) ev.set = --ev.count > 0; else if (ev && !ev.manual) ev.set = false; };
       if (all) { if (hs_.every(ready)) { done(x); hs_.forEach(take); return 0; } }
       else for (let i = 0; i < n; i++) if (ready(hs_[i])) { done(x); take(hs_[i]); return i; }
       return timedWait(x, ms);
@@ -928,6 +928,8 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   };
   st.classNames = new Map(); st.classInfo = new Map();
   const classInfo = (x, atom, name, bytes) => { st.classInfo.set(atom, bytes); if (name >= 0x10000) st.classInfo.set(x.str(name, 256).toLowerCase(), bytes); };
+  st.regClassA = (x, wc) => { const a = registerClass(x, x.r32(wc + 4), x.r32(wc + 36)); classInfo(x, a, x.r32(wc + 36), x.bytes(wc, 40)); return a; };
+  st.regClassExA = (x, wc) => { const a = registerClass(x, x.r32(wc + 8), x.r32(wc + 40)); classInfo(x, a, x.r32(wc + 40), x.bytes(wc + 4, 40)); return a; };
   // The system's own classes: their procedure is DefWindowProcA's entry point (a dialog's, DefDlgProcA's),
   // which a program may call, and replace with its own and call on (MFC subclasses every control).
   const systemProc = (x, key) => {
@@ -2074,7 +2076,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     const h = Array.isArray(m) ? (m[3] ?? st.hwnd) : 0;
     // An lParam given as a function is read when the message goes (CreateWindow's WM_SIZE: the size
     // its WM_CREATE may have changed).
-    const fn = Array.isArray(m) ? procOf(h) : m.fn, args = Array.isArray(m) ? [h, m[0], m[1], typeof m[2] === 'function' ? m[2]() : m[2]] : m.args;
+    const fn = Array.isArray(m) ? procOf(h) : m.fn, args = Array.isArray(m) ? [h, m[0], m[1], (typeof m[2] === 'function' ? m[2]() : m[2]) | 0] : m.args;   // LPARAM signed (x64's 8 bytes)
     if (Array.isArray(m) && m[0] === 0x0f) ncPaint(x, h);
     x.abi.enter(fn, args, ret);                                       // stdcall's frame, or x64's (src/win64)
   };
@@ -2261,7 +2263,15 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     return null;
   };
   const timerNext = () => { let n = Infinity; for (const t of st.timers.values()) n = Math.min(n, t.next); return n; };
-  const putMsg = (x, m, e) => { x.w32(m, e.hwnd ?? st.hwnd); x.w32(m + 4, e.msg); x.w32(m + 8, e.wp); x.w32(m + 12, e.lp); x.w32(m + 16, e.time || 0); x.w32(m + 20, st.mouseX ?? 0); x.w32(m + 24, st.mouseY ?? 0); };
+  // MSG: hwnd, message, wParam, lParam, time, pt -- on x64 the handle and the two parameters 8 bytes each.
+  const MSG32 = { hwnd: 0, msg: 4, wp: 8, lp: 12, time: 16, pt: 20, size: 28 }, MSG64 = { hwnd: 0, msg: 8, wp: 16, lp: 24, time: 32, pt: 36, size: 48 };
+  const msgAt = (x) => (x.abi.slot === 8 ? MSG64 : MSG32);
+  const putMsg = (x, m, e) => {
+    const o = msgAt(x);
+    if (o === MSG64) x.write(m, new Uint8Array(48));
+    x.abi.wr(m, e.hwnd ?? st.hwnd); x.w32(m + o.msg, e.msg); x.abi.wr(m + o.wp, e.wp); x.abi.wr(m + o.lp, e.lp | 0);   // LPARAM signed: -1 is all ones on x64
+    x.w32(m + o.time, e.time || 0); x.w32(m + o.pt, st.mouseX ?? 0); x.w32(m + o.pt + 4, st.mouseY ?? 0);
+  };
   const user32 = {
     // The window: one, the size it was made or the display mode set; its DC and GL go to the backend.
     // The window: its client area is what a framed window keeps inside the frame AdjustWindowRectEx adds;
@@ -2443,8 +2453,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
      * Backspace, Tab, Escape and the punctuation keys. It returns whether it posted one.
      */
     TranslateMessage: ['p', (x, m) => {
-      if (x.r32(m + 4) !== 0x100) return 0;
-      const vk = x.r32(m + 8), shift = st.keys.has(0x10), caps = !!st.capsLock;
+      const o = msgAt(x);
+      if (x.r32(m + o.msg) !== 0x100) return 0;
+      const vk = x.r32(m + o.wp), shift = st.keys.has(0x10), caps = !!st.capsLock;
       let c = null;
       if (vk >= 0x41 && vk <= 0x5a) c = shift !== caps ? vk : vk + 32;
       else if (vk >= 0x30 && vk <= 0x39) c = shift ? ')!@#$%^&*('.charCodeAt(vk - 0x30) : vk;
@@ -2452,17 +2463,21 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       else if ([0x20, 0x0d, 0x08, 0x09, 0x1b].includes(vk)) c = vk;
       else { const p = { 0xba: ';:', 0xbb: '=+', 0xbc: ',<', 0xbd: '-_', 0xbe: '.>', 0xbf: '/?', 0xc0: '`~', 0xdb: '[{', 0xdc: '\\|', 0xdd: ']}', 0xde: "'\"" }[vk]; if (p) c = p.charCodeAt(shift ? 1 : 0); }
       if (c === null || st.keys.has(0x11) || st.keys.has(0x12)) return 0;
-      st.msgs.unshift({ msg: 0x102, wp: c, lp: x.r32(m + 12), hwnd: x.r32(m) });
+      st.msgs.unshift({ msg: 0x102, wp: c, lp: x.r32(m + o.lp), hwnd: x.r32(m) });
       return 1;
     }],
     // DispatchMessageA runs the window's procedure in the program: its four arguments pushed, its return
     // into this stub's `ret 4`, which then returns to the caller with what the procedure returned.
     DispatchMessageA: ['p', (x, m) => {
       // WM_TIMER with a procedure in lParam: that procedure, with the time in its place (TIMERPROC).
-      const timed = x.r32(m + 4) === 0x113 && x.r32(m + 12);
-      if (x.r32(m + 4) === 0x0f) ncPaint(x, x.r32(m) || st.hwnd);
-      const proc = timed || procOf(x.r32(m)); if (!proc) { if (x.r32(m + 4) === 0x0f) st.invalid.delete(x.r32(m)); return 0; }
-      const c = x.cpu, args = [x.r32(m), x.r32(m + 4), x.r32(m + 8), timed ? x.r32(m + 16) : x.r32(m + 12)];
+      const o = msgAt(x), msg = x.r32(m + o.msg);
+      const timed = msg === 0x113 && x.r32(m + o.lp);
+      if (msg === 0x0f) ncPaint(x, x.r32(m) || st.hwnd);
+      const proc = timed || procOf(x.r32(m)); if (!proc) { if (msg === 0x0f) st.invalid.delete(x.r32(m)); return 0; }
+      const args = [x.r32(m), msg, x.r32(m + o.wp), timed ? x.r32(m + o.time) : x.r32(m + o.lp) | 0];
+      // x64: the procedure called through x.abi (its four arguments in registers), its result the call's.
+      if (o === MSG64) return send(x, [{ fn: proc, args }], (r) => r, 4);
+      const c = x.cpu;
       let sp = c.reg[4] >>> 0;
       for (const v of [c.eip >>> 0, ...args].reverse()) { sp -= 4; x.w32(sp, v); }
       c.reg[4] = sp; c.eip = proc; return 0;
@@ -2488,8 +2503,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       return 0;
     }],
     // WNDCLASSA: lpfnWndProc at 4, lpszClassName at 36; WNDCLASSEXA: at 8 and 40. An atom of its own each.
-    RegisterClassA: ['p', (x, wc) => { const a = registerClass(x, x.r32(wc + 4), x.r32(wc + 36)); classInfo(x, a, x.r32(wc + 36), x.bytes(wc, 40)); return a; }],
-    RegisterClassExA: ['p', (x, wc) => { const a = registerClass(x, x.r32(wc + 8), x.r32(wc + 40)); classInfo(x, a, x.r32(wc + 40), x.bytes(wc + 4, 40)); return a; }],
+    // WNDCLASS(EX) in i386's layout (st.regClassA, st.regClassExA: the W forms' too); x64's copied into it first.
+    RegisterClassA: ['p', (x, wc) => st.wndClass32(x, wc, false, (t) => st.regClassA(x, t))],
+    RegisterClassExA: ['p', (x, wc) => st.wndClass32(x, wc, true, (t) => st.regClassExA(x, t))],
     // A class's WNDCLASSA as it was registered (the system's own: their procedure), or 0 when there is none.
     GetClassInfoA: ['ppp', (x, inst, name, wc) => {
       const key = name < 0x10000 ? name : x.str(name, 256).toLowerCase(), info = st.classInfo.get(key);
@@ -2563,7 +2579,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     // A dialog's keyboard: Enter is the push button with the focus (a message box's Yes), else IDOK; Escape
     // IDCANCEL, each a WM_COMMAND posted to it, and the key taken; anything else is the caller's to dispatch.
     IsDialogMessageA: ['pp', (x, dlg, m) => {
-      const h = x.r32(m), msg = x.r32(m + 4), vk = x.r32(m + 8);
+      const mo = msgAt(x), h = x.r32(m), msg = x.r32(m + mo.msg), vk = x.r32(m + mo.wp);
       if (!win(dlg) || (h !== dlg && !isAncestor(dlg, h))) return 0;
       if (msg === 0x100 && (vk === 0x0d || vk === 0x1b)) {
         const f = win(st.focus), id = vk === 0x1b ? 2 : f && f.parent === dlg && f.cls === 'button' && !(f.style & 0xe) && f.id ? f.id : 1;

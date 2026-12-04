@@ -33,7 +33,7 @@ const PROGRAMS = [
   { name: 'crt', status: 3,
     out: 'printf: -42 str 3000000000 beef z|    7|ab  |\ndoubles: 3.142 0.5 1.234568e+04\nint64: -1234567890123 18000000000000000000 123456789abc\n' +
       'many: 1 2 3 4 5 6 7 8\nsprintf: id-009-2.4 (10)\nqsort: -100 -3 -1 0 2 5 7 8 42 64 99 1099511627776 (compared, stack aligned)\n' +
-      'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\n' },
+      'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\nthread: saw 40, slot was 0, exit 99; main\'s 42, slot 7\n' },
   // A program as MinGW-w64's gcc makes it (tools/win64/build-mingw.sh): its own start-up and main(argc, argv),
   // its printf (MinGW's, through fputc and fwrite on &_iob[1] or __iob_func()), msvcrt's strtoll, qsort,
   // setjmp/longjmp (x64's _JUMP_BUFFER), stdio on a file through getc's macro, a __thread variable;
@@ -49,13 +49,19 @@ const PROGRAMS = [
   { name: 'dlls', dlls: ['mylib.dll', 'plugin.dll'], status: 5, err: 'mirage: GetProcAddress(plugin.dll, nothing): none\n',
     out: 'mylib: attach, loaded statically\nmain: add3 1006, mul64 21000000000, counter 101\nplugin: attach, mylib already there\n' +
       'main: plugin C:\\plugin.dll, sum 1116, no such export 1\nmain: again the same 1, free 1 1\n' },
+  // Stage 3 (MinGW's): two threads with their own __thread copy, a counting semaphore, their results; a window's
+  // class and messages (WNDCLASSW and MSG in x64's layout, the procedure called through x64's convention, LPARAM
+  // signed), GWLP_USERDATA; DirectSound's COM (8-byte vtables and out pointers), a buffer locked where it wraps.
+  { name: 'gui', status: 0, max: 3e7,
+    out: 'threads: main\'s own 5, waiting 0\nthreads: results 120 160, both ran 2, main\'s still 5\nloop: message 1 for the window yes, lParam -5\n' +
+      'proc: WM_USER+1 wp 1234 lp -5 data 4242\nsend: 21\ndsound: lock 96 + 104, written through\n' },
 ];
 // The program's disk: its DLLs (of its width), beside it. Its diagnostics on stderr, either loader's prefix as one.
 const disk = (dir, p) => Object.fromEntries((p.dlls || []).map((n) => [n, new Uint8Array(readFileSync(new URL(`./win64/${dir}${n}`, import.meta.url)))]));
 const norm = (s) => s.replace(/mirage-win(32|64): /g, 'mirage: ');
 for (const engine of ['interp', 'rec']) {
   for (const p of PROGRAMS) {
-    const r = runWin64(exe(p.name), { path: `C:\\${p.name}.exe`, args: p.args || '', files: disk('', p), engine, max: 1e7 });
+    const r = runWin64(exe(p.name), { path: `C:\\${p.name}.exe`, args: p.args || '', files: disk('', p), engine, max: p.max || 1e7 });
     eq(`win64 ${engine}: ${p.name}.exe prints and exits as it must`, [r.ended, r.status, r.out, norm(r.err)], ['exit', p.status, p.out, p.err || '']);
   }
 }

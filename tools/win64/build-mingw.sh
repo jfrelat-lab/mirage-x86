@@ -3,6 +3,7 @@
 # and i386 (tools/win64/x86/), against msvcrt.dll:
 #   src/mingw.c  mingw.exe                           the C runtime: start-up, stdio, setjmp, TLS
 #   src/dlls.c   dlls.exe, mylib.dll, plugin.dll     DLLs of the program's own, imported and loaded
+#   src/gui.c    gui.exe                             threads, a window's messages, DirectSound's COM
 #
 # In a Docker image with Debian bookworm's MinGW-w64 (gcc 12, win32 threads), built from debian:bookworm-slim:
 #   apt-get install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32 binutils-mingw-w64-x86-64 binutils-mingw-w64-i686
@@ -20,6 +21,7 @@ docker run --rm -v "$here/src:/src:ro" -v "$out:/out" -w /tmp mirage-mingw sh -c
     cc=$arch-w64-mingw32-gcc
     o=/out; [ $arch = i686 ] && o=/out/x86
     $cc $flags -o $o/mingw.exe /src/mingw.c -lshell32
+    $cc $flags -o $o/gui.exe /src/gui.c -ldsound -ldxguid
     $cc $flags -DPART_LIB -shared -o $o/mylib.dll /src/dlls.c -Wl,--out-implib,/tmp/libmylib-$arch.a
     $cc $flags -DPART_PLUGIN -shared -o $o/plugin.dll /src/dlls.c /tmp/libmylib-$arch.a
     $cc $flags -o $o/dlls.exe /src/dlls.c /tmp/libmylib-$arch.a
