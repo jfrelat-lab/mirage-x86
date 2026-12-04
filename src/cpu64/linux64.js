@@ -39,8 +39,10 @@ const QUANTUM_CHECK = 1e5;                   // instructions between two looks a
 export class LxMemory {
   constructor(lx, u8) {
     this.lx = lx; this.u8 = u8;
-    this.tlb = new Int32Array(1 << 20);      // frame + 1 per virtual page; 0 = ask lx
-    this.tlbW = new Uint8Array(1 << 20);
+    // Aligned dwords in one access (frames are page-aligned in the machine's RAM; the host is little-endian).
+    this.i32 = new Int32Array(u8.buffer, u8.byteOffset, u8.byteLength >> 2);
+    this.tlb = new Int32Array(1 << 20);      // frame + 1 per virtual page, for reads; 0 = ask lx
+    this.tlbW = new Int32Array(1 << 20);     // the same for writes: 0 also for a read-only page
     this.filled = [];
   }
   flush() { for (const v of this.filled) { this.tlb[v] = 0; this.tlbW[v] = 0; } this.filled.length = 0; }
@@ -50,14 +52,14 @@ export class LxMemory {
     if (!p && va < STACK_TOP && va >= STACK_TOP - STACK_MAX) { lx.mapRange(va, va + PAGE, true); p = lx.pages.get(v); }
     if (!p || p.none || (w && !p.write)) throw new PageFault(a, w);
     if (!this.tlb[v]) this.filled.push(v);
-    this.tlb[v] = p.frame + 1; this.tlbW[v] = p.write ? 1 : 0;
+    this.tlb[v] = p.frame + 1; this.tlbW[v] = p.write ? p.frame + 1 : 0;
     return p.frame + 1;
   }
   p(a, w) {
     if (!(a >= 0 && a < TWO32)) throw new PageFault(a, w);
     const v = a >>> 12;
-    let f = this.tlb[v];
-    if (f === 0 || (w && !this.tlbW[v])) f = this.miss(v, w, a);
+    let f = w ? this.tlbW[v] : this.tlb[v];
+    if (f === 0) f = this.miss(v, w, a);
     return f - 1 + (a & 0xfff);
   }
   r8(a) { return this.u8[this.p(a, false)]; }
@@ -66,6 +68,8 @@ export class LxMemory {
     const o = this.p(a, false), u = this.u8; return u[o] | (u[o + 1] << 8);
   }
   r32(a) {
+    // The fast path: a mapped page, a dword-aligned address, no miss.
+    if ((a & 3) === 0 && a >= 0 && a < TWO32) { const f = this.tlb[a >>> 12]; if (f !== 0) return this.i32[(f - 1 + (a & 0xfff)) >> 2]; }
     if ((a & 0xfff) > 0xffc) return this.r16(a) | (this.r16(a + 2) << 16);
     const o = this.p(a, false), u = this.u8; return u[o] | (u[o + 1] << 8) | (u[o + 2] << 16) | (u[o + 3] << 24);
   }
@@ -75,6 +79,7 @@ export class LxMemory {
     const o = this.p(a, true), u = this.u8; u[o] = v; u[o + 1] = v >> 8;
   }
   w32(a, v) {
+    if ((a & 3) === 0 && a >= 0 && a < TWO32) { const f = this.tlbW[a >>> 12]; if (f !== 0) { this.i32[(f - 1 + (a & 0xfff)) >> 2] = v; return; } }
     if ((a & 0xfff) > 0xffc) { this.w16(a, v); this.w16(a + 2, v >> 16); return; }
     const o = this.p(a, true), u = this.u8; u[o] = v; u[o + 1] = v >> 8; u[o + 2] = v >> 16; u[o + 3] = v >> 24;
   }

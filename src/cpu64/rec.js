@@ -87,6 +87,8 @@ export class Rec64 {
     this.stale = false;               // the running block was dropped by a store into its page
     this.n = 0;                       // instructions the last block function retired
     this.stats = { compiled: 0, dropped: 0, interpBlocks: 0 };
+    // linux64.js's LxMemory: generated code reads and writes aligned dwords through its TLB itself.
+    this.fast = cpu.mem.i32 instanceof Int32Array && cpu.mem.tlb instanceof Int32Array && cpu.mem.tlbW instanceof Int32Array;
     const smc = cpu.smc.bind(cpu);
     cpu.smc = (a, n) => { smc(a, n); this.drop(a, n); };
   }
@@ -165,7 +167,7 @@ export class Rec64 {
     const liveOut = k === K.JCC ? this.liveIn(last.target, until, pages) | this.liveIn(last.next, until, pages)
       : k === K.JMP || k === K.CALL ? this.liveIn(last.target, until, pages)
         : ENDS.has(k) ? ARITH : this.liveIn(last.next, until, pages);
-    const src = gen(ops, start, liveOut);
+    const src = gen(ops, start, liveOut, this.fast);
     b.src = src;
     b.fn = new Function('cpu', 'R', 'OPS', ...HELPER_NAMES, src)(cpu, this, ops, ...HELPER_VALUES);
     this.blocks.set(start, b);
@@ -263,8 +265,12 @@ function strOp(cpu, op) {
  * The source of a block function `(budget, until) -> next RIP`, which leaves in R.n the instructions
  * it retired. OPS[i] is the i-th op (for the interpreter calls).
  */
-export function gen(ops, start, liveOut = ARITH) {
+export function gen(ops, start, liveOut = ARITH, fast = false) {
   const used = new Set();
+  // Dword accesses: with `fast` (linux64.js's LxMemory: a TLB of frame + 1 per page, the RAM as Int32Array),
+  // an aligned access to a page in the TLB is done here; anything else calls the memory.
+  const R32 = (a) => (fast ? `((${a} & 3) === 0 && ${a} >= 0 && ${a} < ${TWO32} && (q = TLB[${a} >>> 12]) !== 0 ? I32[(q - 1 + (${a} & 0xfff)) >> 2] : m.r32(${a}))` : `m.r32(${a})`);
+  const W32 = (a, v) => (fast ? `if ((${a} & 3) === 0 && ${a} >= 0 && ${a} < ${TWO32} && (q = TLBW[${a} >>> 12]) !== 0) I32[(q - 1 + (${a} & 0xfff)) >> 2] = ${v}; else m.w32(${a}, ${v});` : `m.w32(${a}, ${v});`);
   let flagsAll = false;
   // Liveness of the arithmetic flags after each op (all live after the last).
   const live = new Array(ops.length);
@@ -319,14 +325,14 @@ export function gen(ops, start, liveOut = ARITH) {
   /** [lo, hi] variables holding a read of sz at address a. */
   const rd = (a, sz) => {
     const l = T();
-    if (sz === 64) { body.push(`const ${l} = m.r32(${a}), ${l}h = m.r32(${a} + 4);`); return [l, `${l}h`]; }
-    body.push(`const ${l} = m.r${sz}(${a});`);
+    if (sz === 64) { body.push(`const ${l} = ${R32(a)}, ${l}h = ${R32(`(${a} + 4)`)};`); return [l, `${l}h`]; }
+    body.push(`const ${l} = ${sz === 32 ? R32(a) : `m.r${sz}(${a})`};`);
     return [l, '0'];
   };
   let wrIdx = 0;
   /** Statements storing [lo, hi] at a, with the self-modifying-code check; `next` is where to resume. */
   const wr = (a, sz, lo, hi, next) => {
-    const st = sz === 64 ? `m.w32(${a}, ${lo}); m.w32(${a} + 4, ${hi});` : `m.w${sz}(${a}, ${lo});`;
+    const st = sz === 64 ? `${W32(a, lo)} ${W32(`(${a} + 4)`, hi)}` : sz === 32 ? W32(a, lo) : `m.w${sz}(${a}, ${lo});`;
     wrIdx++;
     return `${st} if (${a} < cpu.codeHi && ${a} + 8 > cpu.codeLo) { cpu.smc(${a}, ${sz >> 3}); if (R.stale) { ${exit(String(next), 1)} } }`;
   };
@@ -393,8 +399,8 @@ export function gen(ops, start, liveOut = ARITH) {
   const sseSrc = (op) => {
     if (!op.mem) return [0, 1, 2, 3].map((i) => `X[${op.rm * 4 + i}]`);
     const a = sseAddr(op), t = T(), w = op.mw;
-    const e = w === 16 ? [`m.r32(${a})`, `m.r32(${a} + 4)`, `m.r32(${a} + 8)`, `m.r32(${a} + 12)`]
-      : w === 8 ? [`m.r32(${a})`, `m.r32(${a} + 4)`, '0', '0'] : w === 4 ? [`m.r32(${a})`, '0', '0', '0'] : [`m.r16(${a})`, '0', '0', '0'];
+    const e = w === 16 ? [R32(a), R32(`(${a} + 4)`), R32(`(${a} + 8)`), R32(`(${a} + 12)`)]
+      : w === 8 ? [R32(a), R32(`(${a} + 4)`), '0', '0'] : w === 4 ? [R32(a), '0', '0', '0'] : [`m.r16(${a})`, '0', '0', '0'];
     body.push(`const ${e.map((x, i) => `${t}${i} = ${x}`).join(', ')};`);
     return [0, 1, 2, 3].map((i) => `${t}${i}`);
   };
@@ -414,7 +420,7 @@ export function gen(ops, start, liveOut = ARITH) {
   /** Store the dword expressions `e` at the memory operand; one code check after the last. */
   const sseStore = (op, e) => {
     const a = sseAddr(op), n = 4 * e.length;
-    body.push(`${e.map((x, i) => `m.w32(${i ? `${a} + ${4 * i}` : a}, ${x});`).join(' ')} if (${a} < cpu.codeHi && ${a} + ${n} > cpu.codeLo) { cpu.smc(${a}, ${n}); if (R.stale) { ${exit(String(op.next))} } }`);
+    body.push(`${e.map((x, i) => W32(i ? `(${a} + ${4 * i})` : a, x)).join(' ')} if (${a} < cpu.codeHi && ${a} + ${n} > cpu.codeLo) { cpu.smc(${a}, ${n}); if (R.stale) { ${exit(String(op.next))} } }`);
   };
   /** Write lanes of XMM d from expressions (all read first when `cross`, so d may be among them). */
   const xset = (d, e, cross) => {
@@ -436,7 +442,7 @@ export function gen(ops, start, liveOut = ARITH) {
       case 'movhp_st': sseStore(op, [`X[${D + 2}]`, `X[${D + 3}]`]); return;
       case 'movd_x': {                                                // MOVD/MOVQ xmm, r/m
         let l, h;
-        if (op.mem) { const a = ea(op), t = T(); body.push(`const ${t} = m.r32(${a}), ${t}h = ${op.sz === 64 ? `m.r32(${a} + 4)` : '0'};`); l = t; h = `${t}h`; }
+        if (op.mem) { const a = ea(op), t = T(); body.push(`const ${t} = ${R32(a)}, ${t}h = ${op.sz === 64 ? R32(`(${a} + 4)`) : '0'};`); l = t; h = `${t}h`; }
         else [l, h] = getReg(op.rm, op.sz);
         xset(d, [l, h, '0', '0']); return;
       }
@@ -848,11 +854,11 @@ export function gen(ops, start, liveOut = ARITH) {
   const rl = regs.map((n) => `L${n} = rl[${n}]; H${n} = rh[${n}];`).join(' ') + ' F = cpu.flags;';
   void flagsAll;
   const code = body.join('\n').replace(/\bWB;/g, wb).replace(/\bRL;/g, rl);
-  return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8;
+  return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8, TLB = m.tlb, TLBW = m.tlbW, I32 = m.i32;
 const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));
 return function block(budget, until) {
   ${decl}
-  let F = cpu.flags, i = 0, c = 0;
+  let F = cpu.flags, i = 0, c = 0, q = 0;
   try {
     for (;;) {
 ${code}
