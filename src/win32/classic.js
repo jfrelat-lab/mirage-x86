@@ -242,22 +242,6 @@ export function classicApis({ st, wm }) {
     GetLogicalDrives: ['', () => 4], GetThreadPriority: ['p', () => 0], FlushInstructionCache: ['ppu', () => 1],
     GetProcessVersion: ['u', () => 0x00040000],                         // Windows 95's 4.0, for every process
     AreFileApisANSI: ['', () => 1],                                     // the file functions' strings: the ANSI code page
-    // Vectored exception handlers: kept, a handle each; no exception reaches them yet.
-    AddVectoredExceptionHandler: ['up', (x, first, fn) => { (st.veh ||= []).push(fn); return 0x7e000000 + st.veh.length; }],
-    RemoveVectoredExceptionHandler: ['p', () => 1],
-    // Slim reader/writer locks: the word 0 free, 80000000h + the thread's id held exclusively, else the number
-    // of readers. Taken by another thread, the caller waits (a millisecond, then asks again), as for a critical section.
-    // AttachConsole: no parent's console to join (ERROR_INVALID_HANDLE), as a program started from Explorer.
-    // GetProcessAffinityMask: one processor (DWORD_PTR masks, pointer-sized).
-    GetProcessAffinityMask: ['ppp', (x, h, pm, sm) => { if (pm) x.abi.wr(pm, 1); if (sm) x.abi.wr(sm, 1); return 1; }],
-    AttachConsole: ['u', (x) => { (st.lastError ||= new Map()).set(x.lx.pid, 6); return 0; }],
-    InitializeSRWLock: ['p', (x, p) => { x.w32(p, 0); return 0; }],
-    AcquireSRWLockExclusive: ['p', (x, p) => { if (x.r32(p)) return x.waitUntil(x.lx.mono() + 0.001); x.w32(p, (0x80000000 | x.lx.pid) >>> 0); return 0; }],
-    TryAcquireSRWLockExclusive: ['p', (x, p) => { if (x.r32(p)) return 0; x.w32(p, (0x80000000 | x.lx.pid) >>> 0); return 1; }],
-    ReleaseSRWLockExclusive: ['p', (x, p) => { x.w32(p, 0); return 0; }],
-    AcquireSRWLockShared: ['p', (x, p) => { const v = x.r32(p); if (v & 0x80000000) return x.waitUntil(x.lx.mono() + 0.001); x.w32(p, v + 1); return 0; }],
-    TryAcquireSRWLockShared: ['p', (x, p) => { const v = x.r32(p); if (v & 0x80000000) return 0; x.w32(p, v + 1); return 1; }],
-    ReleaseSRWLockShared: ['p', (x, p) => { x.w32(p, Math.max(0, x.r32(p) - 1)); return 0; }],
     // GetCompressedFileSizeA(name, &high): the size on disk -- a file's own, none compressed (INVALID_FILE_SIZE when there is none).
     GetCompressedFileSizeA: ['pp', (x, p, hi) => { const f = st.diskFile(x.str(p)); if (hi) x.w32(hi, 0); return f ? f.size : -1; }],
     lstrlenA: ['p', (x, p) => (p ? x.str(p).length : 0)],

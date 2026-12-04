@@ -435,8 +435,8 @@ instructions it reaches SDL2's start-up.
 
 New stubs on the way:
 - `rand_s`, `__p__fmode`, `_set_invalid_parameter_handler`;
-- vectored handlers (registered, never called);
-- SRW locks, `GetProcessAffinityMask`, `AttachConsole`;
+
+- `GetProcessAffinityMask` writing pointer-width masks (the SRW locks and the rest come from main's `mingw.js`);
 - ucrtbase's `__p__acmdln` and `_ismbblead`.
 
 `GetTickCount64` and `GetSystemTimePreciseAsFileTime` are still missing. The run then faults in

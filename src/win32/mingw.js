@@ -83,7 +83,7 @@ export function mingwApis({ st, kernel32, send }) {
     GetConsoleOutputCP: ['', () => 437], GetConsoleCP: ['', () => 437],
     GetNativeSystemInfo: ['p', (x, p) => A(kernel32, 'GetSystemInfo')(x, p)],
     // One processor, the process's and the system's.
-    GetProcessAffinityMask: ['ppp', (x, h, a, b) => { if (a) x.w32(a, 1); if (b) x.w32(b, 1); return 1; }],
+    GetProcessAffinityMask: ['ppp', (x, h, a, b) => { if (a) x.abi.wr(a, 1); if (b) x.abi.wr(b, 1); return 1; }],   // DWORD_PTR masks
     WaitForMultipleObjectsEx: ['upiuu', (x, n, hs, all, ms) => A(kernel32, 'WaitForMultipleObjects')(x, n, hs, all, ms)],
     DebugBreak: ['', (x) => { x.win.say('DebugBreak'); return 0; }],
     /*
