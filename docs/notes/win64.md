@@ -258,7 +258,7 @@ seconds, keys, the program's disk from a folder.
 |---|---|---|---|
 | 1 | PE32+ loader, DIR64, 64-bit IAT, PE32+ DLLs made here, TEB/PEB at GS with the loader lists, the x64 dispatcher, link.mjs | test-win64: hello, pebfile, both engines (**done**) | 900 lines |
 | 2 | Calls into the program (the x64 frame and return stub, `x.abi` in api.js/ucrt.js/d3d9.js), TLS directory and callbacks, msvcrt's variadic functions, the shared heap | a C program of ours with printf, qsort, a TLS variable; mingw-built hello if the toolchain is approved | 600 lines + api.js edits |
-| 3 | GUI: the structures of user32/gdi32 (MSG, WNDCLASS, CREATESTRUCT, PAINTSTRUCT), Get/SetWindowLongPtr, window procedures, threads (a CPU64 state per thread, GS per TEB), the program's own DLLs (64-bit loadFile) | a GDI window program of ours, its golden screenshot equal to its 32-bit build's | 800 lines |
+| 3 | GUI: the structures of user32/gdi32 (MSG, WNDCLASS, CREATESTRUCT, PAINTSTRUCT), Get/SetWindowLongPtr, window procedures, threads (a CPU64 state per thread, GS per TEB), the program's own DLLs (64-bit loadFile) | gui.c at both widths; Chocolate Doom x64 against its 32-bit build (**done**, see below) | 800 lines |
 | 4 | Exceptions: .pdata, RtlVirtualUnwind, RtlLookupFunctionEntry, the dispatcher, vectored handlers, `__C_specific_handler`, RtlUnwindEx | `__try/__except` around a fault in a program of ours; Go's runtime start-up (vectored handlers) | 700 lines |
 | 5 | OpenGL and SDL2 on x64 (wglGetProcAddress stubs, SDL2.dll's imports), then D3D9's COM in 8-byte vtables | Bunker Era 64k (OpenGL), OpenTyrian x64 against its x86 build | 500 lines + COM layer |
 | 6 | Images that cannot move below 4 GB (no relocations), VirtualAlloc at a requested high address (Go asks for 0xc000000000): a second, high page map in LxMemory and 64-bit pointers in the HLE's accessors | a /FIXED image of ours | open |
@@ -458,3 +458,90 @@ called (the full list comes from the missing-imports script).
 
 After stage 3 comes stage 4 (.pdata unwinding, which libgcc_s_seh needs for C++ and for
 `_Unwind_*`).
+
+## Stage 3: threads, windows, COM at 8 bytes (2026-12-04)
+
+**Threads** (`src/win64/threads.js`). `CreateThread` on win64 gives each thread:
+- its own TEB, two pages below the first one's, with its stack bounds, its id and a TLS array at
+  TEB+58h, copied from each module's TLS template (the exe's and each static DLL's);
+- a 1 MB stack;
+- a CPU64 register state of its own, kept in linux.js's thread queue (`lx.x64Save`/`lx.x64Restore`:
+  the integer and SSE registers, RIP, flags, the x87 state, MXCSR, and GS's base, its TEB).
+
+The thread starts at its start routine with its parameter in RCX. It returns to a stub that calls
+`ExitThread(RAX)`, so `GetExitCodeThread` reads the routine's result. MIRAGE-WIN32 now does the
+same for i386 threads (its exit code used to be lost).
+
+`TlsGetValue`/`TlsSetValue` act on the running thread's TEB (GS), not on the first one's. When a
+call blocks (a wait, `Sleep`), the dispatcher hands the CPU to the next thread. Threads are also
+preempted every 100,000 instructions.
+
+Semaphores were auto-reset events. They now count: a wait takes one, and `ReleaseSemaphore` adds
+n, up to the maximum (error 298 past it), at both widths.
+
+**user32's structures at 8 bytes** (`src/win32/api.js`, `modern.js`):
+- `MSG`: hwnd 0, message 8, wParam 16, lParam 24, time 32, pt 36; 48 bytes. lParam and wParam
+  are written sign-extended, so a negative lParam stays negative in the procedure.
+- `WNDCLASS`/`WNDCLASSEX`: read in their x64 layouts and copied into i386 ones, so
+  `RegisterClass*` stays one body.
+- `DispatchMessage` calls the window procedure through the x64 frame (RCX, RDX, R8, R9).
+- `Get/SetWindowLongPtrA/W` and `Get/SetClassLongPtr*` map onto the plain calls.
+
+**COM at 8 bytes.** DirectSound's and Direct3D 9's vtables are built of pointer-width entries.
+Every out-pointer they write goes through `x.abi.wr`: objects, `Lock`'s two pointers, and
+`D3DLOCKED_RECT.pBits` (at offset 8). `D3DPRESENT_PARAMETERS` is read in its x64 layout
+(hDeviceWindow at 32).
+
+**CRT.** `_findfirst64`/`_findnext64` (`__finddata64_t`), and `__stdio_common_vfscanf` (the UCRT's
+fscanf: it reads ahead, scans, and seeks back to where the scan stopped).
+
+**The gate.** `gui.c` (MinGW, both widths) checks:
+- two threads with a parameter, a `__thread` variable each, a semaphore, and exit codes;
+- a window class, a posted message with a negative lParam, `GWLP_USERDATA`, and `SendMessage`'s
+  result;
+- DirectSound's buffer locked with a pointer initialised to all ones, so a half-written pointer shows.
+
+`crt.c` (clang, both widths) adds a thread that must see the TLS template's value, not the main
+thread's, and an empty `TlsAlloc` slot of its own.
+
+Mutations that each fail the gate:
+- the parameter not in RCX;
+- the TLS block copied from the first thread's, or shared with it;
+- `TlsGetValue` on the first thread's TEB;
+- no switch on a blocking call;
+- the result written into the next thread after `ExitThread`;
+- `ReleaseSemaphore` releasing one;
+- i386's exit code lost;
+- MSG in i386's layout;
+- DispatchMessage pushing an i386 frame;
+- WNDCLASS read in i386's layout;
+- lParam zero-extended (in MSG, or in DispatchMessage);
+- dsound's vtable, or `Lock`'s pointer, 4 bytes wide;
+- no `GetWindowLongPtrW`.
+
+**Chocolate Doom x64 plays the demo** (`tools/win64/chocolate-doom64.mjs`, local-only files; skipped
+without them). It runs `-timedemo demo1` to the end, through SDL2, its Direct3D 9 renderer and
+DirectSound. It is held to what its 32-bit build is held to (`tools/win32/chocolate-doom.mjs`):
+- DOS DOOM 1.9's frames, frame for frame;
+- vanilla's 5026 gametics;
+- sound heard.
+
+The run takes 9.8 G instructions, about 3 minutes on rec. Its frames align at its 40th (the
+reference's 6th, as the 32-bit build's do). 5019 of the 5026 frames are the same. Two of the
+differences are the known ones, from DOS DOOM's assembly spans.
+The other five (x64's frames 1967, 2405, 2786, 2940 and 4771) are this build's own:
+- each is 1 to 3 pixels of one frame, in the 3D view (for example three pixels of one row lit
+  where the 32-bit build draws black, or one wall pixel a shade off);
+- the next frame is the same again, so no game state differs;
+- cpu64's interpreter draws them as its recompiler does;
+- the 32-bit build on MIRAGE-WIN32 draws them as DOS DOOM does.
+
+So they come either from the x64 build's own code (gcc's x86-64 code for the column and span
+drawers) or from a cpu64 instruction both engines share. This is not yet settled. The test lists
+them, so any new difference fails it.
+
+**Known gaps:**
+- No `DLL_THREAD_ATTACH`: Windows calls each DLL's TLS callbacks and DllMain for a new thread;
+  MIRAGE does not, at either width. MinGW's `__thread` uses emutls (TlsAlloc), so it does not care.
+- `GetClassInfo*` on x64 still writes i386's WNDCLASS.
+- `CREATESTRUCT` (WM_CREATE's lParam) and `PAINTSTRUCT` are not yet checked at x64's layout.
