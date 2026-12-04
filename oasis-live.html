@@ -39,6 +39,13 @@
   .ed-hl .k { color: #c792ea; } .ed-hl .s { color: #a5d6a7; } .ed-hl .n { color: #f78c6c; } .ed-hl .m { color: #6f7f88; font-style: italic; }
   button.preview { background: #1f3b31; border-color: #3f7a63; } #ports:empty { display: none; }
   .acts { margin-left: auto; display: flex; gap: 4px; } .acts button { font-size: 12px; padding: 2px 7px; } .lbl { color: #8aa59a; font-size: 13px; }
+  /* The files: their tree beside the editor, the open ones as tabs. */
+  .files { flex: 1; min-height: 0; display: flex; gap: 6px; } .files #src { flex: 1; min-width: 0; }
+  #tree { width: 170px; flex: none; overflow: auto; background: #0a1016; border: 1px solid #1d2a33; border-radius: 6px; padding: 4px 0; font-size: 13px; }
+  #tree button { display: block; width: 100%; text-align: left; border: none; border-radius: 0; background: none; padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tree button:hover { background: #131c24; } #tree button[aria-pressed="true"] { background: #1f3b31; } #tree .dir { color: #8aa59a; } #tree .dirty { color: #e3b341; }
+  .tab { display: inline-flex; } .tab button[data-file] { border-radius: 5px 0 0 5px; } .tab .close { border-left: none; border-radius: 0 5px 5px 0; padding: 4px 6px; color: #8aa59a; }
+  @media (max-width: 800px) { #tree { width: 120px; } }
   #status { color: #8aa59a; font-size: 13px; } #screen { display: none; }
 </style>
 </head>
@@ -50,7 +57,7 @@
 <main>
   <section class="pane"><div class="row"><div id="tabs"></div><button id="newFile" title="Another file in /w">+</button>
     <span class="acts"><button id="runFile"></button><button id="renameFile" title="Rename this file">Rename</button><button id="deleteFile" title="Delete this file">Delete</button></span></div>
-    <div id="src"></div></section>
+    <div class="files"><nav id="tree" aria-label="Files"></nav><div id="src"></div></div></section>
   <section class="pane"><div class="row"><label for="cmd" class="lbl">Command</label><input id="cmd" placeholder="node main.js" title="What Run runs, in /w -- node server.js, npm start, sh build.sh" aria-label="The command run in /w"><button id="run" title="Save every file into /w, then run the command (⌘/Ctrl+Enter); ⌘/Ctrl+S saves the file in front">Run</button><button id="stop" title="^C to what runs in the terminal">Stop</button></div><div id="ports" class="row"></div>
     <div id="term"></div><div id="status">loading…</div><canvas id="screen" width="640" height="400"></canvas></section>
 </main>

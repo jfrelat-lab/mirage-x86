@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-04
 
 - OASIS Live opens a project's folder from your computer, picked or dropped on the page.
+- OASIS Live has a file tree; a project opens on its package.json and its main file.
 
 ## 2026-12-03
 

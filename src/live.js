@@ -131,7 +131,7 @@ const trees = new Map();                                             // image na
  */
 const fromExample = (k) => { const f = { example: k, auto: true, ...structuredClone(EXAMPLES[k]) }; f.saved = { ...f.files }; return f; };
 const load = () => { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.files) { if (!s.saved) s.saved = { ...s.files }; return s; } } catch {} return fromExample('node/hello'); };
-const keep = () => { try { localStorage.setItem(STORE, JSON.stringify(files)); return true; } catch { return false; } };
+const keep = () => { try { files.active = active; localStorage.setItem(STORE, JSON.stringify(files)); return true; } catch { return false; } };
 /** Into the machine: `names` (all by default) saved, then written there; the tabs' dots follow. */
 const save = (names = Object.keys(files.files)) => {
   for (const n of names) if (n in files.files) files.saved[n] = files.files[n];
@@ -140,15 +140,82 @@ const save = (names = Object.keys(files.files)) => {
 };
 const unsaved = (n) => files.files[n] !== files.saved[n];
 
+/*
+ * THE FILES: a tree of them all (folders folded and unfolded), and tabs for those open. What opens first
+ * is the project's package.json and its main file -- all of an example's few.
+ */
+const folded = new Set();
+const base = (n) => n.slice(n.lastIndexOf('/') + 1);
+function mainFile(f = files.files) {
+  let pkg = null; try { pkg = JSON.parse(f['package.json'] || 'null'); } catch { /* not JSON yet */ }
+  const norm = (n) => n && n.replace(/^\.\//, '');
+  const cands = [];
+  if (pkg) {
+    const sc = pkg.scripts || {};
+    for (const s of [sc.start, sc.dev]) { const m = s && /\b(?:node|nodemon|tsx|ts-node)\b(?:\s+--?[\w=.-]+)*\s+([\w./-]+\.(?:[cm]?js|ts))\b/.exec(s); if (m) cands.push(norm(m[1])); }
+    if (typeof pkg.main === 'string') cands.push(norm(pkg.main), norm(pkg.main) + '.js', norm(pkg.main) + '/index.js');
+  }
+  for (const d of ['', 'src/']) for (const b of ['index', 'main', 'app', 'server']) for (const e of ['.js', '.mjs', '.ts']) cands.push(d + b + e);
+  cands.push('index.html');
+  return cands.find((n) => n in f) || null;
+}
+function openDefault() {
+  const names = Object.keys(files.files);
+  files.open = names.length <= 4 ? names : [...new Set(['package.json', mainFile()].filter((n) => n && n in files.files))];
+  if (!files.open.length) files.open = names.slice(0, 1);
+  active = files.open.find((n) => n !== 'package.json') || files.open[0];
+}
+function openFile(n) { if (!files.open.includes(n)) files.open.push(n); active = n; keep(); showTabs(); }
+function closeFile(n) {
+  const i = files.open.indexOf(n); if (i < 0) return;
+  files.open.splice(i, 1);
+  if (active === n) active = files.open[Math.min(i, files.open.length - 1)] || null;
+  keep(); showTabs();
+}
+function showTree() {
+  const root = { dirs: new Map(), files: [] };
+  for (const n of Object.keys(files.files)) {
+    const parts = n.split('/'); let d = root, path = '';
+    for (const p of parts.slice(0, -1)) { path += p + '/'; if (!d.dirs.has(p)) d.dirs.set(p, { dirs: new Map(), files: [], path }); d = d.dirs.get(p); }
+    d.files.push(n);
+  }
+  const out = [];
+  const walk = (d, depth) => {
+    for (const [name, sub] of [...d.dirs].sort(([a], [b]) => a.localeCompare(b))) {
+      const b = document.createElement('button'); b.className = 'dir'; b.dataset.dir = sub.path; b.style.paddingLeft = (6 + depth * 12) + 'px';
+      b.textContent = (folded.has(sub.path) ? '▸ ' : '▾ ') + name;
+      b.onclick = () => { if (folded.has(sub.path)) folded.delete(sub.path); else folded.add(sub.path); showTree(); };
+      out.push(b);
+      if (!folded.has(sub.path)) walk(sub, depth + 1);
+    }
+    for (const n of d.files.sort((a, b) => base(a).localeCompare(base(b)))) {
+      const b = document.createElement('button'); b.dataset.file = n; b.style.paddingLeft = (18 + depth * 12) + 'px';
+      b.textContent = base(n); b.setAttribute('aria-pressed', String(n === active));
+      b.appendChild(document.createElement('span')).className = 'dirty';
+      b.onclick = () => openFile(n);
+      out.push(b);
+    }
+  };
+  walk(root, 0);
+  $('tree').replaceChildren(...out);
+}
 function showTabs() {
-  const bar = $('tabs');
-  bar.replaceChildren(...Object.keys(files.files).map((n) => {
-    const b = document.createElement('button'); b.dataset.file = n; b.textContent = n; b.setAttribute('aria-pressed', String(n === active));
+  if (!files.open) openDefault();
+  files.open = files.open.filter((n) => n in files.files);
+  if (active && !(active in files.files)) active = null;
+  if (!active && files.open.length) active = files.open[0];
+  $('tabs').replaceChildren(...files.open.map((n) => {
+    const t = document.createElement('span'); t.className = 'tab';
+    const b = t.appendChild(document.createElement('button')); b.dataset.file = n; b.textContent = base(n); b.setAttribute('aria-pressed', String(n === active));
     b.appendChild(document.createElement('span')).className = 'dirty';
-    b.onclick = () => { active = n; showTabs(); }; return b;
+    b.onclick = () => { active = n; showTabs(); };
+    const x = t.appendChild(document.createElement('button')); x.className = 'close'; x.textContent = '×'; x.title = `Close ${n}`;
+    x.onclick = () => closeFile(n);
+    return t;
   }));
+  showTree();
   markTabs();
-  editor.lang = langOf(active); editor.value = files.files[active] ?? '';
+  editor.lang = langOf(active || ''); editor.value = active ? files.files[active] ?? '' : '';
   $('cmd').value = files.run;
   fileActions();
 }
@@ -192,7 +259,7 @@ async function boot(name) {
 }
 /** The editor's files in the machine's /w, as they are now: written, and those gone from the editor removed. */
 function markTabs() {
-  for (const b of $('tabs').children) {
+  for (const b of document.querySelectorAll('#tabs button[data-file], #tree button[data-file]')) {
     const d = unsaved(b.dataset.file);
     b.lastChild.textContent = d ? ' ●' : '';
     b.title = d ? `${b.dataset.file}: not saved into the machine yet (${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'}S, or Run)` : b.dataset.file;
@@ -308,9 +375,9 @@ async function openFiles(list, replace) {
     if (running && !running.lx.done) { await interrupt(running); term.clear(); type(running, '\r'); }
     files = { example: '', auto: true, image: files.image || 'linux/oasis-node', run: '', files: sorted, saved: {} };
     $('example').value = '';
-    active = ['package.json', 'index.js', 'main.js', 'app.js', 'server.js'].find((k) => k in got) || Object.keys(got).sort()[0];
+    folded.clear(); openDefault();
   } else {
-    Object.assign(files.files, sorted); files.example = ''; $('example').value = ''; active = Object.keys(got)[0];
+    Object.assign(files.files, sorted); files.example = ''; $('example').value = ''; for (const n of Object.keys(sorted)) if (!files.open.includes(n)) files.open.push(n); active = Object.keys(sorted)[0];
   }
   follow(); save(); showTabs();
   const lost = keep() ? '' : ' Too large to be kept by the page: a reload loses it.';
@@ -337,17 +404,17 @@ function fileActions() {
     files.files = Object.fromEntries(Object.entries(files.files).map(([k, v]) => [k === n ? to : k, v]));
     files.saved = Object.fromEntries(Object.entries(files.saved).map(([k, v]) => [k === n ? to : k, v]));
     if (!files.auto) files.run = files.run.replace(new RegExp(`(^|\\s)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`), `$1${to}`);
-    active = to; follow(); save([]); showTabs();
+    files.open = files.open.map((k) => (k === n ? to : k)); active = to; follow(); save([]); showTabs();
   };
   $('deleteFile').disabled = Object.keys(files.files).length < 2;
   $('deleteFile').onclick = () => {
     if (!confirm(`Delete ${n}?`)) return;
-    delete files.files[n]; active = Object.keys(files.files)[0]; follow(); save([]); showTabs();
+    delete files.files[n]; closeFile(n); follow(); save([]); showTabs();
   };
 }
 
 export function startLive() {
-  files = load(); active = Object.keys(files.files)[0];
+  files = load(); if (files.open) active = files.active in files.files ? files.active : files.open[0]; else openDefault();
   const pick = $('example');
   for (const k of Object.keys(EXAMPLES)) pick.add(new Option(k, k));
   pick.value = files.example || '';
@@ -355,11 +422,11 @@ export function startLive() {
   pick.onchange = async () => {
     if (!EXAMPLES[pick.value]) return;
     if (running && !running.lx.done) { await interrupt(running); term.clear(); type(running, '\r'); }
-    files = fromExample(pick.value); active = Object.keys(files.files)[0]; save(); showTabs();
+    files = fromExample(pick.value); folded.clear(); openDefault(); save(); showTabs();
   };
-  editor = makeEditor($("src"), { onChange: (v) => { files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } if (active === 'package.json') follow(); keep(); markTabs(); } });
+  editor = makeEditor($("src"), { onChange: (v) => { if (!active) return; files.files[active] = v; if (files.example) { files.example = ''; pick.value = ''; } if (active === 'package.json') follow(); keep(); markTabs(); } });
   $('cmd').oninput = () => { files.auto = !$('cmd').value.trim(); files.run = $('cmd').value; keep(); };
-  $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; active = n; follow(); save([n]); showTabs(); };
+  $('newFile').onclick = () => { const n = prompt('File name (in /w):', 'lib.js'); if (!n || files.files[n] !== undefined) return; files.files[n] = ''; files.open.push(n); active = n; follow(); save([n]); showTabs(); };
   $('run').onclick = run; $('stop').onclick = stop;
   const picked = (el, replace) => { el.onchange = () => { const l = [...el.files].map((f) => ({ path: f.webkitRelativePath || f.name, file: f })); el.value = ''; openFiles(l, replace).catch((e) => status(String(e.message || e))); }; };
   picked($('pickFolder'), true); picked($('pickFiles'), false);
@@ -373,7 +440,7 @@ export function startLive() {
   });
   document.addEventListener('keydown', (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); run(); }
-    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 's') { ev.preventDefault(); save([active]); }   // the browser's Save Page, not wanted here
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 's') { ev.preventDefault(); if (active) save([active]); }   // the browser's Save Page, not wanted here
   });
   term = new Term($('term'), { onInput: (b) => { if (running && !running.lx.done) type(running, b); } });
   showTabs();
