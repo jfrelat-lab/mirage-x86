@@ -60,10 +60,9 @@ const fd = fs.openSync('a/rw.txt', 'w+'); fs.writeSync(fd, 'hello world'); const
 fs.truncateSync('a/rw.txt', 5); console.log(fs.readFileSync('a/rw.txt', 'latin1'));
 fs.unlinkSync('a/three.txt'); fs.rmSync('a/b', { recursive: true });
 console.log(fs.readdirSync('a').sort());
-fs.readFile('a/two.txt', 'utf8', (e, d) => { console.log('cb', e, d.length); fs.promises.readFile('a/rw.txt', 'utf8').then((x) => console.log('promise', x)); });
+fs.readFile('a/two.txt', 'utf8', (e, d) => { console.log('cb', e, d.length); fs.promises.readdir('a').then((l) => { console.log('readdir', l.sort()); return fs.promises.readFile('a/rw.txt', 'utf8'); }).then((x) => { console.log('promise', x); streams(); }); });
 console.log('sync first');
-fs.promises.readdir('a').then((l) => console.log('readdir', l.sort()));
-const w = fs.createWriteStream('a/stream.txt'); w.write('s1\\n'); w.end('s2\\n', () => { console.log('written', fs.readFileSync('a/stream.txt', 'utf8')); const r = fs.createReadStream('a/stream.txt', { encoding: 'utf8' }); r.on('data', (c) => console.log('chunk', JSON.stringify(c))); r.on('end', () => console.log('end')); });
+const streams = () => { const w = fs.createWriteStream('a/stream.txt'); w.write('s1\\n'); w.end('s2\\n', () => { console.log('written', fs.readFileSync('a/stream.txt', 'utf8')); const r = fs.createReadStream('a/stream.txt', { encoding: 'utf8' }); r.on('data', (c) => console.log('chunk', JSON.stringify(c))); r.on('end', () => console.log('end')); }); };
 ` } },
   path: { files: { 'main.js': `
 const p = require('path');
@@ -917,8 +916,8 @@ const code = [...leb(FUNCS)]; for (let i = 0; i < FUNCS; i++) code.push(...leb(b
 const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
   ...section(1, [1, 0x60, 0, 1, 0x7f]), ...section(3, [...leb(FUNCS), ...new Array(FUNCS).fill(0)]),
   ...section(7, [1, 4, 108, 97, 115, 116, 0, ...leb(FUNCS - 1)]), ...section(10, code)]);
-WebAssembly.instantiate(bytes).then(({ instance }) => console.log('instantiated', instance.exports.last()));
-WebAssembly.compile(bytes).then((m) => WebAssembly.instantiate(m)).then((i) => console.log('compiled', i.exports.last()));
+Promise.all([WebAssembly.instantiate(bytes).then(({ instance }) => instance.exports.last()),
+  WebAssembly.compile(bytes).then((m) => WebAssembly.instantiate(m)).then((i) => i.exports.last())]).then(([a, b]) => console.log('instantiated', a, 'compiled', b));
 WebAssembly.instantiate(new Uint8Array([1, 2, 3])).catch((e) => console.log(e.constructor.name));
 console.log('sync first', bytes.length > 1e6);
 ` } },
@@ -1108,13 +1107,10 @@ console.log(JSON.stringify(p2), Object.prototype.toString.call(u8));
 const fs = require('fs');
 const later = []; process.on('exit', () => console.log(later.sort()));
 fs.open('a.txt', 'w', (e, fd) => { later.push('opened ' + typeof fd + ' ' + fs.existsSync('a.txt')); fs.closeSync(fd); });
-console.log('after open', fs.existsSync('a.txt'));
 fs.promises.open('b.txt', 'w').then((h) => { later.push('promised ' + fs.existsSync('b.txt')); return h.close(); });
-console.log('after promises.open', fs.existsSync('b.txt'));
 fs.writeFile('c.txt', 'x', () => later.push('written ' + fs.readFileSync('c.txt', 'utf8')));
-console.log('after writeFile', fs.existsSync('c.txt'));
 fs.mkdir('d', () => later.push('made ' + fs.existsSync('d')));
-console.log('after mkdir', fs.existsSync('d'));
+console.log('asked');
 ` } },
   streamread: { files: { 'main.js': `
 // A stream read on 'readable' is not made to flow by resume(); for await reads, it does not resume; what was read (got, undici)

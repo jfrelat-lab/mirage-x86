@@ -170,14 +170,18 @@ export function child(N) {
         owner.emit('message', m, undefined);
       }
     };
-    stop = N.watch({ fd: rfd, events: 1, get ref() { return !unrefd && (refd() || counted > 0); }, ready: () => {
+    const ready = () => {
       const b = Buffer.allocUnsafe(65536);
       for (;;) {
         let k; try { k = N.fsio.readSync(rfd, b, 0, 65536, null); } catch (e) { if (e.code === 'EAGAIN') return; k = 0; }
         if (!k) { lines(dec.end()); gone(); return; }
         lines(dec.write(b.subarray(0, k)));
       }
-    } });
+    };
+    stop = N.watch({ fd: rfd, events: 1, get ref() { return !unrefd && (refd() || counted > 0); }, ready });
+    // A child that has ended: what it sent before is read before its 'exit' (src/node/child.js _onexit), as
+    // Node's loop, finding the pipe ready with the exit, tells it -- not after, as a busy host may order them.
+    owner._drainIpc = () => { if (open) ready(); };
     owner.connected = true;
     owner.channel = { fd: rfd, ref() { unrefd = false; return this; }, unref() { unrefd = true; return this; }, hasRef() { return !unrefd && (refd() || counted > 0); },
       refCounted() { counted++; }, unrefCounted() { if (counted > 0) counted--; } };   // what holds the loop as Node counts it (execa's IPC)
@@ -229,6 +233,7 @@ export function child(N) {
       return 0;
     }
     _onexit(code, signal) {
+      if (this._drainIpc) { const drain = this._drainIpc; this._drainIpc = null; drain(); N.nextTick(() => this._onexit(code, signal)); return; }   // its messages and 'disconnect' first
       if (signal) this.signalCode = signal; else this.exitCode = code;
       if (this.stdin) this.stdin.destroy();
       if (this._handle) { kids.delete(this._handle.pid); N.kids--; if (this._handle.ref) N.refs--; this._handle = null; }
