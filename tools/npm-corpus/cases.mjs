@@ -876,8 +876,10 @@ Object.assign(CASES, {
     'p/pnpm-workspace.yaml': "packages:\n  - 'packages/*'\nstoreDir: ../.pnpm-store\n",
   }, { a: 'workspace:*', b: 'workspace:*' }),
   run: 'cd p && npx pnpm install --reporter=silent && node main.js && for l in node_modules/semver node_modules/@demo/b packages/b/node_modules/@demo/a; do readlink $l; done && ls node_modules/.pnpm | sort && test -f pnpm-lock.yaml && echo lock && npx pnpm --filter @demo/b exec node -e "console.log(require(\'@demo/a\').word(\'w\'))"', norm: [['Done in [0-9.]+m?s', 'Done']] },
+  // yarn 1's exec joins its arguments into a shell line, so node starts with no script and reads its stdin:
+  // an empty pipe on the host, the terminal in a page, where node opens its REPL and waits -- hence </dev/null
   'yarn-classic': { deps: { yarn: '1.22.22' }, files: pmFiles({}),
-    run: 'cd p && npx yarn install --silent --no-progress --non-interactive --cache-folder ../.yarn-cache && node main.js && ls node_modules | sort && readlink node_modules/@demo/b && test -f yarn.lock && echo lock && npx yarn --silent workspace @demo/b exec node -e "console.log(require(\'@demo/a\').word(\'w\'))"', norm: [['Done in [0-9.]+m?s', 'Done']], secs: 900 },
+    run: 'cd p && npx yarn install --silent --no-progress --non-interactive --cache-folder ../.yarn-cache && node main.js && ls node_modules | sort && readlink node_modules/@demo/b && test -f yarn.lock && echo lock && npx yarn --silent workspace @demo/b exec node -e "console.log(require(\'@demo/a\').word(\'w\'))" < /dev/null', norm: [['Done in [0-9.]+m?s', 'Done']], secs: 900 },
   'yarn-berry': { deps: { '@yarnpkg/cli-dist': '4.19.0' }, files: pmFiles({
     'p/yarn.lock': '', 'p/.yarnrc.yml': 'nodeLinker: node-modules\nenableTelemetry: false\nenableGlobalCache: false\ncacheFolder: ../.yarn-berry-cache\nenableProgressBars: false\n',
   }, { a: 'workspace:*', b: 'workspace:*' }),
