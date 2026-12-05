@@ -259,8 +259,8 @@ seconds, keys, the program's disk from a folder.
 | 1 | PE32+ loader, DIR64, 64-bit IAT, PE32+ DLLs made here, TEB/PEB at GS with the loader lists, the x64 dispatcher, link.mjs | test-win64: hello, pebfile, both engines (**done**) | 900 lines |
 | 2 | Calls into the program (the x64 frame and return stub, `x.abi` in api.js/ucrt.js/d3d9.js), TLS directory and callbacks, msvcrt's variadic functions, the shared heap | a C program of ours with printf, qsort, a TLS variable; mingw-built hello if the toolchain is approved | 600 lines + api.js edits |
 | 3 | GUI: the structures of user32/gdi32 (MSG, WNDCLASS, CREATESTRUCT, PAINTSTRUCT), Get/SetWindowLongPtr, window procedures, threads (a CPU64 state per thread, GS per TEB), the program's own DLLs (64-bit loadFile) | gui.c at both widths; Chocolate Doom x64 against its 32-bit build (**done**, see below) | 800 lines |
-| 4 | Exceptions: .pdata, RtlVirtualUnwind, RtlLookupFunctionEntry, the dispatcher, vectored handlers, `__C_specific_handler`, RtlUnwindEx | `__try/__except` around a fault in a program of ours; Go's runtime start-up (vectored handlers) | 700 lines |
-| 5 | OpenGL and SDL2 on x64 (wglGetProcAddress stubs, SDL2.dll's imports), then D3D9's COM in 8-byte vtables | Bunker Era 64k (OpenGL), OpenTyrian x64 against its x86 build | 500 lines + COM layer |
+| 4 | Exceptions: .pdata, RtlVirtualUnwind, RtlLookupFunctionEntry, the dispatcher, vectored handlers, `__C_specific_handler`, RtlUnwindEx | `__try/__except` around a fault in a program of ours; Go's runtime start-up (vectored handlers) (**done**: seh.c, see below; Go not tried) | 700 lines |
+| 5 | OpenGL and SDL2 on x64 (wglGetProcAddress stubs, SDL2.dll's imports), then D3D9's COM in 8-byte vtables | Bunker Era 64k (OpenGL), OpenTyrian x64 against its x86 build (**OpenTyrian done** in stage 4) | 500 lines + COM layer |
 | 6 | Images that cannot move below 4 GB (no relocations), VirtualAlloc at a requested high address (Go asks for 0xc000000000): a second, high page map in LxMemory and 64-bit pointers in the HLE's accessors | a /FIXED image of ours | open |
 | 7 | MSVC's C++ exceptions (`__CxxFrameHandler4`, vcruntime140) and the UCRT's api-ms-win-crt-* sets for MSVC-built programs | an MSVC-built program (Bonzomatic W64, or a busybox-like tool) | 1,000+ lines |
 
@@ -545,3 +545,73 @@ them, so any new difference fails it.
   MIRAGE does not, at either width. MinGW's `__thread` uses emutls (TlsAlloc), so it does not care.
 - `GetClassInfo*` on x64 still writes i386's WNDCLASS.
 - `CREATESTRUCT` (WM_CREATE's lParam) and `PAINTSTRUCT` are not yet checked at x64's layout.
+
+## Stage 4: x64 exceptions; OpenTyrian x64 (2026-12-05)
+
+**SEH in JavaScript** (`src/win64/seh.js`, about 400 lines). It follows the design above:
+- `RtlLookupFunctionEntry` binary-searches the module's `.pdata`, or a table added by
+  `RtlAddFunctionTable`.
+- `RtlVirtualUnwind` applies the unwind codes to a CONTEXT in guest memory. It handles the prolog
+  (only the codes already passed), the epilog (`add rsp`, `pop`s, `ret` simulated), chained info,
+  and leaf functions (the return address at [RSP]).
+- The dispatcher calls the vectored handlers first, then each frame's language handler, then the
+  unhandled-exception filter. Without a taker, the process ends with the exception code.
+- `RtlUnwindEx` calls each frame's termination handler (EXCEPTION_UNWINDING), the target frame's
+  with EXCEPTION_TARGET_UNWIND, then resumes at the target with RAX set.
+- `__C_specific_handler` (msvcrt, ntdll, vcruntime140) runs MSVC's scope tables: filters,
+  `__finally` blocks, and `__except` targets.
+- Also made: `RtlCaptureContext`, `RtlRestoreContext`, `RtlUnwind`, `RtlPcToFileHeader`,
+  `RaiseException`/`RtlRaiseException`, `_local_unwind`, and the vectored-handler calls.
+
+**Faults.** A cpu64 fault (#PF, #DE, #UD, #GP, INT3) enters the dispatcher as Windows' does: a
+CONTEXT and an EXCEPTION_RECORD on the guest stack, then RIP at `KiUserExceptionDispatcher`.
+A page fault's record has two parameters: read 0, write 1 or execute 8, then the address. The
+same fault repeating at the same RIP ends the process, so a handler that never fixes it cannot
+loop forever.
+
+Handlers and filters are calls into the program. One rule matters: an HLE function that may
+return normally must not move RSP before such a call. So the EXCEPTION_POINTERS go in the 80h
+bytes that the call leaves free below RSP.
+
+**The gate** (`tools/win64/src/seh.c`, x64 only, built with `-funwind-tables`: Apple's clang
+otherwise leaves out the unwind information of functions it thinks cannot throw). It checks:
+- a write through NULL taken by `__except`, with the record's code and parameters;
+- an `__except` inside a `__finally`, unwound to: the `__finally` runs once, at its own end;
+- `RaiseException` through a declining filter and a `__finally`, to an outer `__except`, in
+  Windows' order (filters, then the `__finally`, then the except block);
+- a filter that continues (-1);
+- a vectored handler that steps over `idiv` by zero and sets RAX;
+- a three-frame walk with `RtlVirtualUnwind`;
+- the unhandled filter: it first continues past a #DE, then takes a fault that no frame takes.
+
+Mutations that each fail the gate:
+- ALLOC_SMALL counted as two slots;
+- no stop at the `__except` that is the unwind target;
+- a filter's -1 ignored, whether in `__C_specific_handler`, a vectored handler, or the unhandled
+  filter;
+- the write flag of a page fault lost;
+- #DE raised as an access violation.
+
+**OpenTyrian x64** (`tools/win64/opentyrian64.mjs`, local-only files; skipped without them). It
+plays the 1200 frames of its 32-bit build's test (`tools/win32/opentyrian.mjs`): the title, then
+demo.1. All 1200 frames are the same as the 32-bit build's, and sound is heard. The run takes
+14.3 G instructions, about 2 minutes on rec. It needed these fixes, each now checked by `crt.c`
+at both widths:
+- `GetSystemInfo` in its x64 layout (48 bytes, 8-byte pointers). With i386's layout, SDL's
+  dlmalloc read a zero granularity, failed, and recursed through `TlsGetValue` until the stack
+  overflowed.
+- `VirtualQuery`'s x64 MEMORY_BASIC_INFORMATION (48 bytes).
+- A new thread's RSP 8 below a 16-byte boundary, as after a call. Stage 3 started threads at
+  a 16-byte boundary, so a MOVAPS to the frame raised #GP.
+- The float functions (`floorf`, `sqrtf`, `powf`...) return in XMM0's low 32 bits, not as doubles.
+  More were added: `floorf`, `ceilf`, `fabsf`, `tanf`, `atanf`, `atan2f`, `expf`, `logf`,
+  `log10f`, `asinf`, `acosf`.
+
+**Known gaps:**
+- C++ exceptions: no `__CxxFrameHandler3/4` (stage 7), and libgcc's `_GCC_specific_handler` is
+  untested. A MinGW C++ test needs `g++-mingw-w64` in the build image, which is a download not
+  yet approved.
+- No collided unwind (an unwind that starts inside a termination handler).
+- Stage 3's gaps remain: `DLL_THREAD_ATTACH`, `GetClassInfo*` at x64, and `CREATESTRUCT` and
+  `PAINTSTRUCT` checks.
+- Chocolate Doom x64's five pixel-level frames are still unexplained.
