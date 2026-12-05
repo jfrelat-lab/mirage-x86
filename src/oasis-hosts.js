@@ -23,7 +23,11 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'github.com/brettcannon/cpython-wasi-build/releases/download/',
   // npm's registry, a package's tarballs only (a path per package: the whole registry would serve any code):
   // TypeScript, the last tsc in JavaScript (linux/oasis-typescript-6.0); npm itself (linux/oasis-npm-11.20).
-  'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/'];
+  'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/',
+  // Debian's packages from its own CDN's pool, each pinned by its integrity (a point release that replaces one
+  // means a new URL; snapshot.debian.org cuts a large download short): bash, git and GNU coreutils of Debian 13,
+  // i386 (linux/oasis-node, linux/oasis-npm-11.20).
+  'deb.debian.org/debian/pool/'];
 
 /** Where a host above redirects to, for those files only: GitHub serves a release's file from its
  *  storage, under the repository's number (Xenoveritas/abuse: 21053782, brettcannon/cpython-wasi-build: 618564477). */

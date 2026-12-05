@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Chocolate Doom's music plays on the same sound chip as DOS DOOM's, and the game starts several times sooner (tested locally).
 - Docker Hub's official images run in the page as their 64-bit builds -- alpine, debian, busybox, python -- and Keep works on them; `i386/` still names the 32-bit ones.
 - 64-bit Linux programs run faster, shell scripts in Docker's amd64 images among them.
+- The Node and npm images have bash as their shell, git and GNU's core tools; npm runs its scripts with bash.
 - npm installs the WebAssembly build of esbuild, Rollup and SWC where their native one cannot run, so Vite compiles TypeScript and JSX, and tsx and tsup work.
 - 64-bit programs can use SSE3, SSSE3 and SSE4.1, so macOS programs built with Apple's default settings run.
 - Windows games built with MinGW and a recent SDL 2 run, their mouse aiming included: Chocolate Doom plays (tested locally).
