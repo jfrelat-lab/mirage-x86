@@ -24,6 +24,7 @@ one level up ([ARCHITECTURE](../ARCHITECTURE.md), [COMPATIBILITY](../COMPATIBILI
 | [2026-08-04-audit.md](2026-08-04-audit.md) | A conformance audit of the whole code base against the x86, DOS and VGA specifications. |
 | [x86-64.md](x86-64.md) | The x86-64 user-mode CPU's first stage: why a separate CPU, 64-bit registers without BigInt, the Unicorn oracle and where it is wrong, what will hurt in a recompiler. |
 | [2026-12-04-recompilers.md](2026-12-04-recompilers.md) | The 32-bit recompiler beside the x86-64 one (rec.js): which of rec.js's techniques would pay here, measured; rotates and multiplies translated inline. |
+| [2026-12-05-ruby.md](2026-12-05-ruby.md) | CRuby 3.4 (Docker Hub i386/ruby:3.4-alpine) on MIRAGE-LINUX: a 31-script corpus against Docker, what it took (MMX SSE2, the exact x87, access, threads' descriptors), speed against Docker and ruby.wasm, irb in the page. |
 | [win64.md](win64.md) | 64-bit Windows programs (PE32+) on cpu64 and the Win32 HLE: the design, the x64 convention both ways, the structures that move, a COFF linker of our own for test programs, the stages and the test targets. |
 | [win16-spike.md](win16-spike.md) | A feasibility study: running 16-bit Windows programs directly, without booting Windows. |
 

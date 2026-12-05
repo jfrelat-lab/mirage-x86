@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-05
+
+- Ruby 3.4 runs from Docker Hub's 32-bit image: irb at the prompt, scripts, gems, processes, threads and sockets, as in Docker (tested locally).
+
 ## 2026-12-04
 
 - Chocolate Doom's music plays on the same sound chip as DOS DOOM's, and the game starts several times sooner (tested locally).

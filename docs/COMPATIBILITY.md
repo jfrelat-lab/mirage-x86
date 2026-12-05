@@ -292,6 +292,7 @@ all captured in Chrome on 2026-11-05.
 | <img src="compat/linux-oasis-typescript-6.0.png" width="160" alt=""> | TypeScript 6.0's `tsc` (`oasis-typescript-6.0`, on `oasis/node`) | 🟢 Plays | `tsc` on MIRAGE's node: files, projects, errors, `--watch`; the same output as on Node 26 | 2026-11-26 |
 | <img src="compat/linux-oasis-npm-11.20.png" width="160" alt=""> | npm 11.20 (`oasis-npm-11.20`, on `oasis/node`) | 🟢 Plays | `npm install` from the registry, `npm run`, `npx`, `npm ls`; no `npm audit` | 2026-11-27 |
 | <img src="compat/linux-oasis-python-3.15.png" width="160" alt=""> | CPython 3.15 for WASI (`oasis-python-3.15`, on BusyBox) | 🟢 Plays | the CPython project's WebAssembly build: scripts and its standard library; the REPL in Chrome, not Safari | 2026-11-26 |
+| | Ruby 3.4 (`docker-ruby-3.4-alpine`, CRuby from Docker Hub's `i386/ruby`) | 🟢 Plays | irb in the page; scripts, fork, threads, sockets, gem and bundler as in Docker -- 30 of 31 corpus scripts the same, Ractor crashes ([note](notes/2026-12-05-ruby.md)) | 2026-12-05 |
 | <img src="compat/linux-x11-1997.png" width="160" alt=""> | XFree86 3.3 (`x11-1997`) | 🟢 Plays | xterm and xclocks under twm on the emulated Cirrus card | 2026-11-05 |
 | <img src="compat/linux-xboing-1997.png" width="160" alt=""> | XBoing, XBill, xjewel (1997) | 🟢 Renders | their title screens | 2026-11-05 |
 | <img src="compat/linux-mesa-1997.png" width="160" alt=""> | Mesa's gears (1997), xscreensaver's GL hacks (1998) | 🟢 Renders | | 2026-11-05 |
