@@ -6,6 +6,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-05
 
 - Ruby 3.4 runs from Docker Hub's 32-bit image: irb at the prompt, scripts, gems, processes, threads and sockets, as in Docker (tested locally).
+- Yarn 4 installs and runs projects as on Node, Plug'n'Play included.
+- SvelteKit builds a site and serves it as on Node.
 - Node programs can decompress Brotli, and write Brotli files any decoder reads (stored, not yet compressed).
 
 ## 2026-12-04
