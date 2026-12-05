@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - A whole DOS game, Lode Runner, is translated ahead of time to C and runs its demo exactly as in MIRAGE (tested locally).
 - Ruby 3.4 runs from Docker Hub's 32-bit image: irb at the prompt, scripts, gems, processes, threads and sockets, as in Docker (tested locally).
 - React Router serves its pages, from its production and dev servers.
+- lightningcss and @parcel/watcher install and run, as their WebAssembly builds.
 - Astro's dev server shows its pages, and Astro builds on the command line too.
 - Yarn 4 installs and runs projects as on Node, Plug'n'Play included.
 - SvelteKit builds a site and serves it as on Node.

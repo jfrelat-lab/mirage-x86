@@ -1,7 +1,7 @@
 // natives.js — packages whose native binary cannot run on MIRAGE, installed as their WebAssembly build.
 // A part of the HLE node (src/node/kernel.js), after http.js (it wraps N.fetch).
 //
-// esbuild's i386 binary needs SSE2, Rollup, SWC and others publish no binary for linux-ia32 at all: on
+// esbuild's i386 binary needs SSE2, Rollup, SWC, lightningcss, @parcel/watcher and others publish no binary for linux-ia32: on
 // MIRAGE they fail at install (esbuild's postinstall runs its binary) or at the first require. Each has a
 // build in WebAssembly with the same JavaScript API, published at the same versions -- so, as WebContainers
 // does, a package manager running on this node gets it in their place: when the registry is asked for one
@@ -17,8 +17,28 @@ export function natives(N) {
     esbuild: 'esbuild-wasm',                  // the same Node API, sync calls included (a worker thread)
     rollup: '@rollup/wasm-node',              // Rollup itself, its native parser compiled to WebAssembly
     '@swc/core': '@swc/wasm',                 // transform, parse, print, minify and their Sync forms
+    lightningcss: 'lightningcss-wasm',        // transform, bundle and their kin; instantiated synchronously
+    '@parcel/watcher': '@parcel/watcher-wasm', // subscribe, unsubscribe, writeSnapshot, getEventsSince over fs
   };
   N.wasmSwaps = SWAPS;
+  // WebAssembly builds that fail to load on Node itself: @parcel/watcher-wasm 2.5.4, 2.5.6 and 2.6.0 export no function
+  // table, which their napi-wasm needs for every callback. Those versions get the newest working build before
+  // them, of the same major (2.5.1: the same four calls).
+  const BROKEN = { '@parcel/watcher-wasm': ['2.5.4', '2.5.6', '2.6.0'] };
+  const nums = (v) => v.split('.').map(Number);
+  const older = (a, b) => { const x = nums(a), y = nums(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i]; return false; };
+  /** The WebAssembly build's version to install for the original's version v, or undefined. */
+  const pick = (wasm, v) => {
+    const bad = BROKEN[wasm.name] || [];
+    if (wasm.versions[v] && !bad.includes(v)) return v;
+    if (!bad.includes(v)) return undefined;
+    let best;
+    for (const w of Object.keys(wasm.versions)) {
+      if (w.includes('-') || bad.includes(w) || nums(w)[0] !== nums(v)[0] || !older(w, v)) continue;
+      if (!best || older(best, w)) best = w;
+    }
+    return best;
+  };
   /** A registry document's URL -> the package it describes, if it is one we swap. */
   const swapped = (url) => {
     const m = /^https:\/\/registry\.npmjs\.org\/((?:@[^/]+(?:\/|%2f))?[^/@?#]+)\/?(?:\?.*)?$/i.exec(url);
@@ -31,8 +51,8 @@ export function natives(N) {
     if (!orig || typeof orig !== 'object' || !orig.versions || !wasm || !wasm.versions) return orig;
     const versions = {};
     for (const [v, m] of Object.entries(orig.versions)) {
-      const w = wasm.versions[v];
-      versions[v] = w ? { ...w, name: orig.name, _mirageWasm: `${wasm.name}@${v}` } : m;
+      const p = pick(wasm, v), w = p && wasm.versions[p];
+      versions[v] = w ? { ...w, name: orig.name, version: v, _mirageWasm: `${wasm.name}@${p}` } : m;
     }
     return { ...orig, versions };
   };

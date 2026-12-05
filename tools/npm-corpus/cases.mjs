@@ -805,6 +805,32 @@ const opts = { jsc: { parser: { syntax: 'typescript', tsx: true }, target: 'es20
 console.log(swc.transformSync('const el = <b>{1 as number}</b>; export default el;', opts).code);
 swc.transform('export const f = async (x?: number) => x ?? 0;', opts).then((r) => console.log(r.code));
 `) },
+  lightningcss: { deps: { lightningcss: '1.33.0' }, files: { ...main(`
+const { transform, bundle, Features } = require('lightningcss');
+const css = '.a { color: #ff0000; &:hover { color: rgba(0, 0, 0, .5) } }\\n@media (width >= 600px) { .b { inset: 0; user-select: none } }\\n';
+const out = transform({ filename: 'a.css', code: Buffer.from(css), minify: true, targets: { chrome: 80 << 16, safari: 13 << 16 } });
+console.log(out.code.toString(), out.warnings.length, typeof Features.Nesting);
+console.log(transform({ filename: 'b.css', code: Buffer.from('.x { color: lab(50% 40 59.5) }'), targets: { firefox: 100 << 16 } }).code.toString());
+console.log(bundle({ filename: 'entry.css', minify: true }).code.toString());
+try { transform({ filename: 'bad.css', code: Buffer.from('@import url(x.css); .a {} @import url(y.css);'), errorRecovery: false }); console.log('no error'); } catch (e) { console.log('error', e.message, e.loc && e.loc.line); }
+`), 'entry.css': "@import './part.css';\n.entry { margin: 0 0 0 0 }\n", 'part.css': '.part { padding: 1px 1px }\n' } },
+  'parcel-watcher': { deps: { '@parcel/watcher': '2.6.0' }, files: main(`
+const watcher = require('@parcel/watcher'), fs = require('fs'), path = require('path');
+const dir = path.resolve('d'), snap = path.resolve('snap.txt');
+fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'old.txt'), 'o');
+// the directory's own events left out (macOS's FSEvents reports it updated); the changes given time to be seen
+const names = (evs) => evs.filter((e) => e.path !== dir).map((e) => e.type + ' ' + path.relative(dir, e.path)).sort();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  await watcher.writeSnapshot(dir, snap); await sleep(500);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'x'); fs.unlinkSync(path.join(dir, 'old.txt')); await sleep(500);
+  console.log('since', names(await watcher.getEventsSince(dir, snap)));
+  const seen = new Set();
+  const sub = await watcher.subscribe(dir, (err, evs) => { if (err) console.log('error', err.message); for (const n of names(evs)) seen.add(n); }, { ignore: ['*.log'] });
+  setTimeout(() => { fs.writeFileSync(path.join(dir, 'b.txt'), 'y'); fs.writeFileSync(path.join(dir, 'skip.log'), 'z'); }, 500);
+  setTimeout(async () => { await sub.unsubscribe(); console.log('subscribed', [...seen].sort()); }, 3000);
+})();
+`) },
   'vite-react-ts': { deps: { vite: '7.3.8', '@vitejs/plugin-react': '5.2.0', react: '19.3.1', 'react-dom': '19.3.1', typescript: '5.8.2' }, pkg: { type: 'module' }, files: {
     'index.html': '<!doctype html><title>v</title><div id="root"></div><script type="module" src="/src/main.tsx"></script>\n',
     'src/main.tsx': "import { createRoot } from 'react-dom/client';\nimport { App } from './App';\ncreateRoot(document.getElementById('root')!).render(<App n={2} />);\n",

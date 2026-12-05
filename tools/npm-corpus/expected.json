@@ -207,6 +207,10 @@
   "status": 0,
   "out": "#header {\n  color: #4d926f;\n  border-radius: 4px;\n  width: 25px;\n}\n#header h1 {\n  font-size: 26px;\n}\n\nName variable @nope is undefined\n"
  },
+ "lightningcss": {
+  "status": 0,
+  "out": ".a{color:red}.a:hover{color:#00000080}@media (min-width:600px){.b{-webkit-user-select:none;user-select:none;top:0;bottom:0;left:0;right:0}} 0 number\n.x {\n  color: #bf5700;\n  color: lab(50% 40 59.5);\n}\n\n.part{padding:1px}.entry{margin:0}\nerror @import rules must precede all rules aside from @charset and @layer statements 1\n"
+ },
  "listr2": {
   "status": 0,
   "out": "❯ First\n✔ First\n❯ Nested\n❯ Inner A\n✔ Inner A\n❯ Inner B\n↓ Inner B [SKIPPED: not needed]\n✔ Nested\n❯ Output\n› some output\n✔ Output\n{ n: 1 }\n"
@@ -290,6 +294,10 @@
  "p-limit": {
   "status": 0,
   "out": "[ 1, 2, 3, 4 ] [\n  'start 1 active 2',\n  'start 2 active 2',\n  'start 3 active 2',\n  'start 4 active 2'\n]\n[ 'low', 'high', 'async' ] 0 0\n"
+ },
+ "parcel-watcher": {
+  "status": 0,
+  "out": "since [ 'create a.txt', 'delete old.txt' ]\nsubscribed [ 'create b.txt' ]\n"
  },
  "pino": {
   "status": 0,

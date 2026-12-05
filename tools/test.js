@@ -9164,6 +9164,37 @@ const get = (u) => new Promise((res) => { https.get(u, (r) => { let s = ''; r.se
     + '{"1.0.0":{"name":"@swc/core","version":"1.0.0","dist":{"tarball":"S"},"_mirageWasm":"@swc/wasm@1.0.0"}} lodash\nE1\n', 0,
     ['https://registry.npmjs.org/esbuild', 'https://registry.npmjs.org/esbuild-wasm', 'https://registry.npmjs.org/@swc%2fcore', 'https://registry.npmjs.org/@swc%2fwasm', 'https://registry.npmjs.org/lodash', 'https://registry.npmjs.org/esbuild']]));
 })();
+// lightningcss and @parcel/watcher the same way: their documents carry lightningcss-wasm's and
+// @parcel/watcher-wasm's manifests (napi-wasm bundled in the first, no platform packages, no install script);
+// @parcel/watcher 2.6.0, whose WebAssembly build does not load on Node, gets 2.5.1's, not the broken 2.5.4's nor a prerelease.
+await (async () => {
+  let got;
+  try {
+    const { runNode } = await import('./node/mirage.mjs');
+    const docs = {
+      'https://registry.npmjs.org/lightningcss': { name: 'lightningcss', versions: { '1.33.0': { name: 'lightningcss', version: '1.33.0', dependencies: { 'detect-libc': '^2.0.3' }, optionalDependencies: { 'lightningcss-linux-x64-gnu': '1.33.0' }, dist: { tarball: 'L' } } } },
+      'https://registry.npmjs.org/lightningcss-wasm': { name: 'lightningcss-wasm', versions: { '1.33.0': { name: 'lightningcss-wasm', version: '1.33.0', dependencies: { 'napi-wasm': '^1.0.1' }, bundleDependencies: ['napi-wasm'], dist: { tarball: 'LW' } } } },
+      'https://registry.npmjs.org/@parcel%2fwatcher': { name: '@parcel/watcher', versions: { '2.6.0': { name: '@parcel/watcher', version: '2.6.0', scripts: { install: 'node scripts/build-from-source.js' }, dist: { tarball: 'P' } } } },
+      'https://registry.npmjs.org/@parcel%2fwatcher-wasm': { name: '@parcel/watcher-wasm', versions: { '2.5.1': { name: '@parcel/watcher-wasm', version: '2.5.1', dependencies: { 'napi-wasm': '^1.1.0' }, dist: { tarball: 'PW1' } }, '2.5.4': { name: '@parcel/watcher-wasm', version: '2.5.4', dist: { tarball: 'PW4' } }, '2.6.0': { name: '@parcel/watcher-wasm', version: '2.6.0', dependencies: { 'napi-wasm': '^1.1.0' }, dist: { tarball: 'PW' } }, '2.6.1-alpha.0': { name: '@parcel/watcher-wasm', version: '2.6.1-alpha.0', dist: { tarball: 'PWA' } } } },
+    };
+    const fetch = async (req) => {
+      const body = new TextEncoder().encode(JSON.stringify(docs[req.url] || {}));
+      return { status: docs[req.url] ? 200 : 404, statusText: 'OK', url: req.url, headers: [['Content-Type', 'application/json']], body: new ReadableStream({ pull(c) { c.enqueue(body); c.close(); } }) };
+    };
+    const src = `const https = require('https');
+const get = (u) => new Promise((res) => { https.get(u, (r) => { let s = ''; r.setEncoding('utf8'); r.on('data', (d) => { s += d; }); r.on('end', () => res(JSON.parse(s))); }); });
+(async () => {
+  console.log(JSON.stringify((await get('https://registry.npmjs.org/lightningcss')).versions));
+  console.log(JSON.stringify((await get('https://registry.npmjs.org/@parcel%2fwatcher')).versions));
+})();
+`;
+    const r = await runNode(['/w/main.js'], { files: { 'main.js': src }, fetch });
+    got = JSON.stringify([r.out, r.status]);
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('node: npm gets lightningcss\'s and @parcel/watcher\'s WebAssembly builds in their place', got, JSON.stringify([
+    '{"1.33.0":{"name":"lightningcss","version":"1.33.0","dependencies":{"napi-wasm":"^1.0.1"},"bundleDependencies":["napi-wasm"],"dist":{"tarball":"LW"},"_mirageWasm":"lightningcss-wasm@1.33.0"}}\n'
+    + '{"2.6.0":{"name":"@parcel/watcher","version":"2.6.0","dependencies":{"napi-wasm":"^1.1.0"},"dist":{"tarball":"PW1"},"_mirageWasm":"@parcel/watcher-wasm@2.5.1"}}\n', 0]));
+})();
 // zlib's deflate (src/node/zlib.js) makes its own bytes, not zlib's: the host's zlib inflates what it made --
 // every format, level and strategy, a stream flushed in the middle (Z_SYNC_FLUSH, Z_FULL_FLUSH), a dictionary.
 await (async () => {
