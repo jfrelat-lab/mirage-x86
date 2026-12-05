@@ -908,6 +908,19 @@ try { await import('data:text/plain,hello'); } catch (e) { console.log(e.code); 
 const all = Object.values(require('os').networkInterfaces()).flat();
 console.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));
 ` } },
+  nodeoptions: { files: { 'main.js': `
+// NODE_OPTIONS: its --require before the command line's (yarn's PnP runs through it), quotes, not in execArgv
+const { spawnSync } = require('child_process');
+const run = (opts, args) => { const r = spawnSync(process.execPath, args, { env: { ...process.env, NODE_OPTIONS: opts }, encoding: 'utf8' }); return [r.status, r.stdout, r.stderr.split('\\n')[0].replace(/^[^:]*node: /, 'node: ')]; };
+console.log(run('--require "./pre x.js" --no-warnings', ['-r', './pre2.js', 'show.js', 'a']));
+console.log(run('  -r   ./pre2.js  ', ['-e', 'console.log(1)']));
+console.log(run('--require=./pre2.js --no-deprecation', ['-p', 'process.noDeprecation']));
+console.log(run('--eval 1', ['-e', '0']));
+console.log(run('', ['-e', 'console.log(2)']));
+`, 'pre x.js': `console.log('preloaded', process.argv.length, require('path').basename(__filename), module.parent && module.parent.id);
+`, 'pre2.js': `console.log('second', process.argv.length);
+`, 'show.js': `console.log(process.execArgv, process.argv.slice(2));
+` } },
   fswritev: { files: { 'main.js': `
 // fs.writev and readv, sync and with a callback (tar's fs-minipass writes with writev; Yarn 4 unpacks with it)
 const fs = require('fs'), fd = fs.openSync('v.txt', 'w+');

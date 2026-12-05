@@ -717,5 +717,15 @@
    "main.js": "\n// fs.writev and readv, sync and with a callback (tar's fs-minipass writes with writev; Yarn 4 unpacks with it)\nconst fs = require('fs'), fd = fs.openSync('v.txt', 'w+');\nconsole.log(fs.writevSync(fd, [Buffer.from('hello '), Buffer.from('vectored '), new Uint8Array([119, 111, 114, 108, 100])]));\nconsole.log(fs.writevSync(fd, [Buffer.from('HE')], 0), fs.readFileSync('v.txt', 'utf8'));\nconst a = Buffer.alloc(5), b = Buffer.alloc(30);\nconsole.log(fs.readvSync(fd, [a, b], 0), a.toString(), b.toString().replace(/\\0+$/, ''), typeof fs.promises.writev);\nfs.writev(fd, [Buffer.from('!'), Buffer.from('?')], 20, (e, n, bufs) => {\n  console.log(e, n, bufs.length, fs.readFileSync('v.txt', 'utf8'));\n  fs.readv(fd, [Buffer.alloc(3)], 6, (e2, m, got) => { console.log(e2, m, got[0].toString()); fs.closeSync(fd); });\n});\n",
    "v.txt": "HEllo vectored world!?"
   }
+ },
+ "nodeoptions": {
+  "out": "[\n  0,\n  'preloaded 3 pre x.js internal/preload\\n' +\n    'second 3\\n' +\n    \"[ '-r', './pre2.js' ] [ 'a' ]\\n\",\n  ''\n]\n[ 0, 'second 1\\n1\\n', '' ]\n[ 0, 'second 1\\ntrue\\n', '' ]\n[ 9, '', 'node: --eval is not allowed in NODE_OPTIONS' ]\n[ 0, '2\\n', '' ]\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// NODE_OPTIONS: its --require before the command line's (yarn's PnP runs through it), quotes, not in execArgv\nconst { spawnSync } = require('child_process');\nconst run = (opts, args) => { const r = spawnSync(process.execPath, args, { env: { ...process.env, NODE_OPTIONS: opts }, encoding: 'utf8' }); return [r.status, r.stdout, r.stderr.split('\\n')[0].replace(/^[^:]*node: /, 'node: ')]; };\nconsole.log(run('--require \"./pre x.js\" --no-warnings', ['-r', './pre2.js', 'show.js', 'a']));\nconsole.log(run('  -r   ./pre2.js  ', ['-e', 'console.log(1)']));\nconsole.log(run('--require=./pre2.js --no-deprecation', ['-p', 'process.noDeprecation']));\nconsole.log(run('--eval 1', ['-e', '0']));\nconsole.log(run('', ['-e', 'console.log(2)']));\n",
+   "pre x.js": "console.log('preloaded', process.argv.length, require('path').basename(__filename), module.parent && module.parent.id);\n",
+   "pre2.js": "console.log('second', process.argv.length);\n",
+   "show.js": "console.log(process.execArgv, process.argv.slice(2));\n"
+  }
  }
 }

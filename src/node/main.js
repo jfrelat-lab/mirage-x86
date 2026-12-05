@@ -3,6 +3,34 @@
 export function main(N) {
   const argv = Array.from(N.bridge.argv), proc = N.process;
   const opts = { eval: null, print: false, check: false, interactive: false };
+  // NODE_OPTIONS (yarn's `yarn node` and `yarn run` put `--require .pnp.cjs` there): split as Node splits it,
+  // on spaces outside double quotes, a backslash escaping in them; its preloads before the command line's,
+  // none of it in execArgv; options a command line alone may take refused as Node refuses them.
+  const env = proc.env.NODE_OPTIONS;
+  if (env) {
+    const toks = []; let cur = null, q = false;
+    for (let k = 0; k < env.length; k++) {
+      const c = env[k];
+      if (q && c === '\\' && k + 1 < env.length) { cur = (cur ?? '') + env[++k]; continue; }
+      if (c === '"') { q = !q; cur ??= ''; continue; }
+      if (!q && /\s/.test(c)) { if (cur !== null) toks.push(cur); cur = null; continue; }
+      cur = (cur ?? '') + c;
+    }
+    if (q) { N.write(2, `${argv[0]}: unterminated string in NODE_OPTIONS\n`); N.exit(9); }
+    if (cur !== null) toks.push(cur);
+    for (let k = 0; k < toks.length; k++) {
+      const a = toks[k];
+      if (a === '-r' || a === '--require') (opts.preload ||= []).push(toks[++k]);
+      else if (a.startsWith('--require=')) (opts.preload ||= []).push(a.slice(10));
+      else if (a === '--import' || a.startsWith('--import=')) (opts.imports ||= []).push(a === '--import' ? toks[++k] : a.slice(9));
+      else if (/^--(max-old-space-size|stack-size|title|unhandled-rejections|conditions|loader|experimental-[\w-]+|no-[\w-]+|trace-[\w-]+|enable-source-maps|preserve-symlinks|throw-deprecation|pending-deprecation|expose-gc|harmony[\w-]*)(=.*)?$/.test(a)) {
+        if (a === '--no-deprecation') proc.noDeprecation = true;
+        if (a === '--no-warnings') proc.env.NODE_NO_WARNINGS = '1';
+        if (a === '--enable-source-maps') proc.sourceMapsEnabled = true;
+        if (/^--(title|conditions|loader|experimental-loader|stack-size|max-old-space-size|unhandled-rejections)$/.test(a)) k++;
+      } else { N.write(2, `${argv[0]}: ${a} is not allowed in NODE_OPTIONS\n`); N.exit(9); }
+    }
+  }
   let i = 1;
   for (; i < argv.length; i++) {
     const a = argv[i];
@@ -24,14 +52,21 @@ export function main(N) {
       if (a === '--no-deprecation') proc.noDeprecation = true;
       if (a === '--no-warnings') proc.env.NODE_NO_WARNINGS = '1';
       if (a === '--enable-source-maps') proc.sourceMapsEnabled = true;
-      if (/^--(input-type|title|conditions|loader|env-file|stack-size|max-old-space-size|unhandled-rejections)$/.test(a)) i++;
+      if (/^--(input-type|title|conditions|loader|experimental-loader|env-file|stack-size|max-old-space-size|unhandled-rejections)$/.test(a)) i++;
       proc.execArgv.push(a);
     } else { N.write(2, `${argv[0]}: bad option: ${a}\n`); N.exit(9); }
   }
   const rest = argv.slice(i);
   proc.argv0 = argv[0];
+  // process.argv is set before the preloads run, as Node sets it
+  const script = rest.length && rest[0] !== '-';
+  const repl = !script && !N.bridge.thread && (opts.interactive || (opts.eval === null && proc.stdin.isTTY));
+  const file = !repl && opts.eval === null && script ? N.path.resolve(rest[0]) : null;
+  proc.argv = repl ? [proc.execPath, ...rest]
+    : opts.eval !== null ? [proc.execPath, ...(N.bridge.thread ? ['[worker eval]'] : []), ...rest]   // a thread's code (src/node/threads.js), as Node names it
+    : file ? [proc.execPath, file, ...rest.slice(1)] : [proc.execPath, ...rest.slice(1)];
   const run = () => {
-    for (const p of opts.preload || []) N.Module.createRequire(proc.cwd() + '/[preload]')(p);
+    N.Module._preloadModules(opts.preload);   // from a module 'internal/preload' (yarn's .pnp.cjs sets itself up when that is its parent)
     // --import: each module imported, in order, before the main one runs (as Node: after the --require ones)
     if (opts.imports && opts.imports.length) {
       const spec = opts.imports.shift();
@@ -39,22 +74,16 @@ export function main(N) {
       return;
     }
     // The REPL: asked for (-i, with -e's code run in it first), or no script with a terminal for its input.
-    const script = rest.length && rest[0] !== '-';
-    if (!script && !N.bridge.thread && (opts.interactive || (opts.eval === null && proc.stdin.isTTY))) {
-      proc.argv = [proc.execPath, ...rest];
+    if (repl) {
       N.startRepl();
       if (opts.eval !== null) { const v = N.evalScript(opts.eval); if (opts.print) N.console.log(v); }
     } else if (opts.eval !== null) {
-      proc.argv = [proc.execPath, ...(N.bridge.thread ? ['[worker eval]'] : []), ...rest];   // a thread's code (src/node/threads.js), as Node names it
       const v = N.evalScript(opts.eval);
       if (opts.print) N.console.log(v);
-    } else if (rest.length && rest[0] !== '-') {
-      const file = N.path.resolve(rest[0]);
-      proc.argv = [proc.execPath, file, ...rest.slice(1)];
+    } else if (file) {
       if (opts.check) { N.bridge.compile(N.fs.readFileSync(file, 'utf8').replace(/^#!/, '//'), file, []); N.exit(0); }
       N.runMain(file);
     } else {
-      proc.argv = [proc.execPath, ...rest.slice(1)];
       const src = N.fs.readFileSync(0, 'utf8');
       N.evalScript(src, '[stdin]');
     }
