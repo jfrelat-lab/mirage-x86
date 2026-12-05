@@ -4856,6 +4856,26 @@ await (async () => { let got;
     got = out.trim().split('\n').join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('Linux: threads share their descriptors -- a pipe closed by one, or by one that exited, ends for the others', got, 'A 0 B 0'); })();
+// tools/linux/remap.asm: a page unmapped, its frame given to another page, and mapped again at the same address
+// reads as the fresh page (0), not through a stale software-TLB entry; mprotect read-only then writable lets it
+// be written -- as Docker i386 prints. The kernel forgets such pages by INVLPG, not a CR3 load (flushPages).
+await (async () => { let got;
+  try { const hex = (                                   // nasm -f bin tools/linux/remap.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '00000000010000000000000000800408008004085f01000000200000070000000010000031dbe89500000089c6c6067f' +
+    'e8b2000000b85b00000089f3b900100000cd805631dbe87500000089c6c60633e8920000005e89f3e86300000089c6e8' +
+    '83000000c60655e87b000000b87d00000089f3b900100000ba01000000cd80b87d00000089f3b900100000ba03000000' +
+    'cd80c60666e84d000000c6050e9004080ab804000000bb01000000b900900408ba0f000000cd80b80100000031dbcd80' +
+    'b8c0000000b900100000ba03000000be2200000085db740383ce10bfffffffff5531edcd805dc30fb6068b3d5b810408' +
+    '8dbc7f0090040889c1c1e8048a804b810408880783e10f8a894b810408884f01c6470220ff055b810408c33031323334' +
+    '353637383961626364656600000000');
+    let out = '';
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc, { onOutput: (fd, b) => { out += new TextDecoder().decode(b); } });
+    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/REMAP']);
+    for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
+    got = out.trim();
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('Linux: a page unmapped and mapped again at its address is the new page, not a stale TLB entry\'s', got, '7f 33 00 55 66'); })();
 // tools/linux/sse.asm: SSE and SSE2 on fixed operands -- arithmetic, logic, compares, conversions,
 // shuffles, unpacks, shifts and moves in single and double precision and on integers, with NaNs
 // (propagated quiet, the default one negative), signed zeros, ties to even and the integer

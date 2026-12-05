@@ -107,8 +107,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const pteA = (pde & 0xfffff000) + (vpn & 0x3ff) * 4;
     dv.setUint32(pteA, (frame | (user ? 5 : 1) | (write ? 2 : 0)) >>> 0, true);        // P US (+RW)
   };
+  // A page mapped afresh is refreshed in the software TLB: an INVLPG of it while it was unmapped (flushPages)
+  // left its entry "not present, walked", which would send every access to it through the helper.
   const mapRange = (start, end, write) => {
-    for (let p = start >>> 12; p < Math.ceil(end / PAGE); p++) mapPage(p, write);
+    for (let p = start >>> 12; p < Math.ceil(end / PAGE); p++) { mapPage(p, write); mem.refreshPage(p); }
+  };
+  /** The pages whose mapping changed, forgotten by the software TLB and the translated code: one by one as
+   *  INVLPG does when they are few, the whole TLB when many (a CR3 load: a new epoch, every block checked
+   *  again at its next dispatch); nothing when none. Each mmap unmapped its range first, a CR3 load for an
+   *  address nothing was mapped at: 520 of the 845 a `ruby -e 1` made, with 900,000 blocks checked again. */
+  const flushPages = (vpns) => {
+    if (!vpns.length) return;
+    if (vpns.length > 64 || !cpu.invlpg) { cpu.setCR3(cpu.cr3); return; }
+    for (const p of vpns) cpu.invlpg(p * PAGE);
   };
   /** Map virtual pages straight onto physical frames — /dev/mem. The frames are the machine's own:
    *  A0000h-AFFFFh is the emulated VGA's window, so SVGAlib drawing through its mapping draws on it. */
@@ -131,15 +142,16 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const clearPte = (vpn) => { const pde = dv.getUint32(PD_BASE + (vpn >>> 10) * 4, true); if (pde & 1) dv.setUint32((pde & 0xfffff000) + (vpn & 0x3ff) * 4, 0, true); };
   const installPages = (pages) => { for (const [vpn, pg] of pages) if (pg.none) clearPte(vpn); else setPte(vpn, pg.frame, pg.write); };
   const unmapRange = (start, end) => {
+    const gone = [];
     for (let p = start >>> 12; p < Math.ceil(end / PAGE); p++) {
       const had = lx.pages.get(p);
       if (!had) continue;
-      lx.pages.delete(p);
+      lx.pages.delete(p); gone.push(p);
       if (!had.phys) freeFrame(had.frame);
       const pde = dv.getUint32(PD_BASE + (p >>> 10) * 4, true);
       if (pde & 1) dv.setUint32((pde & 0xfffff000) + (p & 0x3ff) * 4, 0, true);
     }
-    cpu.setCR3(cpu.cr3);                                   // the software TLB forgets them
+    flushPages(gone);                                      // the software TLB forgets them
   };
 
   // ---- the program's memory, as the kernel sees it -------------------------------------------------
@@ -2700,13 +2712,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       // committing each such page ran Node out of frames before its first line.
       const reserved = (p) => lx.lazy && lx.lazy.some(([a, b]) => p * PAGE >= a && p * PAGE < b);
       for (let p = first; p < end; p++) if (!lx.pages.get(p) && !reserved(p)) return -E.ENOMEM;
+      const changed = [];
       for (let p = first; p < end; p++) {
         const pg = lx.pages.get(p);
         if (!pg) continue;
-        pg.write = !!(prot & 2); pg.none = !(prot & 7);
+        pg.write = !!(prot & 2); pg.none = !(prot & 7); changed.push(p);
         if (pg.none) clearPte(p); else setPte(p, pg.frame, pg.write);
       }
-      cpu.setCR3(cpu.cr3);                                 // the software TLB forgets the old rights
+      flushPages(changed);                                 // the software TLB forgets the old rights
       return 0;
     },
     219: () => 0,                                                          // madvise
