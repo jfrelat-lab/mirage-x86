@@ -137,7 +137,25 @@ let wavRate = 0;
 const record = () => { if (!WAV || !mc.dsp) return; const { rate, samples } = mc.dsp.drain(); if (samples.length) { wavRate = rate; for (const v of samples) played.push(v); } };
 const hostT0 = performance.now(), cyc0 = mc.cpu.cycles, exec0 = mc.rec.stats.exec;
 lx.wasmWait = true;                             // a WebAssembly program's reads wait (JSPI), its loop below awaiting it
-while (!lx.done && mc.cpu.cycles < LIMIT) { mc.runSlice(200000); if (mc.pending) await lx.settle(); if (shoot) shoot(); record(); }
+// MIRAGE_LXPROF=1: what the run is made of, by program -- each slice's instructions and host time charged to
+// the program it began in (its argv, as execve gave it): x86 programs count instructions, an HLE node host
+// time (its JavaScript runs on the host's engine, the machine waiting); a summary on stderr at the end.
+const PROF = process.env.MIRAGE_LXPROF ? new Map() : null, labels = new Map();
+if (PROF) {
+  const load0 = lx.load;
+  lx.load = (elf, argv, envp) => { const r = load0(elf, argv, envp); labels.set(lx.pid, argv.slice(0, 3).map((a) => String(a).replace(/^.*\/node_modules\//, '~/')).join(' ').slice(0, 90)); return r; };
+}
+while (!lx.done && mc.cpu.cycles < LIMIT) {
+  const c0 = mc.cpu.cycles, t0 = PROF ? performance.now() : 0, who = PROF ? labels.get(lx.pid) || lx.exe : null;
+  mc.runSlice(200000); if (mc.pending) await lx.settle();
+  if (PROF) { let e = PROF.get(who); if (!e) PROF.set(who, e = { n: 0, ms: 0, slices: 0 }); e.n += mc.cpu.cycles - c0; e.ms += performance.now() - t0; e.slices++; }
+  if (shoot) shoot(); record();
+}
+if (PROF) {
+  const all = [...PROF], N = all.reduce((a, [, e]) => a + e.n, 0), MS = all.reduce((a, [, e]) => a + e.ms, 0);
+  console.error(`mirage-linux: profile -- ${(N / 1e6).toFixed(0)} M instructions, ${(MS / 1000).toFixed(1)} s of host time, ${all.length} programs`);
+  for (const [k, e] of all.sort((a, b) => b[1].ms - a[1].ms).slice(0, 40)) console.error(`${(e.ms / 1000).toFixed(1).padStart(8)} s ${(e.n / 1e6).toFixed(0).padStart(8)} M ${String(e.slices).padStart(7)} slices  ${k}`);
+}
 if (process.env.MIRAGE_LXSTATS) {               // what a benchmark's score is made of: instructions and host time
   const n = mc.cpu.cycles - cyc0, s = (performance.now() - hostT0) / 1000;
   const x64 = lx.x64 && lx.x64.cpu, d = x64 ? x64.rec && x64.rec.stats : null;   // an x86-64 program: cpu64's count (instructions retired)
