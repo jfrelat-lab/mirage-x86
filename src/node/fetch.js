@@ -62,6 +62,9 @@ export function fetchPart(N) {
   }
   const RS = G.ReadableStream;
   const isStream = (x) => x && typeof x.getReader === 'function';
+  // An async iterable as a stream (Astro's dev server answers with one): ReadableStream.from where the
+  // context has it, a pulling stream where it has not (a browser's may lack it)
+  const fromIterable = (it) => { if (typeof RS.from === 'function') return RS.from(it); let i; return new RS({ async pull(c) { i ??= it[Symbol.asyncIterator](); const { value, done } = await i.next(); if (done) c.close(); else c.enqueue(value); }, async cancel(r) { if (i && i.return) await i.return(r); } }); };
   const fromBytes = (b) => new RS({ start(c) { if (b.length) c.enqueue(b); c.close(); } });
   const readAll = async (s) => {
     const rd = s.getReader(), parts = []; let n = 0;
@@ -107,7 +110,7 @@ export function fetchPart(N) {
     if (ArrayBuffer.isView(body)) return [{ bytes: new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)) }, null];
     if (typeof G.Blob === 'function' && body instanceof G.Blob) return [{ blob: body }, body.type || null];
     if (isStream(body)) return [{ stream: body }, null];
-    if (typeof body[Symbol.asyncIterator] === 'function') return [{ stream: RS.from ? RS.from(body) : body }, null];
+    if (typeof body[Symbol.asyncIterator] === 'function') return [{ stream: fromIterable(body) }, null];
     return [{ bytes: enc(String(body)) }, 'text/plain;charset=UTF-8'];
   };
   const BODY = Symbol('body');

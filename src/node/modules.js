@@ -1388,5 +1388,6 @@ export function modules(N) {
     Object.assign(G, { Event, EventTarget, CustomEvent, AbortSignal, AbortController });
   }
   if (typeof G.crypto !== 'object') G.crypto = N.webcrypto;
+  else if (G.crypto.subtle !== N.webcrypto.subtle) try { Object.defineProperty(G.crypto, 'subtle', { configurable: true, enumerable: true, value: N.webcrypto.subtle }); } catch { /* left as it is */ }   // a page's: its calls counted by the loop
   if (typeof G.navigator !== 'object') G.navigator = { hardwareConcurrency: 1, language: 'en-US', languages: ['en-US'], platform: 'linux', userAgent: `Node.js/${N.process.version.slice(1, 3)}` };
 }

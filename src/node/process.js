@@ -132,14 +132,12 @@ export function process(N) {
   }
   // WebAssembly's compile and instantiate settle on the host's loop too, and keep Node's alive meanwhile
   // (sql.js reads its .wasm and instantiates it before it gives the program its module).
+  // Web Crypto's subtle calls too (src/node/crypto.js): N.hostJob(p) counts one until it settles.
+  N.hostJob = (p) => { if (p && typeof p.then === 'function') { const done = () => { hostJobs--; asyncCap = 1; }; hostJobs++; p.then(done, done); } return p; };
   const W = N.global.WebAssembly;
   if (W) for (const k of ['compile', 'instantiate', 'compileStreaming', 'instantiateStreaming']) {
     const f = W[k]; if (typeof f !== 'function') continue;
-    Object.defineProperty(W, k, { configurable: true, writable: true, value: { [k](...a) {
-      const p = Reflect.apply(f, W, a), done = () => { hostJobs--; asyncCap = 1; };
-      hostJobs++; p.then(done, done);
-      return p;
-    } }[k] });
+    Object.defineProperty(W, k, { configurable: true, writable: true, value: { [k](...a) { return N.hostJob(Reflect.apply(f, W, a)); } }[k] });
   }
   /** The loop: timers, what the kernel says is ready, immediates -- until nothing keeps it alive. */
   N.loop = async () => {

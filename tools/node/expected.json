@@ -727,5 +727,12 @@
    "pre2.js": "console.log('second', process.argv.length);\n",
    "show.js": "console.log(process.execArgv, process.argv.slice(2));\n"
   }
+ },
+ "fetchiter": {
+  "out": "function text/html\n\"one two\" one two\nsecret AES-GCM 22 secret\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\noct A256GCM 43 alg,ext,k,key_ops,kty true 32 true\ntrue function\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// A Response whose body is an async iterable (Astro's dev server answers with one): a stream with a reader;\n// Web Crypto's subtle (Astro's dev server and build make a key), the loop alive until its calls settle\nasync function* gen() { yield new TextEncoder().encode('one '); yield new TextEncoder().encode('two'); }\n(async () => {\n  const r = new Response(gen(), { headers: { 'content-type': 'text/html' } });\n  console.log(typeof r.body.getReader, r.headers.get('content-type'));\n  const rd = r.body.getReader(); let s = '';\n  for (;;) { const { done, value } = await rd.read(); if (done) break; s += new TextDecoder().decode(value); }\n  console.log(JSON.stringify(s), await new Response(gen()).text());\n  const { subtle } = globalThis.crypto;\n  const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);\n  const iv = new Uint8Array(12), ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode('secret'));\n  console.log(key.type, key.algorithm.name, ct.byteLength, new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)));\n  console.log(Buffer.from(await subtle.digest('SHA-256', new TextEncoder().encode('abc'))).toString('hex'));\n  const jwk = await subtle.exportKey('jwk', key), raw = await subtle.exportKey('raw', key);\n  console.log(jwk.kty, jwk.alg, jwk.k.length, Object.keys(jwk).sort().join(), raw instanceof ArrayBuffer, raw.byteLength, Buffer.from(raw).toString('base64url') === jwk.k);\n  console.log(require('crypto').webcrypto.subtle === subtle, typeof require('crypto').subtle.importKey);\n})();\n"
+  }
  }
 }

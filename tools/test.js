@@ -9107,6 +9107,24 @@ https.get('https://example.com/', () => {}).on('error', (e) => console.log(e.cod
   eq('node: https.get through the host\'s fetch, registry.npmjs.org only, the guest\'s clock still while it waits', got,
     JSON.stringify(['EACCES\n200 application/json undefined x\ntimer\n', 0, ['https://registry.npmjs.org/x application/json'], 'ENOTFOUND getaddrinfo ENOTFOUND registry.npmjs.org\n']));
 })();
+// A Response whose body is an async iterable, where ReadableStream has no static from: a page's worker
+// whose browser lacks it (Astro's dev server answered with empty pages there). Node itself needs from
+// (undici uses it), so tools/node/check.mjs's fetchiter cannot try this; the guest takes it away here.
+await (async () => {
+  let got;
+  try {
+    const { runNode } = await import('./node/mirage.mjs');
+    const src = `delete ReadableStream.from;
+async function* gen() { yield new TextEncoder().encode('one '); yield new TextEncoder().encode('two'); }
+const r = new Response(gen());
+console.log(typeof r.body.getReader);
+r.text().then((t) => console.log(t));
+`;
+    const r = await runNode(['/w/main.js'], { files: { 'main.js': src } });
+    got = JSON.stringify([r.out, r.status]);
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('node: a Response of an async iterable is a stream where ReadableStream has no from (a page\'s)', got, JSON.stringify(['function\none two\n', 0]));
+})();
 // A package whose native binary cannot run on MIRAGE (src/node/natives.js): the registry's document for
 // esbuild or @swc/core is given back with each version the WebAssembly build also has replaced by its
 // manifest (its tarball, no install script, no platform packages) under the original's name; a version it

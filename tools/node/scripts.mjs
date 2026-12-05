@@ -908,6 +908,26 @@ try { await import('data:text/plain,hello'); } catch (e) { console.log(e.code); 
 const all = Object.values(require('os').networkInterfaces()).flat();
 console.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));
 ` } },
+  fetchiter: { files: { 'main.js': `
+// A Response whose body is an async iterable (Astro's dev server answers with one): a stream with a reader;
+// Web Crypto's subtle (Astro's dev server and build make a key), the loop alive until its calls settle
+async function* gen() { yield new TextEncoder().encode('one '); yield new TextEncoder().encode('two'); }
+(async () => {
+  const r = new Response(gen(), { headers: { 'content-type': 'text/html' } });
+  console.log(typeof r.body.getReader, r.headers.get('content-type'));
+  const rd = r.body.getReader(); let s = '';
+  for (;;) { const { done, value } = await rd.read(); if (done) break; s += new TextDecoder().decode(value); }
+  console.log(JSON.stringify(s), await new Response(gen()).text());
+  const { subtle } = globalThis.crypto;
+  const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  const iv = new Uint8Array(12), ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode('secret'));
+  console.log(key.type, key.algorithm.name, ct.byteLength, new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)));
+  console.log(Buffer.from(await subtle.digest('SHA-256', new TextEncoder().encode('abc'))).toString('hex'));
+  const jwk = await subtle.exportKey('jwk', key), raw = await subtle.exportKey('raw', key);
+  console.log(jwk.kty, jwk.alg, jwk.k.length, Object.keys(jwk).sort().join(), raw instanceof ArrayBuffer, raw.byteLength, Buffer.from(raw).toString('base64url') === jwk.k);
+  console.log(require('crypto').webcrypto.subtle === subtle, typeof require('crypto').subtle.importKey);
+})();
+` } },
   nodeoptions: { files: { 'main.js': `
 // NODE_OPTIONS: its --require before the command line's (yarn's PnP runs through it), quotes, not in execArgv
 const { spawnSync } = require('child_process');

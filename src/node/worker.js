@@ -55,6 +55,7 @@ function start(init, host) {
       for (;;) wait(ctrl, ST, DONE);                                       // the machine ends the thread
     },
     tick: host.tick, compile: host.compile, onRejection: host.onRejection,
+    subtle: host.subtle,                                                  // Web Crypto's SubtleCrypto: the host's (the browser's or Node's)
     // Worker threads (src/node/threads.js): this node's own end, if it is one (its port and setup), and
     // a new one's -- a port whose other end goes to the host under the token, with the setup, for the
     // child process that names it.
@@ -76,7 +77,7 @@ if (inNode) {
   let onRejection = null;
   globalThis.process.on('unhandledRejection', (reason) => { if (onRejection) onRejection(reason); });
   start(workerData, {
-    tick: (cb) => setImmediate(cb),
+    tick: (cb) => setImmediate(cb), subtle: globalThis.crypto.subtle,
     compile: (src, filename, params) => vm.compileFunction(src, params, { filename, parsingContext: ctx }),
     onRejection: (cb) => { onRejection = cb; },
     MessageChannel, toHost: (m, t) => parentPort.postMessage(m, t),
@@ -111,7 +112,7 @@ if (inNode) {
       try { if (k in G) Object.defineProperty(G, k, { value: undefined, configurable: true, writable: true }); } catch { /* left as it is */ }   // the guest may put its own there (navigator: src/node/modules.js)
     }
     start(ev.data, {
-      tick: (cb) => { queue.push(cb); post(0); },
+      tick: (cb) => { queue.push(cb); post(0); }, subtle: G.crypto && G.crypto.subtle,
       compile: (src, filename, params) => new HostFunction(...params, `${src}\n//# sourceURL=${filename}`),   // the realm's own (src/node/esm.js wraps the guest's)
       onRejection: (cb) => { onRejection = cb; },
       MessageChannel: Channel, toHost, adopt: (t) => t,

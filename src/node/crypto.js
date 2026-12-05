@@ -208,6 +208,15 @@ export function crypto(N) {
     constants: {},
     KeyObject, createSecretKey, createPrivateKey: noAsymmetric('createPrivateKey'), createPublicKey: noAsymmetric('createPublicKey'),
   };
-  N.cryptoModule.webcrypto = { getRandomValues, randomUUID: uuid, subtle: {} };
+  // SubtleCrypto: the host's (src/node/worker.js), each call's promise keeping the loop alive until it settles
+  // (the host works on it off the thread: Astro's dev server makes a key before it serves)
+  // On the command line the host is another realm: its ArrayBuffers and JWKs copied into the guest's.
+  const own = (r) => r instanceof ArrayBuffer || r === null || typeof r !== 'object' ? r : Object.prototype.toString.call(r) === '[object ArrayBuffer]' ? new Uint8Array(r).slice().buffer : !(r instanceof Object) && Object.getPrototypeOf(Object.getPrototypeOf(r)) === null && 'kty' in r ? JSON.parse(JSON.stringify(r)) : r;
+  const hostSubtle = N.bridge.subtle, subtle = hostSubtle ? Object.create(Object.getPrototypeOf(hostSubtle)) : {};
+  if (hostSubtle) for (const k of ['encrypt', 'decrypt', 'sign', 'verify', 'digest', 'generateKey', 'deriveKey', 'deriveBits', 'importKey', 'exportKey', 'wrapKey', 'unwrapKey']) {
+    if (typeof hostSubtle[k] === 'function') Object.defineProperty(subtle, k, { configurable: true, writable: true, value: { [k](...a) { return N.hostJob(Reflect.apply(hostSubtle[k], hostSubtle, a)).then(own); } }[k] });
+  }
+  N.cryptoModule.webcrypto = { getRandomValues, randomUUID: uuid, subtle };
+  N.cryptoModule.subtle = N.cryptoModule.webcrypto.subtle;
   N.webcrypto = N.cryptoModule.webcrypto;
 }
