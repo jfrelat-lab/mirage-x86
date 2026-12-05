@@ -8077,13 +8077,14 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis-fetch: an archive.org item\'s storage servers, either datacentre', got, 'true true true false false'); })();
 // MIRAGE's own components (src/oasis-components.js): an { oasis } layer stands for the component's layers --
-// linux/oasis-node and linux/oasis-python-3.15 lay what their manifests laid before they were renamed; an
+// linux/oasis-node (its last layer, after BusyBox and Debian's) and linux/oasis-python-3.15 lay what their
+// manifests laid before they were renamed; an
 // unknown component is said so; the old names lead to the new.
 await (async () => { let got;
   try { const { withComponents, RENAMED } = await import('../src/oasis-components.js'); const fsm = await import('fs');
     const img = (n) => JSON.parse(fsm.readFileSync(new URL(`../oasis/images/${n}.json`, import.meta.url), 'utf8'));
     let unknown = ''; try { withComponents([{ oasis: 'perl' }]); } catch (e) { unknown = e.message; }
-    got = [JSON.stringify(withComponents(img('linux/oasis-node').layers).slice(1)), JSON.stringify(withComponents(img('linux/oasis-python-3.15').layers).slice(1)),
+    got = [JSON.stringify(withComponents(img('linux/oasis-node').layers).slice(-1)),JSON.stringify(withComponents(img('linux/oasis-python-3.15').layers).slice(1)),
       JSON.stringify(withComponents([{ oasis: 'oasis/node', to: '/bin/node' }])), unknown, RENAMED['linux/node-hle'], RENAMED['linux/python-wasi'], RENAMED['linux/oasis-python']].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: components -- oasis/node and oasis/python lay their own layers; an unknown one said so; the old names redirected', got,
