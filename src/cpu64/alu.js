@@ -263,8 +263,8 @@ export function divU128(n0, n1, n2, n3, dl, dh) {
     const n = (n1 >>> 0) * TWO32 + (n0 >>> 0), d = (dh >>> 0) * TWO32 + (dl >>> 0);
     let q = Math.floor(n / d), r = n - q * d;
     if (r < 0) { q--; r += d; } else if (r >= d) { q++; r -= d; }
-    out.q = q % TWO32 | 0; out.qh = Math.floor(q / TWO32) | 0;
-    out.r = r % TWO32 | 0; out.rh = Math.floor(r / TWO32) | 0;
+    out.q = q | 0; out.qh = Math.floor(q / TWO32) | 0;
+    out.r = r | 0; out.rh = Math.floor(r / TWO32) | 0;
     return;
   }
   // Restoring division, one bit of the low 64 at a time; the remainder needs 65 bits mid-step.

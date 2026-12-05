@@ -198,7 +198,7 @@ export class SysCPU64 extends CPU64 {
       case SYS.MOV_CR_R: {
         this.needCpl0(op);
         const v = this.readCr(op, op.reg);
-        this.rl[op.rm] = v % TWO32 | 0; this.rh[op.rm] = Math.floor(v / TWO32) | 0;
+        this.rl[op.rm] = v | 0; this.rh[op.rm] = Math.floor(v / TWO32) | 0;
         return next;
       }
       case SYS.MOV_CR_W: {
@@ -237,7 +237,7 @@ export class SysCPU64 extends CPU64 {
       case SYS.SGDT: case SYS.SIDT: {
         const a = this.ea(op), t = op.sub === SYS.SGDT ? this.gdt : this.idt;
         this.wr(a, 16, t.limit, 0);
-        this.wr(a + 2, 64, t.base % TWO32 | 0, Math.floor(t.base / TWO32) | 0);
+        this.wr(a + 2, 64, t.base | 0, Math.floor(t.base / TWO32) | 0);
         return next;
       }
       case SYS.LTR: {
@@ -331,7 +331,7 @@ export class SysCPU64 extends CPU64 {
   }
 
   rdmsr(op, id) {
-    const pair = (v) => [v % TWO32 | 0, Math.floor(v / TWO32) | 0];
+    const pair = (v) => [v | 0, Math.floor(v / TWO32) | 0];
     switch (id) {
       case 0x10: return pair(this.tsc());
       case 0x1b: return [(this.apicBase | 0x900) | 0, 0];             // BSP, enabled
@@ -434,7 +434,7 @@ export class SysCPU64 extends CPU64 {
   // ---- control transfers ----
 
   pop64() { const l = this.pop(64); return this.h * TWO32 + (l >>> 0); }
-  push64(v) { this.push(64, v % TWO32 | 0, Math.floor(v / TWO32) | 0); }
+  push64(v) { this.push(64, v | 0, Math.floor(v / TWO32) | 0); }
 
   syscall(op) {
     if (!(this.efer & EFER_SCE)) this.ud(op);
@@ -519,7 +519,7 @@ export class SysCPU64 extends CPU64 {
       if (ist) rsp = this.tssIst(ist);
       rsp = rsp - (((rsp % 16) + 16) % 16);
       this.setCpl(newCpl);
-      const push = (val) => { rsp -= 8; this.wr(rsp, 64, val % TWO32 | 0, Math.floor(val / TWO32) | 0); };
+      const push = (val) => { rsp -= 8; this.wr(rsp, 64, val | 0, Math.floor(val / TWO32) | 0); };
       push(oldSs); push(oldRsp); push(oldFlags & ~RF | 0); push(oldCs); push(ret);
       if (HAS_ERR.has(v) && !o.soft && o.err !== undefined) push(o.err >>> 0);
       this.set64(4, rsp);

@@ -90,7 +90,7 @@ export class CPU64 {
   /** Get a whole register as a number (exact below 2^53; negative for the upper half). */
   get64(n) { return this.rh[n] * TWO32 + (this.rl[n] >>> 0); }
   /** Set a whole register from a number in [-2^63, 2^64), exact as a double. */
-  set64(n, v) { this.rl[n] = v % TWO32 | 0; this.rh[n] = Math.floor(v / TWO32) | 0; }
+  set64(n, v) { this.rl[n] = v | 0; this.rh[n] = Math.floor(v / TWO32) | 0; }
 
   getReg(n, sz) {
     switch (sz) {
@@ -149,12 +149,12 @@ export class CPU64 {
   }
   /** LEA: the effective address as a pair (lo returned, hi in this.h), no segment. */
   eaPair(op) {
-    if (op.abs) { this.h = op.a32 ? 0 : Math.floor(op.disp / TWO32) | 0; return op.disp % TWO32 | 0; }
+    if (op.abs) { this.h = op.a32 ? 0 : Math.floor(op.disp / TWO32) | 0; return op.disp | 0; }
     let s = op.disp >>> 0, h = op.disp >> 31;
     if (op.base >= 0) { s += this.rl[op.base] >>> 0; h += this.rh[op.base]; }
     if (op.idx >= 0) { const m = 1 << op.sc; s += (this.rl[op.idx] >>> 0) * m; h += this.rh[op.idx] * m; }
     this.h = op.a32 ? 0 : (h + Math.floor(s / TWO32)) | 0;
-    return s % TWO32 | 0;
+    return s | 0;
   }
 
   /** The r/m operand: register or memory at `a` (computed once by the caller for RMW). */
@@ -395,10 +395,10 @@ export class CPU64 {
       case K.JCC: if (this.cond(op.cc)) next = op.target; break;
       case K.JMP: next = op.target; break;
       case K.JMP_E: { const l = this.getE(op, op.mem ? this.ea(op) : 0, 64); next = this.h * TWO32 + (l >>> 0); break; }
-      case K.CALL: this.push(64, next % TWO32 | 0, Math.floor(next / TWO32)); next = op.target; break;
+      case K.CALL: this.push(64, next | 0, Math.floor(next / TWO32)); next = op.target; break;
       case K.CALL_E: {
         const l = this.getE(op, op.mem ? this.ea(op) : 0, 64), t = this.h * TWO32 + (l >>> 0);
-        this.push(64, next % TWO32 | 0, Math.floor(next / TWO32));
+        this.push(64, next | 0, Math.floor(next / TWO32));
         next = t;
         break;
       }
@@ -519,7 +519,7 @@ export class CPU64 {
       case K.SSE: if (op.mmx) execMMX(this, op); else execSSE(this, op); break;
       case K.X87: this.execX87(this, op); break;
       case K.CPUID: this.cpuid(); break;
-      case K.RDTSC: { const t = this.tsc(); this.rl[0] = t % TWO32 | 0; this.rl[2] = Math.floor(t / TWO32) | 0; this.rh[0] = this.rh[2] = 0; break; }
+      case K.RDTSC: { const t = this.tsc(); this.rl[0] = t | 0; this.rl[2] = Math.floor(t / TWO32) | 0; this.rh[0] = this.rh[2] = 0; break; }
       case K.CMPXCHG8B: this.cmpxchg8b(op); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
       default: throw new CpuFault(6, op.addr);
@@ -691,7 +691,7 @@ export class CPU64 {
     const step = this.flags & DF ? -n : n;
     const segS = op.seg === 4 ? this.fsBase : op.seg === 5 ? this.gsBase : 0;
     const rd = (r) => a32 ? this.rl[r] >>> 0 : this.get64(r);
-    const wrr = (r, v) => { if (a32) { this.rl[r] = v % TWO32 | 0; this.rh[r] = 0; } else this.set64(r, v); };
+    const wrr = (r, v) => { if (a32) { this.rl[r] = v | 0; this.rh[r] = 0; } else this.set64(r, v); };
     const rep = op.rep;
     for (;;) {
       if (rep) { if (a32 ? this.rl[1] === 0 : (this.rl[1] | this.rh[1]) === 0) return; }

@@ -293,7 +293,7 @@ function strOp(cpu, op) {
     }
     cpu.set64(7, d + len);
     const r = c - k;
-    rl[1] = r % TWO32 | 0; rh[1] = Math.floor(r / TWO32) | 0;
+    rl[1] = r | 0; rh[1] = Math.floor(r / TWO32) | 0;
   }
 }
 
@@ -640,13 +640,13 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
       }
       case K.LEA: {
         // eaPair: the low half of the sum, the high half with its carry; 0x67 zero-extends.
-        if (op.abs) { body.push(setReg(op.reg, sz, String(op.disp % TWO32 | 0), String(op.a32 ? 0 : Math.floor(op.disp / TWO32) | 0))); break; }
+        if (op.abs) { body.push(setReg(op.reg, sz, String(op.disp | 0), String(op.a32 ? 0 : Math.floor(op.disp / TWO32) | 0))); break; }
         const s = [], h = [];
         if (op.base >= 0) { const [l, hh] = reg(op.base); s.push(`(${l} >>> 0)`); h.push(hh); }
         if (op.idx >= 0) { const [l, hh] = reg(op.idx), m = 1 << op.sc; s.push(`(${l} >>> 0) * ${m}`); h.push(`${hh} * ${m}`); }
         const t = T();
         body.push(`const ${t} = ${s.length ? s.join(' + ') : '0'} + ${op.disp >>> 0}, ${t}h = ${op.a32 ? '0' : `(${h.length ? h.join(' + ') : '0'} + ${op.disp >> 31} + Math.floor(${t} / ${TWO32})) | 0`};`);
-        body.push(setReg(op.reg, sz, `(${t} % ${TWO32}) | 0`, `${t}h`));
+        body.push(setReg(op.reg, sz, `${t} | 0`, `${t}h`));
         break;
       }
       case K.XCHG: {
@@ -673,18 +673,18 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         const sp = T(), [l4, h4] = reg(4);
         body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - ${sz >> 3};`);
         body.push(wr(sp, sz, v[0], v[1], op.next));
-        body.push(`${l4} = ${sp} % ${TWO32} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
+        body.push(`${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
         break;
       }
       case K.POP_E: {
         const sp = T(), [l4, h4] = reg(4);
         body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0);`);
         const v = rd(sp, sz);
-        body.push(`${l4} = (${sp} + ${sz >> 3}) % ${TWO32} | 0; ${h4} = Math.floor((${sp} + ${sz >> 3}) / ${TWO32}) | 0;`);
+        body.push(`${l4} = (${sp} + ${sz >> 3}) | 0; ${h4} = Math.floor((${sp} + ${sz >> 3}) / ${TWO32}) | 0;`);
         if (op.mem) {
           // The address is computed after RSP moved; a fault in the store leaves RSP as before.
           const sv = T(); body.push(`const ${sv} = ${l4}, ${sv}h = ${h4};`);
-          body.push(`try {`); const a = ea(op); body.push(wr(a, sz, v[0], v[1], op.next), `} catch (e) { ${l4} = ${sp} % ${TWO32} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0; throw e; }`);
+          body.push(`try {`); const a = ea(op); body.push(wr(a, sz, v[0], v[1], op.next), `} catch (e) { ${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0; throw e; }`);
           void sv;
         } else body.push(setReg(op.rm, sz, v[0], v[1]));
         break;
@@ -861,7 +861,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         if (sz !== 64) { interp(op); break; }
         body.push(`const ${sp} = ${h5} * ${TWO32} + (${l5} >>> 0);`);
         const v = rd(sp, 64);
-        body.push(`${l4} = (${sp} + 8) % ${TWO32} | 0; ${h4} = Math.floor((${sp} + 8) / ${TWO32}) | 0; ${l5} = ${v[0]}; ${h5} = ${v[1]};`);
+        body.push(`${l4} = (${sp} + 8) | 0; ${h4} = Math.floor((${sp} + 8) / ${TWO32}) | 0; ${l5} = ${v[0]}; ${h5} = ${v[1]};`);
         break;
       }
       case K.SSE: genSSE(op); break;
@@ -895,8 +895,8 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
       case K.CALL: {
         const sp = T(), [l4, h4] = reg(4), nx = op.next;
         body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - 8;`);
-        body.push(wr(sp, 64, String(nx % TWO32 | 0), String(Math.floor(nx / TWO32)), op.target));
-        body.push(`${l4} = ${sp} % ${TWO32} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
+        body.push(wr(sp, 64, String(nx | 0), String(Math.floor(nx / TWO32)), op.target));
+        body.push(`${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
         body.push(exit(String(op.target)));
         break;
       }
@@ -905,7 +905,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0);`);
         const v = rd(sp, 64);
         const nsp = `${sp} + ${8 + op.imm}`;
-        body.push(`${l4} = (${nsp}) % ${TWO32} | 0; ${h4} = Math.floor((${nsp}) / ${TWO32}) | 0;`);
+        body.push(`${l4} = (${nsp}) | 0; ${h4} = Math.floor((${nsp}) / ${TWO32}) | 0;`);
         body.push(exit(`${v[1]} * ${TWO32} + (${v[0]} >>> 0)`));
         break;
       }
@@ -916,8 +916,8 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         if (op.k === K.CALL_E) {
           const sp = T(), [l4, h4] = reg(4), nx = op.next;
           body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - 8;`);
-          body.push(wr(sp, 64, String(nx % TWO32 | 0), String(Math.floor(nx / TWO32)), t));
-          body.push(`${l4} = ${sp} % ${TWO32} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
+          body.push(wr(sp, 64, String(nx | 0), String(Math.floor(nx / TWO32)), t));
+          body.push(`${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
         }
         body.push(exit(t));
         break;
