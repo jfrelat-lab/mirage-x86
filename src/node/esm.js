@@ -419,7 +419,7 @@ export function esm(N) {
   const cjsNames = (file, seen = new Set()) => {
     const names = new Set(); if (seen.has(file)) return names; seen.add(file);
     let toks; try { toks = lex(fs.readFileSync(file, 'utf8')); } catch { return names; }
-    const again = [];
+    const again = [], bound = new Map();                                  // bound: a variable given require('y')
     const exportsAt = (k) => (!toks[k] || isMember(toks, k) ? 0 : toks[k].v === 'exports' ? 1 : toks[k].v === 'module' && toks[k + 1] && toks[k + 1].v === '.' && toks[k + 2] && toks[k + 2].v === 'exports' ? 3 : 0);
     const required = (k) => (toks[k] && toks[k].v === 'require' && toks[k + 1] && toks[k + 1].v === '(' && toks[k + 2] && toks[k + 2].t === 'str' && toks[k + 3] && toks[k + 3].v === ')' ? toks[k + 2].v : null);
     for (let k = 0; k < toks.length; k++) {
@@ -447,6 +447,27 @@ export function esm(N) {
         if (m && toks[q] && toks[q].v === ',' && toks[q + 1] && toks[q + 1].t === 'str') names.add(toks[q + 1].v);
       }
       if ((t.v === '__exportStar' || t.v === '__export') && toks[k + 1] && toks[k + 1].v === '(') { const r = required(k + 2); if (r) again.push(r); }
+      // var x = require('y'), then Object.keys(x).forEach(function (k) { ... exports[k] = x[k] ... }) or its
+      // Object.defineProperty(exports, k, ...) form: a re-export of y (vue's dist, Babel's and TypeScript's export *)
+      if ((t.v === 'var' || t.v === 'let' || t.v === 'const') && toks[k + 1] && toks[k + 1].t === 'id' && toks[k + 2] && toks[k + 2].v === '=') {
+        const r = required(k + 3); if (r) bound.set(toks[k + 1].v, r);
+      }
+      if (t.v === 'Object' && toks[k + 1] && toks[k + 1].v === '.' && toks[k + 2] && toks[k + 2].v === 'keys' && toks[k + 3] && toks[k + 3].v === '(' && toks[k + 4] && bound.has(toks[k + 4].v) && toks[k + 5] && toks[k + 5].v === ')'
+        && toks[k + 6] && toks[k + 6].v === '.' && toks[k + 7] && toks[k + 7].v === 'forEach' && toks[k + 8] && toks[k + 8].v === '(') {
+        const x = toks[k + 4].v; let j = k + 9;
+        if (toks[j] && toks[j].v === 'function') j++;
+        if (toks[j] && toks[j].v === '(') j++;
+        const key = toks[j] && toks[j].t === 'id' ? toks[j].v : null;
+        let open = j; while (open < toks.length && toks[open].v !== '{') open++;
+        if (key && toks[open]) {
+          let found = false;
+          for (let i = open + 1; i < toks.length && !(toks[i].v === '}' && toks[i].d === toks[open].d); i++) {
+            if (toks[i].v === 'exports' && !isMember(toks, i) && toks[i + 1] && toks[i + 1].v === '[' && toks[i + 2] && toks[i + 2].v === key && toks[i + 3] && toks[i + 3].v === ']' && toks[i + 4] && toks[i + 4].v === '=') found = true;
+            if (toks[i].v === 'defineProperty' && toks[i + 1] && toks[i + 1].v === '(' && toks[i + 2] && toks[i + 2].v === 'exports' && toks[i + 3] && toks[i + 3].v === ',' && toks[i + 4] && toks[i + 4].v === key) found = true;
+          }
+          if (found) again.push(bound.get(x));
+        }
+      }
     }
     for (const r of again) {
       try { const f = C.resolveFilename(r, { filename: file }); if (!f.startsWith('node:') && !(f in builtins) && !f.endsWith('.json')) for (const nm of cjsNames(f, seen)) names.add(nm); } catch { /* not found: none */ }

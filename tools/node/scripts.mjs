@@ -908,6 +908,47 @@ try { await import('data:text/plain,hello'); } catch (e) { console.log(e.code); 
 const all = Object.values(require('os').networkInterfaces()).flat();
 console.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));
 ` } },
+  cjsreexport: { files: { 'main.mjs': `
+// Named imports of CommonJS that re-exports another module with Object.keys(x).forEach (vue's dist, as
+// Nuxt's build imports it; Babel's export *): cjs-module-lexer's re-export forms
+import { inject, hasInjectionContext, compile } from 'v';
+import * as ns from 'v';
+import { fromBabel, other } from 'b';
+console.log(inject(), hasInjectionContext(), compile(), Object.keys(ns).sort().join(), fromBabel, other);
+`,
+  'node_modules/v/package.json': '{"name":"v","exports":{".":{"import":{"node":"./index.mjs"},"require":"./index.js"}}}',
+  'node_modules/v/index.mjs': "export * from './index.js'\n",
+  'node_modules/v/index.js': "'use strict'\nif (process.env.NODE_ENV === 'production') {\n  module.exports = require('./dist/v.prod.js')\n} else {\n  module.exports = require('./dist/v.js')\n}\n",
+  'node_modules/v/dist/v.js': `'use strict';
+Object.defineProperty(exports, '__esModule', { value: true });
+var compilerDom = require('rd/compiler');
+var runtimeDom = require('rd');
+function compile() { return 'compiled'; }
+exports.compile = compile;
+Object.keys(runtimeDom).forEach(function (k) {
+  if (k !== 'default' && !Object.prototype.hasOwnProperty.call(exports, k)) exports[k] = runtimeDom[k];
+});
+`,
+  'node_modules/v/dist/v.prod.js': "module.exports = require('./v.js');\n",
+  'node_modules/rd/package.json': '{"name":"rd","main":"index.js"}',
+  'node_modules/rd/compiler.js': 'exports.parse = 1;\n',
+  'node_modules/rd/index.js': "var runtimeCore = require('./core');\nexports.render = () => 'render';\nObject.keys(runtimeCore).forEach(function (k) {\n  if (k !== 'default' && !Object.prototype.hasOwnProperty.call(exports, k)) exports[k] = runtimeCore[k];\n});\n",
+  'node_modules/rd/core.js': "exports.inject = () => 'inject';\nexports.hasInjectionContext = () => false;\n",
+  'node_modules/b/package.json': '{"name":"b","main":"index.js"}',
+  'node_modules/b/index.js': `"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+var _exportNames = { other: true };
+exports.other = 'other';
+var _lib = require("./lib");
+Object.keys(_lib).forEach(function (key) {
+  if (key === "default" || key === "__esModule") return;
+  if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return;
+  if (key in exports && exports[key] === _lib[key]) return;
+  Object.defineProperty(exports, key, { enumerable: true, get: function () { return _lib[key]; } });
+});
+`,
+  'node_modules/b/lib.js': "exports.fromBabel = 'babel';\n",
+} },
   fetchiter: { files: { 'main.js': `
 // A Response whose body is an async iterable (Astro's dev server answers with one): a stream with a reader;
 // Web Crypto's subtle (Astro's dev server and build make a key), the loop alive until its calls settle
