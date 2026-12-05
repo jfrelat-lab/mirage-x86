@@ -11,6 +11,10 @@
   "status": 0,
   "out": "note.txt 13\ntree/a.txt 1000\ntree/deep/ dir\ntree/deep/b.txt 3\n"
  },
+ "astro": {
+  "status": 0,
+  "out": "build 0\ndist/about/index.html\ndist/index.html\n/ 200 text/html Astro on MIRAGE Astro on MIRAGE one two\n/about 200 text/html About A page in Markdown .\n"
+ },
  "async": {
   "status": 0,
   "out": "waterfall 20\ntask a\nparallel { x: 1, y: 2 }\nseries [ 'one', 'two' ]\ntask b\ntask c\ndrained\nmapLimit null [ 3, 1, 2 ]\n"
@@ -263,6 +267,10 @@
   "status": 0,
   "out": "true 100 8 64\ntrue\n"
  },
+ "next": {
+  "status": 0,
+  "out": "build 0\n_not-found\n_not-found.html\n_not-found.meta\n_not-found.rsc\napi\nindex.html\nindex.meta\nindex.rsc\npage.js\npage.js.nft.json\npage_client-reference-manifest.js\n/ 200 text/html MIRAGE on Next Next.js on MIRAGE one two count 2\n/api/hello 200 application/json {\"hello\":\"mirage\"}\n/ 200 text/html MIRAGE on Next Next.js on MIRAGE one two count 2\n/api/hello 200 application/json {\"hello\":\"mirage\"}\n"
+ },
  "node-fetch": {
   "status": 0,
   "out": "true 200 { method: 'GET', url: '/get?n=1', body: '', type: null }\n{\n  method: 'POST',\n  url: '/post',\n  body: 'a=1&b=x+y',\n  type: 'application/x-www-form-urlencoded;charset=UTF-8'\n}\nfalse 404 Not Found nope\n"
@@ -270,6 +278,10 @@
  "nunjucks": {
   "status": 0,
   "out": "<title>MIRAGE</title><li>1 a 1.5</li><li>2 &lt;b&gt; 2</li>\nHI no 1,2\n"
+ },
+ "nuxt": {
+  "status": 0,
+  "out": "build 0\nchunks\nindex.mjs\nindex.mjs.map\nnode_modules\npackage.json\n/ 200 text/html Nuxt on MIRAGE hello vue\n/api/hello 200 application/json {\"hello\":\"mirage\"}\n/ 200 text/html Nuxt on MIRAGE hello vue\n/api/hello 200 application/json { \"hello\": \"mirage\" }\n"
  },
  "ora": {
   "status": 0,
@@ -282,6 +294,10 @@
  "pino": {
   "status": 0,
   "out": "{\"level\":\"info\",\"time\":T,\"app\":\"mirage\",\"x\":1,\"msg\":\"sync dest\"}\n{\"level\":30,\"msg\":\"hello\"}\n{\"level\":20,\"n\":1,\"nested\":{\"a\":[1,2]},\"msg\":\"with object\"}\n{\"level\":40,\"module\":\"db\",\"msg\":\"from the child\"}\n{\"level\":50,\"module\":\"db\",\"msg\":\"boom\"}\n"
+ },
+ "pnpm": {
+  "status": 0,
+  "out": "true [ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] hello PM 3\n.pnpm/semver@7.7.2/node_modules/semver\n../../packages/b\n../../../a\nlock.yaml\nlodash@4.17.21\nnode_modules\nsemver@7.7.2\nlock\nW\n"
  },
  "postcss": {
   "status": 0,
@@ -306,6 +322,10 @@
  "react-dom": {
   "status": 0,
   "out": "<main><h1 style=\"color:red;font-size:12px\">Hello <!-- -->MIRAGE</h1><ul class=\"list\" data-n=\"2\"><li>a<!-- --> &amp; more</li><li>b<!-- --> &amp; more</li></ul><input disabled=\"\" value=\"x\"/></main>\n<main><h1 style=\"color:red;font-size:12px\">Hello MIRAGE</h1><ul class=\"list\" data-n=\"2\"><li>a &amp; more</li><li>b &amp; more</li></ul><input disabled=\"\" value=\"x\"/></main>\nstream <!--$--><main><h1 style=\"color:red;font-size:12px\">Hello <!-- -->MIRAGE</h1><ul class=\"list\" data-n=\"2\"><li>a<!-- --> &amp; more</li><li>b<!-- --> &amp; more</li></ul><input disabled=\"\" value=\"x\"/></main><!--/$-->\n"
+ },
+ "react-router": {
+  "status": 0,
+  "out": "build 0\nbuild/client/assets/about-H.js\nbuild/client/assets/entry.client-H.js\nbuild/client/assets/home-H.js\nbuild/client/assets/jsx-runtime-H.js\nbuild/client/assets/manifest-H.js\nbuild/client/assets/root-H.js\nbuild/server/index.js\n/ 200 text/html React Router on MIRAGE one two\n/about 200 text/html About page\n/ 200 text/html React Router on MIRAGE one two\n/about 200 text/html About page\n"
  },
  "rollup": {
   "status": 0,
@@ -343,9 +363,17 @@
   "status": 0,
   "out": "0 string\n<h1 class=\"t svelte-n50uah\">Hello MIRAGE!</h1> <i>1</i><i>2</i> <p>2 x 2 = 4</p>\n"
  },
+ "sveltekit": {
+  "status": 0,
+  "out": "build 0\nbuild:\nclient\nenv.js\nenv.js.map\nhandler.js\nhandler.js.map\nindex.js\nindex.js.map\nserver\nshims.js\nshims.js.map\n\nbuild/client/_app/immutable:\nchunks\nentry\nnodes\nfiles 86 br 14 gz 14\n/ 200 text/html SvelteKit on MIRAGE one two count 2\n/api 200 application/json {\"hello\":\"mirage\"}\n/ 200 text/html SvelteKit on MIRAGE one two count 2\n/api 200 application/json {\"hello\":\"mirage\"}\n"
+ },
  "swc": {
   "status": 0,
   "out": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", {\n    value: true\n});\nObject.defineProperty(exports, \"f\", {\n    enumerable: true,\n    get: function() {\n        return f;\n    }\n});\nconst f = (p)=>{\n    var _p_a;\n    return (_p_a = p.a) !== null && _p_a !== void 0 ? _p_a : 1;\n};\nvar E = /*#__PURE__*/ function(E) {\n    E[E[\"A\"] = 0] = \"A\";\n    E[E[\"B\"] = 1] = \"B\";\n    return E;\n}(E || {});\n\nfunction add(d,n){return d+n}console.log(add(1,2));\n"
+ },
+ "swc-core": {
+  "status": 0,
+  "out": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", {\n    value: true\n});\nObject.defineProperty(exports, \"default\", {\n    enumerable: true,\n    get: function() {\n        return _default;\n    }\n});\nconst el = /*#__PURE__*/ React.createElement(\"b\", null, 1);\nconst _default = el;\n\n\"use strict\";\nObject.defineProperty(exports, \"__esModule\", {\n    value: true\n});\nObject.defineProperty(exports, \"f\", {\n    enumerable: true,\n    get: function() {\n        return f;\n    }\n});\nconst f = async (x)=>x !== null && x !== void 0 ? x : 0;\n\n"
  },
  "tar": {
   "status": 0,
@@ -359,6 +387,14 @@
   "status": 0,
   "out": "[ 2, 1 ] DOWN a/b\n42\n"
  },
+ "tsup": {
+  "status": 0,
+  "out": "index.d.mts\nindex.d.ts\nindex.js\nindex.mjs\n{ x: 4, y: 6 }\ninterface Point {\n    x: number;\n    y: number;\n}\ndeclare const add: (a: Point, b: Point) => Point;\n\nexport { type Point, add };\n// src/index.ts\nvar add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y });\nconsole.log(add({ x: 1, y: 2 }, { x: 3, y: 4 }));\nexport {\n  add\n};\n"
+ },
+ "tsx": {
+  "status": 0,
+  "out": "21 Green\nesm 10 true\n"
+ },
  "typescript": {
   "status": 0,
   "out": "hello MIRAGE (1) Green\n"
@@ -370,6 +406,10 @@
  "uuid": {
   "status": 0,
   "out": "true 4 36 2d4ac683-d574-548e-8eab-956e11e8319b\n"
+ },
+ "vite-react-ts": {
+  "status": 0,
+  "out": "build 0\ndist/assets/index-H.js\ndist/index.html\n<!doctype html>\n<script type=\"module\" crossorigin src=\"/assets/index-H.js\"></script>\n<title>v</title><div id=\"root\"></div>\n/ 200 text/html v\n/src/lib.ts 200 text/javascript export const twice = (n) => n * 2; //# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbImxpYi50cyJdLCJzb3VyY2VzQ29udGVudCI6WyJleHBvcnQgY29uc3QgdHdpY2UgPSAobjogbnVtYmVyKTogbnVtYmVyID0+IG4gKiAyO1xuIl0sIm1hcHBpbmdzIjoiQUFBTyxhQUFNLFFBQVEsQ0FBQyxNQUFzQixJQUFJOyIsIm5hbWVzIjpbXX0=\n"
  },
  "vitest": {
   "status": 0,
@@ -402,6 +442,18 @@
  "yargs": {
   "status": 0,
   "out": "8080 true [ 'serve', 'x' ]\n"
+ },
+ "yarn-berry": {
+  "status": 0,
+  "out": "install 0\ntrue [ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] hello PM 3\n@demo\nlodash\nsemver\n../../packages/b\nlock\nW\n"
+ },
+ "yarn-classic": {
+  "status": 0,
+  "out": "true [ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] hello PM 3\n@demo\nlodash\nsemver\n../../packages/b\nlock\nyarn exec v1.22.22\nwarning package.json: No license field\nDone.\n"
+ },
+ "yarn-pnp": {
+  "status": 0,
+  "out": "install 0\ntrue [ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] hello PM 3\n.pnp.cjs\nno node_modules\n"
  },
  "zod": {
   "status": 0,

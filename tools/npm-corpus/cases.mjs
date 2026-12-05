@@ -2,8 +2,11 @@
 // its README, run by `npm install` and node in OASIS Live and by the host's Node -- their outputs compared.
 // A case: { deps: { name: version }, files: { name: source }, run: the command (default `node main.js`),
 // norm: [[regex source, replacement], ...] for what differs by nature (timings) }. Versions are pinned:
-// both sides install the same. Outputs avoid the clock and randomness, or print only their shape.
+// both sides install the same. Outputs avoid the clock and randomness, or print only their shape. secs: the
+// case's own time limit.
+import { readFileSync } from 'fs';
 const main = (src) => ({ 'main.js': src });
+const WEB = readFileSync(new URL('./web.mjs', import.meta.url), 'utf8');   // a server started, its pages read, stopped
 
 export const CASES = {
   // ---- small and fun --------------------------------------------------------------------------------
@@ -774,4 +777,113 @@ import mime from 'mime';
 console.log(ms('2 days'), ms(60000), ms(90061000, { long: true }), bytes(1536), bytes('1.5MB'), prettyBytes(1337), prettyBytes(1e12, { binary: true }));
 console.log(qs.parse('a[b][c]=1&d[]=x&d[]=y&e=%20'), qs.stringify({ a: { b: [1, 2] } }, { encode: false }), mime.getType('file.webp'), mime.getExtension('application/json'));
 ` }, run: 'node main.mjs' },
+});
+
+// ---- toolchains and frameworks: TypeScript run and bundled, a site built, its servers asked for pages --------
+// A framework's case builds the site (its log kept aside: timings), lists what it made, then asks its
+// production and dev servers for pages (web.mjs: each page's status, type and text).
+const HASH = [['[-.][A-Za-z0-9_-]{8}(\\.(m?js|css|svg|json))', '-H$1']];
+Object.assign(CASES, {
+  tsx: { deps: { tsx: '4.20.5' }, files: { 'src/index.ts': `
+import { helper } from './helper';
+enum Color { Red, Green }
+const main = (): string => helper(20) + ' ' + Color[1];
+console.log(main());
+`, 'src/helper.ts': 'export const helper = (n: number): number => n + 1;\n', 'src/util.mts': 'export const helper = (n: number): number => n * 10;\n', 'esm.mts': `
+import { helper } from './src/util.mts';
+const x: number = await Promise.resolve(helper(1));
+console.log('esm', x, import.meta.url.endsWith('esm.mts'));
+` }, run: 'npx tsx src/index.ts && npx tsx esm.mts', norm: [['\\(node:\\d+\\) \\[DEP0205\\][^\\n]*\\n\\(Use [^\\n]*\\n', '']] },
+  tsup: { deps: { tsup: '8.5.0', typescript: '5.8.2' }, files: { 'src/index.ts': `
+export interface Point { x: number; y: number }
+export const add = (a: Point, b: Point): Point => ({ x: a.x + b.x, y: a.y + b.y });
+console.log(add({ x: 1, y: 2 }, { x: 3, y: 4 }));
+` }, run: 'npx tsup src/index.ts --format cjs,esm --dts --silent && ls dist && node dist/index.js && cat dist/index.d.ts dist/index.mjs', secs: 600 },
+  'swc-core': { deps: { '@swc/core': '1.16.22' }, files: main(`
+const swc = require('@swc/core');
+const opts = { jsc: { parser: { syntax: 'typescript', tsx: true }, target: 'es2018' }, module: { type: 'commonjs' } };
+console.log(swc.transformSync('const el = <b>{1 as number}</b>; export default el;', opts).code);
+swc.transform('export const f = async (x?: number) => x ?? 0;', opts).then((r) => console.log(r.code));
+`) },
+  'vite-react-ts': { deps: { vite: '7.3.8', '@vitejs/plugin-react': '5.2.0', react: '19.3.1', 'react-dom': '19.3.1', typescript: '5.8.2' }, pkg: { type: 'module' }, files: {
+    'index.html': '<!doctype html><title>v</title><div id="root"></div><script type="module" src="/src/main.tsx"></script>\n',
+    'src/main.tsx': "import { createRoot } from 'react-dom/client';\nimport { App } from './App';\ncreateRoot(document.getElementById('root')!).render(<App n={2} />);\n",
+    'src/App.tsx': "import { useState } from 'react';\nimport { twice } from './lib';\nexport function App({ n }: { n: number }) { const [c, setC] = useState<number>(twice(n)); return <button onClick={() => setC(c + 1)}>{c}</button>; }\n",
+    'src/lib.ts': 'export const twice = (n: number): number => n * 2;\n',
+    'vite.config.ts': "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ plugins: [react()] });\n",
+    'web.mjs': WEB,
+  }, run: 'npx vite build > build.log 2>&1; echo build $?; find dist -type f | sort; cat dist/index.html; node web.mjs 5180 /,/src/lib.ts node node_modules/vite/bin/vite.js --port 5180 --host 127.0.0.1 --strictPort', norm: HASH, secs: 600 },
+  next: { deps: { next: '15.5.29', react: '19.3.1', 'react-dom': '19.3.1', typescript: '5.8.2', '@types/react': '19.3.3', '@types/node': '22.20.7' }, files: {
+    'app/layout.tsx': "export const metadata = { title: 'MIRAGE on Next' };\nexport default function RootLayout({ children }: { children: React.ReactNode }) { return <html lang=\"en\"><body>{children}</body></html>; }\n",
+    'app/page.tsx': "import { Counter } from './counter';\nconst items: string[] = ['one', 'two'];\nexport default function Page() { return <main><h1>Next.js on MIRAGE</h1><ul>{items.map((i) => <li key={i}>{i}</li>)}</ul><Counter start={2} /></main>; }\n",
+    'app/counter.tsx': "'use client';\nimport { useState } from 'react';\nexport function Counter({ start }: { start: number }) { const [n, setN] = useState(start); return <button onClick={() => setN(n + 1)}>count {n}</button>; }\n",
+    'app/api/hello/route.ts': "export function GET() { return Response.json({ hello: 'mirage' }); }\n",
+    'next.config.mjs': 'export default {};\n',
+    'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ES2017', lib: ['dom', 'dom.iterable', 'esnext'], allowJs: true, skipLibCheck: true, strict: false, noEmit: true, incremental: true, module: 'esnext', esModuleInterop: true, moduleResolution: 'node', resolveJsonModule: true, isolatedModules: true, jsx: 'preserve', plugins: [{ name: 'next' }] }, include: ['next-env.d.ts', '.next/types/**/*.ts', '**/*.ts', '**/*.tsx'], exclude: ['node_modules'] }, null, 2) + '\n',
+    'web.mjs': WEB,
+  }, run: 'export NEXT_TELEMETRY_DISABLED=1; npx next build > build.log 2>&1; echo build $?; ls .next/server/app | sort; node web.mjs 3100 /,/api/hello node node_modules/next/dist/bin/next start -p 3100 -H 127.0.0.1; node web.mjs 3101 /,/api/hello node node_modules/next/dist/bin/next dev -p 3101 -H 127.0.0.1', secs: 1500 },
+  astro: { deps: { astro: '5.18.2' }, pkg: { type: 'module' }, files: {
+    'astro.config.mjs': "import { defineConfig } from 'astro/config';\nexport default defineConfig({});\n",
+    'src/pages/index.astro': "---\nconst items: string[] = ['one', 'two'];\nconst title = 'Astro on MIRAGE';\n---\n<html><head><title>{title}</title></head><body><h1>{title}</h1><ul>{items.map((i) => <li>{i}</li>)}</ul></body></html>\n",
+    'src/pages/about.md': '# About\n\nA page in *Markdown*.\n',
+    'web.mjs': WEB,
+  }, run: 'export ASTRO_TELEMETRY_DISABLED=1; npx astro build > build.log 2>&1; echo build $?; find dist -type f | sort; node web.mjs 4321 /,/about node node_modules/astro/astro.js dev --port 4321 --host 127.0.0.1', secs: 1200 },
+  sveltekit: { deps: { '@sveltejs/kit': '2.70.4', svelte: '5.60.2', '@sveltejs/vite-plugin-svelte': '6.2.4', '@sveltejs/adapter-node': '5.5.8', vite: '7.3.8' }, pkg: { type: 'module' }, files: {
+    'svelte.config.js': "import adapter from '@sveltejs/adapter-node';\nexport default { kit: { adapter: adapter() } };\n",
+    'vite.config.js': "import { sveltekit } from '@sveltejs/kit/vite';\nimport { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [sveltekit()] });\n",
+    'src/app.html': '<!doctype html>\n<html lang="en"><head><meta charset="utf-8" />%sveltekit.head%</head><body>%sveltekit.body%</body></html>\n',
+    'src/routes/+page.svelte': "<script lang=\"ts\">\n  let { data } = $props();\n  let n: number = $state(2);\n</script>\n<h1>SvelteKit on MIRAGE</h1>\n<ul>{#each data.items as i}<li>{i}</li>{/each}</ul>\n<button onclick={() => n++}>count {n}</button>\n",
+    'src/routes/+page.ts': "export const load = () => ({ items: ['one', 'two'] });\n",
+    'src/routes/api/+server.ts': "import { json } from '@sveltejs/kit';\nexport const GET = () => json({ hello: 'mirage' });\n",
+    'web.mjs': WEB,
+  }, run: 'npx vite build > build.log 2>&1; echo build $?; ls build build/client/_app/immutable; echo files $(find build -type f | wc -l) br $(find build -name "*.br" | wc -l) gz $(find build -name "*.gz" | wc -l); node web.mjs 3400 /,/api node build/index.js; node web.mjs 5174 /,/api node node_modules/vite/bin/vite.js dev --port 5174 --host 127.0.0.1 --strictPort', norm: HASH, secs: 1200 },
+  nuxt: { deps: { nuxt: '3.21.11' }, files: {
+    'nuxt.config.ts': 'export default defineNuxtConfig({ devtools: { enabled: false }, telemetry: false });\n',
+    'app.vue': "<template><div><h1>Nuxt on MIRAGE</h1><p>{{ msg }}</p></div></template>\n<script setup lang=\"ts\">\nconst msg: string = 'hello ' + 'vue';\n</script>\n",
+    'server/api/hello.ts': "export default defineEventHandler(() => ({ hello: 'mirage' }));\n",
+    'web.mjs': WEB,
+  }, run: 'export NUXT_TELEMETRY_DISABLED=1; npx nuxt build > build.log 2>&1; echo build $?; ls .output/server | sort; node web.mjs 3200 /,/api/hello node .output/server/index.mjs; node web.mjs 3201 /,/api/hello node node_modules/nuxt/bin/nuxt.mjs dev --port 3201 --host 127.0.0.1', secs: 1500 },
+  'react-router': { deps: { 'react-router': '7.18.7', '@react-router/dev': '7.18.7', '@react-router/node': '7.18.7', '@react-router/serve': '7.18.7', react: '19.3.1', 'react-dom': '19.3.1', isbot: '5.2.5', vite: '7.3.8', typescript: '5.8.2' }, pkg: { type: 'module' }, files: {
+    'react-router.config.ts': "import type { Config } from '@react-router/dev/config';\nexport default { ssr: true } satisfies Config;\n",
+    'vite.config.ts': "import { reactRouter } from '@react-router/dev/vite';\nimport { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [reactRouter()] });\n",
+    'app/root.tsx': "import { Links, Meta, Outlet, Scripts } from 'react-router';\nexport default function App() { return <html lang=\"en\"><head><Meta /><Links /></head><body><Outlet /><Scripts /></body></html>; }\n",
+    'app/routes.ts': "import { type RouteConfig, index, route } from '@react-router/dev/routes';\nexport default [index('routes/home.tsx'), route('about', 'routes/about.tsx')] satisfies RouteConfig;\n",
+    'app/routes/home.tsx': "export function loader() { return { items: ['one', 'two'] }; }\nexport default function Home({ loaderData }: { loaderData: { items: string[] } }) { return <main><h1>React Router on MIRAGE</h1><ul>{loaderData.items.map((i) => <li key={i}>{i}</li>)}</ul></main>; }\n",
+    'app/routes/about.tsx': 'export default function About() { return <p>About page</p>; }\n',
+    'web.mjs': WEB,
+  }, run: 'npx react-router build > build.log 2>&1; echo build $?; find build -type f | sort; node web.mjs 3300 /,/about node node_modules/@react-router/serve/bin.js build/server/index.js; node web.mjs 5176 /,/about node node_modules/@react-router/dev/bin.js dev --port 5176 --host 127.0.0.1', norm: HASH, secs: 1200 },
+});
+
+// ---- other package managers: pnpm and Yarn, installed by npm, installing a project of their own ------------
+// The project in p/: two registry packages and a workspace of two, one using the other; each manager's store
+// or cache kept beside it (not the user's). What the program prints, then how the tree is laid: pnpm's
+// symbolic links into node_modules/.pnpm and its hard links from the store, Yarn's flat node_modules or PnP.
+const PM_MAIN = `
+const semver = require('semver'), chunk = require('lodash/chunk'), { greet } = require('@demo/b');
+console.log(semver.satisfies('1.2.3', '^1.0.0'), chunk([1, 2, 3, 4, 5], 2), greet('pm'));
+`;
+const pmFiles = (extra, deps = {}) => ({
+  'p/package.json': JSON.stringify({ name: 'pm-demo', version: '1.0.0', private: true, workspaces: ['packages/*'], dependencies: { semver: '7.7.2', lodash: '4.17.21', '@demo/b': deps.b || '*' } }, null, 2) + '\n',
+  'p/packages/a/package.json': JSON.stringify({ name: '@demo/a', version: '1.0.0', main: 'index.js' }) + '\n',
+  'p/packages/a/index.js': "exports.word = (s) => s.toUpperCase();\n",
+  'p/packages/b/package.json': JSON.stringify({ name: '@demo/b', version: '1.0.0', main: 'index.js', dependencies: { '@demo/a': deps.a || '*', semver: '7.7.2' } }) + '\n',
+  'p/packages/b/index.js': "const { word } = require('@demo/a');\nexports.greet = (s) => 'hello ' + word(s) + ' ' + require('semver').major('3.4.5');\n",
+  'p/main.js': PM_MAIN,
+  ...extra,
+});
+Object.assign(CASES, {
+  pnpm: { deps: { pnpm: '10.34.9' }, files: pmFiles({
+    'p/pnpm-workspace.yaml': "packages:\n  - 'packages/*'\nstoreDir: ../.pnpm-store\n",
+  }, { a: 'workspace:*', b: 'workspace:*' }),
+  run: 'cd p && npx pnpm install --reporter=silent && node main.js && for l in node_modules/semver node_modules/@demo/b packages/b/node_modules/@demo/a; do readlink $l; done && ls node_modules/.pnpm | sort && test -f pnpm-lock.yaml && echo lock && npx pnpm --filter @demo/b exec node -e "console.log(require(\'@demo/a\').word(\'w\'))"', norm: [['Done in [0-9.]+m?s', 'Done']] },
+  'yarn-classic': { deps: { yarn: '1.22.22' }, files: pmFiles({}),
+    run: 'cd p && npx yarn install --silent --no-progress --non-interactive --cache-folder ../.yarn-cache && node main.js && ls node_modules | sort && readlink node_modules/@demo/b && test -f yarn.lock && echo lock && npx yarn --silent workspace @demo/b exec node -e "console.log(require(\'@demo/a\').word(\'w\'))"', norm: [['Done in [0-9.]+m?s', 'Done']], secs: 900 },
+  'yarn-berry': { deps: { '@yarnpkg/cli-dist': '4.19.0' }, files: pmFiles({
+    'p/yarn.lock': '', 'p/.yarnrc.yml': 'nodeLinker: node-modules\nenableTelemetry: false\nenableGlobalCache: false\ncacheFolder: ../.yarn-berry-cache\nenableProgressBars: false\n',
+  }, { a: 'workspace:*', b: 'workspace:*' }),
+    run: 'cd p && node ../node_modules/@yarnpkg/cli-dist/bin/yarn.js install > ../install.log 2>&1; echo install $?; node main.js && ls node_modules | sort && readlink node_modules/@demo/b && test -f yarn.lock && echo lock && node ../node_modules/@yarnpkg/cli-dist/bin/yarn.js workspace @demo/b exec node -e "console.log(require(\'@demo/a\').word(\'w\'))"', norm: [['Done in [0-9.]+m?s', 'Done']] },
+  'yarn-pnp': { deps: { '@yarnpkg/cli-dist': '4.19.0' }, files: pmFiles({
+    'p/yarn.lock': '', 'p/.yarnrc.yml': 'nodeLinker: pnp\nenableTelemetry: false\nenableGlobalCache: false\ncacheFolder: ../.yarn-berry-cache\nenableProgressBars: false\n',
+  }, { a: 'workspace:*', b: 'workspace:*' }),
+    run: 'cd p && node ../node_modules/@yarnpkg/cli-dist/bin/yarn.js install > ../install.log 2>&1; echo install $?; node ../node_modules/@yarnpkg/cli-dist/bin/yarn.js node main.js; ls -a | grep pnp | sort; test -d node_modules && echo node_modules || echo no node_modules' },
 });
