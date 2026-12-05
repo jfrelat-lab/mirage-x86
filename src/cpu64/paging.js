@@ -55,6 +55,8 @@ export class PagedMemory {
     this.onCodeWrite = null;                 // (frame) => void
     this.mmio = [];                          // { base, size, read(off, n), write(off, n, v) }
     this.huge = false;                       // a 1 GiB page is in the TLB: INVLPG empties it all
+    this.big = new Set();                    // the 2 MiB regions (page number / 512) with slots filled from a 2 MiB page
+    this.large = false;                      // the last walk ended at a 2 MiB page
     this.wide = true;                        // p() takes any canonical address (rec.js's bulk REP MOVS/STOS)
     this.stats = { walks: 0, flushes: 0, invlpgs: 0, mmio: 0 };
   }
@@ -68,18 +70,25 @@ export class PagedMemory {
   /** Empty the TLB. */
   flush() {
     this.supR.fill(NaN); this.supW.fill(NaN); this.usrR.fill(NaN); this.usrW.fill(NaN);
-    this.huge = false;
+    this.huge = false; this.big.clear();
     this.stats.flushes++;
   }
   /**
    * INVLPG: forget the translation of the page holding `a`, which may have come from a 2 MiB page:
-   * every slot of the aligned 2 MiB around it is checked (a 4 KiB entry of the TLB never spans
-   * two of them). After a 1 GiB page was cached, the whole TLB goes.
+   * when a slot of the aligned 2 MiB around it was filled from one (`big`), every slot of that
+   * 2 MiB is checked (a 4 KiB entry of the TLB never spans two of them); otherwise only the page's
+   * own slot can hold it. After a 1 GiB page was cached, the whole TLB goes.
    */
   invlpg(a) {
     if (this.huge) { this.flush(); return; }
     const o = a & 0xfff, pn = (a - o) / PAGE, first = pn - (((pn % 512) + 512) % 512);
     const sets = [this.supR, this.supW, this.usrR, this.usrW];
+    if (!this.big.has(first / 512)) {
+      const i = pn & TLB_MASK;
+      for (const t of sets) if (t[i] === pn) t[i] = NaN;
+      this.stats.invlpgs++;
+      return;
+    }
     for (let k = 0; k < 512; k++) {
       const n = first + k, i = n & TLB_MASK;
       for (const t of sets) if (t[i] === n) t[i] = NaN;
@@ -129,6 +138,7 @@ export class PagedMemory {
    * error code, or #GP for a non-canonical address.
    */
   translate(a, write, fetch = false) {
+    this.large = false;
     if (!this.paging) return a;
     if (!(a >= -LIM && a < LIM)) throw new CpuFault(13, 0, `non-canonical address 0x${a.toString(16)}`);
     this.stats.walks++;
@@ -155,7 +165,7 @@ export class PagedMemory {
       if ((el & ad) !== ad) { el |= ad; this.pw32(ea, el); }
       const top = (eh & 0xfffff) * TWO32;
       if (lvl === 3) return top + ((el & ~0xfff) >>> 0) + (lo & 0xfff);
-      if (lvl === 2) return top + ((el & 0xffe00000) >>> 0) + (lo & 0x1fffff);
+      if (lvl === 2) { this.large = true; return top + ((el & 0xffe00000) >>> 0) + (lo & 0x1fffff); }
       this.huge = true;
       return top + ((el & 0xc0000000) >>> 0) + (lo & 0x3fffffff);
     }
@@ -170,6 +180,7 @@ export class PagedMemory {
     const pa = this.translate(a, write);
     if (pa >= 0 && pa < this.ramSize) {
       const o = a & 0xfff, pn = (a - o) / PAGE, i = pn & TLB_MASK, base = pa - o;
+      if (this.large) this.big.add((pn - (((pn % 512) + 512) % 512)) / 512);
       if (write) {
         const pp = base / PAGE;
         if (this.code[pp]) this.codeWritten(pp);
