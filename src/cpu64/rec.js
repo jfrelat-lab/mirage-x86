@@ -28,7 +28,7 @@
 import { K, STR } from './decode.js';
 import {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
-  bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, DF, ARITH,
+  bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, AF, DF, ARITH, PARITY,
 } from './alu.js';
 import { pint, pshift, unpack, pack } from './sse.js';
 
@@ -243,7 +243,7 @@ export class Rec64 {
 // What generated code calls, by name.
 const HELPERS = {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
-  bsf32, bsr32, bswap32, A, strOp, pint, pshift, unpack, pack,
+  bsf32, bsr32, bswap32, A, strOp, pint, pshift, unpack, pack, PARITY,
 };
 const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS);
 
@@ -401,7 +401,51 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
     for (const r of f.readers) fused.set(r, fusedCond(kind, sz, ops[r].cc, `${t}a`, `${t}ah`, `${t}b`, `${t}bh`));
   };
   /** An ALU op (sub 0..7) on [dl,dh] and [sl,sh]: [rl, rh] variables; flags computed if live. */
+  /**
+   * ADD, SUB (CMP), OR, AND, XOR of d and s at sz, inline: { r, rh, f } -- the result's halves (rh '0'
+   * below 64; a value of sz bits below 32) and an expression of its six arithmetic flags, as alu.js's
+   * add/sub/alu compute them (AF of the logic ops 0). Only statements declaring constants are emitted.
+   */
+  const arith = (kind, sz, d, s) => {
+    const r = T();
+    const szp = (l, h) => (sz === 64 ? `PARITY[${l} & 0xff] | ((${l} | ${h}) === 0 ? ${ZF} : 0) | (${h} < 0 ? ${SF} : 0)`
+      : sz === 32 ? `PARITY[${l} & 0xff] | (${l} === 0 ? ${ZF} : 0) | (${l} < 0 ? ${SF} : 0)`
+        : `PARITY[${l} & 0xff] | (${l} === 0 ? ${ZF} : 0) | (${l} & ${sz === 8 ? 0x80 : 0x8000} ? ${SF} : 0)`);
+    if (kind === 'or' || kind === 'and' || kind === 'xor') {
+      const o = { or: '|', and: '&', xor: '^' }[kind];
+      if (sz === 64) body.push(`const ${r} = ${d[0]} ${o} ${s[0]}, ${r}h = ${d[1]} ${o} ${s[1]};`);
+      else if (sz === 32) body.push(`const ${r} = ${d[0]} ${o} ${s[0]}, ${r}h = 0;`);
+      else body.push(`const ${r} = (${d[0]} ${o} ${s[0]}) & ${sz === 8 ? 0xff : 0xffff}, ${r}h = 0;`);
+      return { r, rh: `${r}h`, f: szp(r, `${r}h`) };
+    }
+    const add = kind === 'add';
+    if (sz === 64) {
+      body.push(add
+        ? `const ${r}x = (${d[0]} >>> 0) + (${s[0]} >>> 0), ${r} = ${r}x | 0, ${r}y = (${d[1]} >>> 0) + (${s[1]} >>> 0) + (${r}x >= ${TWO32} ? 1 : 0), ${r}h = ${r}y | 0;`
+        : `const ${r}x = (${d[0]} >>> 0) - (${s[0]} >>> 0), ${r} = ${r}x | 0, ${r}y = (${d[1]} >>> 0) - (${s[1]} >>> 0) - (${r}x < 0 ? 1 : 0), ${r}h = ${r}y | 0;`);
+      const cf = add ? `${r}y >= ${TWO32}` : `${r}y < 0`;
+      const of = add ? `((${d[1]} ^ ${r}h) & (${s[1]} ^ ${r}h)) < 0` : `((${d[1]} ^ ${s[1]}) & (${d[1]} ^ ${r}h)) < 0`;
+      return { r, rh: `${r}h`, f: `${szp(r, `${r}h`)} | (${cf} ? ${CF} : 0) | ((${d[0]} ^ ${s[0]} ^ ${r}) & ${AF}) | (${of} ? ${OF} : 0)` };
+    }
+    if (sz === 32) {
+      body.push(`const ${r}x = (${d[0]} >>> 0) ${add ? '+' : '-'} (${s[0]} >>> 0), ${r} = ${r}x | 0;`);
+      const cf = add ? `${r}x >= ${TWO32}` : `${r}x < 0`;
+      const of = add ? `((${d[0]} ^ ${r}) & (${s[0]} ^ ${r})) < 0` : `((${d[0]} ^ ${s[0]}) & (${d[0]} ^ ${r})) < 0`;
+      return { r, rh: '0', f: `${szp(r, '0')} | (${cf} ? ${CF} : 0) | ((${d[0]} ^ ${s[0]} ^ ${r}) & ${AF}) | (${of} ? ${OF} : 0)` };
+    }
+    const M = sz === 8 ? 0xff : 0xffff, SG = sz === 8 ? 0x80 : 0x8000;
+    body.push(`const ${r}a = ${d[0]} & ${M}, ${r}b = ${s[0]} & ${M}, ${r}x = ${r}a ${add ? '+' : '-'} ${r}b, ${r} = ${r}x & ${M};`);
+    const cf = add ? `${r}x > ${M}` : `${r}x < 0`;
+    const of = add ? `(${r}a ^ ${r}) & (${r}b ^ ${r}) & ${SG}` : `(${r}a ^ ${r}b) & (${r}a ^ ${r}) & ${SG}`;
+    return { r, rh: '0', f: `${szp(r, '0')} | (${cf} ? ${CF} : 0) | ((${r}a ^ ${r}b ^ ${r}) & ${AF}) | (${of} ? ${OF} : 0)` };
+  };
+  const ARITH_KIND = { 0: 'add', 1: 'or', 4: 'and', 5: 'sub', 6: 'xor', 7: 'sub' };
   const aluOp = (sub, sz, d, s, flagsLive) => {
+    if (sub in ARITH_KIND && (flagsLive || sz < 32)) {
+      const x = arith(ARITH_KIND[sub], sz, d, s);
+      if (flagsLive) body.push(`F = (F & ~${ARITH}) | ${x.f};`);
+      return [x.r, x.rh];
+    }
     const r = T();
     if (flagsLive || sz < 32) {
       body.push(`const ${r} = alu(${sub}, ${sz}, ${d[0]}, ${d[1]}, ${s[0]}, ${s[1]}, F & 1), ${r}h = out.h;`);
@@ -567,7 +611,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         const d = getE(op, a, sz);
         const s = op.k === K.TEST_EI ? [String(op.imm | 0), String(op.immHi | 0)] : getReg(op.reg, sz);
         if (fuse[idx]) fuseFlags('and', sz, d, s);
-        if (flagsLive) body.push(`alu(4, ${sz}, ${d[0]}, ${d[1]}, ${s[0]}, ${s[1]}, 0); F = (F & ~${ARITH}) | out.f;`);
+        if (flagsLive) { const x = arith('and', sz, d, s); body.push(`F = (F & ~${ARITH}) | ${x.f};`); }
         break;
       }
       case K.MOV_EG: {
@@ -650,8 +694,9 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         const d = getE(op, a, sz), r = T();
         if (fuse[idx]) fuseFlags(op.sub === 0 ? 'inc' : 'dec', sz, d, ['1', '0']);
         if (flagsLive || sz < 32) {
-          body.push(`const ${r} = ${op.sub === 0 ? 'add' : 'sub'}(${sz}, ${d[0]}, ${d[1]}, 1, 0, 0), ${r}h = out.h;`);
-          if (flagsLive) body.push(`F = (F & ~${ARITH}) | (out.f & ~${CF}) | (F & ${CF});`);
+          const x = arith(op.sub === 0 ? 'add' : 'sub', sz, d, ['1', '0']);
+          body.push(`const ${r} = ${x.r}, ${r}h = ${x.rh};`);
+          if (flagsLive) body.push(`F = (F & ~${ARITH}) | ((${x.f}) & ~${CF}) | (F & ${CF});`);
         } else if (sz === 32) body.push(`const ${r} = (${d[0]} ${op.sub === 0 ? '+' : '-'} 1) | 0, ${r}h = 0;`);
         else if (op.sub === 0) body.push(`const ${r} = (${d[0]} + 1) | 0, ${r}h = ${r} === 0 ? (${d[1]} + 1) | 0 : ${d[1]};`);
         else body.push(`const ${r} = (${d[0]} - 1) | 0, ${r}h = ${d[0]} === 0 ? (${d[1]} - 1) | 0 : ${d[1]};`);
