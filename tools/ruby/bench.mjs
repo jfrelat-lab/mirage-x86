@@ -34,6 +34,7 @@ keys = counts.keys.sort_by { |k| [-counts[k], k] }; p counts.size, keys.first(3)
 const filesOf = (b) => Object.fromEntries(Object.entries(b.files).map(([k, v]) => [k, typeof v === 'function' ? v() : v]));
 const ME = fileURLToPath(import.meta.url);
 
+if (process.argv[1] === ME) {                          // run, not imported (tools/ruby/profile.mjs takes BENCH)
 if (process.argv[2] === '--one') {                     // MIRAGE, one run in this process alone
   const { runRuby } = await import('./mirage.mjs');
   const t0 = performance.now(), r = await runRuby(['ruby', 'main.rb'], { files: filesOf(BENCH[process.argv[3]]) });
@@ -75,4 +76,5 @@ for (const n of names) {
     + (runs.wasm ? ` | ruby.wasm ${r('wasm', 'secs').toFixed(3)} s (script ${r('wasm', 'run').toFixed(3)} s)` : '')
     + ` | out ${JSON.stringify(runs.mirage[0].out)}${sides.some((s) => runs[s][0].out !== runs.mirage[0].out) ? ' (outputs differ: ' + sides.map((s) => runs[s][0].out).join(' / ') + ')' : ''}`);
   console.log(`  all: ${sides.map((s) => s + ' ' + runs[s].map((x) => x.secs.toFixed(2)).join(',')).join('; ')}; load ${loadavg()[0].toFixed(1)}`);
+}
 }
