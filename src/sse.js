@@ -317,7 +317,7 @@ export function installSSE(cpu) {
       case SSE.MOVLHPS: i32[D + 2] = i32[S]; i32[D + 3] = i32[S + 1]; return;
       case SSE.HI2LO: i32[D] = i32[S + 2]; i32[D + 1] = i32[S + 3]; return;                       // for MOVHPS m64, xmm
       // ---- unpacks and shuffles: the source read before the destination is written ----
-      case SSE.UNPCKLPS: case SSE.PUNPCKLDQ: { const a = [i32[D], i32[S], i32[D + 1], i32[S + 1]]; for (let k = 0; k < 4; k++) i32[D + k] = a[k]; return; }
+      case SSE.UNPCKLPS: case SSE.PUNPCKLDQ: { const d1 = i32[D + 1], s0 = i32[S], s1 = i32[S + 1]; i32[D + 1] = s0; i32[D + 2] = d1; i32[D + 3] = s1; return; }
       case SSE.UNPCKHPS: case SSE.PUNPCKHDQ: { const a = [i32[D + 2], i32[S + 2], i32[D + 3], i32[S + 3]]; for (let k = 0; k < 4; k++) i32[D + k] = a[k]; return; }
       case SSE.UNPCKLPD: case SSE.PUNPCKLQDQ: i32[D + 2] = i32[S]; i32[D + 3] = i32[S + 1]; return;
       case SSE.UNPCKHPD: case SSE.PUNPCKHQDQ: { const a = [i32[D + 2], i32[D + 3], i32[S + 2], i32[S + 3]]; for (let k = 0; k < 4; k++) i32[D + k] = a[k]; return; }
@@ -345,10 +345,10 @@ export function installSSE(cpu) {
       case SSE.PSUBW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = u16[D * 2 + k] - u16[S * 2 + k]; return;
       case SSE.PMULLW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.imul(i16[D * 2 + k], i16[S * 2 + k]); return;
       case SSE.PCMPGTD: for (let k = 0; k < 4; k++) i32[D + k] = i32[D + k] > i32[S + k] ? -1 : 0; return;
-      case SSE.PADDQ: case SSE.PSUBQ: for (let k = 0; k < 2; k++) {
-        const a = BigInt.asUintN(64, (BigInt(u32[D + 2 * k + 1]) << 32n) | BigInt(u32[D + 2 * k])), b = BigInt.asUintN(64, (BigInt(u32[S + 2 * k + 1]) << 32n) | BigInt(u32[S + 2 * k]));
-        const r = BigInt.asUintN(64, code === SSE.PADDQ ? a + b : a - b); u32[D + 2 * k] = Number(r & 0xffffffffn); u32[D + 2 * k + 1] = Number(r >> 32n);
-      } return;
+      // Quadwords as two doublewords, the carry or borrow carried by hand: BigInts were allocated at each
+      // (Ruby's hashing does its 64-bit arithmetic here, twelve million of these in a string and Hash loop).
+      case SSE.PADDQ: for (let k = D; k < D + 4; k += 2) { const lo = u32[k] + u32[S - D + k]; u32[k] = lo; u32[k + 1] = u32[k + 1] + u32[S - D + k + 1] + (lo > 0xffffffff ? 1 : 0); } return;
+      case SSE.PSUBQ: for (let k = D; k < D + 4; k += 2) { const lo = u32[k] - u32[S - D + k]; u32[k] = lo; u32[k + 1] = u32[k + 1] - u32[S - D + k + 1] - (lo < 0 ? 1 : 0); } return;
       case SSE.PCMPEQB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = u8[D * 4 + k] === u8[S * 4 + k] ? 255 : 0; return;
       case SSE.PCMPEQW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = u16[D * 2 + k] === u16[S * 2 + k] ? 0xffff : 0; return;
       case SSE.PCMPGTB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = (u8[D * 4 + k] << 24 >> 24) > (u8[S * 4 + k] << 24 >> 24) ? 255 : 0; return;
@@ -359,8 +359,10 @@ export function installSSE(cpu) {
       case SSE.PSUBB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = u8[D * 4 + k] - u8[S * 4 + k]; return;
       case SSE.PUNPCKHBW: { const a = u8.slice(D * 4 + 8, D * 4 + 16), b = u8.slice(S * 4 + 8, S * 4 + 16); for (let k = 0; k < 8; k++) { u8[D * 4 + 2 * k] = a[k]; u8[D * 4 + 2 * k + 1] = b[k]; } return; }
       case SSE.PUNPCKHWD: { const a = u16.slice(D * 2 + 4, D * 2 + 8), b = u16.slice(S * 2 + 4, S * 2 + 8); for (let k = 0; k < 4; k++) { u16[D * 2 + 2 * k] = a[k]; u16[D * 2 + 2 * k + 1] = b[k]; } return; }
-      case SSE.PMULUDQ: for (let k = 0; k < 2; k++) {
-        const r = BigInt(u32[D + 2 * k]) * BigInt(u32[S + 2 * k]); u32[D + 2 * k] = Number(r & 0xffffffffn); u32[D + 2 * k + 1] = Number(r >> 32n);
+      case SSE.PMULUDQ: for (let k = 0; k < 4; k += 2) {                 // exact: four 16 x 16 products, as src/mmx.js
+        const a = u32[D + k], b = u32[S + k], al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
+        const mid = al * bh + ah * bl, lo = al * bl + (mid % 65536) * 65536;
+        u32[D + k + 1] = ah * bh + Math.floor(mid / 65536) + Math.floor(lo / 4294967296); u32[D + k] = lo;
       } return;
       // Shifts: by an immediate (`s` is -1) or by the source's low quadword; a count past the width
       // clears (logical) or fills with the sign (arithmetic).
@@ -370,10 +372,12 @@ export function installSSE(cpu) {
           const v = i32[D + k]; i32[D + k] = code === SSE.PSRAD ? v >> (n > 31 ? 31 : n) : n > 31 ? 0 : code === SSE.PSLLD ? v << n : v >>> n;
         } else if (code === SSE.PSLLW || code === SSE.PSRLW || code === SSE.PSRAW) for (let k = 0; k < 8; k++) {
           const v = i16[D * 2 + k]; i16[D * 2 + k] = code === SSE.PSRAW ? v >> (n > 15 ? 15 : n) : n > 15 ? 0 : code === SSE.PSLLW ? v << n : (v & 0xffff) >>> n;
-        } else for (let k = 0; k < 2; k++) {
-          const a = (BigInt(u32[D + 2 * k + 1]) << 32n) | BigInt(u32[D + 2 * k]);
-          const r = n > 63 ? 0n : BigInt.asUintN(64, code === SSE.PSLLQ ? a << BigInt(n) : a >> BigInt(n));
-          u32[D + 2 * k] = Number(r & 0xffffffffn); u32[D + 2 * k + 1] = Number(r >> 32n);
+        } else for (let k = D; k < D + 4; k += 2) {                          // quadwords, in their two halves
+          let lo = u32[k], hi = u32[k + 1];
+          if (n > 63) lo = hi = 0;
+          else if (n >= 32) { if (code === SSE.PSLLQ) { hi = lo << (n - 32); lo = 0; } else { lo = hi >>> (n - 32); hi = 0; } }
+          else if (n > 0) { if (code === SSE.PSLLQ) { hi = (hi << n) | (lo >>> (32 - n)); lo <<= n; } else { lo = (lo >>> n) | (hi << (32 - n)); hi >>>= n; } }
+          u32[k] = lo; u32[k + 1] = hi;
         }
         return;
       }
