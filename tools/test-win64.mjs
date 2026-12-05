@@ -33,7 +33,8 @@ const PROGRAMS = [
   { name: 'crt', status: 3,
     out: 'printf: -42 str 3000000000 beef z|    7|ab  |\ndoubles: 3.142 0.5 1.234568e+04\nint64: -1234567890123 18000000000000000000 123456789abc\n' +
       'many: 1 2 3 4 5 6 7 8\nsprintf: id-009-2.4 (10)\nqsort: -100 -3 -1 0 2 5 7 8 42 64 99 1099511627776 (compared, stack aligned)\n' +
-      'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\nthread: saw 40, slot was 0, exit 99; main\'s 42, slot 7\n' },
+      'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\nthread: saw 40, slot was 0, exit 99; main\'s 42, slot 7, stack aligned\n' +
+      'sysinfo: page 4096, granularity 65536, processors 1, mask 1; query whole, committed yes, stack\'s own yes\nfloats: floorf 2, sqrtf(2) 1.4142\n' },
   // A program as MinGW-w64's gcc makes it (tools/win64/build-mingw.sh): its own start-up and main(argc, argv),
   // its printf (MinGW's, through fputc and fwrite on &_iob[1] or __iob_func()), msvcrt's strtoll, qsort,
   // setjmp/longjmp (x64's _JUMP_BUFFER), stdio on a file through getc's macro, a __thread variable;
@@ -55,6 +56,13 @@ const PROGRAMS = [
   { name: 'gui', status: 0, max: 3e7,
     out: 'threads: main\'s own 5, waiting 0\nthreads: results 120 160, both ran 2, main\'s still 5\nloop: message 1 for the window yes, lParam -5\n' +
       'proc: WM_USER+1 wp 1234 lp -5 data 4242\nsend: 21\ndsound: lock 96 + 104, written through\n' },
+  // Stage 4 (clang's __try, x64 only): a page fault dispatched to an __except, its record's parameters; RaiseException
+  // through a declining filter and a __finally (filters first, the __finally while unwinding, the except block last);
+  // a filter continuing; a vectored handler stepping over #DE; RtlVirtualUnwind's walk; the unhandled-exception
+  // filter, then the end with the fault's code (C0000005h: its low byte the status here).
+  { name: 'seh', status: 5, x64only: true, err: 'mirage: unhandled exception c0000005 at 401347\n',
+    out: 'fault: taken 1, code c0000005, write 1 at 0\nnested: exF\nraise: a0Ffe, code e0001234, parameter 5678\ncontinue: 1\n' +
+      'vectored: 10 / 0 = 77, 10 / 3 = 3\nwalk: 3 frames, each its callee\'s return address\nlast chance: 10 / 0 = 77\nunhandled: c0000005, the filter called\n' },
 ];
 // The program's disk: its DLLs (of its width), beside it. Its diagnostics on stderr, either loader's prefix as one.
 const disk = (dir, p) => Object.fromEntries((p.dlls || []).map((n) => [n, new Uint8Array(readFileSync(new URL(`./win64/${dir}${n}`, import.meta.url)))]));

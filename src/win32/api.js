@@ -21,6 +21,7 @@ import { ddrawApis } from './ddraw.js';
 import { classicApis, loadString, decodeDib, findResource, resId, resourceLang } from './classic.js';
 import { modernApis } from './modern.js';
 import { mingwApis } from './mingw.js';
+import { seh64Apis } from '../win64/seh.js';
 import { iopermApis } from './ioperm.js';
 import { regionApis, combine } from './region.js';
 import { parseAvi, decodeFrame } from './avi.js';
@@ -435,14 +436,23 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
      * scan for pointers (Flash Player 8: BaseAddress + RegionSize). Told one page, it scanned that page,
      * freed what the frames above still held, and later read a freed page's header (Zoo Keeper, 2002).
      */
+    // On x64 MEMORY_BASIC_INFORMATION is 48 bytes: BaseAddress, AllocationBase 8 bytes each, AllocationProtect at
+    // 16, RegionSize (8) at 24, State, Protect, Type at 32, 36, 40.
     VirtualQuery: ['ppu', (x, a, mbi, n) => {
-      if (n < 28) return 0;
+      const wide = x.abi.slot === 8, size = wide ? 48 : 28;
+      if (n < size) return 0;
+      const put = (v) => {
+        if (!wide) { v.forEach((k, i) => x.w32(mbi + 4 * i, k >>> 0)); return size; }
+        x.write(mbi, new Uint8Array(48));
+        [[0, 0], [8, 1], [24, 3]].forEach(([o, i]) => x.abi.wr(mbi + o, v[i] >>> 0));
+        [[16, 2], [32, 4], [36, 5], [40, 6]].forEach(([o, i]) => x.w32(mbi + o, v[i] >>> 0));
+        return size;
+      };
       const page = (a & ~0xfff) >>> 0, stack = x.win.stackHolding && x.win.stackHolding(a);
-      if (stack) { [page, stack.base, 4, stack.top - page, 0x1000, 4, 0x20000].forEach((v, i) => x.w32(mbi + 4 * i, v >>> 0)); return 28; }
+      if (stack) return put([page, stack.base, 4, stack.top - page, 0x1000, 4, 0x20000]);
       const m = x.win.moduleHolding(a), r = !m && [...vaRegions].find(([b, k]) => a >= b && a < b + k);
       const alloc = m ? m.base : r ? r[0] : page, end = m ? m.base + m.size : r ? r[0] + r[1] : page + 0x1000;
-      [page, alloc, 4, end - page, 0x1000, 4, m ? 0x1000000 : 0x20000].forEach((v, i) => x.w32(mbi + 4 * i, v >>> 0));
-      return 28;
+      return put([page, alloc, 4, end - page, 0x1000, 4, m ? 0x1000000 : 0x20000]);
     }],
     VirtualFree: ['puu', (x, addr, size, type) => {
       const n = vaRegions.get(addr);
@@ -2209,6 +2219,8 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     },
   };
   st.seh = seh;                                                       // for Visual C++'s exceptions (src/win32/ucrt.js)
+  // x64's (src/win64/seh.js): no list on the stack, the images' unwind tables; the handlers called through `send`.
+  const seh64 = seh64Apis({ st, send, sendsOf, back });
   // The window made w x h (its frame included): the client area inside the frame its style has, as
   // AdjustWindowRectEx adds it -- what the screen shows.
   const resize = (w, h) => {
@@ -3998,6 +4010,15 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   // A MinGW-w64 program's runtime (src/win32/mingw.js), under the names still not answered.
   const mingw = mingwApis({ st, kernel32, msvcrt, send });
   for (const [dll, t] of [[kernel32, mingw.kernel32], [msvcrt, mingw.msvcrt]]) for (const [k, v] of Object.entries(t || {})) if (!(k in dll)) dll[k] = v;
+  // x64's exceptions (src/win64/seh.js): a function both widths have goes one way or the other by the caller's
+  // width (RaiseException, RtlUnwind, the vectored and unhandled-exception handlers); one only x64 has is marked
+  // so, and i386's DLLs leave it out (src/win32/index.js).
+  const only64 = (t) => Object.fromEntries(Object.entries(t).map(([k, [sig, fn, opt]]) => [k, [sig, fn, { ...(opt || {}), x64: true }]]));
+  for (const [dll, t] of [[kernel32, seh64.kernel32], [msvcrt, seh64.msvcrt]]) for (const [k, v] of Object.entries(t)) {
+    const old = dll[k];
+    dll[k] = old ? [old[0], (x, ...a) => (x.abi.slot === 8 ? v[1](x, ...a) : old[1](x, ...a)), old[2]] : only64({ [k]: v })[k];
+  }
+  Object.assign(ucrt.find((t) => t.dll === 'vcruntime140.dll').fns, only64(seh64.msvcrt));   // MSVC's programs import them from there
   // The ioperm driver (src/win32/ioperm.js): its service, and its device before any file or other device.
   const ioperm = iopermApis({ setError: (x, e) => kernel32.SetLastError[1](x, e) });
   for (const [k, v] of Object.entries(ioperm.advapi32)) if (!(k in classic.advapi32)) classic.advapi32[k] = v;
@@ -4226,7 +4247,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
       _XcptFilter: msvcrt._XcptFilter, __GetMainArgs: msvcrt.__getmainargs, _acmdln_dll: msvcrt._acmdln,
       _fmode_dll: ['', () => 0, { data: true }], _commode_dll: ['', () => 0, { data: true }],
       _local_unwind2: ['pi', (x, frame, level) => { x.w32(frame + 12, level); return 0; }, { cdecl: true }], _global_unwind2: ['p', () => 0, { cdecl: true }] } },
-    { dll: 'ntdll.dll', fns: { RtlZeroMemory: ['pu', (x, p, n) => { x.write(p, new Uint8Array(n)); return 0; }] } },
+    { dll: 'ntdll.dll', fns: { RtlZeroMemory: ['pu', (x, p, n) => { x.write(p, new Uint8Array(n)); return 0; }], ...only64(seh64.ntdll) } },
     { dll: 'kernel32.dll', fns: kernel32 },
     // lz32: Crinkler imports its ordinal 4 (LZClose) so that the loader maps it, and kernel32 with it.
     { dll: 'lz32.dll', fns: { CopyLZFile: ['pp', () => 0, { ordinal: 1 }], GetExpandedNameA: ['pp', () => 0, { ordinal: 2 }], GetExpandedNameW: ['pp', () => 0, { ordinal: 3 }],

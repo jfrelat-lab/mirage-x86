@@ -140,7 +140,7 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   const runDataInits = () => { for (const d of dataInits.splice(0)) { if (d.inPlace) { d.fn(x, d.at); continue; } const v = d.fn(x); if (v && typeof v === 'object') wr(d.at, new Uint8Array(new Float64Array([v.f64]).buffer)); else w32(d.at, v >>> 0); } };
   for (const api of apis) {
     const key = api.dll.toLowerCase();
-    const fns = Object.entries(api.fns).map(([name, [sig, fn, opt = {}]]) => {
+    const fns = Object.entries(api.fns).filter(([, [, , opt]]) => !opt?.x64).map(([name, [sig, fn, opt = {}]]) => {   // x64's own left out
       table.push({ name: `${api.dll}!${name}`, sig, fn });
       return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, pop: opt.cdecl ? null : argBytes(sig), data: !!opt.data, size: opt.size || 0, keepEax: !!opt.keepEax, x86: opt.x86 || null };
     });

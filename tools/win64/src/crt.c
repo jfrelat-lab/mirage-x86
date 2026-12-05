@@ -9,7 +9,7 @@
  *    callback the loader calls before the entry point, with the module and DLL_PROCESS_ATTACH;
  *  - a thread (CreateThread): its own copy of the __declspec(thread) variable, from the template (the TLS
  *    directory's, through its TEB's gs:[58h]); a TlsAlloc slot of its own; its parameter, its exit code.
- * link: --dll msvcrt.dll=printf,sprintf,qsort,malloc,free */
+ * link: --dll msvcrt.dll=printf,sprintf,qsort,malloc,free,floorf,sqrtf */
 typedef unsigned long DWORD;
 typedef __SIZE_TYPE__ size_t;
 #define WINAPI __stdcall
@@ -20,6 +20,12 @@ __declspec(dllimport) int WINAPI GetExitCodeThread(void *, DWORD *);
 __declspec(dllimport) DWORD WINAPI TlsAlloc(void);
 __declspec(dllimport) int WINAPI TlsSetValue(DWORD, void *);
 __declspec(dllimport) void *WINAPI TlsGetValue(DWORD);
+typedef struct { unsigned short arch, reserved; DWORD page; void *minApp, *maxApp; size_t mask; DWORD cpus, type, granularity; unsigned short level, revision; } SYSINFO;
+typedef struct { void *base, *allocBase; DWORD allocProtect; size_t size; DWORD state, protect, type; } MBI;
+__declspec(dllimport) void WINAPI GetSystemInfo(SYSINFO *);
+__declspec(dllimport) size_t WINAPI VirtualQuery(const void *, MBI *, size_t);
+__declspec(dllimport) float floorf(float);
+__declspec(dllimport) float sqrtf(float);
 __declspec(dllimport) int printf(const char *, ...);
 __declspec(dllimport) int sprintf(char *, const char *, ...);
 __declspec(dllimport) void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
@@ -48,8 +54,11 @@ static void __stdcall onTls(void *module, DWORD reason, void *reserved) {
 }
 
 static DWORD slot;
-static int threadSaw, threadSlotWas;
+static int threadSaw, threadSlotWas, threadMisaligned;
 static DWORD WINAPI worker(void *param) {
+#ifdef _WIN64
+  if (((size_t)_AddressOfReturnAddress() + 8) & 15) threadMisaligned = 1;   /* entered as after a call: MOVAPS to its frame */
+#endif
   threadSaw = tlsCounter;                                        /* the template's 40: its own copy */
   tlsCounter += (int)(size_t)param;
   threadSlotWas = (int)(size_t)TlsGetValue(slot);                /* a new thread's slots are empty */
@@ -88,6 +97,17 @@ void start(void) {
   WaitForSingleObject(t, 0xffffffff);
   DWORD code = 0;
   GetExitCodeThread(t, &code);
-  printf("thread: saw %d, slot was %d, exit %lu; main's %d, slot %d\n", threadSaw, threadSlotWas, code, tlsCounter, (int)(size_t)TlsGetValue(slot));
+  printf("thread: saw %d, slot was %d, exit %lu; main's %d, slot %d, stack %s\n", threadSaw, threadSlotWas, code, tlsCounter, (int)(size_t)TlsGetValue(slot),
+    threadMisaligned ? "misaligned" : "aligned");
+
+  /* The structures whose pointers and sizes are 8 bytes on x64, read as this width's compiler lays them out. */
+  SYSINFO si; GetSystemInfo(&si);
+  MBI mbi; size_t got = VirtualQuery(&si, &mbi, sizeof mbi);
+  printf("sysinfo: page %lu, granularity %lu, processors %lu, mask %llu; query %s, committed %s, stack's own %s\n", si.page, si.granularity, si.cpus,
+    (unsigned long long)si.mask, got == sizeof mbi ? "whole" : "short", mbi.state == 0x1000 ? "yes" : "no",
+    (char *)mbi.base <= (char *)&si && (char *)&si < (char *)mbi.base + mbi.size ? "yes" : "no");
+  /* A float result: XMM0's low 32 bits on x64, ST0 on i386. */
+  volatile float a = 2.75f, b = 2.0f;
+  printf("floats: floorf %d, sqrtf(2) %.4f\n", (int)floorf(a), (double)sqrtf(b));
   ExitProcess(3);
 }

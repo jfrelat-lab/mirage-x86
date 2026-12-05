@@ -309,7 +309,14 @@ export function classicApis({ st, wm }) {
     WinExec: ['pu', () => 2],                                             // ERROR_FILE_NOT_FOUND: nothing else runs here
     CreateFileMappingA: ['ppuuup', () => 0], OpenFileMappingA: ['uup', () => 0],
     // SYSTEM_INFO: an x86 with 4 KiB pages, one Pentium Pro-class processor, 64 KiB allocation granularity.
+    // On x64 SYSTEM_INFO's two addresses and its processor mask are 8 bytes (48 in all), and the processor is
+    // AMD64 (9, its type 8664): dlmalloc (SDL 2's allocator) reads the allocation granularity at 40.
     GetSystemInfo: ['p', (x, p) => {
+      if (x.abi.slot === 8) {
+        x.write(p, new Uint8Array(48));
+        x.w16(p, 9); x.w32(p + 4, 4096); x.abi.wr(p + 8, 0x10000); x.abi.wr(p + 16, 0x7ffeffff); x.abi.wr(p + 24, 1);
+        x.w32(p + 32, 1); x.w32(p + 36, 8664); x.w32(p + 40, 0x10000); x.w16(p + 44, 6); x.w16(p + 46, 0x0101); return 0;
+      }
       x.write(p, new Uint8Array(36));
       x.w32(p + 4, 4096); x.w32(p + 8, 0x10000); x.w32(p + 12, 0x7ffeffff); x.w32(p + 16, 1); x.w32(p + 20, 1);
       x.w32(p + 24, 586); x.w32(p + 28, 0x10000); x.w16(p + 32, 6); x.w16(p + 34, 0x0101); return 0;

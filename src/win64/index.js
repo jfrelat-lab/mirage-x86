@@ -28,6 +28,7 @@ import { peHeader64, mapImage64, relocate64, readImports64, readExports64 } from
 import { adapt64, abi64, with64 } from './abi.js';
 import { makeHeap, HEAP_BASE } from '../win32/heap.js';
 import { win64Threads } from './threads.js';
+import { captureCpu, KI_REC, REC } from './seh.js';
 
 const PAGE = 0x1000, TWO32 = 4294967296;
 export const STOP = -1;                                            // a RIP no instruction has: the run's end
@@ -285,7 +286,8 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   /** An API's result into RAX (a double into XMM0; { eax, edx } a 64-bit one; undefined: RAX as it is). */
   const setResult = (cpu, r) => {
     if (r && typeof r === 'object') {
-      if ('st0' in r) { cpu.xf64[0] = r.st0; cpu.xf64[1] = 0; }       // a double: XMM0
+      if ('st0' in r && r.f32) { cpu.xf32[0] = r.st0; cpu.xf32[1] = 0; cpu.xf64[1] = 0; }   // a float: XMM0's low 32 bits
+      else if ('st0' in r) { cpu.xf64[0] = r.st0; cpu.xf64[1] = 0; }  // a double: XMM0
       if ('edx' in r) { cpu.rl[0] = r.eax | 0; cpu.rh[0] = r.edx | 0; }
       return;
     }
@@ -332,10 +334,35 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   lx.done = false; lx.status = 0; lx.signal = 0;
   lx.exe = path;
 
+  /*
+   * A fault (#PF, #DE, #UD, #GP, INT3) becomes an exception, as Windows makes it: the CONTEXT of the faulting
+   * instruction and its EXCEPTION_RECORD on the stack below RSP, RSP at the CONTEXT, and ntdll's
+   * KiUserExceptionDispatcher entered (src/win64/seh.js). A fault while one is being dispatched again and again
+   * (the stack gone, a handler faulting itself) ends the process as before.
+   */
+  let faults = 0, faultAt = -1;
+  const ki = modules.get('ntdll.dll').exports.get('KiUserExceptionDispatcher') || 0;
+  const raiseFault = (e) => {
+    const rsp = c.get64(4), rip = c.rip;
+    faults = rip === faultAt ? faults + 1 : 0; faultAt = rip;
+    const top = r64(c.gsBase + 8), low = r64(c.gsBase + 0x10);         // the thread's stack, by its TEB
+    if (!ki || faults > 64 || !(rsp - 0x800 >= low && rsp <= top)) return false;
+    const pf = e instanceof PageFault;
+    const code = pf ? 0xc0000005 : e.vector === 0 ? 0xc0000094 : e.vector === 6 ? 0xc000001d : e.vector === 3 ? 0x80000003 : 0xc0000005;
+    const params = pf ? [e.code & 0x10 ? 8 : e.write ? 1 : 0, e.addr ?? 0] : code === 0xc0000005 ? [0, 0xffffffff] : [];
+    const at = Math.floor((rsp - KI_REC - REC - 0x40) / 16) * 16;
+    captureCpu(x, c, at, rip, rsp);
+    const rec = at + KI_REC;
+    x.write(rec, new Uint8Array(REC)); w32(rec, code); w64(rec + 0x10, rip); w32(rec + 0x18, params.length);
+    params.forEach((v, i) => w64(rec + 0x20 + 8 * i, v));
+    c.set64(4, at); c.rip = ki;
+    return true;
+  };
   const run = (max = 1e10) => {
     const end = c.instret + max;
     while (!lx.done && c.rip !== STOP && c.instret < end) {
       try { c.run(STOP, Math.min(lx.procs.length ? 1e5 : 1e6, end - c.instret)); } catch (e) {
+        if ((e instanceof PageFault || (e && e.vector !== undefined)) && raiseFault(e)) continue;
         if (e instanceof PageFault || (e && e.vector !== undefined)) { win.say(`fault at ${c.rip.toString(16)}: ${e.message}`); lx.exitProcess(0xc0000005); break; }
         throw e;
       }

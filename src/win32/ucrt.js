@@ -244,6 +244,7 @@ export function ucrtApis({ st, send }) {
   const putStr = (x, s) => { const p = malloc(x, s.length + 1); x.write(p, Uint8Array.from(s + '\0', (c) => c.charCodeAt(0) & 0xff)); return p; };
   const setStr = (x, p, s) => x.write(p, Uint8Array.from(s + '\0', (c) => c.charCodeAt(0) & 0xff));
   const D = (f) => (x, ...a) => ({ st0: f(...a) });                // a double (or a float) returned on the x87 stack
+  const F = (f) => (x, ...a) => ({ st0: Math.fround(f(...a)), f32: true });   // a float: ST0 on i386, XMM0's low 32 bits on x64
   // _libm_sse2_*_precise: Visual C++'s /arch:SSE2 math, the argument and the result in XMM0 (and XMM1 for a
   // second argument), not on the stack.
   const SSE = (f) => (x) => { const d = x.cpu.xmm.d; d[0] = f(d[0], d[2]); return 0; };
@@ -424,14 +425,18 @@ export function ucrtApis({ st, send }) {
   };
   const math = {
     floor: ['d', D(Math.floor), cd], ceil: ['d', D(Math.ceil), cd], trunc: ['d', D(Math.trunc), cd], round: ['d', D((v) => Math.sign(v) * Math.round(Math.abs(v))), cd],
-    truncf: ['f', D(Math.trunc), cd], roundf: ['f', D((v) => Math.fround(Math.sign(v) * Math.round(Math.abs(v)))), cd],
-    copysign: ['dd', D((a, b) => Math.abs(a) * (b < 0 || Object.is(b, -0) ? -1 : 1)), cd], copysignf: ['ff', D((a, b) => Math.abs(a) * (b < 0 || Object.is(b, -0) ? -1 : 1)), cd],
-    scalbn: ['di', D((a, n) => a * 2 ** n), cd], scalbnf: ['fi', D((a, n) => Math.fround(a * 2 ** n)), cd],
+    truncf: ['f', F(Math.trunc), cd], roundf: ['f', F((v) => Math.sign(v) * Math.round(Math.abs(v))), cd],
+    copysign: ['dd', D((a, b) => Math.abs(a) * (b < 0 || Object.is(b, -0) ? -1 : 1)), cd], copysignf: ['ff', F((a, b) => Math.abs(a) * (b < 0 || Object.is(b, -0) ? -1 : 1)), cd],
+    scalbn: ['di', D((a, n) => a * 2 ** n), cd], scalbnf: ['fi', F((a, n) => a * 2 ** n), cd],
+    // The float functions x64's code calls (i386's inlines them, or widens to the double ones).
+    floorf: ['f', F(Math.floor), cd], ceilf: ['f', F(Math.ceil), cd], fabsf: ['f', F(Math.abs), cd], tanf: ['f', F(Math.tan), cd],
+    atanf: ['f', F(Math.atan), cd], atan2f: ['ff', F(Math.atan2), cd], expf: ['f', F(Math.exp), cd], logf: ['f', F(Math.log), cd],
+    log10f: ['f', F(Math.log10), cd], asinf: ['f', F(Math.asin), cd], acosf: ['f', F(Math.acos), cd],
     lround: ['d', (x, v) => Math.sign(v) * Math.round(Math.abs(v)) | 0, cd], lroundf: ['f', (x, v) => Math.sign(v) * Math.round(Math.abs(v)) | 0, cd],
     sqrt: ['d', D(Math.sqrt), cd], sin: ['d', D(Math.sin), cd], cos: ['d', D(Math.cos), cd], tan: ['d', D(Math.tan), cd], atan: ['d', D(Math.atan), cd],
     atan2: ['dd', D(Math.atan2), cd], pow: ['dd', D(Math.pow), cd], exp: ['d', D(Math.exp), cd], log: ['d', D(Math.log), cd], log10: ['d', D(Math.log10), cd],
     fabs: ['d', D(Math.abs), cd], fmod: ['dd', D((a, b) => a % b), cd], asin: ['d', D(Math.asin), cd], acos: ['d', D(Math.acos), cd],
-    sqrtf: ['f', D(Math.sqrt), cd], sinf: ['f', D(Math.sin), cd], cosf: ['f', D(Math.cos), cd], powf: ['ff', D(Math.pow), cd], fmodf: ['ff', D((a, b) => a % b), cd],
+    sqrtf: ['f', F(Math.sqrt), cd], sinf: ['f', F(Math.sin), cd], cosf: ['f', F(Math.cos), cd], powf: ['ff', F(Math.pow), cd], fmodf: ['ff', F((a, b) => a % b), cd],
     _CIatan2: ['', (x) => { const b = x.fpop(), a = x.fpop(); return { st0: Math.atan2(a, b) }; }, cd],
     _CIfmod: ['', (x) => { const b = x.fpop(), a = x.fpop(); return { st0: a % b }; }, cd],
     _CIpow: ['', (x) => { const b = x.fpop(), a = x.fpop(); return { st0: Math.pow(a, b) }; }, cd],

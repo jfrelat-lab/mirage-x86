@@ -56,7 +56,7 @@ export function win64Threads({ lx, c, mem, teb, peb, tlsMods, heapAlloc, w64, ex
       w64(array + 8 * i, b);
     });
     w64(t + 0x58, array);
-    const sp = top - 0x30;                                             // 16-aligned, less 8: as after a call
+    const sp = top - 0x38;                                             // 8 below a 16-byte boundary: as after a call (MOVAPS to the frame)
     w64(sp, stub());
     const tid = lx.spawnThread({ eip: 0, esp: 0 });
     const q = lx.procs.find((p) => p.pid === tid);
