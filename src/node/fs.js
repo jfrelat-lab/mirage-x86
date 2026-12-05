@@ -130,6 +130,18 @@ export function fs(N) {
     }
     return total;
   };
+  // writev and readv: the buffers one after another (tar's fs-minipass writes with writev, and without it
+  // reaches for process.binding('fs'))
+  const writevSync = (fd, bufs, pos) => {
+    let total = 0;
+    for (const b of bufs) total += writeSync(fd, b, 0, b.byteLength, pos === null || pos === undefined ? null : pos + total);
+    return total;
+  };
+  const readvSync = (fd, bufs, pos) => {
+    let total = 0;
+    for (const b of bufs) { const n = readSync(fd, b, 0, b.byteLength, pos === null || pos === undefined ? null : pos + total); total += n; if (n < b.byteLength) break; }
+    return total;
+  };
   const readAll = (fd) => {
     const parts = []; let size = 0;
     for (;;) {
@@ -317,7 +329,7 @@ export function fs(N) {
   const statfsSync = () => ({ type: 0xef53, bsize: 4096, blocks: 1 << 20, bfree: 1 << 19, bavail: 1 << 19, files: 1 << 20, ffree: 1 << 19 });
   const globSync = () => { throw N.nodeError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'The fs.globSync() method is not implemented in MIRAGE yet'); };
 
-  const sync = { openSync, closeSync, readSync, writeSync, readFileSync, writeFileSync, appendFileSync, existsSync, accessSync, statSync, lstatSync, fstatSync,
+  const sync = { openSync, closeSync, readSync, writeSync, writevSync, readvSync, readFileSync, writeFileSync, appendFileSync, existsSync, accessSync, statSync, lstatSync, fstatSync,
     readdirSync, mkdirSync, rmdirSync, rmSync, unlinkSync, renameSync, linkSync, symlinkSync, readlinkSync, realpathSync, copyFileSync, cpSync, truncateSync,
     ftruncateSync, chmodSync, fchmodSync, lchmodSync: chmodSync, chownSync, lchownSync: chownSync, fchownSync: () => {}, utimesSync, lutimesSync, futimesSync, fsyncSync, fdatasyncSync: fsyncSync,
     mkdtempSync, opendirSync, statfsSync, globSync };
@@ -348,10 +360,10 @@ export function fs(N) {
       done(() => {
         let r, err = null;
         try { r = f(...args); } catch (e) { err = e; }
-        if (err) cb(err); else if (base === 'read' || base === 'write') cb(null, r, args[1]); else cb(null, r);
+        if (err) cb(err); else if (base === 'read' || base === 'write' || base === 'writev' || base === 'readv') cb(null, r, args[1]); else cb(null, r);
       });
     };
-    if (!['open', 'close', 'read', 'write', 'fstat', 'ftruncate', 'fchmod', 'fchown', 'futimes', 'fsync', 'fdatasync', 'opendir'].includes(base)) {
+    if (!['open', 'close', 'read', 'write', 'writev', 'readv', 'fstat', 'ftruncate', 'fchmod', 'fchown', 'futimes', 'fsync', 'fdatasync', 'opendir'].includes(base)) {
       promises[base] = (...args) => new Promise((resolve, reject) => done(() => { try { resolve(f(...args)); } catch (e) { reject(e); } }));
     }
   }

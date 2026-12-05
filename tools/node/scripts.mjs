@@ -908,6 +908,18 @@ try { await import('data:text/plain,hello'); } catch (e) { console.log(e.code); 
 const all = Object.values(require('os').networkInterfaces()).flat();
 console.log(all.some((i) => i.internal && i.family === 'IPv4' && i.address === '127.0.0.1' && i.cidr === '127.0.0.1/8'), all.some((i) => !i.internal && i.family === 'IPv4'));
 ` } },
+  fswritev: { files: { 'main.js': `
+// fs.writev and readv, sync and with a callback (tar's fs-minipass writes with writev; Yarn 4 unpacks with it)
+const fs = require('fs'), fd = fs.openSync('v.txt', 'w+');
+console.log(fs.writevSync(fd, [Buffer.from('hello '), Buffer.from('vectored '), new Uint8Array([119, 111, 114, 108, 100])]));
+console.log(fs.writevSync(fd, [Buffer.from('HE')], 0), fs.readFileSync('v.txt', 'utf8'));
+const a = Buffer.alloc(5), b = Buffer.alloc(30);
+console.log(fs.readvSync(fd, [a, b], 0), a.toString(), b.toString().replace(/\\0+$/, ''), typeof fs.promises.writev);
+fs.writev(fd, [Buffer.from('!'), Buffer.from('?')], 20, (e, n, bufs) => {
+  console.log(e, n, bufs.length, fs.readFileSync('v.txt', 'utf8'));
+  fs.readv(fd, [Buffer.alloc(3)], 6, (e2, m, got) => { console.log(e2, m, got[0].toString()); fs.closeSync(fd); });
+});
+` } },
   ttyproto: { files: { 'main.js': `
 // tty's WriteStream as a class, its prototype's methods (tsx asks WriteStream.prototype.hasColors()).
 const tty = require('tty'), P = tty.WriteStream.prototype;
