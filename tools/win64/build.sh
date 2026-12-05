@@ -9,6 +9,7 @@ tmp=$(mktemp -d)
 mkdir -p "$here/x86"
 for c in "$here"/src/*.c; do
   n=$(basename "$c" .c)
+  if grep -q "MinGW-w64's gcc" "$c"; then continue; fi          # build-mingw.sh's (MinGW's headers, its CRT)
   opts=$(sed -n "s/^.*link: \([^*]*\).*$/\1/p" "$c" | head -1)
   clang -target x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -c "$c" -o "$tmp/$n.obj"
   # shellcheck disable=SC2086
