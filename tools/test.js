@@ -4835,6 +4835,27 @@ await (async () => { let got;
     got = out.trim().split('\n').join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('Linux: access and faccessat, X_OK against the mode, as Docker i386 answers', got, '0 0 0 -13 -13 -13 0 -13 0 -2'); })();
+// tools/linux/threadfds.asm: threads share one descriptor table -- a pipe whose only write end the main thread
+// closes while a thread sleeps, or a thread closes and exits, reads as its end (0), as Linux answers. Ruby's
+// connect to a listener its own thread had closed said connected; a socket an exited thread closed waited.
+await (async () => { let got;
+  try { const hex = (                                   // nasm -f bin tools/linux/threadfds.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '000000000100000000000000008004080080040870010000003000000700000000100000b82a000000bb00900408cd80' +
+    'b878000000bb000f0100b900a0040831d231f631ffcd8085c00f84b3000000b8060000008b1d04900408cd80b8030000' +
+    '008b1d00900408b910900408ba04000000cd800430a26a810408b804000000bb01000000b968810408ba04000000cd80' +
+    'b82a000000bb08900408cd80b878000000bb000f0100b900b0040831d231f631ffcd8085c0745bb8a2000000bb608104' +
+    '0831c9cd80b8030000008b1d08900408b910900408ba04000000cd800430a26e810408b804000000bb01000000b96c81' +
+    '0408ba04000000cd80b8fc00000031dbcd80b8a2000000bb5881040831c9cd80ebf0b8060000008b1d0c900408cd80b8' +
+    '0100000031dbcd8001000000000000000000000000c2eb0b41203f0a42203f0a' +
+    '');
+    let out = '';
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc, { onOutput: (fd, b) => { out += new TextDecoder().decode(b); } });
+    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/THREADFDS']);
+    for (let i = 0; i < 400 && !lx.done; i++) mc.runSlice(20000);
+    got = out.trim().split('\n').join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('Linux: threads share their descriptors -- a pipe closed by one, or by one that exited, ends for the others', got, 'A 0 B 0'); })();
 // tools/linux/sse.asm: SSE and SSE2 on fixed operands -- arithmetic, logic, compares, conversions,
 // shuffles, unpacks, shifts and moves in single and double precision and on integers, with NaNs
 // (propagated quiet, the default one negative), signed zeros, ties to even and the integer

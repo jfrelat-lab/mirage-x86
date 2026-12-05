@@ -853,6 +853,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (next < 0) next = lx.procs.findIndex((q) => q.vm === lx.vm);   // only held ones left: one runs all the same
     if (next < 0) { exit(code); return; }                                // the last thread: the process ends
     lx.switches++;
+    if (lx.fdt) shareFds();                                              // what it closed or opened stays so for the others
     restore(lx.procs.splice(next, 1)[0]);
     lx.sliceStart = cpu.cycles;
   };
@@ -1453,7 +1454,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const ptys = lx.ptys = new Map();                                                 // 'b0'-'b15' the BSD pairs, 'u0'... Unix98's: two namespaces, as Linux has
   const PTY_TERMIOS = () => Uint8Array.from([0x00, 0x05, 0, 0, 0x05, 0x00, 0, 0, 0xbf, 0x04, 0, 0, 0x3b, 0x8a, 0, 0, 0,
     3, 0x1c, 0x7f, 0x15, 4, 0, 1, 0, 0x11, 0x13, 0x1a, 0, 0x12, 0x0f, 0x17, 0x16, 0, 0, 0]);
-  const fdTables = () => [fds, ...lx.procs.map((q) => q.fds)];
+  // Every descriptor table but the stale ones: the running thread's is `fds`, and the table it shares with
+  // its sibling threads (lx.fdt, which they hold) is only written back at a switch -- read beside `fds`, a
+  // descriptor this thread closed still held its socket or pipe open (Ruby: a connect to a listener closed
+  // by the thread that ran said connected; a pipe's reader waited for a writer its own thread had closed).
+  const fdTables = () => [fds, ...lx.procs.filter((q) => q.fds !== lx.fdt || !lx.fdt).map((q) => q.fds)];
   const ptyHeld = (pr, master) => fdTables().some((t) => t.some((f) => f && f.pty === pr && f.ptyMaster === master));
   const ptyFlags = (pr) => { const d = new DataView(pr.termios.buffer, pr.termios.byteOffset, 36); return { iflag: d.getUint32(0, true), oflag: d.getUint32(4, true), lflag: d.getUint32(12, true) }; };
   const ptyOut = (pr, bytes) => {                                         // the slave's side, to the master: OPOST/ONLCR
@@ -2138,7 +2143,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   lx.shm = new Map(); lx.shmNext = 1;
   // Open while a descriptor holds it — or while it waits in a listener's queue: a client may write
   // before the server accepts, and the bytes wait for it.
-  const sockOpen = (sk) => sk.pending || sk.hostOpen || [fds, ...lx.procs.map((q) => q.fds)].some((t) => t.some((f) => f && f.sk === sk));
+  const sockOpen = (sk) => sk.pending || sk.hostOpen || fdTables().some((t) => t.some((f) => f && f.sk === sk));
   const sockAddr = (addr, len) => {                         // sockaddr_un -> { abstract, name }; sockaddr_in -> { inet, port, any }
     if (!addr || len < 3) return null;
     const fam = rd8(addr) | (rd8(addr + 1) << 8);
@@ -2377,8 +2382,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return ready;
   };
   /** Is a pipe's write end open in any process? Then an empty pipe is not its end yet. */
-  const writerOpen = (pp) => [fds, ...lx.procs.map((q) => q.fds)].some((t) => t.some((f) => f && f.pp === pp && !f.rd));
-  const readerOpen = (pp) => [fds, ...lx.procs.map((q) => q.fds)].some((t) => t.some((f) => f && f.pp === pp && f.rd));
+  const writerOpen = (pp) => fdTables().some((t) => t.some((f) => f && f.pp === pp && !f.rd));
+  const readerOpen = (pp) => fdTables().some((t) => t.some((f) => f && f.pp === pp && f.rd));
   /*
    * A fetch for an HLE node (its FETCH, src/node/host.js): the request carried by the host (lx.fetch: the
    * page's or the tool's own fetch) to what src/oasis-hosts.js lets a guest reach, its response laid in a
