@@ -218,7 +218,7 @@ export function stream(N) {
     const s = st._w;
     if (s.finished || s.prefinish) return;
     s.prefinish = true;
-    const done = (err) => { if (err) { st.destroy(err); return; } s.finished = true; st.writable = false; tick(() => { st.emit('finish'); if (st._autoDestroy !== false && (!st._r || st._r.endEmitted)) st.destroy(); }); };
+    const done = (err) => { if (err) { st.destroy(err); return; } s.finished = true; st.writable = false; st.emit('prefinish'); tick(() => { st.emit('finish'); if (st._autoDestroy !== false && (!st._r || st._r.endEmitted)) st.destroy(); }); };
     if (st._final) st._final(done); else done();
   };
   W.end = function (chunk, enc, cb) {
@@ -257,15 +257,18 @@ export function stream(N) {
     Duplex.call(this, opts);
     if (typeof opts.transform === 'function') this._transform = opts.transform;
     if (typeof opts.flush === 'function') this._flush = opts.flush;
+    // A _final of its own (React Router's PassThrough has one) leaves the readable side to end at prefinish, as Node's.
+    this.on('prefinish', () => { if (this._final !== tfinal) tfinal.call(this); });
   }
   Object.setPrototypeOf(Transform.prototype, Duplex.prototype); Object.setPrototypeOf(Transform, Duplex);
   Transform.prototype._transform = function () { throw N.nodeError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'The _transform() method is not implemented'); };
   Transform.prototype._write = function (chunk, enc, cb) { this._transform(chunk, enc, (err, data) => { if (err) { cb(err); return; } if (data !== undefined && data !== null) this.push(data); cb(); }); };
   Transform.prototype._read = function () {};
-  Transform.prototype._final = function (cb) {
-    const end = (err, data) => { if (err) { cb(err); return; } if (data !== undefined && data !== null) this.push(data); this.push(null); cb(); };
+  const tfinal = function (cb) {
+    const end = (err, data) => { if (err) { if (cb) cb(err); else this.destroy(err); return; } if (data !== undefined && data !== null) this.push(data); this.push(null); if (cb) cb(); };
     if (this._flush) this._flush(end); else end();
   };
+  Transform.prototype._final = tfinal;
   function PassThrough(opts) { if (!(this instanceof PassThrough)) return new PassThrough(opts); Transform.call(this, opts); }
   Object.setPrototypeOf(PassThrough.prototype, Transform.prototype); Object.setPrototypeOf(PassThrough, Transform);
   PassThrough.prototype._transform = function (chunk, enc, cb) { cb(null, chunk); };

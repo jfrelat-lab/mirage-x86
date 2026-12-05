@@ -990,6 +990,27 @@ async function* gen() { yield new TextEncoder().encode('one '); yield new TextEn
   console.log(require('crypto').webcrypto.subtle === subtle, typeof require('crypto').subtle.importKey);
 })();
 ` } },
+  streampump: { files: { 'main.js': `
+// React Router's server answer: a PassThrough with a final of its own, read through a ReadableStream whose
+// pull only resumes it (@react-router/node's StreamPump); the stream ends and the timers still run
+const { PassThrough, Transform } = require('stream');
+const log = [];
+const body = new PassThrough({ final(cb) { log.push('final'); cb(); } });
+body.on('prefinish', () => log.push('prefinish')); body.on('finish', () => log.push('finish')); body.on('end', () => log.push('end'));
+let pulls = 0, ctl;
+const rs = new ReadableStream({
+  start(c) { ctl = c; body.on('data', (b) => { c.enqueue(new Uint8Array(b)); body.pause(); }); body.once('end', () => c.close()); },
+  pull() { pulls++; body.resume(); },
+});
+let ticks = 0; const iv = setInterval(() => ticks++, 1);
+setTimeout(() => { body.write('<html>'); setTimeout(() => { body.write('<body>hi</body>'); body.end('</html>'); }, 5); }, 5);
+new Response(rs).text().then((t) => {
+  clearInterval(iv);
+  console.log(t, log.join(), pulls < 50, ticks > 0);
+  const t2 = new Transform({ transform(c, e, cb) { cb(null, String(c).toUpperCase()); }, flush(cb) { cb(null, '!'); }, final(cb) { cb(); } });
+  let out = ''; t2.on('data', (c) => { out += c; }); t2.on('end', () => console.log(out)); t2.end('abc');
+});
+` } },
   nodeoptions: { files: { 'main.js': `
 // NODE_OPTIONS: its --require before the command line's (yarn's PnP runs through it), quotes, not in execArgv
 const { spawnSync } = require('child_process');

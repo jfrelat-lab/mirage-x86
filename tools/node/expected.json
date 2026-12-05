@@ -772,5 +772,12 @@
   "files": {
    "main.js": "\n// inspector with no debugger attached (Next.js's build prints url() in its banner)\nconst inspector = require('inspector');\nconsole.log(inspector.url(), typeof inspector.Session, typeof inspector.console.log, typeof inspector.close);\ntry { inspector.waitForDebugger(); } catch (e) { console.log(e.code, e.message); }\nconst s = new inspector.Session();\ntry { s.post('Runtime.evaluate', { expression: '1' }); } catch (e) { console.log(e.code, e.message); }\nconsole.log(s instanceof require('events'), typeof require('inspector/promises').Session, typeof require('node:inspector').url);\n"
   }
+ },
+ "streampump": {
+  "out": "<html><body>hi</body></html> final,prefinish,finish,end true true\nABC!\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// React Router's server answer: a PassThrough with a final of its own, read through a ReadableStream whose\n// pull only resumes it (@react-router/node's StreamPump); the stream ends and the timers still run\nconst { PassThrough, Transform } = require('stream');\nconst log = [];\nconst body = new PassThrough({ final(cb) { log.push('final'); cb(); } });\nbody.on('prefinish', () => log.push('prefinish')); body.on('finish', () => log.push('finish')); body.on('end', () => log.push('end'));\nlet pulls = 0, ctl;\nconst rs = new ReadableStream({\n  start(c) { ctl = c; body.on('data', (b) => { c.enqueue(new Uint8Array(b)); body.pause(); }); body.once('end', () => c.close()); },\n  pull() { pulls++; body.resume(); },\n});\nlet ticks = 0; const iv = setInterval(() => ticks++, 1);\nsetTimeout(() => { body.write('<html>'); setTimeout(() => { body.write('<body>hi</body>'); body.end('</html>'); }, 5); }, 5);\nnew Response(rs).text().then((t) => {\n  clearInterval(iv);\n  console.log(t, log.join(), pulls < 50, ticks > 0);\n  const t2 = new Transform({ transform(c, e, cb) { cb(null, String(c).toUpperCase()); }, flush(cb) { cb(null, '!'); }, final(cb) { cb(); } });\n  let out = ''; t2.on('data', (c) => { out += c; }); t2.on('end', () => console.log(out)); t2.end('abc');\n});\n"
+  }
  }
 }

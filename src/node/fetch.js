@@ -36,9 +36,10 @@ export function fetchPart(N) {
       get locked() { return !!this._reader; }
       _flush() { if (this._state === 'closing' && !this._q.length) { this._state = 'closed'; for (const w of this._wait.splice(0)) w.res({ value: undefined, done: true }); this._closeP(); } }
       _pull() {
-        if (this._pulling || this._state !== 'readable' || !this._src.pull || (this._q.length && !this._wait.length)) return;
-        this._pulling = true;
-        Promise.resolve().then(() => this._src.pull(this._ctl)).then(() => { this._pulling = false; if (this._wait.length) this._pull(); }, (e) => this._ctl.error(e));
+        if (this._state !== 'readable' || !this._src.pull || (this._q.length && !this._wait.length)) return;
+        if (this._pulling) { this._again = true; return; }   // pulled again once this pull settles, as the spec's pullAgain
+        this._pulling = true; this._again = false;
+        Promise.resolve().then(() => this._src.pull(this._ctl)).then(() => { this._pulling = false; if (this._again) this._pull(); }, (e) => this._ctl.error(e));
       }
       _read() {
         if (this._q.length) { const value = this._q.shift(); this._flush(); this._pull(); return Promise.resolve({ value, done: false }); }
