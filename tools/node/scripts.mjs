@@ -949,6 +949,27 @@ Object.keys(_lib).forEach(function (key) {
 `,
   'node_modules/b/lib.js': "exports.fromBabel = 'babel';\n",
 } },
+  inspector: { files: { 'main.js': `
+// inspector with no debugger attached (Next.js's build prints url() in its banner)
+const inspector = require('inspector');
+console.log(inspector.url(), typeof inspector.Session, typeof inspector.console.log, typeof inspector.close);
+try { inspector.waitForDebugger(); } catch (e) { console.log(e.code, e.message); }
+const s = new inspector.Session();
+try { s.post('Runtime.evaluate', { expression: '1' }); } catch (e) { console.log(e.code, e.message); }
+console.log(s instanceof require('events'), typeof require('inspector/promises').Session, typeof require('node:inspector').url);
+` } },
+  vmglobal: { files: { 'main.js': `
+// globalThis inside a vm context is the context (Next.js reads its client reference manifests with
+// runInNewContext); module.findSourceMap with no source maps enabled
+const vm = require('vm');
+const ctx = {};
+vm.runInNewContext('globalThis.__M = (globalThis.__M || {}); globalThis.__M["/page"] = { id: 1 }; globalThis.kind = typeof globalThis.Array; seen = typeof globalThis.__M', ctx);
+console.log(JSON.stringify(ctx), typeof globalThis.__M);
+const c2 = vm.createContext({ k: 5 });
+console.log(vm.runInContext('globalThis.k + k', c2), vm.runInContext('typeof globalThis.JSON.stringify', c2), vm.runInContext('globalThis.k = 7; k', c2), c2.k);
+console.log(vm.runInNewContext('typeof globalThis.globalThis', {}), new vm.Script('globalThis.y = 3').runInNewContext({}) );
+console.log(typeof require('module').findSourceMap, require('module').findSourceMap(__filename));
+` } },
   fetchiter: { files: { 'main.js': `
 // A Response whose body is an async iterable (Astro's dev server answers with one): a stream with a reader;
 // Web Crypto's subtle (Astro's dev server and build make a key), the loop alive until its calls settle

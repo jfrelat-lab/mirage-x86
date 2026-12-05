@@ -801,6 +801,22 @@ export function modules(N) {
   // ---- the remaining modules -----------------------------------------------------------------------
   // A module not here yet: what it has (its classes, for an `import { X }` or an instanceof) and a throw for the rest.
   const notYet = (mod, has = {}) => new Proxy(has, { get: (t, k) => (k in t ? t[k] : k === '__esModule' || typeof k === 'symbol' ? undefined : () => { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `${mod}.${String(k)} is not available in MIRAGE yet`); }) });
+  // inspector: a node no debugger is attached to (Next.js's build asks url() for its banner) -- url() undefined,
+  // waitForDebugger and an unconnected Session's post as Node refuses them; connecting one, as a node built
+  // without the inspector does.
+  const inspectorModule = () => {
+    const err = (code, msg) => N.nodeError(Error, code, msg);
+    class Session extends N.EventEmitter {
+      connect() { throw err('ERR_INSPECTOR_NOT_AVAILABLE', 'Inspector is not available'); }
+      connectToMainThread() { this.connect(); }
+      disconnect() {}
+      post() { throw err('ERR_INSPECTOR_NOT_CONNECTED', 'Session is not connected'); }
+    }
+    const noop = () => {}, console = {};
+    for (const k of ['debug', 'error', 'info', 'log', 'warn', 'dir', 'dirxml', 'table', 'trace', 'group', 'groupCollapsed', 'groupEnd', 'clear', 'count', 'countReset', 'assert', 'profile', 'profileEnd', 'time', 'timeLog', 'timeEnd', 'timeStamp', 'context']) console[k] = noop;
+    return { url: () => undefined, open() { throw err('ERR_INSPECTOR_NOT_AVAILABLE', 'Inspector is not available'); }, close: noop,
+      waitForDebugger() { throw err('ERR_INSPECTOR_NOT_ACTIVE', 'Inspector is not active'); }, console, Session };
+  };
   // vm: a context is its object, seen first by the code's names (`with` over a proxy), then this realm's globals;
   // `this` is the object and a name assigned without a declaration lands on it. Not a new realm: the builtins
   // are this one's. Enough for jest's environment (runInContext('this'), module wrappers run in it).
@@ -984,9 +1000,18 @@ export function modules(N) {
   function vmModule() {
     const contexts = new WeakSet();
     const scopes = new WeakMap();
+    // globalThis in a context is the context: what it has, then this realm's builtins; what is set on it, set
+    // on the context (Next.js reads its manifests so: runInNewContext('globalThis.__RSC_MANIFEST = ...', {})).
+    const globals = new WeakMap();
+    const globalOf = (ctx) => {
+      let g = globals.get(ctx);
+      if (!g) globals.set(ctx, g = new Proxy(ctx, { get: (t, k) => (k in t ? t[k] : k === 'globalThis' ? g : globalThis[k]), has: (t, k) => k in t || k in globalThis }));
+      return g;
+    };
     const scope = (ctx) => {
       let p = scopes.get(ctx);
-      if (!p) scopes.set(ctx, p = new Proxy(ctx, { has: (t, k) => typeof k === 'string' && k !== 'eval' && k !== '__vmCode' && (k in t || !(k in globalThis)), get: (t, k) => (k === Symbol.unscopables ? undefined : t[k]) }));
+      if (!p) scopes.set(ctx, p = new Proxy(ctx, { has: (t, k) => typeof k === 'string' && k !== 'eval' && k !== '__vmCode' && (k in t || k === 'globalThis' || !(k in globalThis)),
+        get: (t, k) => (k === Symbol.unscopables ? undefined : k === 'globalThis' && !Object.prototype.hasOwnProperty.call(t, 'globalThis') ? globalOf(t) : t[k]) }));
       return p;
     };
     const runIn = Function('__vmScope', '__vmCode', 'with (__vmScope) return eval(__vmCode);');   // __vmCode: not the context's
@@ -1132,7 +1157,7 @@ export function modules(N) {
       setupPrimary(o = {}) { this.settings = { ...this.settings, ...o }; const s = this.settings; N.nextTick(() => this.emit('setup', s)); }, setupMaster(o) { this.setupPrimary(o); },
       fork() { throw Object.assign(new Error('cluster.fork is not supported in MIRAGE: one process serves'), { code: 'ERR_NOT_SUPPORTED' }); }, disconnect(cb) { if (cb) N.nextTick(cb); } }), perf_hooks: { performance: N.performance, PerformanceObserver: class {} }, async_hooks: { AsyncLocalStorage, createHook: () => ({ enable() { return this; }, disable() { return this; } }), executionAsyncId: () => 1, triggerAsyncId: () => 0, AsyncResource },
     diagnostics_channel: diagnostics(),
-    punycode: { toASCII: (s) => s, toUnicode: (s) => s }, inspector: notYet('inspector'), repl: notYet('repl'), sea: { isSea: () => false }, test: notYet('test'), wasi: notYet('wasi'), trace_events: notYet('trace_events'), domain: notYet('domain'),
+    punycode: { toASCII: (s) => s, toUnicode: (s) => s }, inspector: inspectorModule(), 'inspector/promises': inspectorModule(), repl: notYet('repl'), sea: { isSea: () => false }, test: notYet('test'), wasi: notYet('wasi'), trace_events: notYet('trace_events'), domain: notYet('domain'),
   };
   const schemeOnly = new Set(['sea', 'test', 'test/reporters', 'sqlite']);
 
@@ -1234,7 +1259,7 @@ export function modules(N) {
     const m = new Module('internal/preload'); m.paths = Module._nodeModulePaths(N.process.cwd());
     const req = makeRequire(m); for (const r of requests) req(r);
   };
-  Module.syncBuiltinESMExports = () => {}; Module.register = (...a) => N.esm.register(...a); Module.enableCompileCache = () => ({ status: 0 }); Module.findPackageJSON = () => undefined;
+  Module.syncBuiltinESMExports = () => {}; Module.register = (...a) => N.esm.register(...a); Module.enableCompileCache = () => ({ status: 0 }); Module.findPackageJSON = () => undefined; Module.findSourceMap = () => undefined;
   Module.Module = Module;
   builtins.module = Module;
 

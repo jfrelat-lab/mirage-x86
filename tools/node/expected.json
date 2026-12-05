@@ -758,5 +758,19 @@
    "node_modules/v/index.mjs": "export * from './index.js'\n",
    "node_modules/v/package.json": "{\"name\":\"v\",\"exports\":{\".\":{\"import\":{\"node\":\"./index.mjs\"},\"require\":\"./index.js\"}}}"
   }
+ },
+ "vmglobal": {
+  "out": "{\"__M\":{\"/page\":{\"id\":1}},\"kind\":\"function\",\"seen\":\"object\"} undefined\n10 function 7 7\nobject 3\nfunction undefined\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// globalThis inside a vm context is the context (Next.js reads its client reference manifests with\n// runInNewContext); module.findSourceMap with no source maps enabled\nconst vm = require('vm');\nconst ctx = {};\nvm.runInNewContext('globalThis.__M = (globalThis.__M || {}); globalThis.__M[\"/page\"] = { id: 1 }; globalThis.kind = typeof globalThis.Array; seen = typeof globalThis.__M', ctx);\nconsole.log(JSON.stringify(ctx), typeof globalThis.__M);\nconst c2 = vm.createContext({ k: 5 });\nconsole.log(vm.runInContext('globalThis.k + k', c2), vm.runInContext('typeof globalThis.JSON.stringify', c2), vm.runInContext('globalThis.k = 7; k', c2), c2.k);\nconsole.log(vm.runInNewContext('typeof globalThis.globalThis', {}), new vm.Script('globalThis.y = 3').runInNewContext({}) );\nconsole.log(typeof require('module').findSourceMap, require('module').findSourceMap(__filename));\n"
+  }
+ },
+ "inspector": {
+  "out": "undefined function function function\nERR_INSPECTOR_NOT_ACTIVE Inspector is not active\nERR_INSPECTOR_NOT_CONNECTED Session is not connected\ntrue function function\n",
+  "status": 0,
+  "files": {
+   "main.js": "\n// inspector with no debugger attached (Next.js's build prints url() in its banner)\nconst inspector = require('inspector');\nconsole.log(inspector.url(), typeof inspector.Session, typeof inspector.console.log, typeof inspector.close);\ntry { inspector.waitForDebugger(); } catch (e) { console.log(e.code, e.message); }\nconst s = new inspector.Session();\ntry { s.post('Runtime.evaluate', { expression: '1' }); } catch (e) { console.log(e.code, e.message); }\nconsole.log(s instanceof require('events'), typeof require('inspector/promises').Session, typeof require('node:inspector').url);\n"
+  }
  }
 }

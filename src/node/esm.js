@@ -409,7 +409,7 @@ export function esm(N) {
     const rec = newRecord(key, 'builtin', null, key), mod = builtins[name];
     rec.exports.set('default', () => mod);
     if (mod && (typeof mod === 'object' || typeof mod === 'function')) for (const k of Object.keys(mod)) if (k !== 'default') rec.exports.set(k, () => mod[k]);
-    if (name === 'module') for (const k of ['createRequire', 'builtinModules', 'isBuiltin', 'register', 'syncBuiltinESMExports', 'findPackageJSON', 'enableCompileCache', 'Module']) rec.exports.set(k, () => mod[k]);
+    if (name === 'module') for (const k of ['createRequire', 'builtinModules', 'isBuiltin', 'register', 'syncBuiltinESMExports', 'findPackageJSON', 'findSourceMap', 'enableCompileCache', 'Module']) rec.exports.set(k, () => mod[k]);
     rec.status = 'evaluated';
     return rec;
   };
