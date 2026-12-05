@@ -1,0 +1,136 @@
+{
+  "oasis": 1,
+  "title": "Quake II 3.20 for Linux in OpenGL (ref_glx) — GLX and Xlib in JavaScript, no X server",
+  "year": 1998,
+  "author": "id Software, port by Dave 'Zoid' Kirsch; The XFree86 Project, the Debian project",
+  "world": "linux",
+  "thumb": "oasis/thumbs/linux-quake2-x11-1998.png",
+  "machine": {
+    "cpu": "686",
+    "mem": 64,
+    "hz": 100,
+    "hle": [
+      "x11",
+      "glx"
+    ]
+  },
+  "layers": [
+    {
+      "busybox": "https://busybox.net/downloads/binaries/1.35.0-i686-linux-musl/busybox"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/base/libc5_5.4.33-6.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/base/ldso_1.8.12-1.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/x11/xlib6_3.3-4.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/x11/xext_3.3-4.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/x11/xserver-svga_3.3-4.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/x11/xbase_3.3-4.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/x11/xfntbase_3.3-4.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/base/ncurses3.0_1.9.9e-1.deb"
+    },
+    {
+      "deb": "http://archive.debian.org/debian-archive/debian/dists/bo/main/binary-i386/base/ncurses-base_1.9.9e-1.deb"
+    },
+    {
+      "file": "oasis/files/XF86Config-cirrus",
+      "to": "/etc/X11/XF86Config"
+    },
+    {
+      "file": "oasis/files/ld.so.conf-x11",
+      "to": "/etc/ld.so.conf"
+    },
+    {
+      "file": "oasis/files/twmrc-doom",
+      "to": "/root/.twmrc"
+    },
+    {
+      "tar": "https://ftp.fu-berlin.de/pc/games/idgames/idstuff/quake2/unix/quake2-3.20-i386-unknown-linux2.0.tar.gz",
+      "into": "usr/games/quake2"
+    },
+    {
+      "zip": "https://ftp.fu-berlin.de/pc/games/idgames/idstuff/quake2/q2-314-demo-x86.exe",
+      "files": {
+        "Install/Data/baseq2/pak0.pak": "/usr/games/quake2/baseq2/pak0.pak",
+        "license.txt": "/usr/games/quake2/license.txt"
+      }
+    },
+    {
+      "file": "oasis/files/quake2.conf",
+      "to": "/etc/quake2.conf"
+    },
+    {
+      "links": {
+        "/lib/ld-linux.so.1": "ld-linux.so.1.8.12",
+        "/sbin/ldconfig": "ldconfig.new",
+        "/lib/libdl.so.1": "libdl.so.1.8.12"
+      }
+    },
+    {
+      "mkdir": [
+        "/tmp",
+        "/tmp/.X11-unix",
+        "/root"
+      ]
+    },
+    {
+      "file": "oasis/files/passwd",
+      "to": "/etc/passwd"
+    },
+    {
+      "file": "oasis/files/group",
+      "to": "/etc/group"
+    },
+    {
+      "file": "oasis/files/utmp",
+      "to": "/var/run/utmp"
+    },
+    {
+      "run": "ldconfig",
+      "cwd": "/"
+    }
+  ],
+  "entry": {
+    "run": "/usr/games/quake2/quake2",
+    "args": [
+      "+set",
+      "vid_ref",
+      "glx",
+      "+set",
+      "gl_driver",
+      "libGL.so",
+      "+set",
+      "cd_nocd",
+      "1"
+    ],
+    "cwd": "/usr/games/quake2",
+    "console": true,
+    "env": {
+      "HOME": "/root",
+      "TERM": "linux",
+      "DISPLAY": ":0"
+    }
+  },
+  "output": "window",
+  "notes": "id's Linux Quake II 3.20 with its OpenGL renderer for X, ref_glx.so, which no other image runs: its libGL.so is MIRAGE's, PRISM's gl.js drawn by WebGL2 with PRISM's GLX, and its libX11.so.6 and libXext.so.6 MIRAGE's too (src/hle/x11.js), so no X server is started. Its frames are ref_gl.so's on fxMesa (linux/quake2-gl-1998), one renderer source for both (tools/linux/x11-hle.mjs). libc5 and ld.so from Debian 1.3; pak0.pak from the March 1998 demo, its licence beside it.",
+  "tags": [
+    "game",
+    "X11",
+    "OpenGL",
+    "HLE"
+  ],
+  "sound": true
+}

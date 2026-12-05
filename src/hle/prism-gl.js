@@ -52,19 +52,40 @@ export function shimGL(M) {
 }
 
 /**
+ * A library whose entry points are `table`'s (MIRAGE's signatures: how to read the stack) and whose work
+ * is PRISM's (M.rt: gl.js, glu.js): pointers handed over as guest addresses.
+ */
+export function prismEntries(M, table) {
+  const fns = {};
+  for (const [name, [sig]] of Object.entries(table.fns)) {
+    fns[name] = [sig, (x, ...a) => {
+      const f = M.rt[name];
+      if (!f) throw new Error(`gl: ${name} is not in PRISM's gl.js`);
+      const r = f(...a);
+      return typeof r === 'number' ? r : undefined;
+    }];
+  }
+  return { soname: table.soname, links: table.links, fns };
+}
+
+/**
  * The libraries an image's `machine.hle` names (sdl12, gl, glu, asound) for linuxrun.js: libGL.so.1 and
  * libGLU.so.1 whose entry points hand their raw arguments (pointers as guest addresses) to PRISM's
  * gl.js and glu.js, libSDL-1.2.so.0 whose OpenGL window is gl.js's framebuffer, libasound.so.2.
  * `frame()` gives the last picture SDL_GL_SwapBuffers presented (an ImageBitmap), or null, and lets the next swap go.
  * `extensions`: those of PRISM's optional ones glGetString(GL_EXTENSIONS) names besides its own.
+ * "x11": libX11.so.6 and libXext.so.6 (src/hle/x11.js), an X program's window with no X server; its frames
+ * are `frame()`'s too, its keys `backend.xkeys` (PC scan codes). "glx" (after "x11"): libGL.so.1 with GLX, its
+ * window an X one of x11's, its swaps `frame()`'s.
  */
 export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'asound'], { extensions = [] } = {}) {
-  const { installGL } = await import('../../vendor/prism/src/env/gl.js');
-  const { installGlu } = await import('../../vendor/prism/src/env/glu.js');
-  const { createD3D9 } = await import('../../vendor/prism/src/env/d3d9.js');
   const M = prismM(lx, mem);
-  const gl = installGL(M, { backend: 'webgl', extensions });
-  installGlu(M);
+  // Xlib alone (machine.hle ["x11"]: an X program with no X server) needs no WebGL.
+  const onlyX = names.every((n) => n === 'x11');
+  if (names.includes('glx') && !names.includes('x11')) throw new Error('machine.hle: glx needs x11 (its window is an X one)');
+  const { createD3D9 } = onlyX ? {} : await import('../../vendor/prism/src/env/d3d9.js');
+  const gl = onlyX ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions });
+  if (!onlyX) (await import('../../vendor/prism/src/env/glu.js')).installGlu(M);
   // `shown`: the page has taken the last frame. A swap chain with one frame in flight: the program's
   // next swap waits for it, so a frame the GPU takes longer to draw than the guest to issue (Absolute
   // Territory, 2017: one rectangle, 38 ms of fragment shader on an M1) does not queue without end and
@@ -101,24 +122,37 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
       return d3d;
     },
   };
-  // The GL and GLU entry points: MIRAGE's tables for the signatures (how to read the stack), PRISM's
-  // gl.js and glu.js for the work.
-  const viaPrism = (table) => {
-    const fns = {};
-    for (const [name, [sig]] of Object.entries(table.fns)) {
-      fns[name] = [sig, (x, ...a) => {
-        const f = M.rt[name];
-        if (!f) throw new Error(`gl: ${name} is not in PRISM's gl.js`);
-        const r = f(...a);
-        return typeof r === 'number' ? r : undefined;
-      }];
-    }
-    return { soname: table.soname, links: table.links, fns };
-  };
-  shimGL(M);
+  const viaPrism = (table) => prismEntries(M, table);
+  if (!onlyX) shimGL(M);
+  // libX11 and libXext (src/hle/x11.js): an 8-bit frame XPutImage put, through its palette, as the picture.
+  let X = null;
+  if (names.includes('x11')) {
+    const { xlib } = await import('./x11.js');
+    const m = guestMemory(lx, mem), keys = [];
+    let canvas = null, image = null;
+    X = await xlib(lx, mem, M, {
+      keyboard: { pending: () => keys.length, next: () => keys.shift() || null },
+      onFrame: (f) => {
+        if (typeof OffscreenCanvas === 'undefined') return;
+        if (!canvas || canvas.width !== f.width || canvas.height !== f.height) { canvas = new OffscreenCanvas(f.width, f.height); image = new ImageData(f.width, f.height); }
+        const px = image.data, pal = f.palette;
+        for (let y = 0; y < f.height; y++) {
+          const row = m.bytes(f.data + y * f.bpl, f.width);
+          for (let i = 0, o = y * f.width * 4; i < f.width; i++, o += 4) { const c = row[i] * 3; px[o] = pal[c]; px[o + 1] = pal[c + 1]; px[o + 2] = pal[c + 2]; px[o + 3] = 255; }
+        }
+        canvas.getContext('2d').putImageData(image, 0, 0);
+        if (frame && frame.close) frame.close();
+        frame = canvas.transferToImageBitmap(); shown = false; backend.xframes++;
+      },
+    });
+    // The page's keys (src/linuxrun.js): PC scan codes, PRISM's keycodes.
+    backend.xkeys = keys; backend.xframes = 0;
+  }
+  // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
+  const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
   const make = { sdl12, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
-    glut: () => glutTable((x, n, a) => M.rt[n](...a)) };
+    glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => X.libs, glx: () => GLX };
   const unknown = names.find((n) => !make[n]);
-  if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, gl, glu, glut, asound, fxmesa, glide)`);
-  return { libs: names.map((n) => make[n]()), backend, frame: () => { shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
+  if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, gl, glu, glut, asound, fxmesa, glide, x11, glx)`);
+  return { libs: names.flatMap((n) => make[n]()), backend, frame: () => { shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
 }

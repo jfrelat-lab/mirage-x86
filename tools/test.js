@@ -5073,6 +5073,28 @@ await (async () => { let got;
     got = [lx.hle(0), lx.hle(1) === HLE_BASE + 1].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: a void function leaves EAX nonzero, a function with a value returns it', got, '5 true'); })();
+// src/hle/x11.js: libX11 and libXext in JavaScript over PRISM's x11.js, as an i386 program of 1997 reads
+// them -- through Xlib's macros, at XFree86 3.3's offsets: the Display's default_screen (132) and screens
+// (140), the Screen's root (8) and root_visual (40), a Visual of class PseudoColor (8); XMatchVisualInfo's
+// visual that Visual; an XImage of Xlib's 88 bytes whose f.destroy_image (68) is code that traps into
+// XDestroyImage; MIT-SHM there, and XShmPutImage's ShmCompletion queued for the client waiting for it.
+await (async () => { let got;
+  try { const { xlib } = await import('../src/hle/x11.js'), { prismM } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js'), { HLE_BASE } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const X = await xlib(lx, mc.mem, prismM(lx, mc.mem)), fns = Object.assign({}, ...X.libs.map((l) => l.fns)), names = Object.keys(fns);
+    const x = { ...guestMemory(lx, mc.mem), lx, idOf: (n) => names.indexOf(n) }, call = (n, ...a) => fns[n][1](x, ...a);
+    const d = call('XOpenDisplay', 0), scr = x.r32(d + 140), vis = x.r32(scr + 40), vinfo = lx.alloc(40), shminfo = lx.alloc(16), ev = lx.alloc(96);
+    const matched = call('XMatchVisualInfo', d, x.r32(d + 132), 8, 3, vinfo);
+    const img = call('XShmCreateImage', d, vis, 8, 2, 0, shminfo, 320, 200), f = x.r32(img + 68);
+    const stub = [...x.bytes(f, 8)].map((b) => b.toString(16).padStart(2, '0')).join(''), want = (HLE_BASE + names.indexOf('XDestroyImage')).toString(16).match(/../g).reverse().join('');
+    x.w32(img + 16, lx.alloc(320 * 200));
+    call('XShmPutImage', d, 1, 0, img, 0, 0, 0, 0, 320, 200, 1);
+    const pending = call('XPending', d); call('XNextEvent', d, ev);
+    got = [x.r32(d + 132), x.r32(scr + 8) === call('XRootWindow', d, 0), x.r32(vis + 8), matched, x.r32(vinfo) === vis, x.r32(img + 40), stub === `b8${want}cd80c3`,
+      call('XShmQueryExtension', d), pending, x.r32(ev) === call('XShmGetEventBase', d), X.libs.map((l) => `${l.dir}/${l.soname}`).join(',')].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: Xlib in JavaScript as XFree86 3.3 lays it out: Display, Screen, Visual, the XImage functions, MIT-SHM', got, '0 true 3 1 true 320 true 1 1 true /usr/X11R6/lib/libX11.so.6,/usr/X11R6/lib/libXext.so.6'); })();
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to

@@ -497,8 +497,18 @@ function imageIndex() {
 }
 const indexText = () => JSON.stringify(imageIndex(), null, 2) + '\n';
 
+/** Whether every layer of `img` is in the cache and every `run` layer built: a test runs it without fetching or building. */
+function ready(img) {
+  let chain = '';
+  for (const l of img.layers || []) {
+    chain = chainStep(chain, l);
+    if (l.run ? !existsSync(join(runDir(chain), '.oasis-done')) : needsPull(l) && !existsSync(join(cacheDir(l), '.oasis-done'))) return false;
+  }
+  return true;
+}
+
 // ---- command line ---------------------------------------------------------------------------------
-export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, dosDir, dockerLayer };
+export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, dosDir, dockerLayer, ready };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, name, ...rest] = process.argv.slice(2);
   const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));

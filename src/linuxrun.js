@@ -193,8 +193,12 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // events, once it has a window -- the scancodes as SDLK keys (src/hle/sdl12.js) -- not on the console.
   const sdlIn = hle && m.hle && m.hle.includes('sdl12') && hle.backend.events ? hle.backend : null;
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
-  const keyboard = new Keyboard({ keyQueue: w32in || sdlIn ? { length: 0, shift() {}, push() {} } : typed,
-    pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
+  // An X program on MIRAGE's libX11 (machine.hle "x11", src/hle/x11.js) gets them as KeyPress and KeyRelease,
+  // its keycodes PC scan codes as PRISM's Xlib has them (an E0 prefix dropped: the arrows are 48h, 50h...).
+  const xIn = hle && m.hle && m.hle.includes('x11') && hle.backend.xkeys ? hle.backend.xkeys : null;
+  const toX = (codes) => { for (const c of codes) if (c !== 0xe0) xIn.push({ down: !(c & 0x80), scan: c & 0x7f, ascii: 0 }); };
+  const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn ? { length: 0, shift() {}, push() {} } : typed,
+    pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
   if (!term) keyboard.attach(window, { text: canvas });              // and text that comes without keys (pasted, composed); a page terminal takes its own
   // The mouse: a click on the screen captures it (pointer lock, Esc releases it), and its moves and
   // buttons go to /dev/mouse as a Microsoft serial mouse's packets — SVGAlib's mouse, Quake's aim.
@@ -250,7 +254,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
    */
   let presents = 0, busy = 0;
   if (hle && hle.backend && hle.backend.swap) { const swap = hle.backend.swap.bind(hle.backend); hle.backend.swap = (...a) => { presents++; return swap(...a); }; }
-  const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0);
+  const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0) + ((hle && hle.backend && hle.backend.xframes) || 0);
   tick.port1.onmessage = () => {
     if (stopped) return;
     const t0 = performance.now();

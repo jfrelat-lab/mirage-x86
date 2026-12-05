@@ -21,7 +21,9 @@ export function installHLE(lx, mem, cpu, libs, backend, { dir = '/usr/lib' } = {
   for (const lib of libs) {
     const names = Object.keys(lib.fns), first = table.length;
     for (const name of names) { const [sig, fn] = lib.fns[name]; table.push({ name, sig, fn, lib }); }
-    files.push({ path: `${dir}/${lib.soname}`, bytes: makeSharedObject(lib.soname, names, first), links: (lib.links || []).map((l) => `${dir}/${l}`) });
+    // A library's own `dir` where the dynamic linker looks for it first (libX11 in /usr/X11R6/lib, which ld.so.cache names).
+    const at = lib.dir || dir;
+    files.push({ path: `${at}/${lib.soname}`, bytes: makeSharedObject(lib.soname, names, first), links: (lib.links || []).map((l) => `${at}/${l}`) });
   }
   hleDispatch(lx, mem, cpu, table, backend);
   return files;

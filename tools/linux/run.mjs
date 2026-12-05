@@ -63,7 +63,7 @@ if (SPEC) {                                    // an OASIS image's layers (tools
 // time and an older one's year); it then runs with the guest's cycles, or the wall clock.
 lx.epoch = Math.floor(Date.now() / 1000);
 if (!process.stdin.isTTY) { try { lx.stdin = new Uint8Array(readFileSync(0)); } catch { /* no stdin */ } }
-// MIRAGE_LXHLE=sdl12,gl,glu,asound: libSDL-1.2.so.0, libGL.so.1, libGLU.so.1, libasound.so.2 made in JavaScript (src/hle) in
+// MIRAGE_LXHLE=sdl12,gl,glu,asound,x11: libSDL-1.2.so.0, libGL.so.1, libGLU.so.1, libasound.so.2 (and libX11.so.6) made in JavaScript (src/hle) in
 // /usr/lib, on a backend that records (src/hle/trace.js); what they were asked is printed at the end.
 let hleTrace = null;
 if (process.env.MIRAGE_LXHLE) {
@@ -76,6 +76,14 @@ if (process.env.MIRAGE_LXHLE) {
   const pick = { sdl12, gl, glu, glut, asound, fxmesa: () => fxmesa(gl()), glide };
   hleTrace = traceBackend();
   const libs = process.env.MIRAGE_LXHLE.split(',').map((n) => pick[n] && pick[n]()).filter(Boolean);
+  // x11: libX11.so.6 and libXext.so.6 on PRISM's Xlib (src/hle/x11.js), not recorded: the program's own X
+  // window with no server; the last frame it put is MIRAGE_LXSHOT's picture.
+  if (process.env.MIRAGE_LXHLE.split(',').includes('x11')) {
+    const { xlib } = await import('../../src/hle/x11.js');
+    const { prismM } = await import('../../src/hle/prism-gl.js');
+    const X = await xlib(lx, mc.mem, prismM(lx, mc.mem), { onFrame: (f) => { lx.xframe = f; } });
+    libs.push(...X.libs);
+  }
   for (const f of installHLE(lx, mc.mem, mc.cpu, libs, hleTrace)) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
 }
 const image = ROOT || SPEC ? lx.readFile(prog) : new Uint8Array(readFileSync(prog));
@@ -110,9 +118,16 @@ if (SHOT) {
   shoot = (last = false) => {
     if (!last && mc.cpu.cycles < next) return;
     const t = last ? 'end' : Math.round(next / SEC); if (!last) next += STEP;
-    v.frame = 16; v.render();                    // as tools/v86/bootshot.mjs: v.u32 holds the picture
-    const W = v.imgW, H = v.imgH, rgb = new Uint8Array(W * H * 3);
-    for (let i = 0; i < W * H; i++) { const p = v.u32[i]; rgb[i * 3] = p & 0xff; rgb[i * 3 + 1] = (p >> 8) & 0xff; rgb[i * 3 + 2] = (p >> 16) & 0xff; }
+    let W, H, rgb;
+    if (lx.xframe) {                             // an X window on MIRAGE's libX11: its 8-bit frame through its palette
+      const f = lx.xframe, at = (p) => mc.mem.u8[lx.phys(p)] ?? 0;
+      W = f.width; H = f.height; rgb = new Uint8Array(W * H * 3);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = at(f.data + y * f.bpl + x) * 3, o = (y * W + x) * 3; rgb[o] = f.palette[c]; rgb[o + 1] = f.palette[c + 1]; rgb[o + 2] = f.palette[c + 2]; }
+    } else {
+      v.frame = 16; v.render();                  // as tools/v86/bootshot.mjs: v.u32 holds the picture
+      W = v.imgW; H = v.imgH; rgb = new Uint8Array(W * H * 3);
+      for (let i = 0; i < W * H; i++) { const p = v.u32[i]; rgb[i * 3] = p & 0xff; rgb[i * 3 + 1] = (p >> 8) & 0xff; rgb[i * 3 + 2] = (p >> 16) & 0xff; }
+    }
     writePNG(join(SHOT, `${basename(prog)}-${String(t).padStart(5, '0')}.png`), rgb, W, H, 1);   // and -00end.png when the run ends
     console.error(`mirage-linux: ${t}s ${W}x${H} -> ${SHOT}`);
   };
