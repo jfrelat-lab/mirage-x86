@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-05
 
 - X11 DOOM, and Quake II in OpenGL under X, start at once with no X server to wait for: their windows are drawn in JavaScript, picture for picture as the real server shows them.
+- A whole DOS game, Lode Runner, is translated ahead of time to C and runs its demo exactly as in MIRAGE (tested locally).
 - Ruby 3.4 runs from Docker Hub's 32-bit image: irb at the prompt, scripts, gems, processes, threads and sockets, as in Docker (tested locally).
 - Yarn 4 installs and runs projects as on Node, Plug'n'Play included.
 - SvelteKit builds a site and serves it as on Node.
