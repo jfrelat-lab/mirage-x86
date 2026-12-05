@@ -6,7 +6,7 @@
 // has whole make, and takes up the rest when more comes (minizlib, under npm's tar, writes a tarball chunk
 // by chunk). deflate is LZ77 on hash chains (lazy matching from level 4) and each block's cheapest of
 // stored, fixed and dynamic Huffman codes: what it makes is a valid stream that zlib inflates, not zlib's
-// own bytes. Brotli and zstd are not here.
+// own bytes. Brotli's classes are here too, their engines src/node/brotli.js's; zstd is not here.
 export function zlib(N) {
   const Buffer = N.Buffer;
   const C = {
@@ -403,7 +403,7 @@ export function zlib(N) {
     params(level, strategy, cb) { this._level = level; this._strategy = strategy; if (this._engine instanceof Deflater) { this._engine.level = level < 0 ? 6 : level; this._engine.strategy = strategy; } if (cb) N.nextTick(cb); }
     close(cb) { if (cb) N.nextTick(cb); if (!this._closed) { this._closed = true; this.destroy(); } }
     flush(kind, cb) {
-      if (typeof kind === 'function' || kind === undefined) { cb = kind; kind = C.Z_FULL_FLUSH; }
+      if (typeof kind === 'function' || kind === undefined) { cb = kind; kind = this._defaultFullFlushFlag; }
       if (this.writableEnded) { if (cb) N.nextTick(cb); return; }
       const chunk = Buffer.alloc(0); chunk._flushFlag = kind; this.write(chunk, cb);
     }
@@ -415,7 +415,8 @@ export function zlib(N) {
       this.bytesWritten += b.length;
       let outs;
       if (this._engine instanceof Deflater) outs = this._engine.write(b, flushFlag);
-      else { this._engine.push(b); outs = this._engine.run(flushFlag === C.Z_FINISH).filter((o) => o.length); }
+      else if (this._engine instanceof N.brotli.Encoder) outs = this._engine.encode(b, flushFlag === C.BROTLI_OPERATION_FINISH);
+      else { this._engine.push(b); outs = this._engine.run(flushFlag === (this._mode === C.BROTLI_DECODE ? C.BROTLI_OPERATION_FINISH : C.Z_FINISH)).filter((o) => o.length); }
       const bufs = outs.map((o) => Buffer.from(o.buffer, o.byteOffset, o.byteLength));
       const total = bufs.reduce((a, o) => a + o.length, 0);
       if (total > this._maxOutputLength) throw N.nodeError(RangeError, 'ERR_BUFFER_TOO_LARGE', `Cannot create a Buffer larger than ${this._maxOutputLength} bytes`);
@@ -435,9 +436,32 @@ export function zlib(N) {
   for (const [name, mode] of Object.entries(MODES)) {
     classes[name] = { [name]: class extends Zlib { constructor(opts) { super(opts, mode); } } }[name];
   }
+  // Brotli: its flush operations in place of zlib's, its parameters checked as Node checks them (an
+  // encoder's 0-8, a decoder's 0-1; numbers), its engines src/node/brotli.js's.
+  class Brotli extends Zlib {
+    constructor(opts, mode) {
+      opts = opts || {};
+      const range = (k, hi) => { const v = opts[k]; if (v !== undefined && !(v >= 0 && v <= hi)) throw N.nodeError(RangeError, 'ERR_OUT_OF_RANGE', `The value of "options.${k}" is out of range. It must be >= 0 and <= ${hi}. Received ${v}`); };
+      range('flush', 3); range('finishFlush', 3);
+      if (opts.params !== undefined && opts.params !== null) {
+        for (const [k, v] of Object.entries(opts.params)) {
+          if (!(/^\d+$/.test(k) && +k <= 8)) throw N.nodeError(RangeError, 'ERR_BROTLI_INVALID_PARAM', `${k} is not a valid Brotli parameter`);
+          if (typeof v !== 'number') throw N.nodeError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "options.params[key]" property must be of type number. Received ${N.typeName(v)}`);
+        }
+        // the decoder's own (0-1): another is refused when it starts, as Brotli's library refuses it
+        if (mode === C.BROTLI_DECODE && Object.keys(opts.params).some((k) => +k > 1)) throw N.nodeError(Error, 'ERR_ZLIB_INITIALIZATION_FAILED', 'Initialization failed');
+      }
+      super({ ...opts, flush: undefined, finishFlush: undefined }, mode);
+      this._finishFlushFlag = opts.finishFlush ?? C.BROTLI_OPERATION_FINISH; this._defaultFlushFlag = opts.flush ?? C.BROTLI_OPERATION_PROCESS;
+      this._defaultFullFlushFlag = C.BROTLI_OPERATION_FLUSH;
+    }
+    _make() { this._engine = this._mode === C.BROTLI_ENCODE ? new N.brotli.Encoder() : new N.brotli.Decoder(); }
+  }
+  classes.BrotliCompress = class BrotliCompress extends Brotli { constructor(opts) { super(opts, C.BROTLI_ENCODE); } };
+  classes.BrotliDecompress = class BrotliDecompress extends Brotli { constructor(opts) { super(opts, C.BROTLI_DECODE); } };
   const sync = (Cls, buf, opts) => { const z = new Cls(opts); const r = z._processChunk(toBytes(buf), z._finishFlushFlag); return opts && opts.info ? { buffer: r, engine: z } : r; };
   const api = { constants: Object.freeze({ ...C }), codes: Object.freeze(codes), crc32: (data, value = 0) => { if (typeof data === 'string') data = Buffer.from(data); else if (!ArrayBuffer.isView(data)) throw N.invalidArg('data', 'of type string or an instance of Buffer, TypedArray, or DataView', data); return crc32(toBytes(data), value >>> 0); } };
-  for (const [name] of Object.entries(MODES)) {
+  for (const name of Object.keys(classes)) {
     const lower = name[0].toLowerCase() + name.slice(1), Cls = classes[name];
     api[name] = Cls;
     api['create' + name] = (o) => new Cls(o);
@@ -451,7 +475,7 @@ export function zlib(N) {
     Object.defineProperty(api[lower], Symbol.for('nodejs.util.promisify.custom'), { value: (buf, o) => new Promise((res, rej) => api[lower](buf, o || {}, (e, r) => (e ? rej(e) : res(r)))) });
   }
   const notHere = (what) => () => { throw N.nodeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `zlib's ${what} is not available in MIRAGE yet`); };
-  for (const k of ['BrotliCompress', 'BrotliDecompress', 'ZstdCompress', 'ZstdDecompress']) {
+  for (const k of ['ZstdCompress', 'ZstdDecompress']) {
     const lower = k[0].toLowerCase() + k.slice(1), f = notHere(k.replace(/([a-z])([A-Z])/, '$1 ').toLowerCase());
     api[k] = function () { f(); }; api['create' + k] = f; api[lower] = f; api[lower + 'Sync'] = f;
   }

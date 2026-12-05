@@ -8158,6 +8158,35 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('xz: the decompressor gives the xz command\'s input back, every preset, check and the x86 filter; a deb layer\'s skip', got,
     'all true usr/bin:dir,usr/bin/git:file,usr/lib/git-core/git:hard'); })();
+// src/node/brotli.js, the HLE node's Brotli, against the host's (Node's zlib, Google's library): every stream
+// of tools/node/brotli-vectors.json decoded whole and in 7-byte pieces (each piece a call that must take up
+// where the last stopped); the host's encoder at each quality on text and random bytes; and MIRAGE's
+// encoder's uncompressed meta-blocks, whole and written in pieces, decoded by the host.
+await (async () => { let got;
+  try {
+    const { brotli } = await import('../src/node/brotli.js'), { brotliDict } = await import('../src/node/brotli-dict.js'), z = await import('zlib'), fsm = await import('fs');
+    const N = { Buffer, zlib: z }; brotliDict(N); brotli(N);
+    const dec = (c, step) => { const d = new N.brotli.Decoder(), o = []; for (let i = 0; i < c.length; i += step) { d.push(c.subarray(i, i + step)); o.push(...d.run(false)); } o.push(...d.run(true)); return Buffer.concat(o); };
+    const bad = [];
+    for (const [name, b64] of Object.entries(JSON.parse(fsm.readFileSync(new URL('./node/brotli-vectors.json', import.meta.url), 'utf8')))) {
+      const c = Buffer.from(b64, 'base64'), want = z.brotliDecompressSync(c);
+      for (const step of [c.length || 1, 7]) if (!dec(c, step).equals(want)) bad.push(`${name}/${step}`);
+    }
+    let seed = 1; const rnd = Buffer.from(Array.from({ length: 50000 }, () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 24));
+    const text = fsm.readFileSync(new URL('../src/node/zlib.js', import.meta.url));
+    for (const input of [text, rnd, Buffer.alloc(0)]) for (let q = 0; q <= 11; q++) {
+      const c = z.brotliCompressSync(input, { params: { [z.constants.BROTLI_PARAM_QUALITY]: q } });
+      if (!dec(c, c.length || 1).equals(input)) bad.push(`q${q}/${input.length}`);
+    }
+    for (const input of [text, rnd, Buffer.alloc(0)]) for (const step of [input.length || 1, 1000]) {
+      const e = new N.brotli.Encoder(), o = [];
+      for (let i = 0; i < input.length; i += step) o.push(...e.encode(input.subarray(i, i + step), false));
+      o.push(...e.encode(new Uint8Array(0), true));
+      if (!z.brotliDecompressSync(Buffer.concat(o)).equals(input)) bad.push(`encoder/${input.length}/${step}`);
+    }
+    got = bad.join(',') || 'all';
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('brotli: the decoder gives Google\'s encoder\'s input back (every quality, window, mode, transform), whole and in pieces; the host decodes its encoder', got, 'all'); })();
 // A home kept in the browser between visits (src/oasis-home.js): a visit's changes under $HOME -- a file made,
 // one of the image's changed, one removed, a link, and /tmp left out -- saved as a tar; laid over the image's
 // tree at the next visit, which then removes the saved file and adds another: the save is computed afresh

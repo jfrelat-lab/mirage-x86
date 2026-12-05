@@ -1,6 +1,7 @@
 // scripts.mjs — the test scripts tools/node/check.mjs runs on MIRAGE's HLE node and on Node itself. Each:
 // { files: { name: source }, args, stdin, stderr: compare stderr too }. The first file is the one run.
 // They print nothing of the host's (no absolute path, no time): what they print must be the same.
+import { readFileSync } from 'fs';
 export const scripts = {
   inspect: { files: { 'main.js': `
 const v = [1, 'two', [3, [4, [5, [6]]]], { a: { b: { c: { d: 1 } } } }, null, undefined, true, -0, 10n, Symbol('s')];
@@ -437,6 +438,56 @@ const step = (f) => new Promise((done) => f(done));
   });
 })();
 ` } },
+  // Brotli (src/node/brotli.js): streams of Google's encoder decoded -- the reference's own test vectors,
+  // and tools/node/brotli-vectors.json's, made by Node's zlib at qualities 0-11, windows 10-24, each mode,
+  // postfix and direct distances, and one made by hand with all 121 transforms of the dictionary, the
+  // MSB6 context mode and a metadata block; round trips sync, callback, promisified, streamed in pieces and
+  // piped; a flush; Node's errors. MIRAGE's encoder's bytes are not Google's: only their round trips count.
+  brotli: { files: { 'main.js': `
+const z = require('zlib'), fs = require('fs'), h = (b) => require('crypto').createHash('sha256').update(b).digest('hex').slice(0, 16);
+const vectors = JSON.parse(fs.readFileSync('vectors.json', 'utf8'));
+for (const [name, b64] of Object.entries(vectors)) { const d = z.brotliDecompressSync(Buffer.from(b64, 'base64')); console.log(name, d.length, h(d)); }
+for (const hex of ['06', '0b00805803', '1b130000a4b0b2ea8147028a', '0b158054686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f6703'])
+  console.log(JSON.stringify(z.brotliDecompressSync(Buffer.from(hex, 'hex')).toString()));
+const text = Buffer.from(Array.from({ length: 3000 }, (_, i) => 'line ' + (i % 97) + ' of the brotli test, ' + 'x'.repeat(i % 13) + ' déjà vu\\n').join(''));
+const rnd = Buffer.alloc(70000); let s = 1; for (let i = 0; i < rnd.length; i++) { s = (s * 1103515245 + 12345) >>> 0; rnd[i] = s >>> 24; }
+const P = z.constants;
+for (const input of [text, rnd, Buffer.alloc(0), Buffer.from('a'), Buffer.alloc(200000, 'ab')]) for (const q of [0, 5, 11]) {
+  const c = z.brotliCompressSync(input, { params: { [P.BROTLI_PARAM_QUALITY]: q, [P.BROTLI_PARAM_SIZE_HINT]: input.length } });
+  if (!z.brotliDecompressSync(c).equals(input) || c.length > input.length + 64) console.log('MISMATCH', input.length, q);
+}
+const host = Buffer.from(Object.values(vectors)[5], 'base64');
+console.log(z.brotliDecompressSync(Buffer.concat([host, Buffer.from('junk')])).length, z.brotliDecompressSync(z.brotliCompressSync('x'), { info: true }).engine instanceof z.BrotliDecompress);
+for (const f of [() => z.brotliDecompressSync(Buffer.from('abc')), () => z.brotliDecompressSync(Buffer.alloc(0)), () => z.brotliDecompressSync(host.subarray(0, host.length - 3)),
+  () => z.brotliDecompressSync(Buffer.from('ffffffffffffffff', 'hex')), () => z.brotliDecompressSync(Buffer.from('1b130000a4b0b2ea8147028a', 'hex'), { maxOutputLength: 10 }),
+  () => z.brotliCompressSync('x', { params: { 99: 1 } }), () => z.brotliCompressSync('x', { params: { [P.BROTLI_PARAM_QUALITY]: 'q' } }), () => z.brotliDecompressSync('x', { params: { 5: 1 } }),
+  () => z.brotliCompressSync('x', { flush: 9 }), () => z.brotliCompressSync(5)]) {
+  try { const r = f(); console.log('ok', r.toString()); } catch (e) { console.log(e.name, e.code, e.errno, e.message); }
+}
+console.log(P.BROTLI_OPERATION_FLUSH, P.BROTLI_PARAM_QUALITY, P.BROTLI_MAX_QUALITY, P.BROTLI_DEFAULT_WINDOW, P.BROTLI_DECODE, P.BROTLI_ENCODE);
+const step = (f) => new Promise((done) => f(done));
+(async () => {
+  await step((done) => z.brotliCompress(text, (e, b) => z.brotliDecompress(b, (e2, t) => { console.log('callbacks', e, e2, t.equals(text)); done(); })));
+  await step((done) => require('util').promisify(z.brotliCompress)(rnd).then((b) => require('util').promisify(z.brotliDecompress)(b)).then((t) => { console.log('promisified', t.equals(rnd)); done(); }));
+  // a host stream written in 7-byte pieces: each a write the decoder must take up where it stopped
+  await step((done) => {
+    const d = z.createBrotliDecompress(), parts = [];
+    d.on('data', (x) => parts.push(x)); d.on('end', () => { console.log('stream in pieces', h(Buffer.concat(parts)), d.bytesWritten === host.length); done(); });
+    for (let i = 0; i < host.length; i += 7) d.write(host.subarray(i, i + 7));
+    d.end();
+  });
+  await step((done) => {
+    const src = require('stream').Readable.from([text.subarray(0, 1000), text.subarray(1000)]);
+    require('stream').pipeline(src, z.createBrotliCompress({ params: { [P.BROTLI_PARAM_MODE]: P.BROTLI_MODE_TEXT } }), z.createBrotliDecompress(), fs.createWriteStream('out.txt'), (e) => { console.log('pipeline', e, fs.readFileSync('out.txt').equals(text)); done(); });
+  });
+  await step((done) => { const bs = z.createBrotliDecompress(); bs.on('error', (e) => { console.log('stream error', e.code, e.errno, e.message); done(); }); bs.end(Buffer.from('nope')); });
+  await step((done) => {
+    const c = z.createBrotliCompress(), d = z.createBrotliDecompress();
+    c.pipe(d); d.once('data', (x) => { console.log('flushed', JSON.stringify(x.toString())); c.end(); done(); });
+    c.write('flushed '); c.flush();
+  });
+})();
+`, 'vectors.json': readFileSync(new URL('./brotli-vectors.json', import.meta.url), 'utf8') } },
   // What npm and its agents load at every start: http's and https's classes and tables, net's address tests,
   // diagnostics_channel's channels and tracing channels (lru-cache), Module._nodeModulePaths (init-package-json).
   netsurface: { files: { 'main.js': `
