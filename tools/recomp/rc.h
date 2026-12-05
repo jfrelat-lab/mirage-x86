@@ -163,10 +163,172 @@ extern const unsigned char RC_DAC13[768];
 extern const unsigned char RC_FONT8[], RC_FONT14[], RC_FONT16[];
 extern const int RC_FONT8_OFF, RC_FONT14_OFF, RC_FONT16_OFF;
 
+/* What the frame is (rc_sdl.c and tools/recomp/run.mjs read these): 0, mode 13h's A000 and the DAC; 1,
+   CGA -- B800's 16 KB, and the sixteen attribute registers the four colours go through (MIRAGE's
+   vga.palette) with the mode byte. Defined by the generated file. */
+extern int rc_video;
+extern unsigned char rc_atc[16];
+
+#ifdef RC_GAME
+/* A GAME's platform (tools/recomp/game.mjs): the BIOS services and DOS files it uses, as MIRAGE's
+   src/bios.js and src/dos.js answer them, written from them service by service.
+
+   The video modes it sets (RC_MODES, emitted from MIRAGE: each mode's DAC, attribute registers,
+   columns, rows and character height, as MIRAGE's INT 10h AH=00h loads them) and the CGA services:
+   the cursor in the BIOS data area, AH=09h's glyphs drawn from MIRAGE's 8x8 ROM font into B800 as
+   src/bios.js drawGlyphCGA draws them, AH=0Bh's colour select through the attribute registers as
+   cgaToAttr. */
+typedef struct { int mode, cols, rows, ch; unsigned char pal[16]; unsigned char dac[768]; } rc_mode;
+extern const rc_mode RC_MODES[];
+extern const int RC_NMODES;
+extern const unsigned char RC_FONT8X8[2048];
+static int rc_cgaColor;
+static void rc_cgaToAttr(int bg, int intensity, int palette) {
+  int i;
+  if (bg >= 0) rc_atc[0] = ((bg & 0x08) << 1) | (bg & 0x07);
+  for (i = 1; i < 4; i++) {
+    if (intensity >= 0) rc_atc[i] = (rc_atc[i] & ~0x10) | (intensity ? 0x10 : 0);
+    if (palette >= 0) rc_atc[i] = (rc_atc[i] & ~0x01) | (palette & 1);
+  }
+}
+static void rc_glyphCGA(int c, int col, int row, int color) {
+  int fg = (color & 3) ? (color & 3) : 3, x0 = col * 8, y0 = row * 8, gy, half, p;
+  for (gy = 0; gy < 8; gy++) {
+    int y = y0 + gy, bits, bo;
+    if (y >= 200) break;
+    bits = RC_FONT8X8[(c & 0xff) * 8 + gy];
+    bo = 0xb8000 + ((y & 1) ? 0x2000 : 0) + (y >> 1) * 80 + (x0 >> 2);
+    for (half = 0; half < 2; half++) {
+      int bval = 0;
+      for (p = 0; p < 4; p++) if (bits & (0x80 >> (half * 4 + p))) bval |= fg << ((3 - p) * 2);
+      MEM[bo + half] = bval;
+    }
+  }
+}
+static int rc_video10(rc_regs *r) {
+  int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, mode = MEM[0x449], i;
+  if (ah == 0x00) {
+    const rc_mode *mi = 0;
+    for (i = 0; i < RC_NMODES; i++) if (RC_MODES[i].mode == (al & 0x7f)) mi = &RC_MODES[i];
+    if (!mi) return 0x1000 | r->ax;
+    mode = al & 0x7f;
+    MEM[0x449] = mode; RW(0x463) = mode == 7 ? 0x3b4 : 0x3d4;
+    rc_out(0x3c8, 0);
+    for (i = 0; i < 768; i++) rc_out(0x3c9, mi->dac[i]);
+    RW(0x44a) = mi->cols; MEM[0x484] = mi->rows - 1; RW(0x485) = mi->ch;
+    memcpy(rc_atc, mi->pal, 16);
+    if (mode <= 3 || mode == 7) { MEM[0x460] = 0x07; MEM[0x461] = 0x06; }      /* cursor shape 0607h */
+    if (!(al & 0x80)) {
+      if (mode >= 4 && mode <= 6) memset(MEM + 0xb8000, 0, 0x4000);
+      else for (i = 0; i < 80 * 25; i++) RW(0xb8000 + i * 2) = 0x0720;
+      MEM[0x450] = 0; MEM[0x451] = 0;
+    }
+    rc_setmode(mode);
+    return 0;
+  }
+  if (ah == 0x02) { MEM[0x450] = r->dx & 0xff; MEM[0x451] = (r->dx >> 8) & 0xff; return 0; }
+  if (ah == 0x09 || ah == 0x0a) {
+    int c = al, at = r->bx & 0xff, n = r->cx & 0xffff, row = MEM[0x451], col = MEM[0x450];
+    if (mode == 4 || mode == 5) { for (i = 0; i < n; i++) rc_glyphCGA(c, col + i, row, at); return 0; }
+    if (mode <= 3 || mode == 7) {
+      for (i = 0; i < n; i++) { if (ah == 0x09) RW(0xb8000 + (row * 80 + col + i) * 2) = c | (at << 8); else MEM[0xb8000 + (row * 80 + col + i) * 2] = c; }
+      return 0;
+    }
+    return 0x1000 | r->ax;
+  }
+  if (ah == 0x0b) {
+    int bh = (r->bx >> 8) & 0xff, bl = r->bx & 0xff, cga4 = mode == 4 || mode == 5;
+    if (bh == 0) { rc_cgaColor = (rc_cgaColor & 0x20) | (bl & 0x1f); if (cga4) rc_cgaToAttr(bl & 0x0f, bl & 0x10, -1); else rc_atc[0] = bl & 0x3f; }
+    else { rc_cgaColor = (rc_cgaColor & ~0x20) | ((bl & 1) << 5); if (cga4) rc_cgaToAttr(-1, -1, bl & 1); }
+    return 0;
+  }
+  return 0x1000 | r->ax;
+}
+
+/* DOS's files: the ones the game opened under MIRAGE, their bytes emitted into the program
+   (RC_FILES), read and written in memory -- a write lasts for the run, as MIRAGE's VFS keeps it. The
+   handles are MIRAGE's (src/vfs.js): the lowest free number, 0 to 4 the standard devices. CF and AX
+   as src/dos.js sets them: AX the error code with CF set (2 not found, 6 a bad handle). */
+typedef struct { const char *name; const unsigned char *data; int size; } rc_file;
+extern const rc_file RC_FILES[];
+extern const int RC_NFILES;
+#define RC_MAXFD 32
+static struct { int used, file, pos; } rc_fd[RC_MAXFD] = { {1, -1, 0}, {1, -1, 0}, {1, -1, 0}, {1, -1, 0}, {1, -1, 0} };
+static unsigned char *rc_fbuf[64];
+static int rc_flen[64], rc_fcap[64], rc_nf = -1;
+static char rc_fname[64][80];
+static void rc_files(void) {
+  int k;
+  if (rc_nf >= 0) return;
+  for (k = 0; k < RC_NFILES; k++) {
+    rc_flen[k] = rc_fcap[k] = RC_FILES[k].size; rc_fbuf[k] = (unsigned char *)malloc(rc_fcap[k] ? rc_fcap[k] : 1);
+    memcpy(rc_fbuf[k], RC_FILES[k].data, RC_FILES[k].size); strcpy(rc_fname[k], RC_FILES[k].name);
+  }
+  rc_nf = RC_NFILES;
+}
+/* The name at a, upper-cased, without a drive or a leading backslash (the game's directory is C:\). */
+static void rc_path(int a, char *out) {
+  int k = 0, i = 0;
+  if (MEM[a] && MEM[a + 1] == ':') i = 2;
+  while (MEM[a + i] == '\\') i++;
+  for (; MEM[a + i] && k < 79; i++) { int c = MEM[a + i]; out[k++] = c >= 'a' && c <= 'z' ? c - 32 : c; }
+  out[k] = 0;
+}
+static int rc_fdAlloc(int file) { int fd = 0; while (fd < RC_MAXFD && rc_fd[fd].used) fd++; if (fd == RC_MAXFD) return -1; rc_fd[fd].used = 1; rc_fd[fd].file = file; rc_fd[fd].pos = 0; return fd; }
+static int rc_dos21(rc_regs *r) {
+  int ah = (r->ax >> 8) & 0xff, k, fd = r->bx & 0xffff;
+  char name[80];
+#define RC_ERR(c) { r->flags |= 1; r->ax = (c); return 0; }
+#define RC_OK { r->flags &= ~1; return 0; }
+  rc_files();
+  if (ah == 0x3d || ah == 0x3c) {
+    rc_path(r->ds * 16 + r->dx, name);
+    k = 0; while (k < rc_nf && strcmp(rc_fname[k], name)) k++;
+    if (k == rc_nf) {
+      if (ah == 0x3d || rc_nf == 64 || strchr(name, '\\')) RC_ERR(ah == 0x3d ? 2 : 3)
+      strcpy(rc_fname[k], name); rc_fbuf[k] = (unsigned char *)malloc(1); rc_flen[k] = 0; rc_fcap[k] = 1; rc_nf++;
+    }
+    if (ah == 0x3c) rc_flen[k] = 0;
+    if ((r->ax = rc_fdAlloc(k)) < 0) RC_ERR(4)
+    RC_OK
+  }
+  if (fd >= RC_MAXFD || !rc_fd[fd].used) { if (ah == 0x3e || ah == 0x3f || ah == 0x40 || ah == 0x42) RC_ERR(6) return 0x2100 | ah; }
+  if (ah == 0x3e) { rc_fd[fd].used = 0; RC_OK }
+  if (rc_fd[fd].file < 0) return 0x2100 | ah;          /* a standard device: not modelled */
+  k = rc_fd[fd].file;
+  if (ah == 0x3f) {
+    int n = r->cx & 0xffff, a = r->ds * 16 + (r->dx & 0xffff), p = rc_fd[fd].pos;
+    if (n > 0x10000 - (r->dx & 0xffff)) n = 0x10000 - (r->dx & 0xffff);
+    if (p + n > rc_flen[k]) n = rc_flen[k] > p ? rc_flen[k] - p : 0;
+    memcpy(MEM + a, rc_fbuf[k] + p, n); rc_fd[fd].pos = p + n; r->ax = n; RC_OK
+  }
+  if (ah == 0x40) {
+    int n = r->cx & 0xffff, a = r->ds * 16 + (r->dx & 0xffff), p = rc_fd[fd].pos;
+    if (n > 0x10000 - (r->dx & 0xffff)) n = 0x10000 - (r->dx & 0xffff);
+    if (p + n > rc_fcap[k]) { rc_fcap[k] = p + n; rc_fbuf[k] = (unsigned char *)realloc(rc_fbuf[k], rc_fcap[k]); }
+    if (p > rc_flen[k]) memset(rc_fbuf[k] + rc_flen[k], 0, p - rc_flen[k]);
+    memcpy(rc_fbuf[k] + p, MEM + a, n); rc_fd[fd].pos = p + n; if (p + n > rc_flen[k]) rc_flen[k] = p + n; r->ax = n; RC_OK
+  }
+  if (ah == 0x42) {
+    int al = r->ax & 0xff, off = (int)(((unsigned)r->cx << 16) | (unsigned)r->dx), pos;
+    pos = al == 1 ? rc_fd[fd].pos + off : al == 2 ? rc_flen[k] + off : off;
+    if (pos < 0) pos = 0;
+    rc_fd[fd].pos = pos; r->dx = (pos >> 16) & 0xffff; r->ax = pos & 0xffff; RC_OK
+  }
+#undef RC_ERR
+#undef RC_OK
+  return 0x2100 | ah;
+}
+#endif
+
 #ifdef RC_PITBASE
 /* Returns 0, or the interrupt it does not model (the program then stops: never a silent no-op). */
 static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
+#ifdef RC_GAME
+  if (n == 0x10) return rc_video10(r);
+  if (n == 0x21 && ah >= 0x3c && ah <= 0x42) return rc_dos21(r);
+#endif
   if (n == 0x10) {
     if (ah == 0x00) {
       rc_setmode(r->ax);
@@ -204,7 +366,12 @@ static int rc_bios(int n, rc_regs *r) {
   if (n == 0x12) { r->ax = RW(0x413); return 0; }   /* memory size, from the BIOS data area */
   if (n == 0x16) {
     if (ah == 0x01 || ah == 0x11) {          /* key waiting? ZF=1 no; ESC when the run is over */
-      if (rc_in(0x60) == 1) { r->ax = 0x011b; r->flags &= ~0x40; } else r->flags |= 0x40;
+      if (rc_in(0x60) == 1) {
+#ifdef RC_GAME
+        exit(0);                             /* a game's run ends at its last frame, there: it has no ESC to leave by */
+#endif
+        r->ax = 0x011b; r->flags &= ~0x40;
+      } else r->flags |= 0x40;
       return 0;
     }
     if (ah == 0x00 || ah == 0x10) { rc_in(0x60); r->ax = 0x011b; return 0; }

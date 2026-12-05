@@ -15,25 +15,35 @@
 // `oracleHashes` spawns this file.
 //
 // The machine is tools/bench.js's (1 MiB, BIOS, DOS, timerAuto off: no INT 8 in the middle).
-import { readFileSync } from 'fs';
+import { readFileSync, readdirSync, statSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
-import { resolve } from 'path';
+import { resolve, join, relative, basename } from 'path';
 
 const SELF = fileURLToPath(import.meta.url);
 export const frameHash = (fb, dac) => createHash('sha1').update(fb).update(dac).digest('hex');
 
+/**
+ * A GAME (tools/recomp/game.mjs) rather than an intro: { dir, video } -- its directory mounted as the
+ * root of C: (as tools/run-game.mjs mounts it), the ROM fonts loaded (its BIOS text is drawn with them),
+ * and its frame the video memory of its mode: 'cga' is B800's 16 KB, and in place of the DAC the
+ * sixteen attribute registers the CGA colours go through and the mode byte. The child processes get it
+ * in RC_GAME.
+ */
+const gameOf = () => (process.env.RC_GAME ? JSON.parse(process.env.RC_GAME) : null);
+const childEnv = (game, extra = {}) => ({ ...process.env, MIRAGE_MAXOPS: '1', MIRAGE_NOREALCHAIN: '1', ...(game ? { RC_GAME: JSON.stringify(game) } : {}), ...extra });
+
 /** Hashes of MIRAGE's frame at each count (ascending), from an exact-mode child process. */
-export function oracleHashes(path, counts, { keep = [], irq = null } = {}) {
+export function oracleHashes(path, counts, { keep = [], irq = null, game = null } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, counts.join(','), keep.join(',')], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, MIRAGE_MAXOPS: '1', MIRAGE_NOREALCHAIN: '1', ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}) } });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, irq ? { RC_IRQ: JSON.stringify(irq) } : {}) });
   if (r.status !== 0) throw new Error(`oracle: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
 
 /** In-process: the machine, its entry state, and a function running it to an exact count. */
-export async function mirageMachine(path) {
+export async function mirageMachine(path, { game = gameOf() } = {}) {
   const { Machine } = await import('../../src/machine.js');
   const { installBIOS } = await import('../../src/bios.js');
   const { installDOS } = await import('../../src/dos.js');
@@ -41,9 +51,19 @@ export async function mirageMachine(path) {
   const mc = new Machine({ memSize: 1 << 20 });
   mc.timerAuto = false;
   installBIOS(mc);
-  const dos = installDOS(mc, new VFS());
+  const vfs = new VFS();
+  if (game) {
+    const { loadFonts } = await import('../harness.mjs');
+    loadFonts(mc);
+    const dir = resolve(path, '..');
+    (function walk(d) {
+      for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else vfs.addFile('\\' + relative(dir, p).split('/').join('\\'), new Uint8Array(readFileSync(p))); }
+    })(dir);
+    vfs.chdir('\\');
+  }
+  const dos = installDOS(mc, vfs);
   let fault = null; mc.onError = (e) => { fault = e; };
-  dos.load(new Uint8Array(readFileSync(path)), '', 'C:\\PROG');
+  dos.load(new Uint8Array(readFileSync(path)), '', game ? `C:\\${basename(path).toUpperCase()}` : 'C:\\PROG');
   const cpu = mc.cpu;
   const entry = { reg: Array.from(cpu.reg.slice(0, 8), (v) => v & 0xffff), regHi: Array.from(cpu.reg.slice(0, 8), (v) => (v >>> 16) & 0xffff), seg: Array.from(cpu.seg.slice(0, 6)), eip: cpu.eip, flags: cpu.flags, ftop: cpu.ftop & 7,
     // What the program finds in memory beside its image: the interrupt table, the BIOS data area,
@@ -53,8 +73,10 @@ export async function mirageMachine(path) {
     while (!fault && !dos.programDone && cpu.cycles < n) mc.runSlice(Math.min(n - cpu.cycles, 1 << 20));
     return cpu.cycles;
   };
-  const frame = () => ({ fb: mc.mem.u8.subarray(0xa0000, 0xa0000 + 64000), dac: Buffer.from(mc.bios.dac.buffer, mc.bios.dac.byteOffset, 768) });
-  return { mc, dos, cpu, entry, runTo, frame, fault: () => fault };
+  const frame = game?.video === 'cga'
+    ? () => ({ fb: mc.mem.u8.subarray(0xb8000, 0xb8000 + 0x4000), dac: Buffer.from([...mc.vga.palette, mc.mem.u8[0x449]]) })
+    : () => ({ fb: mc.mem.u8.subarray(0xa0000, 0xa0000 + 64000), dac: Buffer.from(mc.bios.dac.buffer, mc.bios.dac.byteOffset, 768) });
+  return { mc, dos, vfs, cpu, entry, runTo, frame, game, fault: () => fault };
 }
 
 /**
@@ -76,9 +98,9 @@ export function beamOf(mc) {
  * there is what the C starts from: registers, flags, x87, the PIT, the DAC and the low megabyte. The
  * translation then reads its code out of that memory.
  */
-export function oracleSnapshot(path, { at = null, limit = 2e8 } = {}) {
+export function oracleSnapshot(path, { at = null, limit = 2e8, game = null } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, '--snapshot', String(at ?? ''), String(limit)], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, MIRAGE_MAXOPS: '1', MIRAGE_NOREALCHAIN: '1' } });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game) });
   if (r.status !== 0) throw new Error(`oracle snapshot: ${r.stderr}`);
   const s = JSON.parse(r.stdout);
   s.mem = new Uint8Array(Buffer.from(s.mem, 'base64'));
@@ -94,6 +116,53 @@ export function oracleValues(path, addrs, { limit = 1.5e9 } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, '--values', addrs.join(','), String(limit)], { encoding: 'utf8', maxBuffer: 1 << 26 });
   if (r.status !== 0) throw new Error(`oracle values: ${r.stderr}`);
   return JSON.parse(r.stdout);
+}
+
+/**
+ * A PROFILE of a program as the oracle runs it (one instruction a block, no timer, no key), to `limit`
+ * instructions: every instruction it ran in its code segment (`ips`, offsets), the targets each jump
+ * or call through a register or memory took (`ind`: offset -> targets), the interrupts it called
+ * (`ints`: "n/ah" -> count), the files it opened, the instructions it ran outside its code segment
+ * (`outside`), and the 3DAh beam at the end. tools/recomp/game.mjs translates what this saw run: the
+ * code MIRAGE ran is the code the C has, and a path the profile never took stops the C (exit 6).
+ */
+export function oracleProfile(path, { limit, game = null }) {
+  const r = spawnSync(process.execPath, [SELF, path, '--profile', String(limit)], { encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game) });
+  if (r.status !== 0) throw new Error(`oracle profile: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+async function profileMain(path, limit) {
+  const m = await mirageMachine(path);
+  const { cpu, mc } = m, u8 = mc.mem.u8, cs = cpu.seg[1], csb = cs * 16;
+  const ips = new Set(), ind = new Map(), ints = {}, files = [];
+  let outside = 0, beams = new Set();
+  const PFX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
+  const asciiz = (a) => { let s = ''; for (let k = 0; k < 128 && u8[a + k]; k++) s += String.fromCharCode(u8[a + k]); return s; };
+  while (!m.fault() && !m.dos.programDone && cpu.cycles < limit) {
+    let via = -1;
+    if (cpu.seg[1] !== cs) outside++;
+    else {
+      const ip = cpu.eip & 0xffff;
+      ips.add(ip);
+      let a = ip;
+      while (PFX.has(u8[csb + a])) a = (a + 1) & 0xffff;
+      const op = u8[csb + a], r = (u8[csb + ((a + 1) & 0xffff)] >> 3) & 7;
+      if (op === 0xff && (r === 2 || r === 4)) via = ip;
+      else if (op === 0xcd) {
+        const n = u8[csb + ((a + 1) & 0xffff)], ah = (cpu.reg[0] >> 8) & 0xff, k = `${n.toString(16)}/${ah.toString(16)}`;
+        ints[k] = (ints[k] ?? 0) + 1;
+        if (n === 0x21 && (ah === 0x3d || ah === 0x3c)) files.push(asciiz(cpu.seg[3] * 16 + (cpu.reg[2] & 0xffff)));
+      }
+    }
+    if ((cpu.cycles & 0xffff) === 0) beams.add(JSON.stringify(beamOf(mc)));
+    mc.runSlice(1);
+    if (via >= 0 && cpu.seg[1] === cs) { if (!ind.has(via)) ind.set(via, new Set()); ind.get(via).add(cpu.eip & 0xffff); }
+  }
+  beams.add(JSON.stringify(beamOf(mc)));
+  return { cs, limit, cycles: cpu.cycles, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside,
+    ips: [...ips].sort((x, y) => x - y), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files,
+    beams: [...beams].map((b) => JSON.parse(b)) };
 }
 
 async function valuesMain(path, addrs, limit) {
@@ -138,11 +207,14 @@ async function snapshotMain(path, at, limit) {
       next: mc.nextTimerCycle, reload: mc.pitReload },
     pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
     dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar,
+    atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color,
     mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--values') {
+if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--profile') {
+  process.stdout.write(JSON.stringify(await profileMain(resolve(process.argv[2]), +process.argv[4])));
+} else if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--values') {
   const [path, , list, limit] = process.argv.slice(2);
   process.stdout.write(JSON.stringify(await valuesMain(resolve(path), list.split(','), +limit)));
 } else if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === '--snapshot') {

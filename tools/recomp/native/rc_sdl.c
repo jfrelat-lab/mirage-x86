@@ -43,6 +43,16 @@ void rc_out(int port, int v) {
   else if (port == 0x3c9) { dac[dacW * 3 + latchW] = v & 0x3f; if (++latchW == 3) { latchW = 0; dacW = (dacW + 1) & 0xff; } }
 }
 
+/* The pixel at i (0..63999) as a DAC index: mode 13h's byte, or (rc_video 1) CGA's two bits through
+   the attribute registers, B800's even lines first, then the odd ones at 2000h. */
+static int pixel(int i) {
+  if (rc_video == 1) {
+    int x = i % 320, y = i / 320, b = rc_mem[0xb8000 + (y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 2)];
+    return rc_atc[(b >> (6 - 2 * (x & 3))) & 3] & 0x3f;
+  }
+  return rc_mem[0xa0000 + i];
+}
+
 static void present(void) {
   Uint32 pal[256], *px;
   int pitch, i;
@@ -52,7 +62,7 @@ static void present(void) {
     pal[i] = 0xff000000u | (Uint32)((r << 2 | r >> 4) << 16) | (Uint32)((g << 2 | g >> 4) << 8) | (Uint32)(b << 2 | b >> 4);
   }
   SDL_LockTexture(tex, NULL, (void **)&px, &pitch);
-  for (i = 0; i < 64000; i++) px[(i / 320) * (pitch / 4) + i % 320] = pal[rc_mem[0xa0000 + i]];
+  for (i = 0; i < 64000; i++) px[(i / 320) * (pitch / 4) + i % 320] = pal[pixel(i)];
   SDL_UnlockTexture(tex);
   SDL_RenderClear(ren);
   SDL_RenderCopy(ren, tex, NULL, NULL);
@@ -71,11 +81,12 @@ static void writeFrame(const char *dir, int n, int ppm) {
   snprintf(path, sizeof path, ppm ? "%s/f%04d.ppm" : "%s/f%04d.bin", dir, n);
   f = fopen(path, "wb");
   if (!f) { perror(path); exit(2); }
-  if (!ppm) { fwrite(rc_mem + 0xa0000, 1, 64000, f); fwrite(dac, 1, 768, f); }
+  if (!ppm && rc_video == 1) { fwrite(rc_mem + 0xb8000, 1, 0x4000, f); fwrite(rc_atc, 1, 16, f); fwrite(rc_mem + 0x449, 1, 1, f); }
+  else if (!ppm) { fwrite(rc_mem + 0xa0000, 1, 64000, f); fwrite(dac, 1, 768, f); }
   else {
     fprintf(f, "P6\n320 200\n255\n");
     for (i = 0; i < 64000; i++) {
-      const unsigned char *c = dac + rc_mem[0xa0000 + i] * 3;
+      const unsigned char *c = dac + pixel(i) * 3;
       unsigned char rgb[3] = { (unsigned char)(c[0] << 2 | c[0] >> 4), (unsigned char)(c[1] << 2 | c[1] >> 4), (unsigned char)(c[2] << 2 | c[2] >> 4) };
       fwrite(rgb, 1, 3, f);
     }

@@ -613,11 +613,15 @@ function translateInsn(m, ip0, vol, entryFlags, opts = {}) {
       // Through the platform layer (rc.h rc_bios), every register in and out. INT 16h reports a key
       // in ZF (it sets or keeps it: a use and a definition); INT 10h's flags are not modelled -- an
       // INT that neither uses nor defines them, so a flag read after it comes from before it. INT
-      // 21h AH=4Ch is the program's exit.
+      // 21h AH=4Ch is the program's exit; its other services report in CF (src/dos.js ok/err), which
+      // goes in and comes back (one that does not touch it leaves it) -- in a game (opts.game), whose
+      // files report errors there; an intro's INT 21h passes its flags through.
       R.io = n === 0x16;
-      gen = () => ({ c: `${n === 0x21 ? 'if((ax>>8)==0x4c)return 0;' : ''}rg.ax=ax;rg.bx=bx;rg.cx=cx;rg.dx=dx;rg.si=si;rg.di=di;rg.bp=bp;rg.es=es;rg.ds=ds;rg.flags=${n === 0x16 ? 'fZ<<6' : '0'};`
+      const cf = n === 0x21 && !!opts.game;
+      gen = () => ({ c: `${n === 0x21 ? 'if((ax>>8)==0x4c)return 0;' : ''}rg.ax=ax;rg.bx=bx;rg.cx=cx;rg.dx=dx;rg.si=si;rg.di=di;rg.bp=bp;rg.es=es;rg.ds=ds;rg.flags=${n === 0x16 ? 'fZ<<6' : cf ? 'fC' : '0'};`
         + `${n === 0x16 ? 'rc_ic=ic+ICK;if(rc_guard(csb))return 4;' : ''}if((t0=rc_bios(0x${n.toString(16)},&rg))){printf("${hex(ip0)}: int ${hex(n, 2)}h ax=%04x not modelled\\n",ax);return 3;}`
-        + `ax=rg.ax;bx=rg.bx;cx=rg.cx;dx=rg.dx;si=rg.si;di=rg.di;bp=rg.bp;${n === 0x10 || n === 0x21 ? 'es=rg.es;esb=es<<4;' : ''}${n === 0x16 ? 'fZ=(rg.flags>>6)&1;' : ''}`, use: n === 0x16 ? ZF : 0 });
+        + `ax=rg.ax;bx=rg.bx;cx=rg.cx;dx=rg.dx;si=rg.si;di=rg.di;bp=rg.bp;${n === 0x10 || n === 0x21 ? 'es=rg.es;esb=es<<4;' : ''}${n === 0x16 ? 'fZ=(rg.flags>>6)&1;' : cf ? 'fC=rg.flags&1;' : ''}`,
+        use: n === 0x16 ? ZF : cf ? CF : 0, def: cf ? CF : 0 });
     } else refuse(ip0, `int 0x${n.toString(16)}`);
   } else if (op === 0xd4 || op === 0xd5) {
     const v = b8(); R.text = `${op === 0xd4 ? 'aam' : 'aad'} ${v}`;
@@ -697,6 +701,13 @@ function translateInsn(m, ip0, vol, entryFlags, opts = {}) {
     if (mr.reg === 6 && w === 16) {
       const d = operand(mr, 16); R.text = `push ${d.text}`;
       gen = () => ({ c: `${d.pre}t0=${d.get};${push16('t0')}` });
+    } else if ((mr.reg === 4 || mr.reg === 2) && w === 16 && opts.profile) {
+      // A JMP or CALL through a register or memory, in a program translated from a PROFILE (game.mjs):
+      // its targets are the ones MIRAGE was seen to take there (translateCom), the C choosing by the
+      // word it reads; one the profile did not see stops it (exit 6).
+      const t = operand(mr, 16);
+      R.text = `${mr.reg === 4 ? 'jmp' : 'call'} ${t.text}`; R.kind = mr.reg === 4 ? 'jmpi' : 'callm';
+      R.targetCode = `${t.pre}t0=${t.get};`;
     } else if (mr.reg === 2 && w === 16 && mr.isReg) {
       // CALL through a register: its target found by translateCom (the register's constant value there).
       R.text = `call ${R16[mr.rm]}`; R.kind = 'calli'; R.reg = mr.rm;
@@ -1117,7 +1128,7 @@ function regConstants(nodes, entry, entryRegs) {
     vals.set(id, now);
     const N = nodes[id];
     // A call to a function of its own may change anything; an inlined one is followed in the graph.
-    const out = N.fcall !== undefined ? new Array(8).fill(NaN) : step(N.R, now);
+    const out = N.fcalls ? new Array(8).fill(NaN) : step(N.R, now);
     for (const s of N.succ) work.push([s, out]);
   }
   return vals;
@@ -1131,6 +1142,7 @@ function regConstants(nodes, entry, entryRegs) {
  * of its outermost loop becomes one).
  */
 export function translateCom(com, state, opts = {}) {
+  if (!opts._inner && opts.allCalls) return translateProgram(com, state, opts);
   // THE FUNCTIONS (opts.funcs): call targets translated as C functions of their own rather than inlined
   // at each call -- a recursive one (HELIUM's triangle subdivision), which inlining cannot end. Found
   // while translating: a call that would recurse adds its target and the whole translation starts again.
@@ -1149,6 +1161,10 @@ export function translateCom(com, state, opts = {}) {
   const funcs = opts.funcs, func = opts.func ?? null, indirect = opts.indirect, funcInfo = opts.funcInfo;
   const blockIps = opts.blockIps ?? (opts.blockIps = []);   // every translation's block heads, for tools/recomp/trace.mjs
   const fi = (t) => funcInfo.get(t) ?? {};
+  // A call's flags: what its targets read (any of them), and what they all write.
+  const callInfo = (N) => { let reads = 0, def = ALL; for (const t of N.fcalls) { const f = fi(t); reads |= f.reads ?? ALL; def &= f.def ?? 0; } return { reads, def }; };
+  // ...and the DF after it: as before it, unless a target changes it (dfOut, found by translateProgram).
+  const callDfOut = (N, fin) => { let o = null; for (const t of N.fcalls) { const d = fi(t).dfOut ?? 'keep'; const v = d === 'keep' ? fin : d; o = o === null || o === v ? v : -1; } return o ?? fin; };
   const pendingCalls = [];   // CALLs through a register not resolved yet (see the constants below)
   // `isr`: this translation is an interrupt handler's (its entry state.eip, its exits IRET or a jump
   // to the BIOS timer handler), returned as a body for cSource to put in a function of its own.
@@ -1163,6 +1179,7 @@ export function translateCom(com, state, opts = {}) {
   else m.set(com, 0x100);
   const imageStart = snap ? 0 : 0x100, imageEnd = snap ? 0x10000 : 0x100 + com.length;
   const vol = volatile && volatile.size ? volatile : null;
+  const profile = opts.profile ?? null;
   // 1. Discovery: every node (instruction in a call context) reachable along static edges.
   const decoded = new Map();
   const dec = (ip) => {
@@ -1170,10 +1187,35 @@ export function translateCom(com, state, opts = {}) {
       // Code outside the image is memory the program wrote at run time, or a path never taken (an
       // intro whose last LOOP falls off its end): reaching it stops the program.
       if (ip < imageStart || ip >= imageEnd) decoded.set(ip, { ip, len: 1, kind: 'outside', use: 0, def: 0, maybe: 0, undef: 0, fpu: null, text: 'outside the image' });
+      // A program translated from a profile (game.mjs) has the code MIRAGE ran: a path it never took
+      // stops the C there (exit 6), and what lies beyond it is not decoded at all.
+      else if (profile && !profile.ips.has(ip)) decoded.set(ip, { ip, len: 1, kind: 'unseen', use: 0, def: 0, maybe: 0, undef: 0, fpu: null, text: 'not run in the profile' });
       else if (vol && vol.has(ip) && !PREFIXES.has(m[ip]) && !((m[ip] >= 0x70 && m[ip] <= 0x7f) || m[ip] === 0xeb)) decoded.set(ip, variants(m, ip, vol, state.flags, opts));
       else decoded.set(ip, translateInsn(m, ip, vol, state.flags, opts));
     }
     return decoded.get(ip);
+  };
+  // A LEAF (the function model inlines it at its calls rather than handing it the state): straight-line
+  // code with forward branches only, no call, no jump through memory, every path ending in a RET,
+  // at most 24 instructions. Lode Runner's retrace poll calls one (in ax,dx; and ax,8; ret) each
+  // time round: handed over in rc_S, a call costs some 120 loads and stores for those three.
+  const leafOf = (t) => {
+    const cache = opts.leafCache ?? (opts.leafCache = new Map());
+    if (cache.has(t)) return cache.get(t);
+    let ok = true;
+    const seen = new Set(), st = [t];
+    while (ok && st.length) {
+      const ip = st.pop();
+      if (seen.has(ip)) continue;
+      seen.add(ip);
+      const R = dec(ip), nx = (ip + R.len) & 0xffff;
+      if (seen.size > 24) ok = false;
+      else if (R.kind === 'op') { if (nx <= ip) ok = false; else st.push(nx); }
+      else if (R.kind === 'jcc' || R.kind === 'jmp') { if (R.target <= ip || (R.kind === 'jcc' && nx <= ip)) ok = false; else { st.push(R.target); if (R.kind === 'jcc') st.push(nx); } }
+      else if (R.kind !== 'ret' && R.kind !== 'unseen') ok = false;
+    }
+    cache.set(t, ok);
+    return ok;
   };
   const nodes = [];
   const byKey = new Map();
@@ -1214,6 +1256,20 @@ export function translateCom(com, state, opts = {}) {
     else if (R.kind === 'jmp') N.succ = [nodeOf(N.ctx, R.target)];
     else if (R.kind === 'jccv') N.succ = [nodeOf(N.ctx, next), ...R.vd.targets.map((t) => nodeOf(N.ctx, t))];
     else if (R.kind === 'jmpv') N.succ = R.vd.targets.map((t) => nodeOf(N.ctx, t));
+    else if (R.kind === 'jmpi') N.succ = (profile.ind.get(N.ip) ?? []).map((t) => nodeOf(N.ctx, t));
+    else if (R.kind === 'callm') {
+      // Through a register or memory, to the targets the profile saw: each a function of its own.
+      const ts = profile.ind.get(N.ip) ?? [];
+      if (!opts.allCalls) refuse(N.ip, `${R.text}: a call through memory needs the function model`);
+      for (const t of ts) funcs.add(t);
+      N.ret = next; N.fcalls = ts; N.succ = [nodeOf(N.ctx, next)];
+    } else if (R.kind === 'call' && opts.allCalls && !leafOf(R.target)) {
+      // THE FUNCTION MODEL (game.mjs): every CALL's target a C function of its own, the machine state
+      // handed over in rc_S (translateProgram) -- but a small leaf, inlined (leafOf).
+      funcs.add(R.target);
+      N.ret = next; N.fcall = R.target;
+      N.succ = [nodeOf(N.ctx, next)];
+    }
     else if (R.kind === 'calli' && !indirect.has(N.ip)) { pendingCalls.push(N.id); N.succ = [nodeOf(N.ctx, next)]; }
     else if (R.kind === 'calli' && funcs.has(indirect.get(N.ip))) { N.ret = next; N.fcall = indirect.get(N.ip); N.calli = N.fcall; N.succ = [nodeOf(N.ctx, next)]; }
     else if (R.kind === 'calli') {
@@ -1254,11 +1310,14 @@ export function translateCom(com, state, opts = {}) {
     if (func && (R.fpu !== null || R.fninit)) refuse(N.ip, `${R.text} in a function of its own: the x87 is not handed to it yet`);
   }
   more = false;
-  for (const v of pushVals) if (!retCandidates.includes(v) && decoded.has(v) && decoded.get(v).kind !== 'outside') {
+  for (const v of pushVals) if (!retCandidates.includes(v) && decoded.has(v) && decoded.get(v).kind !== 'outside' && decoded.get(v).kind !== 'unseen') {
     retCandidates.push(v); more = true;
     for (const id of retNodes) nodes[id].succ.push(nodeOf([], v));
   }
   }
+  // A call to functions of their own: N.fcalls, its possible targets (one, but for a call through memory).
+  for (const N of nodes) if (N.fcall !== undefined && !N.fcalls) N.fcalls = [N.fcall];
+  const collect = !!opts._collect;
   // 1b. CALLs through a register: the register's value there, if it is the same constant on every path
   // (forward constant propagation from the entry state; a pending CALL is taken, optimistically, to
   // change nothing). Resolved, the call is translated to that target and the whole translation starts
@@ -1287,8 +1346,8 @@ export function translateCom(com, state, opts = {}) {
         if (func && R.kind === 'ret' && !N.ctx.length) out = retOut;      // what its callers read after it
         // A call to a function reads what it reads, and writes what it writes on every path; the rest
         // passes through it. Until known, it reads every flag and writes none.
-        const f = N.fcall !== undefined ? fi(N.fcall) : null;
-        const use = f ? (f.reads ?? ALL) : R.use, def = f ? (f.def ?? 0) : R.def;
+        const f = N.fcalls ? callInfo(N) : null;
+        const use = f ? f.reads : R.use, def = f ? f.def : R.def;
         const inn = use | R.maybe | (out & ~def);
         if (out !== liveOut[k] || inn !== liveIn[k]) { liveOut[k] = out; liveIn[k] = inn; changed = true; }
       }
@@ -1296,16 +1355,19 @@ export function translateCom(com, state, opts = {}) {
     return { liveIn, liveOut };
   };
   const { liveIn, liveOut } = liveness(func ? (fi(func.entry).ret ?? ALL) : 0);
-  // What this translation's calls leave live after them: their functions' RETs must keep it.
+  // What this translation's calls leave live after them: their functions' RETs must keep it. (Under
+  // translateProgram, reported to it rather than recorded here.)
   let grew = false;
-  for (const N of nodes) if (N.fcall !== undefined) {
+  const callRet = new Map();
+  if (collect) for (const N of nodes) if (N.fcalls) for (const t of N.fcalls) callRet.set(t, (callRet.get(t) ?? 0) | liveOut[N.id]);
+  if (!collect) for (const N of nodes) if (N.fcall !== undefined) {
     const f = { ...fi(N.fcall) }, r = (f.ret ?? 0) | liveOut[N.id];
     if (r !== f.ret) { f.ret = r; funcInfo.set(N.fcall, f); grew = true; }
   }
   if (grew && func && nodes.some((N) => N.fcall === func.entry)) throw new Restart();   // its own RET
   // Not while a function's flags are still assumed: the translation starts again once they are known,
   // and the check is made then.
-  const usesPending = nodes.some((N) => N.fcall !== undefined && fi(N.fcall).reads === undefined) || (func && fi(func.entry).ret === undefined);
+  const usesPending = collect ? !opts._final : nodes.some((N) => N.fcall !== undefined && fi(N.fcall).reads === undefined) || (func && fi(func.entry).ret === undefined);
   for (const N of nodes) {
     if (usesPending || !(liveOut[N.id] & N.R.undef)) continue;
     if (!opts.optimisticShift && [...decoded.values()].some((R) => /,cl$/.test(R.text) && /^(rol|ror|rcl|rcr|shl|shr|sal|sar) /.test(R.text))) return translateCom(com, state, { ...opts, optimisticShift: true });
@@ -1366,12 +1428,12 @@ export function translateCom(com, state, opts = {}) {
     let fin = f;
     if (dfAt.has(id)) { const was = dfAt.get(id); if (was === f || was === -1) continue; fin = -1; }
     dfAt.set(id, fin);
-    const fout = R.setDf ?? fin;
+    const fout = R.setDf ?? (N.fcalls && collect ? callDfOut(N, fin) : fin);
     for (const s of N.succ) fd.push([s, fout]);
   }
   // A recursive call that enters the function with another DF than it was translated for: the function
   // then takes its DF at run time (fD) from its entry.
-  if (func && func.df !== -1 && nodes.some((N) => N.fcall === func.entry && dfAt.get(N.id) !== func.df)) return translateCom(com, state, { ...opts, func: { ...func, df: -1 } });
+  if (!collect && func && func.df !== -1 && nodes.some((N) => N.fcall === func.entry && dfAt.get(N.id) !== func.df)) return translateCom(com, state, { ...opts, func: { ...func, df: -1 } });
   // 4. Basic blocks: leaders are the entry, every branch target, and what follows a branch.
   const leaders = new Set([entry]);
   const preds = new Array(nodes.length).fill(0);
@@ -1476,6 +1538,14 @@ export function translateCom(com, state, opts = {}) {
         const fail = `printf("${hex(N.ip)}: a jump's displacement became %02x, a value MIRAGE was not seen to give it\\n",t0);return 4;`;
         term = { kind: off ? 'multicond' : 'multi', cond: R.cond, fall: N.succ[0], cases: R.vd.vals.map((v, k) => [v, N.succ[k + off]]), fail };
       }
+      else if (R.kind === 'jmpi') {
+        c = R.targetCode;
+        term = { kind: 'multi', cases: N.succ.map((id) => [nodes[id].ip, id]), fail: `printf("${hex(N.ip)}: ${R.text} to %04x, a target MIRAGE was not seen to take\\n",t0);return 6;` };
+      } else if (R.kind === 'callm') {
+        c = R.targetCode + push16(N.ret) + N.fcalls.map((t) => `if(t0==${t}){${fcallCode(t, b.n - k - 1)}}else `).join('')
+          + `{printf("${hex(N.ip)}: ${R.text} to %04x, a target MIRAGE was not seen to take\\n",t0);return 6;}`;
+        term = { kind: 'go', to: N.succ[0] };
+      } else if (R.kind === 'unseen') { c = ''; term = { kind: 'exit', stop: true, c: `printf("${hex(N.ip)}: a path MIRAGE did not take in the profile\\n");return 6;` }; }
       else if (R.kind === 'calli') {
         const chk = `if(${R16[R.reg]}!=${N.calli}){printf("${hex(N.ip)}: ${R.text} to %04x, translated to ${hex(N.calli)}\\n",${R16[R.reg]});return 3;}`;
         c = chk + push16(N.ret) + (N.fcall !== undefined ? fcallCode(N.fcall, b.n - k - 1) : '');
@@ -1491,7 +1561,7 @@ export function translateCom(com, state, opts = {}) {
         term = { kind: 'multi', cases: N.succ.map((id) => [nodes[id].ip, id]), fail: `if(t0==0)return 0;printf("${hex(N.ip)}: ret to %04x: no such return site\\n",t0);return 3;` };
       } else if (R.kind === 'ret') term = { kind: 'exit', c: 't0=RW(ssb+sp);sp=(sp+2)&0xffff;if(t0==0)return 0;printf("ret to %04x: no such return site\\n",t0);return 3;' };
       else if (R.kind === 'exit') term = { kind: 'exit', c: 'return 0;' };
-      else if (R.kind === 'outside') { c = ''; term = { kind: 'exit', c: `printf("${hex(N.ip)}: reached code outside the image\\n");return 3;` }; }
+      else if (R.kind === 'outside') { c = ''; term = { kind: 'exit', stop: true, c: `printf("${hex(N.ip)}: reached code outside the image\\n");return 3;` }; }
       else if (R.kind === 'exit21') term = { kind: 'exit', c: `if((ax>>8)==0x4c)return 0;printf("${hex(N.ip)}: int 21h ah=%02x where the exit was expected\\n",ax>>8);return 3;` };
       // The handler's IRET: the interrupted IP, CS and flags off the stack, back into rc_S. The BIOS
       // timer handler it may chain to is MIRAGE's (src/bios.js INT 08h): one instruction (its stub),
@@ -1529,9 +1599,9 @@ export function translateCom(com, state, opts = {}) {
         const nb = { ip: N_ip(b), nodes: [], n: 0, lines: [], synthetic: true };
         blocks.set(nid, nb);
         at = nb;
-        if (last) { nb.term = { kind: 'exit', c: term.fail }; nb.succ = []; }
+        if (last) { nb.term = { kind: 'exit', stop: true, c: term.fail }; nb.succ = []; }
       });
-      if (!term.cases.length) { b.term = { kind: 'exit', c: term.fail }; b.succ = []; }
+      if (!term.cases.length) { b.term = { kind: 'exit', stop: true, c: term.fail }; b.succ = []; }
       continue;
     }
     b.succ = blockSucc(b);
@@ -1545,7 +1615,7 @@ export function translateCom(com, state, opts = {}) {
   // FRNDINT round without consulting it (tube's two FISTPs a pixel: 3.7 -> 3.0 ms a frame in PRISM).
   if (![...decoded.values()].some((R) => /^fldcw/.test(R.text))) body = body.map((l) => l.replace(/fi16\(([^;]*?),fcw\)/g, 'fi16n($1)').replace(/fround\(([^;]*?),fcw\)/g, 'frnear($1)'));
   blockIps.push(...[...blocks.values()].filter((b) => !b.synthetic).map((b) => b.ip));
-  if (isr || func) {
+  if (isr || func || collect) {
     // A function's own flags: what it reads (liveness with nothing live at its RET) and what it writes
     // on every path from its entry to its RET (forward, the meet an AND).
     const reads = func ? liveness(0).liveIn[entry] : 0;
@@ -1553,13 +1623,22 @@ export function translateCom(com, state, opts = {}) {
     if (func) {
       const at = new Map([[entry, 0]]), work = [entry];
       while (work.length) {
-        const id = work.pop(), N = nodes[id], f = N.fcall !== undefined ? fi(N.fcall) : null;
-        const out = at.get(id) | (f ? (f.def ?? 0) : N.R.def);
+        const id = work.pop(), N = nodes[id], f = N.fcalls ? callInfo(N) : null;
+        const out = at.get(id) | (f ? f.def : N.R.def);
         if (N.R.kind === 'ret' && !N.ctx.length) def &= at.get(id);
         for (const s of N.succ) { const was = at.get(s), now = was === undefined ? out : was & out; if (now !== was) { at.set(s, now); work.push(s); } }
       }
     }
-    return { body, guardSet, checkIps, nInsns: decoded.size, nBlocks: blocks.size, mode, off: state.eip, reads, def };
+    if (!collect) return { body, guardSet, checkIps, nInsns: decoded.size, nBlocks: blocks.size, mode, off: state.eip, reads, def };
+    // For translateProgram: the DF each call is made with, and the DF this function returns with --
+    // 'keep' if neither it nor anything it calls changes DF.
+    const callDfs = new Map();
+    for (const N of nodes) if (N.fcalls) for (const t of N.fcalls) { if (!callDfs.has(t)) callDfs.set(t, new Set()); callDfs.get(t).add(dfAt.get(N.id)); }
+    const keeps = !nodes.some((N) => N.R.setDf !== undefined || N.R.text === 'popf' || (N.fcalls && N.fcalls.some((t) => (fi(t).dfOut ?? 'keep') !== 'keep')));
+    let dfOut = 'keep';
+    if (!keeps) { dfOut = null; for (const N of nodes) if (N.R.kind === 'ret' && !N.ctx.length) { const d = dfAt.get(N.id); dfOut = dfOut === null || dfOut === d ? d : -1; } dfOut ??= -1; }
+    return { body, guardSet, checkIps, nInsns: decoded.size, nBlocks: blocks.size, nNodes: nodes.length, mode, structureRefused, off: state.eip, reads, def, callRet, callDfs, dfOut, needIc, frameIns, decoded,
+      blockIps: [...blocks.values()].filter((b) => !b.synthetic).map((b) => b.ip) };
   }
   // The functions, each translated from its entry with the DF its calls from the program have, when they
   // all agree (else unknown: a string instruction there needs a CLD or STD of the function's own).
@@ -1587,6 +1666,77 @@ export function translateCom(com, state, opts = {}) {
     irqPoints: checkIps ? [...checkIps].sort((a, b) => a - b) : null, handler: handler ? { nInsns: handler.nInsns, nBlocks: handler.nBlocks, mode: handler.mode } : null,
     functions: functions.map((f) => ({ entry: f.off, nInsns: f.nInsns, nBlocks: f.nBlocks, mode: f.mode })), blockIps: [...new Set(blockIps)].sort((a, b) => a - b) };
 }
+
+/**
+ * THE FUNCTION MODEL (opts.allCalls, tools/recomp/game.mjs): a whole program -- its main line and every
+ * CALL's target -- each translated as a unit of its own, a C function, the machine state handed over in
+ * rc_S at a call (the existing `funcs` mechanism, made the rule). A function's summary is what its
+ * callers need: the flags it reads before writing them and the ones it writes on every path (`reads`,
+ * `def`), the flags its callers read after it returns (`ret`, what its RETs must have computed), the
+ * DF it is entered with when its callers agree (else DF at run time) and the DF it returns with
+ * (`dfOut`, 'keep' when nothing it runs changes DF). The summaries depend on one another, so every
+ * unit is translated again from the last round's until none changes -- starting from the optimistic
+ * end (reads nothing, writes everything, nothing read after it, DF kept) and rising to the least
+ * fixed point, as a dataflow analysis does; an undefined flag read is refused only once they settle.
+ */
+function translateProgram(com, state, opts) {
+  const funcs = new Set(), funcInfo = new Map(), dfIn = new Map();
+  const unitOpts = (extra) => ({ ...opts, funcs, funcInfo, indirect: new Map(), funcInfoReady: true, _inner: true, _collect: true, ...extra });
+  const runAll = (final) => {
+    const main = translateCom(com, state, unitOpts({ _final: final }));
+    const units = new Map();
+    for (let more = true; more;) {
+      more = false;
+      for (const e of [...funcs].sort((a, b) => a - b)) {
+        if (units.has(e)) continue;
+        more = true;
+        const d = dfIn.get(e), df = d === undefined ? 0 : d;
+        units.set(e, translateCom(com, { ...state, eip: e }, unitOpts({ func: { entry: e, df }, isr: null, sync: null, syncAt: null, _final: final })));
+      }
+    }
+    return { main, units };
+  };
+  const key = () => JSON.stringify([[...funcInfo].sort((a, b) => a[0] - b[0]), [...dfIn].sort((a, b) => a[0] - b[0])]);
+  let rounds = 0;
+  for (;;) {
+    if (++rounds > 100) throw new Refused('the functions\' summaries do not settle');
+    const was = key(), n0 = funcs.size;
+    const { main, units } = runAll(false);
+    const info = new Map([...units].map(([e, u]) => [e, { reads: u.reads, def: u.def, ret: 0, dfOut: u.dfOut }]));
+    const dfs = new Map();
+    for (const u of [main, ...units.values()]) {
+      for (const [t, r] of u.callRet) info.get(t).ret |= r;
+      for (const [t, ds] of u.callDfs) for (const d of ds) { const o = dfs.get(t); dfs.set(t, o === undefined || o === d ? d : -1); }
+    }
+    funcInfo.clear(); for (const [e, f] of info) funcInfo.set(e, f);
+    dfIn.clear(); for (const [e, d] of dfs) dfIn.set(e, d);
+    if (key() === was && funcs.size === n0) break;
+  }
+  const { main, units } = runAll(true);
+  const functions = [...units.values()].sort((a, b) => a.off - b.off);
+  const guardSet = new Set(main.guardSet);
+  for (const f of functions) for (const a of f.guardSet) guardSet.add(a);
+  const snap = opts.snapshot ?? null;
+  const m = new Uint8Array(0x10000);
+  if (snap) for (let k = 0; k < 0x10000; k++) m[k] = snap.mem[(state.seg[1] * 16 + k) & 0xfffff];
+  const c = cSource({ name: opts.name ?? 'prog', state, image: snap ? Array.from(m) : Array.from(com), base: snap ? 0 : 0x100, body: main.body, guard: [...guardSet].sort((a, b) => a - b),
+    platform: opts.platform ?? null, needIc: true, snap, handler: null, functions, game: opts.game ?? null });
+  const all = [main, ...functions];
+  const decoded = new Map(); for (const u of all) for (const [ip, R] of u.decoded) decoded.set(ip, R);
+  return { c, decoded, nInsns: decoded.size, nNodes: all.reduce((k, u) => k + u.nNodes, 0), nBlocks: all.reduce((k, u) => k + u.nBlocks, 0), rounds,
+    mode: functions.every((f) => f.mode === 'structured') && main.mode === 'structured' ? 'structured' : `${all.filter((u) => u.mode !== 'structured').length} of ${all.length} units as gotos`,
+    structureRefused: null, frameIns: [...new Set(all.flatMap((u) => u.frameIns))].sort((a, b) => a - b), syncAt: null, guardBytes: guardSet.size, irqPoints: null, handler: null,
+    functions: functions.map((f) => ({ entry: f.off, nInsns: f.nInsns, nBlocks: f.nBlocks, mode: f.mode, why: f.structureRefused })), blockIps: [...new Set(all.flatMap((u) => u.blockIps))].sort((a, b) => a - b) };
+}
+
+/**
+ * A STOP: a block that ends the program on a path that should not happen -- one the profile never took,
+ * a jump to a target never seen, code outside the image. It is not an exit of a loop nor a path that
+ * keeps two branches from joining: the structured C puts it where it is reached, a `return` there, and
+ * goes on (without this, Lode Runner's functions, where most conditions have such an arm, duplicated
+ * their blocks past any bound and fell back to gotos).
+ */
+const isStop = (b) => !!(b && b.term && b.term.kind === 'exit' && b.term.stop);
 
 function blockSucc(b) {
   const t = b.term;
@@ -1692,7 +1842,7 @@ function singleExitLoops(orig, entry) {
     const loops = findLoops(blocks, entry);
     const multi = [...loops.values()].sort((a, b) => a.body.size - b.body.size).find((L) => {
       const ex = new Set();
-      for (const b of L.body) for (const t of blocks.get(b).succ) if (!L.body.has(t)) ex.add(t);
+      for (const b of L.body) for (const t of blocks.get(b).succ) if (!L.body.has(t) && !isStop(blocks.get(t))) ex.add(t);
       L.exits = [...ex];
       return ex.size > 1;
     });
@@ -1724,7 +1874,7 @@ function emitStructured(blocks, entry) {
   const loops = findLoops(blocks, entry);
   for (const L of loops.values()) {
     const ex = new Set();
-    for (const b of L.body) for (const s of blocks.get(b).succ) if (!L.body.has(s)) ex.add(s);
+    for (const b of L.body) for (const s of blocks.get(b).succ) if (!L.body.has(s) && !isStop(blocks.get(s))) ex.add(s);
     if (ex.size > 1) refuse(ipOf(L.header), `loop with ${ex.size} exit targets`);
     L.follow = ex.size ? [...ex][0] : null;
   }
@@ -1736,37 +1886,42 @@ function emitStructured(blocks, entry) {
 
   // Post-dominators of a region (a loop body, or the top level), on its collapsed graph: an inner
   // loop is one node whose successor is its follow; an edge to the header is CONT, to the follow BRK.
-  const CONT = -1, BRK = -2, END = -3;
+  const CONT = -1, BRK = -2, END = -3, ANY = -4;
   const ipdomCache = new Map();
   function regionIpdom(L) {
     if (ipdomCache.has(L)) return ipdomCache.get(L);
     const inR = (b) => (L ? L.body.has(b) : true);
     const node = (b) => { let M = loopOf.get(b); while (M && M.parent !== L) M = M.parent; return M && M !== L ? M.header : b; };
     const nodes = new Set(ids.filter((b) => inR(b) && node(b) === b));
+    // A stop is ANY: every node post-dominates it (its set is null, the universe), so a branch to one
+    // does not hide the join of the others.
     const succ = (n) => {
+      if (isStop(blocks.get(n)) && !loops.has(n)) return [ANY];
       const M = loops.get(n);
       const outs = M && M !== L ? (M.follow === null ? [] : [M.follow]) : blocks.get(n).succ;
-      const r = outs.map((s) => (L && s === L.header ? CONT : L && !inR(s) ? BRK : node(s)));
+      const r = outs.map((s) => (isStop(blocks.get(s)) && !(L && L.body.has(s)) ? ANY : L && s === L.header ? CONT : L && !inR(s) ? BRK : node(s)));
       return r.length ? r : [END];
     };
     const all = [...nodes, CONT, BRK, END];
-    const ps = new Map(all.map((n) => [n, nodes.has(n) ? new Set(all) : new Set([n])]));
-    ps.set(END, new Set([END]));
+    const ps = new Map(all.map((n) => [n, nodes.has(n) ? null : new Set([n])]));
+    ps.set(END, new Set([END])); ps.set(ANY, null);
     for (const s of [CONT, BRK]) ps.set(s, new Set([s, END]));
     for (let ch = true; ch;) {
       ch = false;
       for (const n of nodes) {
         let d = null;
-        for (const s of succ(n)) d = d ? new Set([...d].filter((x) => ps.get(s).has(x))) : new Set(ps.get(s));
-        d.add(n);
-        if (d.size !== ps.get(n).size) { ps.set(n, d); ch = true; }
+        for (const s of succ(n)) { const P = ps.get(s); if (P === null) continue; d = d ? new Set([...d].filter((x) => P.has(x))) : new Set(P); }
+        if (d) d.add(n);
+        const was = ps.get(n);
+        if (d !== was && (d === null || was === null || d.size !== was.size)) { ps.set(n, d); ch = true; }
       }
     }
     // The immediate post-dominator: the strict post-dominator that every other one post-dominates.
     const ip = new Map();
     for (const n of nodes) {
+      if (ps.get(n) === null) continue;
       const strict = [...ps.get(n)].filter((x) => x !== n);
-      ip.set(n, strict.find((x) => strict.every((y) => ps.get(x).has(y))));
+      ip.set(n, strict.find((x) => strict.every((y) => ps.get(x) === null || ps.get(x).has(y))));
     }
     ipdomCache.set(L, ip);
     return ip;
@@ -1777,6 +1932,7 @@ function emitStructured(blocks, entry) {
   let dup = 0;
   const ind = (d) => '  '.repeat(d);
   function edge(s, ctx, stop, d) {
+    if (isStop(blocks.get(s)) && !(ctx.L && ctx.L.body.has(s))) { region(s, ctx, stop, d); return; }
     if (ctx.L && s === ctx.L.header) { out.push(`${ind(d)}continue;`); return; }
     if (ctx.L && s === ctx.L.follow) { out.push(`${ind(d)}break;`); return; }
     if (ctx.L && !ctx.L.body.has(s)) refuse(ipOf(s), 'an exit from an inner loop past its follow');
@@ -1800,7 +1956,7 @@ function emitStructured(blocks, entry) {
       ctx = { L: ctx.L, inHeader: false };
       // A block reached on two paths that do not join before it (a post-dominator further on): emitted
       // again on the second -- tail duplication, bounded.
-      if (emitted.has(n)) { dup += blocks.get(n).lines.length + 1; if (dup > 4000) refuse(ipOf(n), 'a block reached twice, too often to duplicate'); }
+      if (emitted.has(n)) { dup += blocks.get(n).lines.length + 1; if (dup > (+process.env.RC_DUP || 4000)) refuse(ipOf(n), 'a block reached twice, too often to duplicate'); }
       emitted.add(n);
       const b = blocks.get(n);
       out.push(`${ind(d)}/* ${hex(b.ip)} */`, ...b.lines.map((l) => ind(d) + l));
@@ -1831,10 +1987,10 @@ function emitStructured(blocks, entry) {
 }
 
 /** A snapshot's memory as the runs of non-zero bytes (gaps under 32 zeros kept), in one hex string. */
-function snapSpans(mem) {
+function snapSpans(mem, end = 0xb0000) {
   const spans = [];
   let k = 0;
-  const end = 0xb0000;                        // the conventional megabyte and the VGA window
+  // end: the conventional megabyte and the VGA window -- and for a game, the CGA's B800 too
   while (k < end) {
     while (k < end && !mem[k]) k++;
     if (k >= end) break;
@@ -1845,8 +2001,8 @@ function snapSpans(mem) {
   }
   return spans;
 }
-function snapData(snap) {
-  const spans = snapSpans(snap.mem);
+function snapData(snap, end) {
+  const spans = snapSpans(snap.mem, end);
   let off = 0;
   const rows = [], table = [];
   for (const [a, l] of spans) {
@@ -1865,12 +2021,12 @@ ${byteRows(snap.dac)}
 static int rc_hex(int c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
 `;
 }
-function snapRestore(snap) {
+function snapRestore(snap, end) {
   const p = snap.pit;
   return `  /* The machine at the snapshot: low memory, video memory, the DAC (index 0 after it), the PIT, mode ${hex(snap.mode, 2)}h. */
   {
     int k, i;
-    memset(MEM, 0, 0xb0000);
+    memset(MEM, 0, 0x${end.toString(16)});
     for (k = 0; k < (int)(sizeof SNAPSPAN / sizeof SNAPSPAN[0]); k++)
       for (i = 0; i < SNAPSPAN[k][1]; i++) MEM[SNAPSPAN[k][0] + i] = (unsigned char)(rc_hex(SNAPHEX[SNAPSPAN[k][2] + 2 * i]) * 16 + rc_hex(SNAPHEX[SNAPSPAN[k][2] + 2 * i + 1]));
     rc_setmode(0x${hex(snap.mode | 0x80, 2)});
@@ -2047,8 +2203,29 @@ function expandMacros(text) {
   return text;
 }
 
+/**
+ * A game's platform tables (rc.h RC_GAME): the video modes as MIRAGE's INT 10h sets them, its 8x8 ROM
+ * font, and the files the game opened under MIRAGE, embedded (out/ is git-ignored: they are the game's).
+ */
+function gameTables(game) {
+  const esc = (t) => t.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const files = game.files ?? [];
+  return `const rc_mode RC_MODES[] = {
+${game.modes.map((md) => `  { ${md.mode}, ${md.cols}, ${md.rows}, ${md.ch}, { ${md.pal.join(',')} },\n    {\n${byteRows(md.dac)}\n    } },`).join('\n')}
+};
+const int RC_NMODES = ${game.modes.length};
+const unsigned char RC_FONT8X8[2048] = {
+${byteRows(game.font8x8)}
+};
+${files.map((f, k) => `static const unsigned char RC_FILE${k}[${Math.max(1, f.bytes.length)}] = {\n${byteRows(Array.from(f.bytes.length ? f.bytes : [0]))}\n};`).join('\n')}
+const rc_file RC_FILES[] = { ${files.map((f, k) => `{ "${esc(f.name)}", RC_FILE${k}, ${f.bytes.length} }`).join(', ') || '{ "", 0, 0 }'} };
+const int RC_NFILES = ${files.length};
+`;
+}
+
 function cSource(o) { return expandMacros(cSourceRaw(o)); }
-function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handler, functions = [] }) {
+function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handler, functions = [], game = null }) {
+  const snapEnd = game ? 0xc0000 : 0xb0000;
   const r = state.reg, hi = state.regHi ?? [0, 0, 0, 0, 0, 0, 0, 0];
   const par = Array.from({ length: 256 }, (_, v) => { let p = 1; for (let x = v; x; x >>= 1) p ^= x & 1; return p; });
   // The guard as runs [offset, length] over the image.
@@ -2065,12 +2242,14 @@ ${beam ? `#define RC_VPERIOD ${beam.period}
 #define RC_CRE ${beam.cRE}
 #define RC_CLINE ${lit(beam.cLine)}
 #define RC_CHD ${lit(beam.cHD)}
-` : '#define RC_VPERIOD 1\n#define RC_CBLANK 0\n#define RC_CRS 0\n#define RC_CRE 0\n#define RC_CLINE 1.0\n#define RC_CHD 1.0\n'}#include "rc.h"
+` : '#define RC_VPERIOD 1\n#define RC_CBLANK 0\n#define RC_CRS 0\n#define RC_CRE 0\n#define RC_CLINE 1.0\n#define RC_CHD 1.0\n'}${game ? '#define RC_GAME 1\n' : ''}#include "rc.h"
 
 static const unsigned char IMAGE[${image.length}] = {
 ${byteRows(image)}
 };
-${ivt ? `static const unsigned char LOWMEM[${ivt.length}] = {\n${byteRows(ivt)}\n};\n` : ''}${psp ? `static const unsigned char PSP[256] = {\n${byteRows(psp)}\n};\n` : ''}${snap ? snapData(snap) : ''}${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
+${ivt ? `static const unsigned char LOWMEM[${ivt.length}] = {\n${byteRows(ivt)}\n};\n` : ''}${psp ? `static const unsigned char PSP[256] = {\n${byteRows(psp)}\n};\n` : ''}${snap ? snapData(snap, snapEnd) : ''}${game ? gameTables(game) : ''}int rc_video = ${game?.video === 'cga' ? 1 : 0};
+unsigned char rc_atc[16] = { ${(snap?.atc ?? new Array(16).fill(0)).join(',')} };
+${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
 ${byteRows(dac13)}
 };
 ${fonts ? [8, 14, 16].map((h) => `const unsigned char RC_FONT${h}[${256 * h}] = {\n${byteRows(fonts[h].bytes)}\n};\nconst int RC_FONT${h}_OFF = ${fonts[h].off};`).join('\n') : [8, 14, 16].map((h) => `const unsigned char RC_FONT${h}[1] = { 0 };\nconst int RC_FONT${h}_OFF = -1;`).join('\n')}
@@ -2129,7 +2308,7 @@ static int rc_guard(int csb) {
 }
 
 ${sharedSource(handler, functions, state)}int rc_main(void) {
-${localDecls(body, entryValue(state, hi, snap), snap, state)}${handler ? `  rc_tnext = ${snap.pit.next}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_imr = ${snap.pic.imr};   /* the timer and the PIC as the snapshot found them */\n` : ''}${snap ? snapRestore(snap) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
+${localDecls(body, entryValue(state, hi, snap), snap, state)}${handler ? `  rc_tnext = ${snap.pit.next}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_imr = ${snap.pic.imr};   /* the timer and the PIC as the snapshot found them */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
 ${state.dac ? '  { int i; rc_out(0x3c8, 0); for (i = 0; i < 768; i++) rc_out(0x3c9, ENTRYDAC[i]); }   /* the DAC as MIRAGE\'s BIOS left it */\n' : ''}${ivt ? '  memcpy(MEM, LOWMEM, sizeof LOWMEM);\n' : ''}${psp ? '  memcpy(MEM + csb, PSP, 0x100);\n' : '  memset(MEM + csb, 0, 0x100);\n  MEM[csb] = 0xcd; MEM[csb + 1] = 0x20;\n'}  memcpy(MEM + csb + 0x100, IMAGE, sizeof IMAGE);
   RW(ssb + sp) = 0;
 `}${needIc ? '' : '  /* no instruction count: nothing reads it */\n'}${body.map((l) => `  ${l}`).join('\n')}

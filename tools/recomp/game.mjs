@@ -1,0 +1,246 @@
+// game.mjs — a whole DOS GAME statically recompiled to C (x86c.mjs), built natively (clang) and with
+// PRISM, and held to MIRAGE frame by frame at the same guest instruction count -- the step after the
+// intros (ROADMAP: "Static recompilation, x86 to C, compiled by PRISM").
+//
+//   node tools/recomp/game.mjs loderun [--frames=600] [--every=1] [--native-only] [--prism-only]
+//   node tools/recomp/game.mjs loderun --bench [--frames=200] [--warmup=50]
+//   node tools/recomp/game.mjs loderun --play       the native executable in a window, at the game's own pace
+//
+// What a game needs beyond an intro, and where it is:
+//   * THE PROFILE (oracle.mjs oracleProfile): MIRAGE runs the game as the oracle does -- one instruction a
+//     block, no timer, no key -- and records every instruction it ran, the targets of every jump and call
+//     through a register or memory, the interrupts, the files opened, the beam. The translation is of the
+//     code MIRAGE ran: a branch to code it never ran stops the C (exit 6) rather than translating bytes
+//     that may be data, and a jump table is a branch to the targets it was seen to take. The profile runs
+//     past the frames compared, so every path the comparison takes is in it.
+//   * THE FUNCTION MODEL (x86c.mjs translateProgram): every CALL's target a C function, the machine state
+//     handed over in rc_S, the functions' flag and DF summaries found to a fixed point.
+//   * THE SNAPSHOT at the program's entry (oracle.mjs oracleSnapshot at 0): the C starts from MIRAGE's
+//     whole low megabyte (its DOS, the environment, the PSP, the image), not a reconstruction.
+//   * THE PLATFORM (rc.h RC_GAME): the BIOS video services in the modes the game sets and DOS's files,
+//     written from src/bios.js and src/dos.js; the modes' tables, the 8x8 font and the files' bytes
+//     taken from MIRAGE and emitted into the C (tools/recomp/out, git-ignored: they are the game's).
+//   * THE FRAME: the video memory of the mode (CGA: B800's 16 KB and the attribute registers), sampled
+//     at each frame point (INT 16h's key check), MIRAGE run to the same count and hashed the same way.
+//     The input is none: the game's own attract mode plays (Lode Runner's demo levels), and after the
+//     last frame the C stops there (rc.h: an ESC answer at a frame point ends a game's run).
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, rmSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import { join } from 'path';
+import { HERE, ROOT, OUT } from './common.mjs';
+import { translateCom } from './x86c.mjs';
+import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine } from './oracle.mjs';
+import { writePNG, dac6to8 } from '../frame.mjs';
+
+/** The games: their directory under games/ (local, never committed), program, video, profile length. */
+export const GAMES = {
+  // Lode Runner (Broderbund, 1983): one .COM, one code segment, CGA mode 4, no interrupt handler of its
+  // own (the keyboard through INT 16h, the pace from the beam at 3DAh), and a demo that plays its levels.
+  loderun: { dir: 'LODERUN', prog: 'LODERUN.COM', video: 'cga', limit: 150e6 },
+  // minigame.asm, committed: the same needs in a few hundred bytes, assembled into out/minigame with
+  // its data file -- the regression that runs where games/ is not.
+  minigame: { src: 'minigame.asm', dir: 'MINIGAME', prog: 'MINIGAME.COM', video: 'cga', limit: 8e6,
+    data: { 'MINI.DAT': Uint8Array.from({ length: 64 }, (_, i) => (i * 73 + 41) & 0xff) } },
+};
+
+const IDLE_KEY = 0x9c;
+const CLANG = process.env.CC ?? '/usr/bin/clang';
+const SDL2_CONFIG = process.env.SDL2_CONFIG ?? '/opt/homebrew/bin/sdl2-config';
+
+/** Everything the translation takes from MIRAGE: the profile, the snapshot, the platform's tables. */
+export async function prepareGame(name, { limit } = {}) {
+  const g = GAMES[name];
+  if (!g) throw new Error(`no game ${name} (${Object.keys(GAMES).join(', ')})`);
+  const dir = g.src ? join(OUT, name) : join(ROOT, 'games', g.dir), path = join(dir, g.prog);
+  if (g.src) {
+    mkdirSync(dir, { recursive: true });
+    execFileSync(process.env.NASM ?? 'nasm', ['-f', 'bin', '-o', path, join(HERE, g.src)]);
+    for (const [f, bytes] of Object.entries(g.data ?? {})) writeFileSync(join(dir, f), bytes);
+  }
+  if (!existsSync(path)) throw new Error(`${path}: the game is not here (games/ is local)`);
+  const game = { dir: g.dir, video: g.video };
+  limit ??= g.limit;
+  mkdirSync(OUT, { recursive: true });
+  if (!existsSync(join(OUT, '.gitignore'))) writeFileSync(join(OUT, '.gitignore'), '*\n');
+  const pf = join(OUT, `${name}.profile.json`);
+  let profile = existsSync(pf) ? JSON.parse(readFileSync(pf, 'utf8')) : null;
+  if (!profile || profile.limit !== limit || g.src) { profile = oracleProfile(path, { limit, game }); writeFileSync(pf, JSON.stringify(profile)); }
+  if (profile.outside) throw new Error(`${name}: MIRAGE ran ${profile.outside} instructions outside its code segment: not modelled`);
+  if (profile.beams.length !== 1) throw new Error(`${name}: the beam changed during the profile (${profile.beams.length} settings): not modelled`);
+  const snap = oracleSnapshot(path, { at: 0, game });
+  // The platform: MIRAGE's own numbers. The modes as its INT 10h AH=00h sets them, each on a fresh machine.
+  const m = await mirageMachine(path, { game });
+  const modes = [];
+  for (const mode of [3, 4]) {
+    const p = await mirageMachine(path, { game });
+    p.cpu.ax = mode; p.mc.intHandlers[0x10](p.cpu, p.mc);
+    const u8 = p.mc.mem.u8;
+    modes.push({ mode, cols: u8[0x44a] | (u8[0x44b] << 8), rows: u8[0x484] + 1, ch: u8[0x485] | (u8[0x486] << 8), pal: Array.from(p.mc.vga.palette), dac: Array.from(p.mc.bios.dac.subarray(0, 768)) });
+  }
+  // The files it opened, as they are on disk (a name not there fails to open, as under MIRAGE).
+  const names = new Map(readdirSync(dir).map((f) => [f.toUpperCase(), f]));
+  const files = [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
+    .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) }));
+  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null };
+  return { name, path, game: { ...game, modes, files, font8x8: Array.from(m.mc.font8x8) }, profile, snap, platform };
+}
+
+/** Translate (the function model, from the profile and the snapshot) and write out/<name>.c. */
+export function translateGame(prep, { structured = true } = {}) {
+  const { snap, profile } = prep;
+  const t0 = performance.now();
+  const state = { reg: snap.reg, regHi: snap.regHi, seg: snap.seg, eip: snap.eip, flags: snap.flags, ftop: snap.fpu.ftop };
+  const tr = translateCom(new Uint8Array(0), state, {
+    name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
+    profile: { ips: new Set(profile.ips), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [+k, v])) },
+  });
+  const file = `${prep.name}.c`;
+  writeFileSync(join(OUT, file), tr.c);
+  writeFileSync(join(OUT, 'rc.h'), readFileSync(join(HERE, 'rc.h')));
+  return { tr, file, ms: performance.now() - t0 };
+}
+
+export function buildGameNative(prep, { defines = [], suffix = '', structured = true } = {}) {
+  const { tr, file, ms } = translateGame(prep, { structured });
+  const sdl = execFileSync(SDL2_CONFIG, ['--cflags', '--libs'], { encoding: 'utf8' }).trim().split(/\s+/);
+  const exe = join(OUT, `rc_${prep.name}${suffix}`);
+  const t0 = performance.now();
+  execFileSync(CLANG, ['-O2', '-ffp-contract=off', '-fwrapv', '-fno-strict-aliasing', '-Wall', '-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-const-variable', '-Wno-unused-function',
+    '-Wno-unused-but-set-variable', '-Wno-parentheses-equality', ...defines.map((d) => `-D${d}`), '-o', exe, join(OUT, file), join(HERE, 'native', 'rc_sdl.c'), ...sdl], { stdio: ['ignore', 'inherit', 'inherit'] });
+  return { exe, tr, ms: { translate: ms, clang: performance.now() - t0 } };
+}
+
+export async function buildGamePrism(prep, { structured = true } = {}) {
+  const { buildTarget } = await import('../../vendor/prism/src/target.js');
+  const { tr, file, ms } = translateGame(prep, { structured });
+  const t1 = performance.now();
+  const { program } = buildTarget({ name: `recomp/${prep.name}`, dir: OUT, units: { list: [file] }, defines: { RC_PRISM: '1' },
+    env: ['stdio', 'go32', 'ports', 'vgadac'], compile: { memory: 16 } }, { root: OUT });
+  if (program.failures?.length) throw new Error(`PRISM refused: ${program.failures.map((f) => `${f.fn}: ${f.message}`).join('; ')}`);
+  if (program.undefined?.length) throw new Error(`PRISM: undefined ${program.undefined.map((u) => u.name).join(', ')}`);
+  writeFileSync(join(OUT, file.replace(/\.c$/, '.js')), program.src);
+  return { program, tr, ms: { translate: ms, prism: performance.now() - t1 } };
+}
+
+/** A frame as the oracle hashes it: the CGA's 16 KB, then the attribute registers and the mode byte. */
+const FB = 0x4000, META = 17;
+
+/** A CGA frame (B800's 16 KB, the attribute registers, the mode) as RGB, through the mode's DAC. */
+export function cgaRGB(fb, meta, modes) {
+  const dac = (modes.find((md) => md.mode === meta[16]) ?? modes.at(-1)).dac, rgb = new Uint8Array(320 * 200 * 3);
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 320; x++) {
+    const b = fb[(y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 2)], d = meta[(b >> (6 - 2 * (x & 3))) & 3] & 0x3f, o = (y * 320 + x) * 3;
+    for (let k = 0; k < 3; k++) rgb[o + k] = dac6to8(dac[d * 3 + k]);
+  }
+  return rgb;
+}
+
+/** The native build: its frames [{ frame, ic, ms, hash }], exit status and output; `shots` frames as PNGs. */
+export function runGameNative(exe, { frames, every = 1, dump, shots = null }) {
+  rmSync(dump, { recursive: true, force: true }); mkdirSync(dump, { recursive: true });
+  const r = spawnSync(exe, [`--frames=${frames}`, `--key=${IDLE_KEY}`, `--every=${every}`, `--dump=${dump}`], { encoding: 'utf8', maxBuffer: 1 << 28, timeout: +(process.env.RC_TIMEOUT || 600000) });
+  const rows = r.stdout.trim().split('\n').filter((l) => /^\d+ \d+ [\d.]+$/.test(l)).map((l) => {
+    const [f, ic, ms] = l.split(' ').map(Number);
+    const raw = readFileSync(join(dump, `f${String(f).padStart(4, '0')}.bin`));
+    if (shots?.frames.has(f)) writePNG(join(shots.dir, `${shots.name}-${f}.png`), cgaRGB(raw.subarray(0, FB), raw.subarray(FB, FB + META), shots.modes), 320, 200, 1);
+    return { frame: f, ic, ms, hash: frameHash(raw.subarray(0, FB), raw.subarray(FB, FB + META)) };
+  });
+  rmSync(dump, { recursive: true, force: true });
+  return { rows, status: r.status, stdout: r.stdout, stderr: (r.stderr ?? '').trim() };
+}
+
+/** The PRISM build: a frame at each frame point (its port 60h read), as runGameNative's. */
+export function runGamePrism(program, { frames, every = 1, onFrame }) {
+  const M = program.M;
+  const sym = (n) => M.mod.symbols.get(n)?.addr;
+  const ic = sym('rc_ic'), atc = sym('rc_atc');
+  let n = 0, last = performance.now();
+  M.machine.onPortRead(0x60, () => {
+    n++;
+    if (n % every && n < frames) return IDLE_KEY;
+    const t = performance.now();
+    const meta = Buffer.alloc(META); meta.set(M.u8.subarray(atc, atc + 16)); meta[16] = M.u8[0x449];
+    onFrame?.(n, M.u8.subarray(0xb8000, 0xb8000 + FB), meta, M.mod.dv.getFloat64(ic, true), t - last);
+    last = performance.now();
+    return n >= frames ? 1 : IDLE_KEY;
+  });
+  const r = program.run([`C:\\${GAMES[program.gameName]?.prog ?? 'GAME.COM'}`]);
+  return { frames: n, ...r };
+}
+
+/** MIRAGE's dynamic recompiler (its normal configuration, timer off as the oracle's): ms for each stretch. */
+export async function mirageGameTimes(prep, counts) {
+  const m = await mirageMachine(prep.path, { game: { dir: prep.game.dir, video: prep.game.video } });
+  const t = [];
+  let last = performance.now();
+  for (const n of counts) {
+    while (!m.fault() && !m.dos.programDone && m.cpu.cycles < n) m.mc.runSlice(Math.max(1, Math.floor((n - m.cpu.cycles) / 192)));
+    const now = performance.now(); t.push(now - last); last = now;
+  }
+  return t;
+}
+
+/** Frames against the oracle: { same, first }. */
+function compare(prep, rows) {
+  const want = rows.length ? oracleHashes(prep.path, rows.map((x) => x.ic), { game: { dir: prep.game.dir, video: prep.game.video } }) : [];
+  let same = 0, first = null;
+  rows.forEach((row, k) => { if (want[k]?.hash === row.hash) same++; else if (!first) first = { ...row, want: want[k] }; });
+  return { same, first };
+}
+
+const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const args = process.argv.slice(2);
+  const opt = (k, d) => { const a = args.find((x) => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : d; };
+  const flag = (k) => args.includes(`--${k}`);
+  const name = args.find((a) => !a.startsWith('--')) ?? 'loderun';
+  const FRAMES = +opt('frames', 600), EVERY = +opt('every', 1);
+  const prep = await prepareGame(name, { limit: opt('limit') ? +opt('limit') : undefined });
+  if (flag('play')) {
+    const { exe } = buildGameNative(prep);
+    console.log(`${name}: ${exe}`);
+    process.exit(spawnSync(exe, [], { stdio: 'inherit' }).status ?? 1);
+  }
+  if (flag('bench')) {
+    const WARM = +opt('warmup', 50), N = +opt('frames', 200);
+    const { program } = await buildGamePrism(prep);
+    program.gameName = name;
+    const pt = [], ics = [];
+    runGamePrism(program, { frames: WARM + N, onFrame: (i, fb, meta, ic, ms) => { pt.push(ms); ics.push(ic); } });
+    const nat = buildGameNative(prep);
+    const nr = runGameNative(nat.exe, { frames: WARM + N, dump: join(OUT, `${name}-frames`) });
+    const mt = await mirageGameTimes(prep, ics);
+    const span = ics.at(-1) - ics[WARM - 1];
+    const sum = (a) => a.slice(WARM).reduce((x, y) => x + y, 0);
+    const row = (ms) => ({ msPerFrame: +(ms / N).toFixed(3), mips: +(span / ms / 1000).toFixed(1) });
+    console.log(JSON.stringify({ name, frames: N, warmup: WARM, insnPerFrame: Math.round(span / N), mirage: row(sum(mt)), prism: row(sum(pt)), native: row(sum(nr.rows.map((x) => x.ms))),
+      speedup: { prism: +(sum(mt) / sum(pt)).toFixed(2), native: +(sum(mt) / sum(nr.rows.map((x) => x.ms))).toFixed(1) } }));
+    process.exit(0);
+  }
+  const report = (label, rows, extra) => {
+    const { same, first } = compare(prep, rows);
+    console.log(`${label}: ${rows.length} frames (last at instruction ${rows.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count`
+      + `${first ? `; first difference at frame ${first.frame} (instruction ${first.ic}${first.want?.at !== first.ic ? `, MIRAGE reached ${first.want?.at}` : ''})` : ''}${extra}`);
+    return same === rows.length && rows.length === FRAMES;
+  };
+  let ok = true;
+  if (!flag('prism-only')) {
+    const b = buildGameNative(prep);
+    const { tr } = b;
+    console.log(`${name}: ${tr.nInsns} instructions, ${tr.functions.length} functions, ${tr.nBlocks} blocks, ${tr.mode}; summaries settled in ${tr.rounds} rounds; ${tr.c.length} bytes of C; `
+      + `profile ${prep.profile.ips.length} instructions over ${prep.profile.limit}; translate ${b.ms.translate.toFixed(0)} ms, clang ${b.ms.clang.toFixed(0)} ms`);
+    const shots = opt('shots') && { dir: OUT, name, modes: prep.game.modes, frames: new Set(opt('shots').split(',').map(Number)) };
+    const r = runGameNative(b.exe, { frames: FRAMES, every: EVERY, dump: join(OUT, `${name}-frames`), shots });
+    ok = report('native', r.rows, `; exit ${r.status}; ${r.stderr}${r.stdout.split('\n').filter((l) => l && !/^\d+ \d+ [\d.]+$/.test(l)).slice(0, 5).map((l) => `\n  ${l}`).join('')}`) && ok;
+  }
+  if (!flag('native-only')) {
+    const { program, ms } = await buildGamePrism(prep);
+    program.gameName = name;
+    const rows = [];
+    const r = runGamePrism(program, { frames: FRAMES, every: EVERY, onFrame: (i, fb, meta, ic) => rows.push({ frame: i, ic, hash: frameHash(fb, meta) }) });
+    ok = report('prism', rows, `; exit ${r.code}; PRISM ${ms.prism.toFixed(0)} ms, ${program.src.length} bytes of JavaScript${r.stdout ? `\n  ${r.stdout.trim().split('\n').slice(0, 5).join('\n  ')}` : ''}`) && ok;
+  }
+  process.exit(ok ? 0 : 1);
+}
