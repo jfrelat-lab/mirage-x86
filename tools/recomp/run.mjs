@@ -33,7 +33,7 @@
 import { writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
-import { OUT, prepare, translate } from './common.mjs';
+import { OUT, prepare, translate, loadKeys } from './common.mjs';
 import { oracleHashes, frameHash, mirageMachine } from './oracle.mjs';
 import { IDLE_KEY } from './native.mjs';
 import { buildTarget } from '../../vendor/prism/src/target.js';
@@ -113,6 +113,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const EVERY = +opt('every', 1);
   const FRAMES = +opt('frames', 30);
   const prep = await prepare(name);
+  if (opt('keys', null)) prep.keys = loadKeys(opt('keys'));   // a key script (common.mjs loadKeys)
   if (flag('web')) {
     const { js, bin } = buildWeb(name, prep, { structured: !flag('goto') });
     console.log(`${name}: ${js} and ${bin}\n  node tools/oasis.mjs serve --static   then   /tools/recomp/web/?intro=${name}`);
@@ -124,12 +125,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       + `${program.src.length} bytes of JavaScript; translate ${ms.translate.toFixed(1)} ms, PRISM ${ms.prism.toFixed(0)} ms`);
     const got = [];
     const r = runPrism(program, { frames: FRAMES * EVERY, every: EVERY, argv0: name, onFrame: (i, fb, dac, ic) => got.push({ i, ic, hash: frameHash(fb, dac) }) });
-    const want = got.length ? oracleHashes(prep.path, got.map((g) => g.ic), { irq: tr.irq }) : [];
+    const want = got.length ? oracleHashes(prep.path, got.map((g) => g.ic), { irq: tr.irq, keys: prep.keys }) : [];
     let same = 0, first = null;
     got.forEach((g, k) => { if (want[k]?.hash === g.hash) same++; else if (!first) first = g; });
     console.log(`${got.length} frames (last at instruction ${got.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count; exit code ${r.code}`
       + `${first ? `; first difference at frame ${first.i} (instruction ${first.ic})` : ''}`);
-    if (r.stdout) console.log(r.stdout.trim().split('\n').slice(0, 10).join('\n'));
+    // The program's own end (rc.h rc_end), held to MIRAGE's: the same count.
+    const end = /END (\d+)$/m.exec(r.stdout ?? '');
+    if (end) {
+      const k = oracleHashes(prep.path, [+end[1] + 1], { irq: tr.irq, keys: prep.keys })[0];
+      console.log(`the program ended at instruction ${end[1]}; MIRAGE ${k.done ? `ended at ${k.at}` : `ran on to ${k.at}`}${k.done && k.at === +end[1] ? ' (the same)' : ' (DIFFERENT)'}`);
+    }
+    if (r.stdout) console.log(r.stdout.trim().split('\n').filter((l) => !/END \d+$/.test(l)).slice(0, 10).join('\n'));
     writeFileSync(join(OUT, `${name}.prism.json`), JSON.stringify({ frames: got.length, same, code: r.code, ic: got.map((g) => g.ic) }));
   } else {
     const WARM = +opt('warmup', 10), N = FRAMES;

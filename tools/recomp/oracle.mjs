@@ -35,9 +35,9 @@ const gameOf = () => (process.env.RC_GAME ? JSON.parse(process.env.RC_GAME) : nu
 const childEnv = (game, extra = {}) => ({ ...process.env, MIRAGE_MAXOPS: '1', MIRAGE_NOREALCHAIN: '1', ...(game ? { RC_GAME: JSON.stringify(game) } : {}), ...extra });
 
 /** Hashes of MIRAGE's frame at each count (ascending), from an exact-mode child process. */
-export function oracleHashes(path, counts, { keep = [], irq = null, game = null } = {}) {
+export function oracleHashes(path, counts, { keep = [], irq = null, game = null, keys = null } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, counts.join(','), keep.join(',')], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, irq ? { RC_IRQ: JSON.stringify(irq) } : {}) });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, { ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}), ...(keys && keys.length ? { RC_KEYS: JSON.stringify(keys) } : {}) }) });
   if (r.status !== 0) throw new Error(`oracle: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
@@ -98,9 +98,9 @@ export function beamOf(mc) {
  * there is what the C starts from: registers, flags, x87, the PIT, the DAC and the low megabyte. The
  * translation then reads its code out of that memory.
  */
-export function oracleSnapshot(path, { at = null, limit = 2e8, game = null } = {}) {
+export function oracleSnapshot(path, { at = null, limit = 2e8, game = null, settle = 0 } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, '--snapshot', String(at ?? ''), String(limit)], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game) });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, settle ? { RC_SETTLE: String(settle) } : {}) });
   if (r.status !== 0) throw new Error(`oracle snapshot: ${r.stderr}`);
   const s = JSON.parse(r.stdout);
   s.mem = new Uint8Array(Buffer.from(s.mem, 'base64'));
@@ -165,6 +165,91 @@ async function profileMain(path, limit) {
     beams: [...beams].map((b) => JSON.parse(b)) };
 }
 
+/**
+ * THE INTERRUPTS AND KEYS AS THE RECOMPILED PROGRAM TAKES THEM (x86c.mjs RC_IRQS, rc.h), in MIRAGE:
+ *   RC_IRQ ({ cs, points, from, tick, key }): from the snapshot's count on, at the addresses where its C
+ *   checks (x86c.mjs irqPoints), with IF set, and never while a handler delivered here is still running
+ *   (the C checks only in the program): the TICK first, when due -- MIRAGE's serviceTimer and
+ *   tickTimer themselves (its PIC, the handler's frame); then the KEYBOARD: the next scripted scancode
+ *   due is staged in the 8042 (kb.data, OBF) once its buffer is empty -- dropped while INT 9 is still
+ *   the BIOS's, as pumpKeyboard drops it -- and IRQ1 requested; it is taken when neither IRQ0 nor IRQ1
+ *   is in service and IRQ1 is not masked (the PIC's in-service bit set, realInt). Both again, until
+ *   neither has anything to do.
+ *   RC_KEYS: the script ([{ at, scan, ascii? }]): its scancodes for the above, and the presses with an
+ *   ASCII code in MIRAGE's keyQueue (INT 16h) from their count on, as src/keyboard.js queues a press.
+ * Replaces m.runTo. Returns the machine.
+ */
+export function delivery(m, irq, keys = []) {
+  const { mc, cpu, dos } = m, IF = 0x200;
+  const bios = keys.filter((k) => k.ascii !== undefined && k.ascii !== null);
+  if (bios.length) {
+    let bq = 0;
+    const h16 = mc.intHandlers[0x16];
+    mc.intHandlers[0x16] = (c, mm) => {
+      while (bq < bios.length && bios[bq].at <= cpu.cycles) { mc.keyQueue.push({ scan: bios[bq].scan, ascii: bios[bq].ascii }); bq++; }
+      return h16(c, mm);
+    };
+  }
+  if (!irq) return m;
+  const pts = new Set(irq.points), kb = mc.kb, pic = mc.pic.master, hw = irq.key ? keys : [];
+  let kq = 0, kirq = false;
+  const nest = [];     // the handlers delivered and not returned from: where they return to
+  const here = () => cpu.seg[1] === irq.cs && pts.has(cpu.eip & 0xffff) && (cpu.flags & IF) && cpu.cycles >= irq.from;
+  const settle = () => {
+    while (nest.length) {
+      const t = nest[nest.length - 1];
+      if (cpu.seg[1] === t.cs && (cpu.eip & 0xffff) === t.ip && cpu.seg[2] === t.ss && (cpu.reg[4] & 0xffff) === t.sp) nest.pop(); else break;
+    }
+    return nest.length === 0;
+  };
+  const enter = (deliver) => { nest.push({ cs: cpu.seg[1], ip: cpu.eip & 0xffff, ss: cpu.seg[2], sp: cpu.reg[4] & 0xffff }); deliver(); };
+  const tickDue = () => irq.tick && cpu.cycles >= mc.nextTimerCycle;
+  const keyStep = () => {
+    let changed = false;
+    if (!kirq && kq < hw.length && hw[kq].at <= cpu.cycles && !kb.obf) {
+      changed = true;
+      if (mc.getVector(9).seg === 0xf000) kq++;
+      else { kb.data = hw[kq++].scan; kb.obf = true; kirq = true; }
+    }
+    if (kirq && !(pic.isr & 3) && !(pic.imr & 2)) {
+      kirq = false; pic.isr |= 2; changed = true;
+      const v = mc.getVector(9);
+      enter(() => mc.realInt(9, v.seg, v.off));
+    }
+    return changed;
+  };
+  m.runTo = (n) => {
+    while (!m.fault() && !dos.programDone && cpu.cycles < n) {
+      const free = settle();
+      if (free && here()) {
+        if (tickDue()) {
+          if (cpu.cycles - mc.nextTimerCycle > 8 * mc.pitReload) mc.nextTimerCycle = cpu.cycles;
+          mc.nextTimerCycle += mc.pitReload;
+          enter(() => mc.tickTimer());
+          continue;
+        }
+        if ((kirq || (kq < hw.length && hw[kq].at <= cpu.cycles)) && keyStep()) continue;
+      }
+      // To the snapshot's count in one go; then to the next tick or key in steps of at most a thousand
+      // (a write to the PIT moves the tick), and from there one instruction at a time, to the next place
+      // it may come; one at a time too while a handler runs (its return is watched for) or a key waits.
+      // Running straight to the tick passed it whenever the program reprogrammed the PIT on the way:
+      // no tick was ever delivered (HELIUM's oracle sat in its first scene).
+      let ahead;
+      if (cpu.cycles < irq.from) ahead = irq.from - cpu.cycles;
+      else if (!free || kirq) ahead = 1;
+      else {
+        ahead = 1000;
+        if (irq.tick) ahead = Math.min(ahead, mc.nextTimerCycle - cpu.cycles);
+        if (kq < hw.length) ahead = Math.min(ahead, hw[kq].at - cpu.cycles);
+      }
+      mc.runSlice(ahead > 1 ? Math.min(n - cpu.cycles, ahead) : 1);
+    }
+    return cpu.cycles;
+  };
+  return m;
+}
+
 async function valuesMain(path, addrs, limit) {
   const m = await mirageMachine(path);
   m.mc.timerAuto = true;
@@ -192,6 +277,31 @@ async function snapshotMain(path, at, limit) {
     while (hit === null && !m.fault() && !m.dos.programDone && m.cpu.cycles < limit) m.mc.runSlice(1000);
     if (hit === null) throw new Error(`no frame point in ${limit} instructions${m.fault() ? `: ${m.fault().message}` : ''}`);
     S = hit;
+    // RC_SETTLE=n: then on, up to n instructions, to the first place in the program's code where the
+    // fewest return addresses are on its stack (x86c.mjs counts them the same way: a word that follows
+    // a CALL). A snapshot taken inside a routine called from a loop's body returns into that body, not
+    // through its head, and the program's graph is irreducible (animate); from the main loop it is not.
+    const settle = +(process.env.RC_SETTLE || 0);
+    if (settle) {
+      const p = await mirageMachine(path);
+      p.runTo(S);
+      const { cpu, mc } = p, u8 = mc.mem.u8, cs = cpu.seg[1];
+      const depth = () => {
+        const ssb = cpu.seg[2] * 16, csb = cs * 16, sp = cpu.reg[4] & 0xffff, at = (x) => u8[(csb + (x & 0xffff)) & 0xfffff];
+        let d = 0;
+        for (let k = 0; k < 32; k++) {
+          const a = u8[(ssb + ((sp + 2 * k) & 0xffff)) & 0xfffff] | (u8[(ssb + ((sp + 2 * k + 1) & 0xffff)) & 0xfffff] << 8);
+          if (at(a - 3) === 0xe8 || (at(a - 2) === 0xff && ((at(a - 1) >> 3) & 7) === 2 && (at(a - 1) >> 6) === 3)) d++;
+        }
+        return d;
+      };
+      let best = Infinity;
+      const end = S + settle;
+      while (!p.fault() && !p.dos.programDone && cpu.cycles < end) {
+        if (cpu.seg[1] === cs) { const d = depth(); if (d < best) { best = d; S = cpu.cycles; } }
+        mc.runSlice(1);
+      }
+    }
   }
   const m = await mirageMachine(path);
   m.runTo(S);
@@ -207,7 +317,7 @@ async function snapshotMain(path, at, limit) {
       next: mc.nextTimerCycle, reload: mc.pitReload },
     pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
     dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar,
-    atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color,
+    atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
     mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
   };
 }
@@ -225,31 +335,7 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === 
   const counts = list ? list.split(',').filter(Boolean).map(Number) : [];
   const keep = new Set((keepList || '').split(',').filter(Boolean).map(Number));
   const m = await mirageMachine(resolve(path));
-  // RC_IRQ ({ cs, points, from }): the timer delivered as the recompiled program takes it -- from the
-  // snapshot's count on, at the addresses where its C checks (x86c.mjs irqPoints), with IF set: MIRAGE's
-  // serviceTimer and tickTimer themselves (its PIC, the handler's frame), only at those places.
-  const irq = process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null;
-  if (irq) {
-    const pts = new Set(irq.points), { mc, cpu, dos } = m, IF = 0x200;
-    const due = () => (cpu.flags & IF) && cpu.cycles >= mc.nextTimerCycle && cpu.cycles >= irq.from && cpu.seg[1] === irq.cs && pts.has(cpu.eip & 0xffff);
-    m.runTo = (n) => {
-      while (!m.fault() && !dos.programDone && cpu.cycles < n) {
-        if (due()) {
-          if (cpu.cycles - mc.nextTimerCycle > 8 * mc.pitReload) mc.nextTimerCycle = cpu.cycles;
-          mc.nextTimerCycle += mc.pitReload;
-          mc.tickTimer();
-          continue;
-        }
-        // To the snapshot's count in one go; then to the tick in steps of at most a thousand (a write to
-        // the PIT moves it), and from there one instruction at a time, to the next place it may come.
-        // Running straight to the tick passed it whenever the program reprogrammed the PIT on the way:
-        // no tick was ever delivered (HELIUM's oracle sat in its first scene).
-        const ahead = cpu.cycles < irq.from ? irq.from - cpu.cycles : Math.min(1000, mc.nextTimerCycle - cpu.cycles);
-        mc.runSlice(ahead > 1 ? Math.min(n - cpu.cycles, ahead) : 1);
-      }
-      return cpu.cycles;
-    };
-  }
+  delivery(m, process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null, process.env.RC_KEYS ? JSON.parse(process.env.RC_KEYS) : []);
   const rows = [];
   for (const n of counts) {
     const at = m.runTo(n);

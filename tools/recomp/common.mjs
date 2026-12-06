@@ -44,6 +44,33 @@ export async function prepare(name) {
   return { path, com: new Uint8Array(readFileSync(path)), entry: m.entry, platform };
 }
 
+/**
+ * A KEY SCRIPT: the keys a run is given, at guest instruction counts -- the same in the C (x86c.mjs
+ * keyTables) and in MIRAGE (oracle.mjs delivery). A JSON array; each entry either a scancode
+ * { at, scan, ascii? } (a make code with its ASCII also goes to the BIOS's queue, as src/keyboard.js
+ * feeds both) or a press { at, key, hold } -- `key` a name of KEYS below, made at `at`, released
+ * `hold` instructions later. Sorted by count.
+ */
+export const KEYS = { esc: [0x01, 0x1b], enter: [0x1c, 0x0d], space: [0x39, 0x20], up: [0x48, 0], down: [0x50, 0], left: [0x4b, 0], right: [0x4d, 0],
+  f1: [0x3b, 0], ...Object.fromEntries([...'qwertyuiop'].map((c, i) => [c, [0x10 + i, c.charCodeAt(0)]])),
+  ...Object.fromEntries([...'asdfghjkl'].map((c, i) => [c, [0x1e + i, c.charCodeAt(0)]])), ...Object.fromEntries([...'zxcvbnm'].map((c, i) => [c, [0x2c + i, c.charCodeAt(0)]])) };
+export function expandKeys(list) {
+  const out = [];
+  for (const e of list) {
+    if (e.key === undefined) { out.push({ at: e.at, scan: e.scan, ...(e.ascii !== undefined ? { ascii: e.ascii } : {}) }); continue; }
+    const k = KEYS[e.key];
+    if (!k) throw new Error(`no key ${e.key} (${Object.keys(KEYS).join(' ')})`);
+    out.push({ at: e.at, scan: k[0], ascii: k[1] });
+    out.push({ at: e.at + (e.hold ?? 100000), scan: k[0] | 0x80 });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+export const loadKeys = (file) => expandKeys(JSON.parse(readFileSync(file, 'utf8')));
+
+/** A program whose snapshot must be settled (oracle.mjs RC_SETTLE): how far to look, kept for the next tool. */
+const settleFile = (name) => join(OUT, `${name}.settle`);
+const settleOf = (name) => (existsSync(settleFile(name)) ? +readFileSync(settleFile(name), 'utf8') : 0);
+
 /** A program found (by running it) to need the snapshot: why, kept for the next tool. */
 export const snapFlag = (name) => join(OUT, `${name}.snapshot-why`);
 const volFile = (name) => join(OUT, `${name}.volatile.json`);
@@ -75,7 +102,7 @@ export function translate(name, prep, { count = true, structured = true, volatil
   let tr;
   // From the program's entry; or, when that is refused (a packed or self-relocating intro), from a
   // snapshot of MIRAGE's machine just before the first frame point (oracle.mjs oracleSnapshot).
-  if (!prep.snapshot && existsSync(snapFlag(name))) { prep.entryRefused = readFileSync(snapFlag(name), 'utf8'); prep.snapshot = oracleSnapshot(prep.path); }
+  if (!prep.snapshot && existsSync(snapFlag(name))) { prep.entryRefused = readFileSync(snapFlag(name), 'utf8'); prep.snapshot = oracleSnapshot(prep.path, { settle: settleOf(name) }); }
   if (!prep.snapshot) {
     try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform }); } catch (e) {
       if (!(e instanceof Refused) || process.env.RC_NOSNAP) throw e;
@@ -94,21 +121,27 @@ export function translate(name, prep, { count = true, structured = true, volatil
   if (!tr) {
     const sn = prep.snapshot;
     const state = { reg: sn.reg, regHi: sn.regHi, seg: sn.seg, eip: sn.eip, flags: sn.flags, ftop: sn.fpu.ftop };
-    // A handler the program installed before the snapshot. The timer's (INT 8) in its own code
-    // segment is translated with it and its ticks delivered (x86c.mjs `irq`); the keyboard's (9) and
-    // the BIOS's hook (1Ch) are not modelled yet.
+    // A handler the program installed before the snapshot. The timer's (INT 8) and the keyboard's
+    // (INT 9) in its own code segment are translated with it, its ticks and the script's keys delivered
+    // (x86c.mjs `irq`); the BIOS's hook (1Ch) is not modelled yet.
     const vec = (v, mem) => ({ off: mem[v * 4] | (mem[v * 4 + 1] << 8), seg: mem[v * 4 + 2] | (mem[v * 4 + 3] << 8) });
     let irq = null;
     for (const v of [0x08, 0x09, 0x1c]) {
       const now = vec(v, sn.mem), was = vec(v, prep.entry.ivt);
       if (now.off === was.off && now.seg === was.seg) continue;
-      if (v === 0x08 && now.seg === sn.seg[1]) { irq = { off: now.off }; continue; }
-      throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v === 0x08 ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ''}): not delivered to recompiled code`);
+      if (v !== 0x1c && now.seg === sn.seg[1]) { irq ??= { tick: null, key: null }; irq[v === 8 ? 'tick' : 'key'] = now.off; continue; }
+      throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v !== 0x1c ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ''}): not delivered to recompiled code`);
     }
     if (sn.mode !== 0x13 || sn.planar) throw new Refused(`snapshot in video mode ${sn.mode.toString(16)}h${sn.planar ? ' (planar)' : ''}: only mode 13h is modelled`);
     let volValues = existsSync(valFile(name)) ? JSON.parse(readFileSync(valFile(name), 'utf8')) : null;
     for (;;) {
-      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, snapshot: sn, irq, volValues }); break; } catch (e) {
+      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, snapshot: sn, irq, kbd: irq?.key != null, keys: prep.keys ?? [], volValues }); break; } catch (e) {
+        // Irreducible from the snapshot (taken inside a routine a loop's body calls): a settled one instead.
+        if (e instanceof Refused && /irreducible control flow/.test(e.message) && !settleOf(name)) {
+          writeFileSync(settleFile(name), '3000000');
+          prep.snapshot = oracleSnapshot(prep.path, { settle: 3e6 });
+          return translate(name, prep, { count, structured, volatile, tag });
+        }
         const need = e instanceof Refused && /the values of the code at ([0-9a-f]{4})(\+\d)? are needed/.exec(e.message);
         const key = need ? `${parseInt(need[1], 16)}${need[2] ?? ''}` : null;
         if (!need || (volValues && volValues[key])) throw e;
@@ -117,7 +150,7 @@ export function translate(name, prep, { count = true, structured = true, volatil
     }
     tr.snapshot = sn.count; tr.entryRefused = prep.entryRefused;
     // What the oracle needs to deliver the ticks where the C takes them.
-    if (tr.irqPoints) tr.irq = { cs: sn.seg[1], points: tr.irqPoints, from: sn.count };
+    if (tr.irqPoints) tr.irq = { cs: sn.seg[1], points: tr.irqPoints, from: sn.count, tick: irq.tick != null, key: irq.key != null };
   }
   const ms = performance.now() - t0;
   mkdirSync(OUT, { recursive: true });

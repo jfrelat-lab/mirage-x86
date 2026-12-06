@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync } from 'fs'
 import { execFileSync, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
-import { HERE, OUT, prepare, translate, loadVolatile, saveVolatile, guardHits, snapFlag } from './common.mjs';
+import { HERE, OUT, prepare, translate, loadVolatile, saveVolatile, guardHits, snapFlag, loadKeys } from './common.mjs';
 import { oracleHashes, frameHash } from './oracle.mjs';
 
 const CLANG = process.env.CC ?? '/usr/bin/clang';
@@ -78,6 +78,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const EVERY = +opt('every', 1);
   const FRAMES = +opt('frames', 30) * EVERY;
   const prep = await prepare(name);
+  if (opt('keys', null)) prep.keys = loadKeys(opt('keys'));   // a key script (common.mjs loadKeys)
   // --play: the executable built, then run as itself -- a window at the intro's own speed (the real clock),
   // the keyboard, until Esc or its own end. Its path is printed: it runs without this tool, with no options.
   if (flag('play')) {
@@ -94,7 +95,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const { tr } = r;
     console.log(`${name}: ${tr.snapshot ? `SNAPSHOT at ${tr.snapshot} (entry: ${tr.entryRefused}); ` : ""}${tr.nInsns} instructions, ${tr.nNodes} nodes, ${tr.nBlocks} blocks, ${tr.mode}${tr.structureRefused ? ` (${tr.structureRefused})` : ''}; `
       + `frame point ${tr.syncAt !== null ? `loop head ${tr.syncAt.toString(16)}` : tr.frameIns.map((x) => x.toString(16)).join(' ')}; guard ${tr.guardBytes} bytes; volatile ${[...loadVolatile(name)].map((x) => x.toString(16)).join(' ') || 'none'}`);
-    const want = r.rows.length ? oracleHashes(prep.path, r.rows.map((x) => x.ic), { irq: tr.irq }) : [];
+    const want = r.rows.length ? oracleHashes(prep.path, r.rows.map((x) => x.ic), { irq: tr.irq, keys: prep.keys }) : [];
     let same = 0, first = null;
     for (const [i, row] of r.rows.entries()) {
       const raw = readFileSync(join(dump, `f${String(row.frame).padStart(4, '0')}.bin`));
@@ -103,7 +104,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
     let diff = '';
     if (first) {
-      const k = oracleHashes(prep.path, [first.ic], { keep: [first.ic], irq: tr.irq })[0];
+      const k = oracleHashes(prep.path, [first.ic], { keep: [first.ic], irq: tr.irq, keys: prep.keys })[0];
       const raw = readFileSync(join(dump, `f${String(first.frame).padStart(4, '0')}.bin`));
       if (k?.fb) {
         const fb = Buffer.from(k.fb, 'base64'), dac = Buffer.from(k.dac, 'base64');
@@ -114,7 +115,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       } else diff = `; MIRAGE did not reach instruction ${first.ic} (${JSON.stringify(k)})`;
     }
     console.log(`${r.rows.length} frames (last at instruction ${r.rows.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count${diff}; exit ${r.status}; ${r.stderr}`);
-    const tail = r.stdout.split('\n').filter((l) => l && !/^\d+ \d+ [\d.]+$/.test(l));
+    // The program's own end (rc.h rc_end), held to MIRAGE's: the same count.
+    const end = /END (\d+)$/m.exec(r.stdout);
+    if (end) {
+      const k = oracleHashes(prep.path, [+end[1] + 1], { irq: tr.irq, keys: prep.keys })[0];
+      console.log(`the program ended at instruction ${end[1]}; MIRAGE ${k.done ? `ended at ${k.at}` : `ran on to ${k.at}`}${k.done && k.at === +end[1] ? ' (the same)' : ' (DIFFERENT)'}`);
+    }
+    const tail = r.stdout.split('\n').filter((l) => l && !/^\d+ \d+ [\d.]+$/.test(l) && !/END \d+$/.test(l));
     if (tail.length) console.log(tail.slice(0, 10).join('\n'));
     for (const f of readdirSync(dump)) if (f.endsWith('.bin')) rmSync(join(dump, f));
     writeFileSync(join(OUT, `${name}.native.json`), JSON.stringify({ frames: r.rows.length, same, status: r.status, ic: r.rows.map((x) => x.ic) }));

@@ -32,6 +32,9 @@ extern double rc_trFrom, rc_trTo;
 #endif
 int rc_main(void);
 extern double rc_ic;           /* the instruction count at the last port read or frame point */
+/* The program's end (INT 21h AH=4Ch, INT 20h, a RET to the PSP's zero word), from wherever it is reached
+   -- a function, an interrupt handler: rc_ic is its count; the platform reports it ("END n") and stops. */
+void rc_end(void);
 
 #ifdef RC_PRISM
 #include <pc.h>
@@ -45,7 +48,7 @@ static void rc_setmode(int ax) {
   d.x.ax = ax;
   __dpmi_int(0x10, &d);
 }
-#define RC_ENTRY int main(void) { return rc_main(); }
+#define RC_ENTRY int main(void) { return rc_main(); } void rc_end(void) { printf("END %.0f\n", rc_ic); exit(0); }
 #define RC_T rc_ic
 #else
 extern unsigned char rc_mem[];
@@ -103,7 +106,40 @@ static int rc_beam(void) {
 static int rc_pitMode = 3, rc_pitAccess = 3, rc_pitReadHi, rc_pitHiNext, rc_pitLo;
 static double rc_pitTicks = 65536, rc_pitLoad;
 static double rc_tnext = 1e300, rc_reload = 65536;
-static int rc_isr0, rc_imr;
+static int rc_isr0, rc_isr1, rc_imr;
+
+/* THE KEYBOARD (a program with an INT 9 handler of its own, x86c.mjs `irq.key`; rc_kbd set). The
+   scripted keys are RC_KAT/RC_KSCAN (emitted by the translator: a scancode at an instruction count).
+   At a delivery point with IF set, the next one due is staged in the 8042 (rc_kdata, rc_kobf) when its
+   buffer is empty -- dropped when INT 9 is still the BIOS's, as src/bios.js pumpKeyboard drops it --
+   and IRQ1 requested (rc_kirq); it is taken when neither IRQ0 nor IRQ1 is in service and IRQ1 is not
+   masked. Port 60h reads the scancode and empties the buffer, 64h its status, 61h the PPI's port B
+   with the refresh toggle and channel 2's free-running output (src/bios.js). The oracle delivers them
+   at the same points by the same rules (tools/recomp/oracle.mjs delivery). */
+static int rc_kbd, rc_kq, rc_kirq, rc_kobf, rc_kdata = 0x9c, rc_portB, rc_ch2set, rc_bhead, rc_btail;
+extern const double RC_KAT[], RC_BAT[];
+extern const unsigned char RC_KSCAN[];
+extern const int RC_BKEY[], RC_NKEYS, RC_NBKEYS;
+static int rc_kport(int p) {
+  if (p == 0x60) { rc_kobf = 0; return rc_kdata; }
+  if (p == 0x64) return rc_kobf ? 0x1d : 0x1c;
+  if (p == 0x61) {
+    double now = floor(RC_T * 65536.0 / RC_PITBASE);
+    if (rc_ch2set) { printf("port 61h read with PIT channel 2 programmed: not modelled\n"); exit(3); }
+    return (rc_portB & 0x0f) | ((((int)floor(RC_T / 18)) & 1) << 4) | ((fmod(now, 65536.0) < 32768.0 ? 1 : 0) << 5);
+  }
+  return rc_in(p);
+}
+/* The MPU-401 at 330h/331h as src/midi.js has it (omniscent's music): ready to receive always, data
+   to read while an acknowledgement (FEh, for a reset or the UART-mode command) waits. The MIDI itself
+   goes nowhere: it is not part of a frame. */
+static int rc_mpuAck, rc_mpuUart;
+static int rc_inx(int p) {
+  if (p == 0x331) return rc_mpuAck ? 0x00 : 0x80;
+  if (p == 0x330) { if (rc_mpuAck) rc_mpuAck--; return 0xfe; }
+  if (rc_kbd && p >= 0x60 && p <= 0x64) return rc_kport(p);
+  return rc_in(p);
+}
 static void rc_pitw(int port, int v) {
   v &= 0xff;
   if (port == 0x43) {
@@ -140,13 +176,17 @@ static int rc_pitr(void) {
    (measured, tools/recomp/run.mjs), and a poll loop runs this every three instructions. */
 #ifdef RC_REALTIME
 /* The page (tools/recomp/web): the beam is the worker's, on the real clock, so the intro runs at its own pace. */
-#define rc_inp(p) ((p) == 0x40 ? rc_pitr() : rc_in(p))
+#define rc_inp(p) ((p) == 0x40 ? rc_pitr() : rc_inx(p))
 #else
-#define rc_inp(p) ((p) == 0x3da ? rc_beam() : (p) == 0x40 ? rc_pitr() : rc_in(p))
+#define rc_inp(p) ((p) == 0x3da ? rc_beam() : (p) == 0x40 ? rc_pitr() : rc_inx(p))
 #endif
 static void rc_outp(int p, int v) {
-  if (p == 0x40 || p == 0x43) rc_pitw(p, v);
-  else if (p == 0x20) { if (v & 0x10) rc_isr0 = rc_imr = 0; else if (!(v & 0x08) && (((v >> 5) & 7) == 1 || (v & 0xe7) == 0x60)) rc_isr0 = 0; }   /* ICW1; a non-specific EOI, or the specific one of IRQ0 */
+  if (p == 0x40 || p == 0x43) { if (p == 0x43 && ((v >> 6) & 3) == 2) rc_ch2set = 1; rc_pitw(p, v); }
+  else if (p == 0x42) rc_ch2set = 1;
+  else if (p == 0x61) rc_portB = v & 0xff;
+  else if (p == 0x331) { v &= 0xff; if (v == 0xff) { rc_mpuUart = 0; rc_mpuAck++; } else if (v == 0x3f) { rc_mpuUart = 1; rc_mpuAck++; } else if (!rc_mpuUart) rc_mpuAck++; }
+  /* ICW1; a non-specific EOI (the highest in service: IRQ0, else IRQ1), or a specific one */
+  else if (p == 0x20) { if (v & 0x10) rc_isr0 = rc_isr1 = rc_imr = 0; else if (!(v & 0x08) && ((v >> 5) & 7) == 1) { if (rc_isr0) rc_isr0 = 0; else rc_isr1 = 0; } else if ((v & 0xe7) == 0x60) rc_isr0 = 0; else if ((v & 0xe7) == 0x61) rc_isr1 = 0; }
   else if (p == 0x21) rc_imr = v & 0xff;
   rc_out(p, v);
 }
@@ -365,16 +405,26 @@ static int rc_bios(int n, rc_regs *r) {
   }
   if (n == 0x12) { r->ax = RW(0x413); return 0; }   /* memory size, from the BIOS data area */
   if (n == 0x16) {
+    /* The scripted keys' BIOS side (RC_BAT/RC_BKEY): MIRAGE's keyQueue, which src/keyboard.js fills
+       at each key press beside the scancodes; here a key is in it from its count on. */
+    while (rc_btail < RC_NBKEYS && RC_BAT[rc_btail] <= rc_ic) rc_btail++;
     if (ah == 0x01 || ah == 0x11) {          /* key waiting? ZF=1 no; ESC when the run is over */
       if (rc_in(0x60) == 1) {
 #ifdef RC_GAME
         exit(0);                             /* a game's run ends at its last frame, there: it has no ESC to leave by */
 #endif
         r->ax = 0x011b; r->flags &= ~0x40;
-      } else r->flags |= 0x40;
+      } else if (rc_bhead < rc_btail) { r->ax = RC_BKEY[rc_bhead]; r->flags &= ~0x40; }
+      else r->flags |= 0x40;
       return 0;
     }
-    if (ah == 0x00 || ah == 0x10) { rc_in(0x60); r->ax = 0x011b; return 0; }
+    if (ah == 0x00 || ah == 0x10) {
+      if (RC_NBKEYS) {                       /* a script: its next key; none waiting would block MIRAGE */
+        if (rc_bhead < rc_btail) { r->ax = RC_BKEY[rc_bhead++]; return 0; }
+        printf("int 16h ah=00h with no key waiting: MIRAGE would wait\n"); return 0x1600 | ah;
+      }
+      rc_in(0x60); r->ax = 0x011b; return 0;
+    }
     return 0x1600 | ah;
   }
   if (n == 0x21 && ah == 0x0c && al == 0) return 0;   /* flush the keyboard buffer, call nothing */

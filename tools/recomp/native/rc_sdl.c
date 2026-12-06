@@ -120,6 +120,15 @@ int rc_in(int port) {
 
 void rc_setmode(int ax) { mode = ax & 0x7f; }
 
+/* The program ended (rc.h rc_end): its count on stdout, the usual line on stderr. */
+void rc_end(void) {
+  if (window) SDL_Quit();
+  printf("END %.0f\n", rc_ic);
+  fprintf(stderr, "exit 0 after %d frames, mode %02xh\n", frame, mode);
+  fflush(stdout);
+  exit(0);
+}
+
 int main(int argc, char **argv) {
   int i, code;
 #ifdef RC_TRACE_ON
