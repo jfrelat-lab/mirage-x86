@@ -262,7 +262,7 @@ seconds, keys, the program's disk from a folder.
 | 4 | Exceptions: .pdata, RtlVirtualUnwind, RtlLookupFunctionEntry, the dispatcher, vectored handlers, `__C_specific_handler`, RtlUnwindEx | `__try/__except` around a fault in a program of ours; Go's runtime start-up (vectored handlers) (**done**: seh.c, see below; Go not tried) | 700 lines |
 | 5 | OpenGL and SDL2 on x64 (wglGetProcAddress stubs, SDL2.dll's imports), then D3D9's COM in 8-byte vtables | Bunker Era 64k (OpenGL), OpenTyrian x64 against its x86 build (**OpenTyrian done** in stage 4) | 500 lines + COM layer |
 | 6 | Images that cannot move below 4 GB (no relocations), VirtualAlloc at a requested high address (Go asks for 0xc000000000): a second, high page map in LxMemory and 64-bit pointers in the HLE's accessors | a /FIXED image of ours | open |
-| 7 | MSVC's C++ exceptions (`__CxxFrameHandler4`, vcruntime140) and the UCRT's api-ms-win-crt-* sets for MSVC-built programs | an MSVC-built program (Bonzomatic W64, or a busybox-like tool) | 1,000+ lines |
+| 7 | MSVC's C++ exceptions (`__CxxFrameHandler4`, vcruntime140) and the UCRT's api-ms-win-crt-* sets for MSVC-built programs | an MSVC-built program (Bonzomatic W64, or a busybox-like tool) (MinGW's C++, libgcc over RtlUnwindEx: **done**, after stage 4) | 1,000+ lines |
 
 ## Test targets (researched, not downloaded)
 
@@ -615,3 +615,70 @@ at both widths:
 - Stage 3's gaps remain: `DLL_THREAD_ATTACH`, `GetClassInfo*` at x64, and `CREATESTRUCT` and
   `PAINTSTRUCT` checks.
 - Chocolate Doom x64's five pixel-level frames are still unexplained.
+
+## After stage 4: thread notifications, the GUI structures, MinGW's C++ exceptions (2026-12-05)
+
+**DLL_THREAD_ATTACH and DLL_THREAD_DETACH** (`src/win32/threadcalls.js`, both widths). Windows' loader tells
+each of the program's own DLLs about every thread but the first:
+- When the thread starts, before its start routine: each DLL's TLS callbacks, then its
+  `DllMain(module, DLL_THREAD_ATTACH, NULL)`. The DLLs go in their initialization order, and the
+  program's own TLS callbacks come last.
+- When the thread ends, the same calls with DLL_THREAD_DETACH. The end can come from the routine's
+  return, `ExitThread`, or `_endthreadex`.
+
+A DLL that called `DisableThreadLibraryCalls` gets no DllMain call. The calls are made by a stub of code,
+as at process start:
+- The attach stub runs first on the new thread, then jumps to the routine.
+- For the detach stub, `ExitThread` leaves the thread's stack to it: its own return goes into the stub,
+  with the code in EAX or RAX. The stub makes the calls, then calls `ExitThread` again, which ends the
+  thread.
+
+**The GUI structures at x64's layout** (both widths, checked by `gui.c`):
+- `CREATESTRUCT` is made from CreateWindowEx's arguments through `x.abi`. It used to be read from
+  i386's stack, which meant garbage on x64. On x64 it is 80 bytes: the pointers are 8 bytes, and
+  dwExStyle is at 72. CBT_CREATEWND's two pointers are made the same way.
+- `PAINTSTRUCT`: on x64, hdc is 8 bytes, fErase is at 8 and rcPaint at 12.
+- `GetClassInfo*` writes the x64 WNDCLASS and WNDCLASSEX (`st.wndClassOut`, the reverse of
+  `st.wndClass32`). WNDCLASSEX's cbSize stays the caller's.
+
+**C++ exceptions, MinGW's** (`tools/win64/src/cxx.cpp`, built by `build-mingw.sh` with the image's
+g++-mingw-w64 at both widths, libstdc++ and libgcc linked in statically). The program checks:
+- destructors run while unwinding, innermost first;
+- a derived class caught as its base;
+- a rethrow;
+- libstdc++'s own `std::bad_cast`;
+- a constructor that throws, whose members are destroyed;
+- a catch that does not match, passed over;
+- 200 throws in a loop.
+
+How each width unwinds:
+- **i386:** the toolchain uses DWARF-2 unwinding (`libgcc_s_dw2`). The program's own tables
+  (`__register_frame_info`) do the work, and it passed with no change.
+- **x64:** a throw is an SEH exception. libgcc's `_Unwind_RaiseException` calls `RaiseException`, then
+  `_GCC_specific_handler` finds the catch in phase 1 and calls `RtlUnwindEx`.
+
+  A cleanup on the way (a destructor's landing pad) is a *collided* unwind. The handler, called by
+  RtlUnwindEx, raises STATUS_GCC_UNWIND. The new dispatch must walk from inside the handler, through
+  the unwinder and the first dispatch, back to the frame being unwound.
+
+  The fix is in `src/win64/seh.js`. Each call the dispatcher or the unwinder makes into the program now
+  records the CONTEXT that a walk continues at past it:
+  - for the dispatcher's calls, the exception's own context;
+  - for RtlUnwindEx's calls, the context of RtlUnwindEx's caller.
+
+  Before the fix, the walk read a return address at the call's stack pointer. For these calls that
+  pointer had been moved below the API's frame, so no return address was there, and the exception
+  went unhandled.
+
+Mutations that each fail test-win64:
+- CREATESTRUCT, PAINTSTRUCT or GetClassInfo's WNDCLASS in i386's layout on x64;
+- no attach stub, at either width;
+- no detach;
+- DisableThreadLibraryCalls ignored;
+- the walk across a dispatcher's call by its stack pointer.
+
+**Known gaps:**
+- MSVC's C++ (`__CxxFrameHandler3/4`, vcruntime140) is stage 7.
+- No C++ exception yet crosses a frame of the HLE's own, such as a callback called by an API. On real
+  Windows that only works where the API's frames have unwind data.
+- `_endthreadex`'s DLL_THREAD_DETACH is made, but not tested.
