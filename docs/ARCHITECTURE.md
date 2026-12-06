@@ -4,7 +4,9 @@ MIRAGE is an **x86 → JavaScript dynamic recompiler** with the machines built o
 whose DOS and BIOS are written in JavaScript, a **bare PC** that boots unmodified operating
 systems from disk and CD images, and two **user-space worlds** with no operating system at all —
 **MIRAGE-LINUX** (i386 Linux programs, the kernel's system calls in JavaScript) and **MIRAGE-WIN32**
-(Windows programs, every DLL they import in JavaScript). It runs in the browser and, headless, in Node. The emulator has **no
+(Windows programs, every DLL they import in JavaScript). A second core, **`cpu64`**, runs x86-64 code: the same
+worlds at 64 bits (x86-64 Linux programs, **MIRAGE-WIN64**, macOS command-line programs) and the bare PC's long
+mode. It runs in the browser and, headless, in Node. The emulator has **no
 WebAssembly** in it: the design bet is that readable emitted JavaScript, handed to the engine's own JIT,
 is a fast enough back end. WebAssembly is only a guest's: MIRAGE-LINUX runs WASI modules as processes
 beside the x86 ones, the browser's engine executing them (`wasi.js`), and its `node` is made in JavaScript
@@ -60,7 +62,38 @@ the real ones, and the trap lands in the JavaScript function. The graphics thems
 [PRISM](https://github.com/jfrelat-lab/prism)'s (`vendor/prism`, a submodule): its `gl.js` (OpenGL
 and GLSL) and `d3d9.js` (Direct3D 9's device model, HLSL translated to GLSL ES), drawn by WebGL2.
 
-## File map (`src/`, about 22,000 lines)
+The 64-bit worlds are built the same way on `cpu64`, a core of its own (its decoder, interpreter and block
+recompiler), not a mode of `cpu.js`:
+
+| | x86-64 Linux | MIRAGE-WIN64 | macOS |
+|---|---|---|---|
+| Entry | `cpu64/linux64.js` (`tools/linux/run.mjs`, the Linux page) | `win64/index.js` | `macos/darwin.js` |
+| Loads | a static or dynamic ELF64 | a PE32+ `.exe` (`win64/pe64.js`) | a Mach-O executable (`macos/macho.js`) |
+| The system | SYSCALL renumbered onto `linux.js`'s i386 table: one kernel for both widths | `linux.js`'s processes; x64 SEH, threads (`win64/`) | `linux64.js`'s threads; libSystem in JavaScript (`macos/ls-*.js`) |
+| Libraries | the image's own, or `hle/` at 64 bits (`elfso64.js`, `x11-64.js`, `gl64.js`) | `win32/`'s tables through the x64 calling convention (`win64/abi.js`, `dll64.js`) | libSystem only |
+
+The bare PC with the `x86-64` profile starts on the 32-bit core (real and protected mode, its BIOS and
+devices) and hands the CPU to `cpu64` at the far jump into a 64-bit code segment (`cpu64/pclong.js`).
+
+## Layers
+
+Each layer imports only from the ones below it; `tools/test.js` reads every import of `src/` and fails
+otherwise.
+
+1. **The engine**: `cpu.js`, `cpuid.js`, `recompiler.js`, `memory.js`, `machine.js`, `fpu.js`, `mmx.js`,
+   `sse.js`, `cpu-profile.js`, `mem-strategy.js`, `derail.js`, `f80.js`. It knows no world, with one exception:
+   `machine.js` knows EMS's segment (`ems.js`) to tell a service trap from guest code.
+2. **`cpu64/`**: the engine's shared pieces (`cpuid.js`, the 80-bit arithmetic of `f80.js`) and, for its PCs, the 8259
+   and the UART; nothing of the worlds.
+3. **The PC's devices and BIOS**, then **the worlds**: DOS, `linux.js`, `wasi.js`, `node/`, `hle/`, `win32/`,
+   `win64/`, `macos/`. A world may use another's machinery (MIRAGE-WIN32 runs on `linux.js`'s processes,
+   MIRAGE-WIN64 on `win32/`'s tables).
+4. **The pages** (`main.js`, `ui.js`, `bootpc.js`, `linuxrun.js`...): the only files that touch the DOM.
+
+What the two cores share, and what they do not: the system calls (one table, `linux.js`), CPUID and the x87's
+80-bit arithmetic (`f80.js`) are shared; the decoders, the recompilers and the SSE/MMX operations exist twice.
+
+## File map (`src/`)
 
 **The engine** — no DOM, identical in Node and in the browser.
 
@@ -109,6 +142,24 @@ and GLSL) and `d3d9.js` (Direct3D 9's device model, HLSL translated to GLSL ES),
 | `win32/api.js` | kernel32, user32, gdi32, winmm (waveOut), msvcrt, lz32, ntdll, opengl32 (XP's 368 ordinals) and glu32. |
 | `win32/d3d9.js` | d3d9.dll and d3dx9_24..43.dll: the COM objects and their vtables in guest memory, each method reading what it points to and handing it to the device model (PRISM's `d3d9.js` in a page, `recordD3D9()` headless). |
 | `win32/truetype.js`, `win32/textmesh.js`, `win32/fonts.js` | A TrueType font's outlines as GDI's `GGO_NATIVE` gives them; D3DXCreateText's mesh from them (Wine's algorithm); the fonts an image names, found in the page (the visitor's, or DejaVu Sans). |
+
+**The 64-bit core and its worlds** — `cpu64/`, `win64/`, `macos/`.
+
+| File | Role |
+|---|---|
+| `cpu64/decode.js`, `cpu64/cpu.js`, `cpu64/alu.js` | The x86-64 decoder, the interpreter over its op records, and 8- to 64-bit arithmetic without BigInt. |
+| `cpu64/rec.js` | The block recompiler for cpu64: the decoder's op records turned into JavaScript. |
+| `cpu64/sse.js`, `sse4.js`, `sse42.js`, `mmx.js`, `x87.js`, `x87d.js` | SSE to SSE4.2 and POPCNT; MMX; the x87 in 80-bit precision (exact) or in doubles (the default). |
+| `cpu64/system.js`, `paging.js`, `pc64.js`, `pclong.js` | System mode for a 64-bit kernel; physical memory and paging; a 64-bit PC; the 32-bit PC handing over at the long-mode jump. |
+| `cpu64/linux64.js` | x86-64 Linux user space: ELF64 loading, SYSCALL onto `linux.js`'s table, threads. |
+| `win64/` | MIRAGE-WIN64: PE32+ loading, 64-bit DLLs made here, the x64 calling convention, SEH, threads. |
+| `macos/` | Mach-O loading and libSystem in JavaScript (stdio, memory, processes, signals, threads). |
+
+The Win32 tables beyond `api.js`: `classic.js` (Windows 95 applications of the MFC years), `modern.js` and
+`ucrt.js` (programs of the 2010s and their C runtime), `mingw.js`, `comctl.js`, `wm.js` (the window manager),
+DirectX (`ddraw.js`, `d3d7.js`, `d3d9.js`, `d3d11.js`, `dinput.js`, `dsound.js`, `dmusic.js`), `glide.js` and
+`sdl2.js`. `hle/` adds libX11, libXext, libXi and GLX (`x11.js`, `x11-more.js`, `xinput.js`, on PRISM's x11.js
+and glx.js), and 3dfx's Mesa (`fxmesa.js`).
 
 **The browser** — the only files that touch the DOM.
 

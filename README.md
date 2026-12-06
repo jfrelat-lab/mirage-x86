@@ -35,6 +35,7 @@ The emulator has no WebAssembly in it (it runs WebAssembly programs, though: bel
 
 - **Windows with no Windows**: id Software's WinQuake, GLQuake and the Quake II demo (software and OpenGL), and Elevated, Ergon and thirteen more 4K and 1K intros, their Win32, GDI, OpenGL and Direct3D 9 in JavaScript.
 - **Linux with no kernel**: Debian 12's bash, id's DOOM and Quake, XFree86 3.3; gcc 2.7.2 builds DOOM inside it.
+- **64-bit too**: x86-64 Linux programs (musl and glibc, Docker's amd64 images), Windows x64 programs (OpenTyrian, Chocolate Doom) and macOS command-line programs (Mach-O, libSystem in JavaScript) on a second CPU core, `cpu64`; the bare PC hands over to it at the long-mode jump (memtest86+, Tiny Core 64).
 - **WebAssembly and JavaScript programs as Linux processes**: a WASI module, or a Node.js script on MIRAGE's own `node`, runs beside the x86 binaries, on the same kernel, files and pipes; CPython's own WASI build gives a Python prompt in the page.
 - **Checked, not assumed**: gcc's 1,586 torture tests print what Docker prints (all but one); 44 programs pinned pixel for pixel.
 - **450 million x86 instructions a second** on Dhrystone, as JavaScript.
@@ -54,11 +55,12 @@ MIDI, enough to boot Windows 95 and 98 from their own disks).
 | | Reaches |
 |---|---|
 | Windows programs (MIRAGE-WIN32) | WinQuake and GLQuake (1997), Quake II (1998); 15 of the scene's 4K and 1K intros, 2007–2017, OpenGL and Direct3D 9 |
-| Linux programs (MIRAGE-LINUX) | Debian 12, XFree86 3.3 and its clients, DOOM and Quake, Mesa, the scene's Linux intros; WebAssembly programs built for WASI (CPython 3.15); Node.js scripts on an HLE `node` |
+| Linux programs (MIRAGE-LINUX) | Debian 12, XFree86 3.3 and its clients, DOOM and Quake, Mesa, Blender 2.49 (Xlib, GLX and OpenGL in JavaScript, no X server), the scene's Linux intros; WebAssembly programs built for WASI (CPython 3.15); Node.js scripts on an HLE `node` |
+| 64-bit programs (`cpu64`) | x86-64 Linux programs and Docker's amd64 images; Windows x64 programs (MIRAGE-WIN64); macOS command-line programs |
 | DOS | games and demos in real mode, with EMS/XMS and DOS extenders |
-| Operating systems (bare PC) | Windows 3.0 to ME, NT 3.51 and 2000 to the desktop, BeOS 5, Linux 2.2 and 2.4, QNX, KolibriOS, OpenBSD, NetBSD, FreeDOS |
+| Operating systems (bare PC) | Windows 3.0 to ME, NT 3.51 and 2000 to the desktop, BeOS 5, Linux 2.2 and 2.4, QNX, KolibriOS, OpenBSD, NetBSD, FreeDOS; ReactOS with ACPI on (`?acpi=1`); memtest86+ and Tiny Core 64 on the x86-64 profile |
 
-Not yet: Windows XP and later, ReactOS, Haiku, networking, 64-bit. Per-title status is in
+Not yet: Windows XP and later, Haiku, networking, a 64-bit OS beyond a shell (no APIC). Per-title status is in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), what fails and why in [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
 ## How fast
