@@ -2668,6 +2668,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     45: (addr) => {                                                        // brk
       if (addr === 0 || addr < lx.brkStart) return lx.brk;
       if (addr > lx.brk) mapRange(lx.brk, addr, true);
+      // A shrink gives back the whole pages above the new break, as Linux's do_munmap: grown again, they
+      // are new and zero. glibc's calloc counts on it (MORECORE_CLEARS) and clears only what it had in use;
+      // kept, they held a freed buffer's bytes -- Blender's render tiles showed the previous tile's pixels.
+      else if (addr < lx.brk) unmapRange(Math.ceil(addr / PAGE) * PAGE, Math.ceil(lx.brk / PAGE) * PAGE);
       lx.brk = addr; return lx.brk;
     },
     192: (addr, len, prot, flags, fd, pgoff) => {                          // mmap2

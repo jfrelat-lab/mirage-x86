@@ -4970,6 +4970,19 @@ await (async () => { let got;
     got = out.trim();
   } catch (e) { got = e.message.slice(0, 80); }
   eq('Linux: a page unmapped and mapped again at its address is the new page, not a stale TLB entry\'s', got, '7f 33 00 55 66'); })();
+// brk: the break lowered and raised again gives zero pages above the old one, as Linux's do_munmap leaves them;
+// the page the break falls in keeps its bytes. glibc's calloc clears only what it had in use (MORECORE_CLEARS):
+// Blender 2.49's render showed a previous tile's pixels in its empty tiles.
+await (async () => { let got;
+  try { const { guestMemory } = await import('../src/hle/memory.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), m = guestMemory(lx, mc.mem);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const b = lx.SYS[45](0); lx.SYS[45](b + 0x4000);
+    m.w32(b + 0x10, 0x11111111); m.w32(b + 0x2000, 0x22222222); m.w32(b + 0x3ff0, 0x33333333);
+    lx.SYS[45](b + 0x20); const back = lx.SYS[45](b + 0x4000);
+    got = [back === b + 0x4000, m.r32(b + 0x10).toString(16), m.r32(b + 0x2000), m.r32(b + 0x3ff0)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('Linux: brk lowered then raised gives zero pages above the lower break', got, 'true 11111111 0 0'); })();
 // tools/linux/sse.asm: SSE and SSE2 on fixed operands -- arithmetic, logic, compares, conversions,
 // shuffles, unpacks, shifts and moves in single and double precision and on integers, with NaNs
 // (propagated quiet, the default one negative), signed zeros, ties to even and the integer
