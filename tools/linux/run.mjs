@@ -119,10 +119,11 @@ if (SHOT) {
     if (!last && mc.cpu.cycles < next) return;
     const t = last ? 'end' : Math.round(next / SEC); if (!last) next += STEP;
     let W, H, rgb;
-    if (lx.xframe) {                             // an X window on MIRAGE's libX11: its 8-bit frame through its palette
+    if (lx.xframe) {                             // an X window on MIRAGE's libX11: its 8-bit frame through its palette, or its pixels
       const f = lx.xframe, at = (p) => mc.mem.u8[lx.phys(p)] ?? 0;
       W = f.width; H = f.height; rgb = new Uint8Array(W * H * 3);
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = at(f.data + y * f.bpl + x) * 3, o = (y * W + x) * 3; rgb[o] = f.palette[c]; rgb[o + 1] = f.palette[c + 1]; rgb[o + 2] = f.palette[c + 2]; }
+      if (f.rgba) for (let i = 0; i < W * H; i++) { rgb[i * 3] = f.rgba[i * 4 + 2]; rgb[i * 3 + 1] = f.rgba[i * 4 + 1]; rgb[i * 3 + 2] = f.rgba[i * 4]; }   // drawn with requests: the window's BGRA pixels
+      else for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = at(f.data + y * f.bpl + x) * 3, o = (y * W + x) * 3; rgb[o] = f.palette[c]; rgb[o + 1] = f.palette[c + 1]; rgb[o + 2] = f.palette[c + 2]; }
     } else {
       v.frame = 16; v.render();                  // as tools/v86/bootshot.mjs: v.u32 holds the picture
       W = v.imgW; H = v.imgH; rgb = new Uint8Array(W * H * 3);

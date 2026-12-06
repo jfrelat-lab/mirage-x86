@@ -194,9 +194,11 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const sdlIn = hle && m.hle && m.hle.includes('sdl12') && hle.backend.events ? hle.backend : null;
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
   // An X program on MIRAGE's libX11 (machine.hle "x11", src/hle/x11.js) gets them as KeyPress and KeyRelease,
-  // its keycodes PC scan codes as PRISM's Xlib has them (an E0 prefix dropped: the arrows are 48h, 50h...).
+  // XFree86's keycodes (the E0 keys among them); a key wakes a program waiting in XNextEvent.
   const xIn = hle && m.hle && m.hle.includes('x11') && hle.backend.xkeys ? hle.backend.xkeys : null;
-  const toX = (codes) => { for (const c of codes) if (c !== 0xe0) xIn.push({ down: !(c & 0x80), scan: c & 0x7f, ascii: 0 }); };
+  const xPush = xIn && (await import('./hle/x11.js')).xKeys(xIn);
+  const toX = (codes) => { xPush(codes); mc.blocked = false; };
+  const xMouse = xIn && hle.backend.xmouse;
   const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn ? { length: 0, shift() {}, push() {} } : typed,
     pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
   if (!term) keyboard.attach(window, { text: canvas });              // and text that comes without keys (pasted, composed); a page terminal takes its own
@@ -215,7 +217,16 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   };
   const wbtn = (ev) => [0, 2, 1][ev.button] ?? 0;
   const sdlButton = (ev) => [1, 2, 3][ev.button] ?? 1;                   // SDL_BUTTON_LEFT, MIDDLE, RIGHT
+  // An X program's pointer (src/hle/x11.js) is the visitor's over its window, free, until the program grabs
+  // it (XGrabPointer, DGA's mouse: Quake's aim): then a click locks it and its moves go as deltas.
+  const xButtons = (ev, down) => { const b = btn(ev.button) || (ev.button === 1 ? 4 : 0); xMouse.buttons = down ? xMouse.buttons | b : xMouse.buttons & ~b; mc.blocked = false; };
+  const xAt = (ev) => { const [X, Y] = screenPoint(ev); xMouse.x = X; xMouse.y = Y; mc.blocked = false; };
   const onDown = (ev) => {
+    if (xMouse) {
+      if (hle.backend.xgrabbed() && !locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
+      if (!locked()) xAt(ev);
+      xButtons(ev, true); ev.preventDefault(); return;
+    }
     if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mousedown', button: sdlButton(ev), x: X, y: Y }); ev.preventDefault(); return; }
     if (w32in && !locked()) {
       if (w32in.captures()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
@@ -225,12 +236,18 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons |= btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), true); else lx.mouseInput(0, 0, buttons); ev.preventDefault();
   };
   const onUp = (ev) => {
+    if (xMouse) { if (!locked()) xAt(ev); xButtons(ev, false); return; }
     if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mouseup', button: sdlButton(ev), x: X, y: Y }); return; }
     if (w32in && !locked()) { w32in.mouseAt(...screenPoint(ev)); w32in.mouseButton(wbtn(ev), false); return; }
     if (!locked()) return;
     buttons &= ~btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), false); else lx.mouseInput(0, 0, buttons);
   };
   const onMove = (ev) => {
+    if (xMouse) {
+      if (locked()) { xMouse.dx += ev.movementX; xMouse.dy += ev.movementY; mc.blocked = false; }
+      else if (ev.target === canvas || xMouse.buttons) xAt(ev);
+      return;
+    }
     if (sdlIn) { if (ev.target === canvas) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mousemove', x: X, y: Y }); } return; }
     if (w32in && !locked()) { if (ev.target === canvas || ev.buttons) w32in.mouseAt(...screenPoint(ev)); return; }
     if (locked() && (ev.movementX || ev.movementY)) { if (w32in) w32in.mouseMove(ev.movementX, ev.movementY); else lx.mouseInput(ev.movementX, ev.movementY, buttons); }
@@ -301,6 +318,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     const d0 = performance.now();
     const glFrame = hle && hle.frame(), cr = glFrame && w32wm && w32wm.clientRect();
     if (w32in && locked() && !w32in.captures()) document.exitPointerLock();   // the program let the mouse go
+    if (xMouse && locked() && !hle.backend.xgrabbed()) document.exitPointerLock();
     if (cr) {                                                            // a framed Windows window: the screen, WebGL's picture in its client area
       // The desktop converted again only when the window manager changed it (or the canvas is not its size).
       const v = w32wm.version ? w32wm.version() : -1;

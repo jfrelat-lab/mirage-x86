@@ -47,8 +47,9 @@ export function demoLump(tics) {
   return Uint8Array.from(b);
 }
 
-const DOOM = '/usr/src/linuxdoom-1.10/linux/linuxxdoom', Q2 = '/usr/games/quake2/quake2';
-const SERVER = 'XF86_SVGA :0 >/dev/null 2>&1 & while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; sleep 2; DISPLAY=unix:0 twm & sleep 4;';
+const DOOM = '/usr/src/linuxdoom-1.10/linux/linuxxdoom', Q2 = '/usr/games/quake2/quake2', XC = 'linux/xcontrib-1997';
+const BARE = 'XF86_SVGA :0 >/dev/null 2>&1 & while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; sleep 2;';
+const SERVER = `${BARE} DISPLAY=unix:0 twm & sleep 4;`;
 const CASES = {
   doom: {
     image: 'linux/doom-x11', exe: DOOM, w: 320, h: 200, frames: 350,
@@ -72,7 +73,75 @@ const CASES = {
     gl: true, image: 'linux/quake2-x11-1998', refImage: 'linux/quake2-gl-1998', exe: Q2, frames: 100,
     cmd: (ref) => `cd /usr/games/quake2; DISPLAY=unix:0 exec ${Q2} +set vid_ref ${ref ? 'gl' : 'glx'} +set gl_driver libGL.so +set gl_mode 1 +set cd_nocd 1 +set s_initsound 0 +set fixedtime 100`,
   },
+  // The keyboard as the server has it: xmodmap's keymap, modifier map and pointer map, the same text.
+  xmodmap: {
+    image: XC, exe: '/usr/X11R6/bin/xmodmap', text: true,
+    cmd: (server) => `${server ? SERVER : ''} export DISPLAY=unix:0; xmodmap -pke; xmodmap -pm; xmodmap -pp; echo XDONE`,
+    done: (t) => t.includes('XDONE'),
+  },
+  // Keys and the mouse, as xev prints their events: keycodes, keysyms, the modifiers and buttons held,
+  // what XLookupString composes, where the pointer was (from the first event's place). And xev waits
+  // for them: the HLE run idle between two, not drawing Expose after Expose.
+  xev: {
+    image: XC, exe: '/usr/X11R6/bin/xev', events: true,
+    cmd: (server) => `${server ? SERVER : ''} export DISPLAY=unix:0; exec xev -geometry 600x500+0+0`,
+    drive: async ({ advance, input, server, started }) => {
+      advance(3e9, started);
+      const waited = advance(server ? 150e6 : 300e6);
+      for (const s of XEV_INPUT) { if (s.m) input.mouse(...s.m); else input.keys(s); advance(40e6); }
+      // xev's stdout is a pipe's: a block at a time. Spaces until the events above are all out.
+      for (let i = 0; i < 40; i++) { input.keys([0x39]); advance(5e6); input.keys([0xb9]); advance(5e6); }
+      return waited;
+    },
+  },
+  // ico: a polyhedron drawn with XDrawSegments (wireframe) on a window, bouncing; compared in colours.
+  // No window manager: the window where its geometry says, the root's weave all around it. A second
+  // between two frames (-sleep 1): the server has drawn each one before the next, every frame is seen.
+  ico: {
+    image: XC, exe: '/usr/X11R6/bin/ico', w: 400, h: 300, frames: 100, rgb: true,
+    cmd: (server) => `${server ? BARE : ''} export DISPLAY=unix:0; exec ico -sleep 1 -geometry 400x300+0+0`,
+    stopAt: (n) => n + 3,                // and the weave, the window cleared
+  },
 };
+// Keys (set-1 scan codes) and mouse moves ({ m: [dx, dy, buttons] }, small enough for no acceleration):
+// a, Shift+a, Up (E0), Ctrl+c, the keypad's 8, Caps Lock then q, a click with a drag, the right button.
+const XEV_INPUT = [[0x1e], [0x9e], [0x2a], [0x1e], [0x9e], [0xaa], [0xe0, 0x48], [0xe0, 0xc8], [0x1d], [0x2e], [0xae], [0x9d], [0x48], [0xc8],
+  [0x3a], [0xba], [0x10], [0x90], [0x3a], [0xba], { m: [2, 1, 0] }, { m: [0, 0, 1] }, { m: [1, 1, 1] }, { m: [0, 0, 0] }, { m: [0, 0, 2] },
+  { m: [0, 0, 0] }, { m: [-1, -2, 0] }];
+
+/** xev's input events, each as one line: type, place from the first one's, state, keycode and keysym or button, characters. */
+function xevEvents(text) {
+  const out = [];
+  let x0 = null, y0 = null;
+  for (const block of text.split('\n\n')) {
+    const type = /^\s*(KeyPress|KeyRelease|ButtonPress|ButtonRelease|MotionNotify) event/.exec(block);
+    if (!type) continue;
+    const at = /\((-?\d+),(-?\d+)\), root:/.exec(block), st = /state (0x[0-9a-f]+)/.exec(block);
+    if (!at || !st || (/^Key/.test(type[1]) && !/characters:.*"/.test(block)) || !/same_screen/.test(block)) continue;                            // cut where the pipe was last written
+    if (x0 === null) { x0 = +at[1]; y0 = +at[2]; }
+    const key = /keycode (\d+) \(keysym (0x[0-9a-f]+), ([^)]*)\)/.exec(block), button = /button (\d+)/.exec(block);
+    const chars = /XLookupString gives (\d+) characters:\s+"([^]*)"/.exec(block);
+    out.push([type[1], `${at[1] - x0},${at[2] - y0}`, st[1], key ? key.slice(1).join(' ') : button ? `button ${button[1]}` : '',
+      chars ? `${chars[1]} ${JSON.stringify(chars[2])}` : ''].join(' ').trim());
+  }
+  return out;
+}
+
+/** BGRA pixels as RGB of six bits a component, as a VGA DAC holds them. */
+function rgb6(bgra, w, h) {
+  const o = new Uint8Array(w * h * 3);
+  for (let i = 0; i < w * h; i++) { o[i * 3] = bgra[i * 4 + 2] >> 2; o[i * 3 + 1] = bgra[i * 4 + 1] >> 2; o[i * 3 + 2] = bgra[i * 4] >> 2; }
+  return o;
+}
+/** A window of an 8-bit framebuffer through the DAC's palette (six bits a component). */
+function rgb6fb(fb, pitch, win, w, h, dac) {
+  const o = new Uint8Array(w * h * 3);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const k = fb[(win.y + y) * pitch + win.x + x] * 3, i = (y * w + x) * 3;
+    o[i] = dac[k] & 63; o[i + 1] = dac[k + 1] & 63; o[i + 2] = dac[k + 2] & 63;
+  }
+  return o;
+}
 const ENV = ['PATH=/usr/X11R6/bin:/usr/bin:/bin:/sbin', 'HOME=/root', 'LANG=C', 'TERM=linux'];
 
 /** One run of `c`: `server` false for the HLE libraries, true for XFree86 3.3 on the Cirrus. `ref`: the HLE run's frames (the window is found by them). */
@@ -85,19 +154,29 @@ async function run(c, root, n, server, ref) {
   lx.host = hostOver(root);
   lx.epoch = 1700000000;
   lx.hz = 100;
-  for (const [p, b] of Object.entries(c.files(n))) lx.addFile(p, b);
+  for (const [p, b] of Object.entries(c.files ? c.files(n) : {})) lx.addFile(p, b);
   const gm = guestMemory(lx, mc.mem), frames = [];
   let last = null;
   const keep = (px, cycles) => {
     const hash = createHash('sha1').update(px).digest('hex');
-    if (hash !== last) { frames.push({ hash, cycles, px: server ? null : px }); last = hash; }
+    if (hash !== last) { frames.push({ hash, cycles, px: server && !c.rgb ? null : px }); last = hash; }
   };
+  // The keyboard and the mouse: the console's and /dev/mouse's for the server; for the HLE run, the
+  // channels a page gives (src/linuxrun.js), the pointer where the visitor's is, the window under it.
+  const input = { keys: (codes) => lx.keyScancodes(codes), mouse: (dx, dy, b) => lx.mouseInput(dx, dy, b) };
   if (!server) {
     const { installHLE } = await import('../../src/hle/index.js');
     const { prismM } = await import('../../src/hle/prism-gl.js');
-    const { xlib } = await import('../../src/hle/x11.js');
+    const { xlib, xKeys } = await import('../../src/hle/x11.js');
+    const queue = [], pointer = { x: 300, y: 250, buttons: 0 }, push = xKeys(queue);
+    input.keys = (codes) => { push(codes); mc.blocked = false; };
+    input.mouse = (dx, dy, b) => { pointer.x += dx; pointer.y += dy; pointer.buttons = b; mc.blocked = false; };
     const X = await xlib(lx, mc.mem, prismM(lx, mc.mem), {
+      keyboard: { pending: () => queue.length, next: () => queue.shift() || null },
+      mouse: { state: () => pointer.buttons, take: () => ({ dx: 0, dy: 0 }), position: () => ({ x: pointer.x, y: pointer.y }) },
       onFrame: (f) => {
+        // The window cleared before the first image (its map) is no frame of a program that puts images.
+        if (f.rgba) { if (c.rgb) keep(rgb6(f.rgba, f.width, f.height), mc.cpu.cycles); return; }
         const px = new Uint8Array(f.width * f.height);
         for (let y = 0; y < f.height; y++) px.set(gm.bytes(f.data + y * f.bpl, f.width), y * f.width);
         keep(px, mc.cpu.cycles);
@@ -106,42 +185,61 @@ async function run(c, root, n, server, ref) {
     });
     for (const f of installHLE(lx, mc.mem, mc.cpu, X.libs, {})) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
   }
-  let pid = -1, execAt = 0, win = null;
+  let pid = -1, xpid = -1, execAt = 0, win = c.win || null;
   const exec = lx.SYS[11];
-  lx.SYS[11] = (path, ...a) => { if (gm.str(path) === c.exe) { pid = lx.pid; execAt = mc.cpu.cycles; } return exec(path, ...a); };
-  if (server) {
+  lx.SYS[11] = (path, ...a) => { const s = gm.str(path); if (s === c.exe) { pid = lx.pid; execAt = mc.cpu.cycles; } else if (s.endsWith('/XF86_SVGA')) xpid = lx.pid; return exec(path, ...a); };
+  if (server && c.w) {
     // The server's picture: the window in the Cirrus's framebuffer, taken each time the program writes
     // to its connection -- by then the server has drawn the frame before (the client waited for its
     // ShmCompletion, or XSync's reply). Until the window is found, the whole framebuffer is kept.
+    // A program that draws with requests (c.rgb) is compared in colours: the DAC's six bits a component.
     const pending = [];
     const cut = (fb, pitch, cycles) => {
+      if (c.rgb) { keep(rgb6fb(fb, pitch, win, c.w, c.h, mc.bios.dac), cycles); return; }
       const px = new Uint8Array(c.w * c.h);
       for (let y = 0; y < c.h; y++) px.set(fb.subarray((win.y + y) * pitch + win.x, (win.y + y) * pitch + win.x + c.w), y * c.w);
       keep(px, cycles);
     };
     const take = () => {
       const v = mc.vbe;
-      if (lx.pid !== pid || !v || v.bpp !== 8) return;
+      if (!v || v.bpp !== 8 || (c.rgb ? lx.pid !== xpid || !execAt : lx.pid !== pid)) return;
       const fb = mc.mem.u8.subarray(v.base, v.base + v.pitch * v.height);
-      if (!win) win = locate(fb, v.pitch, c, ref);
+      if (!win) win = c.rgb ? locateBlank(fb, v.pitch, v.width, v.height, c.w, c.h, mc.bios.dac) : locate(fb, v.pitch, c, ref);
       if (!win) { if (pending.length < 400) pending.push({ fb: fb.slice(), cycles: mc.cpu.cycles }); return; }
       for (const p of pending.splice(0)) cut(p.fb, v.pitch, p.cycles);
       cut(fb, v.pitch, mc.cpu.cycles);
     };
-    for (const k of [4, 146]) { const f = lx.SYS[k]; lx.SYS[k] = (...a) => { take(); return f(...a); }; }
+    // A program that draws with requests does not wait for the server: its picture is taken when the
+    // server has done all it read, going back to select().
+    for (const k of c.rgb ? [82, 142] : [4, 146]) { const f = lx.SYS[k]; lx.SYS[k] = (...a) => { take(); return f(...a); }; }
   }
   lx.chdir('/');
   lx.load(lx.readFile('/bin/sh'), ['/bin/sh', '-c', c.cmd(server)], ENV);
-  const SEC = mc.cyclesPerSecond || 1e8, LIMIT = 4000 * SEC, stop = c.stopAt(n);
+  const SEC = mc.cyclesPerSecond || 1e8, LIMIT = 4000 * SEC, stop = c.stopAt ? c.stopAt(n) : Infinity;
+  const text = () => new TextDecoder().decode(Uint8Array.from(out));
   const t0 = performance.now();
-  while (!lx.done && mc.cpu.cycles < LIMIT && frames.length < stop) mc.runSlice(200000);
-  const text = new TextDecoder().decode(Uint8Array.from(out));
+  /** Runs `cycles` more instructions at most, until `until()`; 'idle' when (the HLE run) the program waits for input. */
+  const advance = (cycles = Infinity, until = () => false) => {
+    // A step's bound is its own: an idle server's clock jumps to its next timeout (the screen saver's 600 s).
+    const end = cycles === Infinity ? LIMIT : mc.cpu.cycles + cycles;
+    while (!lx.done && mc.cpu.cycles < end && frames.length < stop && !until()) {
+      const at = mc.cpu.cycles;
+      mc.runSlice(200000);
+      if (mc.blocked && (!server || mc.cpu.cycles === at)) return 'idle';     // the server's clock goes on to its next timeout
+    }
+    return lx.done ? 'done' : 'more';
+  };
+  let idle = null;
+  if (c.drive) idle = await c.drive({ advance, input, text, server, started: () => execAt > 0 });
+  else idle = advance(Infinity, c.done ? () => c.done(text()) : undefined);
   if (mc.rec.reset) mc.rec.reset();              // one machine at a time: the next one runs at full speed
-  if (server) {                                   // the window before the program drew in it
+  if (server && c.rgb && SHOTS) for (const [i, f] of frames.entries()) if (i % 20 === 0) shotRGB6(f.px, c.w, c.h, `${c.name}-server-${String(i).padStart(4, '0')}`);
+  if (!server && c.rgb && SHOTS) for (const [i, f] of frames.entries()) if (i % 20 === 0) shotRGB6(f.px, c.w, c.h, `${c.name}-hle-${String(i).padStart(4, '0')}`);
+  if (server && c.w && ref && !c.rgb) {                  // the window before the program drew in it
     const known = new Set(ref.map((f) => f.hash));
     while (frames.length && !known.has(frames[0].hash)) frames.shift();
   }
-  return { frames, execAt, text, cycles: mc.cpu.cycles, host: (performance.now() - t0) / 1000, win };
+  return { frames, execAt, text: text(), cycles: mc.cpu.cycles, host: (performance.now() - t0) / 1000, win, idle };
 }
 
 /** A GL run of `c`: `ref` false for ref_glx on MIRAGE's libX11 and libGL (GLX), true for ref_gl on fxMesa. Frames as RGBA. */
@@ -213,6 +311,30 @@ async function shot(px, pal, w, h, name) {
   writePNG(`${SHOTS}/${name}.png`, rgb, w, h, 1);
 }
 
+// Where a window of w x h is: a black rectangle of exactly that size, a few of its pixels perhaps drawn
+// already, its edges not black (the root's weave, a frame's border) or the screen's.
+function locateBlank(fb, pitch, W, H, w, h, dac) {
+  const black = (x, y) => { const k = fb[y * pitch + x] * 3; return !(dac[k] & 63) && !(dac[k + 1] & 63) && !(dac[k + 2] & 63); };
+  for (let y = 0; y + h <= H; y++) {
+    for (let x = 0; x + w <= W; x++) {
+      // Just outside it, along each side, something not black (a weave is black every other pixel).
+      const edge = (x0, y0, dx, dy) => { for (let i = 0; i < 4; i++) if (!black(x0 + i * dx, y0 + i * dy)) return true; return false; };
+      if (!black(x, y) || (x && !edge(x - 1, y, 0, 1)) || (y && !edge(x, y - 1, 1, 0))) continue;
+      if ((x + w < W && !edge(x + w, y, 0, 1)) || (y + h < H && !edge(x, y + h, 1, 0))) continue;
+      let miss = 0, n = 0;
+      for (let yy = y; yy < y + h; yy += 7) for (let xx = x; xx < x + w; xx += 7) { n++; if (!black(xx, yy)) miss++; }        // its lines may be drawn already
+      if (miss < n / 50 && black(x + w - 1, y + h - 1)) return { x, y };
+    }
+  }
+  return null;
+}
+
+async function shotRGB6(px, w, h, name) {
+  const { mkdirSync } = await import('node:fs'), { writePNG } = await import('../frame.mjs');
+  mkdirSync(SHOTS, { recursive: true });
+  writePNG(`${SHOTS}/${name}.png`, px.map((v) => v << 2), w, h, 1);
+}
+
 async function shotRGBA(px, w, h, name) {
   const { mkdirSync } = await import('node:fs'), { writePNG } = await import('../frame.mjs');
   mkdirSync(SHOTS, { recursive: true });
@@ -257,6 +379,33 @@ for (const name of names.length ? names : Object.keys(CASES)) {
     }
     continue;
   }
+  if (c.text || c.events) {
+    const r = { hle: await run(c, root, n, false) };
+    if (!has('hle')) r.server = await run(c, root, n, true);
+    if (VERBOSE || has('hle')) console.log(r.hle.text);
+    if (c.text) {
+      const strip = (t) => t.replace(/XDONE[^]*$/, '');
+      const ok = !r.server || strip(r.hle.text) === strip(r.server.text);
+      console.log(`${name}: ${strip(r.hle.text).split('\n').length} lines${r.server ? `, ${ok ? 'the same as' : 'NOT the same as'} the server's` : ''}`);
+      if (!ok) { const a = strip(r.hle.text).split('\n'), b = strip(r.server.text).split('\n'); for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) console.log(`  line ${i + 1}\n    hle:    ${JSON.stringify(a[i])}\n    server: ${JSON.stringify(b[i])}`); failed = true; }
+      continue;
+    }
+    // Events: those the input made, in order, as the server's; and the HLE run waited for them.
+    const H = xevEvents(r.hle.text), S = r.server ? xevEvents(r.server.text) : null, want = XEV_INPUT.length;
+    const exposes = (t) => (t.match(/^Expose event/gm) || []).length;
+    console.log(`${name} hle: ${H.length} input events, ${exposes(r.hle.text)} Expose; idle while it waited: ${r.hle.idle === 'idle' ? 'yes' : 'NO'} (${M(r.hle.cycles)} M instructions in all)`);
+    if (r.hle.idle !== 'idle' || exposes(r.hle.text) > 2) failed = true;
+    if (S) {
+      const k = Math.min(H.length, S.length), same = H.slice(0, k).every((e, i) => e === S[i]);
+      console.log(`${name}: ${k} input events compared, ${same && k >= want ? 'the same as' : 'NOT the same as'} the server's`);
+      if (VERBOSE) console.log(S.join("\n"));
+      if (!same || k < want) {
+        failed = true;
+        for (let i = 0; i < Math.min(k, 40); i++) if (H[i] !== S[i]) console.log(`  #${i}\n    hle:    ${H[i]}\n    server: ${S[i]}`);
+      }
+    }
+    continue;
+  }
   const res = {};
   for (const server of has('hle') ? [false] : [false, true]) {
     const k = server ? 'server' : 'hle', r = res[k] = await run(c, root, n, server, res.hle && res.hle.frames), f = r.frames;
@@ -268,7 +417,33 @@ for (const name of names.length ? names : Object.keys(CASES)) {
     if (timed) console.log(`${name} ${k}: ${timed[0]}`);
     if (!f.length) { console.log(r.text.slice(-1500)); failed = true; }
   }
-  if (res.server) {
+  if (res.server && c.rgb) {
+    // Drawn with requests: frame i of the server against frame i of the HLE run, each from the first with
+    // the program's drawing in it (not the server's weave before the window was cleared). ico starts at a
+    // random place (its seed the time), so the picture is compared where it is drawn: from the corner of
+    // what is drawn, the same shape, in the same colours. Pixels differ where the rasterisers break a tie
+    // in a line differently (XFree86's zero-width lines against x11-draw.js's): a few per frame.
+    const drawn = (f) => { let k = 0; for (let i = 0; i < f.px.length; i += 3) if (f.px[i] || f.px[i + 1] || f.px[i + 2]) k++; return k && k < c.w * c.h / 20; };
+    const from = (fs) => fs.slice(Math.max(0, fs.findIndex(drawn))).slice(0, n);
+    const S = from(res.server.frames), H = from(res.hle.frames);
+    const corner = (px) => { let x0 = c.w, y0 = c.h; for (let i = 0; i < c.w * c.h; i++) if (px[i * 3] || px[i * 3 + 1] || px[i * 3 + 2]) { x0 = Math.min(x0, i % c.w); y0 = Math.min(y0, (i / c.w) | 0); } return [x0, y0]; };
+    let same = 0, worst = 0, worstK = -1;
+    for (let k = 0; k < Math.min(S.length, H.length); k++) {
+      const a = S[k].px, b = H[k].px, [ax, ay] = corner(a), [bx, by] = corner(b);
+      const at = (x, y) => (x < c.w && y < c.h ? ((y * c.w + x) * 3) : -1);
+      let d = 0;
+      for (let y = 0; y < c.h - Math.min(ay, by); y++) for (let x = 0; x < c.w - Math.min(ax, bx); x++) {
+        const i = at(ax + x, ay + y), j = at(bx + x, by + y);
+        const p = i < 0 ? 0 : (a[i] << 12) | (a[i + 1] << 6) | a[i + 2], q = j < 0 ? 0 : (b[j] << 12) | (b[j + 1] << 6) | b[j + 2];
+        if (p !== q) d++;
+      }
+      if (!d) same++;
+      if (d > worst) { worst = d; worstK = k; }
+    }
+    console.log(`${name}: ${S.length} frames on the server, ${H.length} in the HLE run; ${same} the same picture where it is drawn, ` +
+      `the others differ in ${worst} pixels at most (${(100 * worst / (c.w * c.h)).toFixed(2)}% of the window${worstK >= 0 ? `, frame ${worstK}` : ''})`);
+    if (S.length < n || H.length < n || worst > c.w * c.h * 0.002) failed = true;
+  } else if (res.server) {
     // Each frame the server showed is one the HLE run put, in the same order, and none is missing: all of
     // them for DOOM (its run ends with the demo), the first n for Quake II (both runs stop after them).
     const H = res.hle.frames.map((f) => f.hash).slice(0, name === 'doom' ? undefined : n);

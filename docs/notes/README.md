@@ -26,6 +26,7 @@ one level up ([ARCHITECTURE](../ARCHITECTURE.md), [COMPATIBILITY](../COMPATIBILI
 | [2026-12-04-recompilers.md](2026-12-04-recompilers.md) | The 32-bit recompiler beside the x86-64 one (rec.js): which of rec.js's techniques would pay here, measured; rotates and multiplies translated inline. |
 | [2026-12-05-ruby.md](2026-12-05-ruby.md) | CRuby 3.4 (Docker Hub i386/ruby:3.4-alpine) on MIRAGE-LINUX: a 31-script corpus against Docker, what it took (MMX SSE2, the exact x87, access, threads' descriptors), speed against Docker and ruby.wasm, irb in the page. |
 | [win64.md](win64.md) | 64-bit Windows programs (PE32+) on cpu64 and the Win32 HLE: the design, the x64 convention both ways, the structures that move, a COFF linker of our own for test programs, the stages and the test targets. |
+| [2026-12-06-x11-hle-input.md](2026-12-06-x11-hle-input.md) | Xlib in JavaScript, the quick wins: XFree86's keycodes and keymap, events with the state a server writes, `XNextEvent` that waits, the page's mouse, drawing requests shown (ico); xmodmap, xev and ico against the real server; PRISM requests 9-18. |
 | [2026-12-05-x11-hle.md](2026-12-05-x11-hle.md) | Xlib and GLX in JavaScript for i386 X programs, no X server: the structures a binary reads through Xlib's macros, MIT-SHM, DOOM and Quake II (ref_softx, ref_glx) frame for frame against XFree86, what PRISM would need, what Xt/Xaw programs would. |
 | [win16-spike.md](win16-spike.md) | A feasibility study: running 16-bit Windows programs directly, without booting Windows. |
 

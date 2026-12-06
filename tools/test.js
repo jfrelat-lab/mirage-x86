@@ -5115,6 +5115,32 @@ await (async () => { let got;
       call('XShmQueryExtension', d), pending, x.r32(ev) === call('XShmGetEventBase', d), X.libs.map((l) => `${l.dir}/${l.soname}`).join(',')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: Xlib in JavaScript as XFree86 3.3 lays it out: Display, Screen, Visual, the XImage functions, MIT-SHM', got, '0 true 3 1 true 320 true 1 1 true /usr/X11R6/lib/libX11.so.6,/usr/X11R6/lib/libXext.so.6'); })();
+// ...and its input as XFree86's server sends it (xev's and xmodmap's output on it, tools/linux/x11-hle.mjs): keycodes
+// the scan code plus 8, Up (E0 48h) 98; the modifiers held before a key in its state, so XLookupString gives "A"
+// for Shift+a; a ButtonPress's state the buttons before it; XNextEvent waiting (lx.BLOCK) when nothing has come,
+// not an idle Expose; and an event the program did not select (XSelectInput) not sent.
+await (async () => { let got;
+  try { const { xlib, xKeys } = await import('../src/hle/x11.js'), { prismM } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const queue = [], push = xKeys(queue), ptr = { x: 10, y: 20, b: 0 };
+    const X = await xlib(lx, mc.mem, prismM(lx, mc.mem), { keyboard: { pending: () => queue.length, next: () => queue.shift() || null },
+      mouse: { state: () => ptr.b, take: () => ({ dx: 0, dy: 0 }), position: () => ({ x: ptr.x, y: ptr.y }) } });
+    const fns = Object.assign({}, ...X.libs.map((l) => l.fns)), names = Object.keys(fns);
+    const x = { ...guestMemory(lx, mc.mem), lx, idOf: (n) => names.indexOf(n) }, call = (n, ...a) => fns[n][1](x, ...a);
+    const d = call('XOpenDisplay', 0), ev = lx.alloc(96), buf = lx.alloc(8), out = [];
+    call('XCreateSimpleWindow', d, call('XRootWindow', d, 0), 0, 0, 64, 48, 0, 0, 0);
+    push([0x1e, 0x9e, 0x2a, 0x1e, 0xe0, 0x48]);
+    for (let i = 0; i < 4; i++) { call('XNextEvent', d, ev); out.push(`${x.r32(ev)}:${x.r32(ev + 52)}:${x.r32(ev + 48)}`); }
+    const n = call('XLookupString', ev, buf, 8, 0); call('XNextEvent', d, ev);
+    out.push(`${n}${String.fromCharCode(x.r8(buf))}`, call('XKeycodeToKeysym', d, 98, 0).toString(16));
+    ptr.b = 1; call('XNextEvent', d, ev); out.push(`${x.r32(ev)}:${x.r32(ev + 52)}:${x.r32(ev + 48)}`);
+    out.push(call('XNextEvent', d, ev) === lx.BLOCK);
+    call('XSelectInput', d, call('XRootWindow', d, 0), 1); push([0x9e]);
+    out.push(call('XPending', d)); got = out.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: Xlib in JavaScript -- XFree86 keycodes, modifiers in the state, XNextEvent waits, events as selected', got,
+    '2:38:0 3:38:0 2:50:0 2:38:1 1A ff52 4:1:1 true 0'); })();
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to

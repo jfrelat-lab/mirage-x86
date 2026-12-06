@@ -129,14 +129,19 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   if (names.includes('x11')) {
     const { xlib } = await import('./x11.js');
     const m = guestMemory(lx, mem), keys = [];
+    // The page's pointer (src/linuxrun.js): where it is over the window, and how far it moved while locked.
+    const mouse = { x: 0, y: 0, dx: 0, dy: 0, buttons: 0 };
     let canvas = null, image = null;
     X = await xlib(lx, mem, M, {
       keyboard: { pending: () => keys.length, next: () => keys.shift() || null },
+      mouse: { state: () => mouse.buttons, take: () => { const d = { dx: mouse.dx, dy: mouse.dy }; mouse.dx = mouse.dy = 0; return d; }, position: () => ({ x: mouse.x, y: mouse.y }) },
       onFrame: (f) => {
         if (typeof OffscreenCanvas === 'undefined') return;
         if (!canvas || canvas.width !== f.width || canvas.height !== f.height) { canvas = new OffscreenCanvas(f.width, f.height); image = new ImageData(f.width, f.height); }
         const px = image.data, pal = f.palette;
-        for (let y = 0; y < f.height; y++) {
+        // The window's pixels (a program that draws with requests) are BGRA; an XImage's, palette indices.
+        if (f.rgba) for (let i = 0; i < px.length; i += 4) { px[i] = f.rgba[i + 2]; px[i + 1] = f.rgba[i + 1]; px[i + 2] = f.rgba[i]; px[i + 3] = 255; }
+        else for (let y = 0; y < f.height; y++) {
           const row = m.bytes(f.data + y * f.bpl, f.width);
           for (let i = 0, o = y * f.width * 4; i < f.width; i++, o += 4) { const c = row[i] * 3; px[o] = pal[c]; px[o + 1] = pal[c + 1]; px[o + 2] = pal[c + 2]; px[o + 3] = 255; }
         }
@@ -145,8 +150,9 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
         frame = canvas.transferToImageBitmap(); shown = false; backend.xframes++;
       },
     });
-    // The page's keys (src/linuxrun.js): PC scan codes, PRISM's keycodes.
-    backend.xkeys = keys; backend.xframes = 0;
+    // The page's keys (src/linuxrun.js; x11.js xKeys: scan codes, E0 marked) and pointer; whether the program
+    // holds the pointer (a grab, DGA's mouse): the page locks it then and sends its moves.
+    backend.xkeys = keys; backend.xmouse = mouse; backend.xgrabbed = () => X.grabbed(); backend.xframes = 0;
   }
   // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
   const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;

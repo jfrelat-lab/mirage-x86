@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-06
+
+- X programs without an X server take the mouse and every key as the real server gives them, rest while they wait for input, and show what they draw with X's own drawing calls.
+
 ## 2026-12-05
 
 - X11 DOOM, and Quake II in OpenGL under X, start at once with no X server to wait for: their windows are drawn in JavaScript, picture for picture as the real server shows them.
