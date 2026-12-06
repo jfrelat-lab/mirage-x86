@@ -5235,6 +5235,25 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: Xlib in JavaScript -- XFree86 keycodes, modifiers in the state, XNextEvent waits, events as selected', got,
     '2:38:0 3:38:0 2:50:0 2:38:1 1A ff52 4:1:1 true 0'); })();
+// ...and GLX on it (x11.js glxLibrary, PRISM's glx.js): glXChooseVisual's visual the Display's TrueColor one (id 2,
+// depth 24), glXGetProcAddressARB a GL function's entry the program can call (code that traps into it, through
+// PRISM's procAddress hook; it answered NULL), NULL for a name GL does not have.
+await (async () => { let got;
+  try { const { xlib, glxLibrary } = await import('../src/hle/x11.js'), { prismM, prismEntries } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js');
+    const { gl: glTable } = await import('../src/hle/gl.js'), { installGL } = await import('../vendor/prism/src/env/gl.js'), { HLE_BASE } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const M = prismM(lx, mc.mem); installGL(M, { backend: 'soft' });
+    const X = await xlib(lx, mc.mem, M), GL = await glxLibrary(lx, mc.mem, M, X, prismEntries(M, glTable()));
+    const fns = Object.assign({}, ...X.libs.map((l) => l.fns), GL.fns), names = Object.keys(fns);
+    const x = { ...guestMemory(lx, mc.mem), lx, idOf: (n) => names.indexOf(n) }, call = (n, ...a) => fns[n][1](x, ...a);
+    const str = (s) => { const p = lx.alloc(s.length + 1); x.write(p, new TextEncoder().encode(s + '\0')); return p; };
+    const d = call('XOpenDisplay', 0), attrs = lx.alloc(16); x.w32(attrs, 4); x.w32(attrs + 4, 0);          // GLX_RGBA, None
+    const vi = call('glXChooseVisual', d, 0, attrs), p = call('glXGetProcAddressARB', str('glVertex3f'));
+    const code = p ? [...x.bytes(p, 8)].map((b) => b.toString(16).padStart(2, '0')).join('') : '', want = (HLE_BASE + names.indexOf('glVertex3f')).toString(16).match(/../g).reverse().join('');
+    got = [x.r32(x.r32(vi) + 4), x.r32(vi + 4), x.r32(vi + 12), code === `b8${want}cd80c3`, call('glXGetProcAddressARB', str('glNoSuchThing'))].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: GLX on Xlib in JavaScript -- the TrueColor visual, glXGetProcAddressARB an entry the program can call', got, '2 2 24 true 0'); })();
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to
