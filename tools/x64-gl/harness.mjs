@@ -9,7 +9,6 @@ import { installLinux64, enableLinux64 } from '../../src/cpu64/linux64.js';
 import { installHLE, installHLE64 } from '../../src/hle/index.js';
 import { prismM, prismEntries } from '../../src/hle/prism-gl.js';
 import { gl as glTable } from '../../src/hle/gl.js';
-import { guestMemory } from '../../src/hle/memory.js';
 
 /**
  * Run `elf` (x86-64 or i386) with `argv`; `files`: Map path -> bytes put in the guest's tree first (ld.so, the
@@ -40,9 +39,8 @@ export async function runGL(elf, argv, { files = new Map(), env = ['PATH=/usr/bi
   const frame = (list, px, w, h) => list.push({ hash: createHash('sha1').update(px).digest('hex').slice(0, 16), w, h, px: keep(list.length) ? px : null });
   const swap = () => frame(swaps, gl.readPixels(), gl.state.win.width, gl.state.win.height);
   // A window drawn by core requests (x11-64.js onFrame): its 32-bit pixels, made RGBA as gl.js's are.
-  const gm = guestMemory(lx, mc.mem);
-  const drawn = ({ addr, w, h }) => {
-    const b = gm.bytes(addr, w * h * 4), px = new Uint8Array(w * h * 4);
+  const drawn = ({ pixels, w, h }) => {
+    const b = new Uint8Array(pixels.buffer, pixels.byteOffset, w * h * 4), px = new Uint8Array(w * h * 4);
     for (let i = 0; i < w * h; i++) { px[4 * i] = b[4 * i + 2]; px[4 * i + 1] = b[4 * i + 1]; px[4 * i + 2] = b[4 * i]; px[4 * i + 3] = 255; }
     frame(shown, px, w, h);
   };

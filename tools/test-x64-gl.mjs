@@ -68,8 +68,7 @@ const expected = existsSync(EXPECTED) ? JSON.parse(readFileSync(EXPECTED, 'utf8'
 const record = {};
 // xstripes: Xlib's core requests alone -- the Display and Screen read by the macros (its first line: the depth,
 // WhitePixel and BlackPixel), the default GC, XChangeGC's XGCValues, XAllocSizeHints. Its output and its run are
-// checked, not its picture: x11-draw.js draws into a view of a flat heap (M.u8.buffer), which MIRAGE's paged
-// memory has not -- PRISM's to change (docs/notes/2026-12-06-intros-64.md); until then its frames are black.
+// checked, not its picture (its frames, by PRISM's `frame` hook since 9a69dd8, are not locked yet).
 // Its i386 build is not compared: MIRAGE's i386 libX11 has an 8-bit PseudoColor screen (XFree86 3.3's).
 // glsl: the shader's source as PRISM's glShaderSource is handed it (the program's two strings, by an array of
 // 8-byte pointers made 4-byte), and glUniform2f's arguments (an int in EDI, the floats in XMM0 and XMM1).

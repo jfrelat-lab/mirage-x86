@@ -164,14 +164,14 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   let X64 = null;
   if (names.includes('x11-64')) {
     const { xlib64 } = await import('./x11-64.js');
-    const m = guestMemory(lx, mem), keys = [];
+    const keys = [];
     let canvas = null, image = null;
     X64 = await xlib64(lx, mem, M, {
       keyboard: { pending: () => keys.length, next: () => keys.shift() || null },
-      onFrame: ({ addr, w, h }) => {
+      onFrame: ({ pixels, w, h }) => {
         if (typeof OffscreenCanvas === 'undefined') return;
         if (!canvas || canvas.width !== w || canvas.height !== h) { canvas = new OffscreenCanvas(w, h); image = new ImageData(w, h); }
-        const px = image.data, b = m.bytes(addr, w * h * 4);
+        const px = image.data, b = new Uint8Array(pixels.buffer, pixels.byteOffset, w * h * 4);
         for (let i = 0; i < w * h; i++) { px[4 * i] = b[4 * i + 2]; px[4 * i + 1] = b[4 * i + 1]; px[4 * i + 2] = b[4 * i]; px[4 * i + 3] = 255; }
         canvas.getContext('2d').putImageData(image, 0, 0);
         if (frame && frame.close) frame.close();

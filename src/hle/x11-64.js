@@ -65,9 +65,9 @@ const NOT_AS_IS = new Set(['XSetWMProtocols', 'XSetWMProperties', 'XPutBackEvent
 
 /**
  * libX11.so.6 for x86-64 programs of `lx`, on PRISM's x11.js over `M` (prism-gl.js prismM). `keyboard`,
- * `mouse`: as src/hle/x11.js's xlib. `screen`: the root window's size. `onFrame({ addr, w, h })`: the window
+ * `mouse`: as src/hle/x11.js's xlib. `screen`: the root window's size. `onFrame({ pixels, w, h })`: the window
  * drawn by core requests (x11-draw.js) was shown -- at XFlush, XSync, an XNextEvent or XPending with nothing
- * waiting -- its pixels 32-bit (0xRRGGBB, little-endian) at `addr` in the program's memory. Returns { libs (for
+ * waiting -- its pixels a Uint32Array (0xff000000 | 0xRRGGBB), PRISM's `frame` hook's. Returns { libs (for
  * installHLE64), state (PRISM's), display() (the current process's { d, s, v }: Display, Screen, Visual),
  * visualInfo(p) (an XVisualInfo of the one visual written at p) }.
  */
@@ -75,13 +75,9 @@ export async function xlib64(lx, mem, M, { keyboard = null, mouse = null, screen
   const { installX11 } = await import('../../vendor/prism/src/env/x11.js');
   const m = guestMemory(lx, mem);
   const before = new Set(Object.keys(M.rt));
-  // PRISM's x11.js shows a window drawn by requests through a page's control block (`publish`): one of its own
-  // here, read back at its onFrame.
+  // A control block of its own (`publish`) for what PRISM's x11.js tells a page; the window's frames by its `frame` hook.
   const publish = { ctrl: new Int32Array(64), pal: new Uint8Array(768) };
-  const state = installX11(M, { keyboard, mouse, publish, onFrame: () => {
-    const d = state.window && state.window();
-    if (onFrame && d && d.addr) onFrame({ addr: d.addr, w: d.w, h: d.h });
-  } });
+  const state = installX11(M, { keyboard, mouse, publish, frame: (f) => { if (onFrame && !f.palette) onFrame({ pixels: f.pixels, w: f.width, h: f.height }); } });
   const prism = {};
   for (const k of Object.keys(M.rt)) if (!before.has(k)) prism[k] = M.rt[k];
 

@@ -394,7 +394,8 @@ for (const name of names.length ? names : Object.keys(CASES)) {
     const H = xevEvents(r.hle.text), S = r.server ? xevEvents(r.server.text) : null, want = XEV_INPUT.length;
     const exposes = (t) => (t.match(/^Expose event/gm) || []).length;
     console.log(`${name} hle: ${H.length} input events, ${exposes(r.hle.text)} Expose; idle while it waited: ${r.hle.idle === 'idle' ? 'yes' : 'NO'} (${M(r.hle.cycles)} M instructions in all)`);
-    if (r.hle.idle !== 'idle' || exposes(r.hle.text) > 2) failed = true;
+    // As many Exposes as the server sends (four, around xev's inner window), not an idle one each time it waited.
+    if (r.hle.idle !== 'idle' || exposes(r.hle.text) > (r.server ? exposes(r.server.text) : 4)) failed = true;
     if (S) {
       const k = Math.min(H.length, S.length), same = H.slice(0, k).every((e, i) => e === S[i]);
       console.log(`${name}: ${k} input events compared, ${same && k >= want ? 'the same as' : 'NOT the same as'} the server's`);
