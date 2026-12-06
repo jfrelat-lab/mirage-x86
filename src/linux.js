@@ -802,6 +802,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (s.hle) { lx.hle = s.hle; lx.hleTable = s.hleTable; }
     lx.wasm = s.wasm || null;
     if (lx.x64Restore) lx.x64Restore(s.x64);
+    if (s.x64) cpu.tbudget = 0;                                          // an x86-64 process runs next: the i386 slice ends (cpu64 takes the next)
     cpu.halted = false; lx.done = false;
   };
   /** Put the running process aside (its pages unmapped, not freed) and run `next`. */
@@ -1031,8 +1032,12 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (statusPtr) wr32(statusPtr, st);
     return key;
   };
-  const execve = (path, argv, envp) => {
-    const p = resolve(path), n = p && getNode(p);
+  // `node`: execveat's file by descriptor (AT_EMPTY_PATH: a memfd the 4k intros' droppers decompress into),
+  // `path` then its name.
+  const execve = (path, argv, envp, node = null) => {
+    const ml = !node && magicLink(path);
+    if (ml) { if (!ml.node) return -E.ENOENT; node = ml.node; path = ml.path; }
+    const p = node ? path : resolve(path), n = node || (p && getNode(p));
     if (!n) return -E.ENOENT;
     if (n.dir) return -E.EACCES;
     let bytes = dataOf(n);
@@ -1055,6 +1060,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.cloexec.clear();
     const io = mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1);   // ioperm survives execve
     lx.load(bytes, argv, envp);
+    // An i386 process that became an x86-64 one (vondehi's stub execs its payload): the i386 CPU's slice ends
+    // here, or it ran on at the old program's EIP; cpu64 takes the next one (src/cpu64/linux64.js).
+    if (lx.x64 && lx.x64.active) cpu.tbudget = 0;
     if (lx.onExec) lx.onExec(argv);                                       // who watches: an OASIS build's progress
     mem.u8.set(io, TSS_BASE + IOMAP);
     lx.exe = p;
@@ -1167,6 +1175,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       cur = next;
     }
     return cur;
+  };
+  // /proc/self/exe, /proc/self/fd/N (or the process's own pid): { path, node } of the file they name, node null
+  // when there is none; null for any other path.
+  const magicLink = (path) => {
+    const m = /^\/proc\/(self|\d+)\/(exe|fd\/(\d+))$/.exec(path);
+    if (!m || (m[1] !== 'self' && +m[1] !== lx.pid)) return null;
+    if (m[2] === 'exe') { const p = resolve(lx.exe); return { path: lx.exe, node: (p && getNode(p)) || null }; }
+    const f = fds[+m[3]];
+    return { path: f ? f.path : path, node: (f && f.node) || null };
   };
   const mkdirs = (p) => { if (getNode(p)) return; mkdirs(parent(p)); fs.set(p, { dir: true, mtime: lx.now() }); };
   lx.fs = fs; lx.cwd = '/';
@@ -1907,6 +1924,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   lx.umask = 0o022;
   const doOpen = (path, flags, base = lx.cwd, mode = 0o666) => {
+    // /proc/self/exe and /proc/self/fd/N open the file they name, as Linux's magic links do (a memfd's too):
+    // the 4k intros' packers read their payload from their own file.
+    const m = magicLink(path);
+    if (m) return m.node && !m.node.dir ? newFd({ node: m.node, path: m.path, pos: 0, flags }, 0, (flags & 0x80000) !== 0) : -E.ENOENT;
     const p = resolve(path, base);
     if (p === null) return -E.ENOENT;
     let node = getNode(p);
@@ -2921,6 +2942,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     240: (uaddr, op, val, timeout, uaddr2, val3) => futex(uaddr, op, val, timeout, uaddr2, val3),   // futex
     422: (uaddr, op, val, timeout, uaddr2, val3) => futex(uaddr, op, val, timeout, uaddr2, val3),   // futex_time64 (the same: the seconds' low word)
     11: (path, argv, envp) => execve(rdStr(path), strings(argv), strings(envp)),   // execve
+    // execveat: a path from dirfd, or (AT_EMPTY_PATH, 1000h) the file dirfd is -- vondehi, the 4k intros' packer,
+    // runs what it decompressed into a memfd so.
+    358: (dirfd, path, argv, envp, flags) => {
+      const s = rdStr(path);
+      if (s === '' && (flags & 0x1000)) { const f = fdOf(dirfd); return f.node && !f.node.dir ? execve(f.path, strings(argv), strings(envp), f.node) : -E.EACCES; }
+      return execve(s.startsWith('/') ? s : atBase(dirfd) + '/' + s, strings(argv), strings(envp));
+    },
+    // memfd_create: a file in no directory, read and written by its descriptor (MFD_CLOEXEC 1).
+    356: (name, flags) => newFd({ node: { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: 0o777 }, path: `/memfd:${rdStr(name)} (deleted)`, pos: 0, flags: 2 }, 0, (flags & 1) !== 0),
     // wait4: its rusage (struct rusage, 72 bytes) zeroed -- MIRAGE counts no process's own CPU time; left
     // as it was, BusyBox's `time` printed the stack's leftovers as hours of user time. getrusage the same.
     114: (pid, st, opt, ru) => { const r = wait(pid | 0, st, opt); if (ru && typeof r === 'number' && r > 0) wrBytes(ru, new Uint8Array(72)); return r; },

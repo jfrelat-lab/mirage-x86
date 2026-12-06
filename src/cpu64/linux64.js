@@ -98,7 +98,7 @@ export const SYSCALL_NAMES = {
   128: 'rt_sigtimedwait', 158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
   228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
-  293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 324: 'membarrier', 332: 'statx', 334: 'rseq', 247: 'waitid', 434: 'pidfd_open', 439: 'faccessat2', 157: 'prctl',
+  293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 319: 'memfd_create', 322: 'execveat', 324: 'membarrier', 332: 'statx', 334: 'rseq', 247: 'waitid', 434: 'pidfd_open', 439: 'faccessat2', 157: 'prctl',
   213: 'epoll_create', 291: 'epoll_create1', 233: 'epoll_ctl', 232: 'epoll_wait', 281: 'epoll_pwait', 284: 'eventfd', 290: 'eventfd2',
   41: 'socket', 53: 'socketpair', 49: 'bind', 42: 'connect', 50: 'listen', 43: 'accept', 288: 'accept4', 51: 'getsockname', 52: 'getpeername',
   54: 'setsockopt', 55: 'getsockopt', 44: 'sendto', 45: 'recvfrom', 48: 'shutdown', 46: 'sendmsg', 47: 'recvmsg',
@@ -145,7 +145,9 @@ export function installLinux64(lx, machine, opts = {}) {
   lx.x64Save = () => (k.cpu ? { cpu: k.cpu, st: save(k.cpu) } : null);
   lx.x64Restore = (x) => {
     k.active = !!x;                                                             // an i386 process runs next, or an x86-64 one
-    if (!x) return;
+    // An i386 one: the CPU64 that ran leaves its loop (an x86-64 child's exit back to its i386 parent: vondehi's
+    // xzcat), or it ran on in the parent's memory.
+    if (!x) { if (k.cpu) k.cpu.rip = STOP; return; }
     if (k.cpu && x.cpu !== k.cpu) { x.cpu.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
     load(x.cpu, x.st); k.cpu = x.cpu; mem.flush();
   };
@@ -375,7 +377,7 @@ export function installLinux64(lx, machine, opts = {}) {
   };
   const load32 = lx.load;
   lx.load = (elf, argv, envp) => {
-    if (elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[4] === 2 && elf[18] === 62) return k.load(elf, argv, envp);
+    if (elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[18] === 62 && elf[19] === 0) return k.load(elf, argv, envp);
     k.active = false; return load32(elf, argv, envp);
   };
 
@@ -563,6 +565,12 @@ export function installLinux64(lx, machine, opts = {}) {
       if (typeof r !== 'number' || r >= 0) k.vforkDone.add(pid);              // a CLONE_VFORK parent may go on
       return r;
     },
+    322: (a) => {                                                               // execveat: as execve's
+      const pid = lx.pid, r = call(358, a[0], a[1], ptrs32(a[2], SCRATCH + 0x100), ptrs32(a[3], SCRATCH + 0x8100), a[4]);
+      if (typeof r !== 'number' || r >= 0) k.vforkDone.add(pid);
+      return r;
+    },
+    319: (a) => call(356, a[0], a[1]),                                          // memfd_create
     61: (a) => { const r = call(114, a[0], a[1], a[2], 0); if (a[3] && typeof r === 'number' && r > 0) wr(a[3], new Uint8Array(144)); return r; },   // wait4: struct rusage zeroed, as for i386
     247: (a) => waitid(a[0], a[1] | 0, a[2], a[3]),                             // waitid
     62: (a) => kill(a[0] | 0, a[1]),                                            // kill
@@ -739,7 +747,11 @@ export function installLinux64(lx, machine, opts = {}) {
   const parseElf = (elf) => {
     const d = new DataView(elf.buffer, elf.byteOffset, elf.byteLength);
     if (elf.length < 64 || d.getUint32(0, false) !== 0x7f454c46) throw new Error('linux64: not an ELF file');
-    if (elf[4] !== 2 || d.getUint16(18, true) !== 62) throw new Error('linux64: not an ELF64 x86-64 program');
+    // What the kernel checks (fs/binfmt_elf.c: the magic, e_type, elf_check_arch's EM_X86_64, program headers
+    // of 56 bytes) -- not e_ident's class or byte order: 4k intros lay their header over them (TECHNOMANCER's
+    // class is 1, its byte order C0h).
+    if (d.getUint16(18, true) !== 62) throw new Error('linux64: not an x86-64 program');
+    if (d.getUint16(54, true) !== 56) throw new Error('linux64: not ELF64 (program headers of 56 bytes)');
     const type = d.getUint16(16, true);
     if (type !== 2 && type !== 3) throw new Error('linux64: neither an executable nor a PIE');
     const u64 = (o) => d.getUint32(o, true) + d.getUint32(o + 4, true) * TWO32;
@@ -921,7 +933,7 @@ export function installLinux64(lx, machine, opts = {}) {
 export function enableLinux64(lx, machine, opts = {}) {
   const load = lx.load;
   lx.load = (elf, argv, envp) => {
-    if (!(elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[4] === 2 && elf[18] === 62)) return load(elf, argv, envp);
+    if (!(elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[18] === 62 && elf[19] === 0)) return load(elf, argv, envp);
     lx.load = load;                                                             // installLinux64 wraps the i386 loader itself
     const k = installLinux64(lx, machine, opts);
     k.pausable = true;

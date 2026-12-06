@@ -50,3 +50,4 @@ tools/win64/targets/
 tools/x64-gl/bin32/
 tools/x64-gl/glibc/
 tools/x64-gl/oracle/
+tools/x64-gl/root/

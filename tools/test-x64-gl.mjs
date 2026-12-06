@@ -13,7 +13,10 @@
 //  - with oracle/: its frames 0, 6 and 11 against Mesa's, within a tolerance (two rasterisers, not one);
 //  - "glsl nodraw": a fragment shader by glXGetProcAddressARB's pointers, its source (an array of 8-byte
 //    pointers) read whole by PRISM's glsl.js, a uniform set with an int and two floats in XMM registers;
-//  - the ELF64 libraries' own tables: every name found by DT_HASH and by DT_GNU_HASH, as ld.so finds it.
+//  - the ELF64 libraries' own tables: every name found by DT_HASH and by DT_GNU_HASH, as ld.so finds it;
+//  - what the 64-bit intros' packers do (vondehi), by bin/dropper32 (src/dropper.c, i386, static): /proc/self/exe
+//    opened, a memfd, an x86-64 child ending back in its i386 parent, execveat(AT_EMPTY_PATH) into x86-64; and an
+//    x86-64 program whose e_ident says ELFCLASS32 (TECHNOMANCER's header), run as the kernel runs it.
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -135,6 +138,25 @@ for (const c of CASES) {
       check(`${key} frame ${i} as Mesa's`, o.w === f.w && o.h === f.h && d.share < 0.02, `${(100 * d.share).toFixed(2)}%`);
     }
   } else if (!c.args.includes('nodraw')) console.log(`${key}: no Mesa frames (node tools/x64-gl/build.mjs --oracle), skipped`);
+}
+// ---- what the 64-bit intros' packers do, with programs of ours (the intros themselves are not committed) ----
+// dropper32 (src/dropper.c, i386): /proc/self/exe opened, an x86-64 program copied into a memfd, a child that
+// execs another x86-64 program and ends back in the i386 parent, then execveat(memfd, "", AT_EMPTY_PATH).
+{
+  const X64 = join(DIR, '..', 'x64-elf', 'bin');
+  const f = new Map([['/w/dropper32', readFileSync(join(DIR, 'bin', 'dropper32'))], ['/w/args', readFileSync(join(X64, 'args'))], ['/w/hello', readFileSync(join(X64, 'hello'))]]);
+  let r;
+  try { r = await runGL(new Uint8Array(f.get('/w/dropper32')), ['/w/dropper32', '/w/args', '/w/hello'], { files: f, mixed: true, max: 5e7 }); } catch (e) { r = { status: e.message, stdout: '', instret: 0 }; }
+  const want = ['self opened 7fELF', `memfd made, ${f.get('/w/args').length} bytes`, 'hello, x86-64', 'child exited 0',
+    'argc=2', 'argv[0]=payload', 'argv[1]=from-memfd', 'HOME=/memfd', ''].join('\n');
+  console.log(`dropper32: status ${r.status}, ${r.instret} instructions`);
+  check('dropper32: i386 -> memfd -> x86-64 child -> execveat', r.stdout === want && r.status === 42, `status ${r.status}\n${r.stdout}`);
+  // TECHNOMANCER's header: e_ident's class 1 and byte order C0h over an x86-64 program's -- the kernel looks at
+  // e_machine and the program headers' size, not at them; so does linux64.
+  const odd = Uint8Array.from(f.get('/w/hello')); odd[4] = 1; odd[5] = 0xc0;
+  let h;
+  try { h = await runGL(odd, ['/w/hello'], { files: new Map([['/w/hello', odd]]), max: 5e7 }); } catch (e) { h = { status: e.message, stdout: '' }; }
+  check('an x86-64 program whose e_ident says ELFCLASS32', h.stdout === 'hello, x86-64\n' && h.status === 0, `status ${h.status} ${h.stdout}`);
 }
 if (LOCK) { writeFileSync(EXPECTED, JSON.stringify(record, null, 1) + '\n'); console.log('recorded', EXPECTED); }
 console.log(`${passed} passed, ${failed} failed`);

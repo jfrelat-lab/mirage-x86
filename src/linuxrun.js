@@ -14,7 +14,7 @@ import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
 
 /** An ELF64 x86-64 file: what cpu64 runs. */
-export const isElf64 = (b) => b.length > 18 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b[4] === 2 && b[18] === 62;
+export const isElf64 = (b) => b.length > 18 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b[18] === 62 && b[19] === 0;
 
 /**
  * Keep for an amd64 program (src/snapshot.js): the machine's graph has cpu64's processes, pages and clock
