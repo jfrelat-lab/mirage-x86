@@ -74,6 +74,14 @@
     "output": "window"
   },
   {
+    "name": "linux/docker-ruby-3.4-alpine",
+    "title": "Ruby 3.4 (CRuby, i386/ruby:3.4-alpine from Docker Hub)",
+    "world": "linux",
+    "year": 2026,
+    "author": "Docker Hub, i386/ruby",
+    "output": "window"
+  },
+  {
     "name": "linux/doom-1994",
     "title": "Linux DOOM 1.8 for SVGAlib (id Software, December 1994)",
     "world": "linux",
@@ -114,6 +122,22 @@
       "BusyBox"
     ],
     "shelf": false
+  },
+  {
+    "name": "linux/doom-x11-hle",
+    "title": "id's X11 DOOM with Xlib in JavaScript — the same 1997 build, no X server",
+    "world": "linux",
+    "year": 1997,
+    "author": "id Software, the XFree86 Project, the Debian project, busybox",
+    "thumb": "oasis/thumbs/linux-doom-x11.png",
+    "output": "window",
+    "tags": [
+      "game",
+      "X11",
+      "gcc 2.7.2",
+      "HLE"
+    ],
+    "sound": true
   },
   {
     "name": "linux/doom-x11",
@@ -335,6 +359,22 @@
       "OpenGL",
       "3dfx",
       "SVGAlib"
+    ],
+    "sound": true
+  },
+  {
+    "name": "linux/quake2-glx-1998",
+    "title": "Quake II 3.20 for Linux in OpenGL (ref_glx) — GLX and Xlib in JavaScript, no X server",
+    "world": "linux",
+    "year": 1998,
+    "author": "id Software, port by Dave 'Zoid' Kirsch; The XFree86 Project, the Debian project",
+    "thumb": "oasis/thumbs/linux-quake2-x11-1998.png",
+    "output": "window",
+    "tags": [
+      "game",
+      "X11",
+      "OpenGL",
+      "HLE"
     ],
     "sound": true
   },

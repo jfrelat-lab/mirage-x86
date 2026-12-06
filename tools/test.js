@@ -8398,6 +8398,12 @@ await (async () => { let got; const fsm = await import('fs'), osm = await import
 await (async () => { const { indexText } = await import('./oasis.mjs'); const fsm = await import('fs');
   let got; try { got = fsm.readFileSync(new URL('../oasis/index.json', import.meta.url), 'utf8') === indexText(); } catch (e) { got = e.message.slice(0, 60); }
   eq('oasis: oasis/index.json lists oasis/images/ (node tools/oasis.mjs index)', got, true); })();
+// The committed index is the public one (node tools/oasis.mjs index --public): a clean checkout passes the
+// check above, and no local title (local-*.json) reaches the site through it.
+await (async () => { const { isLocal } = await import('./oasis.mjs'); const { execFileSync } = await import('child_process');
+  let got; try { const txt = execFileSync('git', ['show', 'HEAD:oasis/index.json'], { cwd: new URL('..', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    got = JSON.parse(txt).filter((m) => isLocal(m.name)).map((m) => m.name).join(' ') || 'none'; } catch { got = 'none'; }   // not a git checkout: nothing committed to check
+  eq('oasis: the committed oasis/index.json lists no local title', got, 'none'); })();
 
 // ---- in the browser a tick that comes while IF is clear is taken at the next STI -------------------------
 // The browser delivers ticks off the wall clock (timerAuto off). One that came with IF clear was kept

@@ -495,7 +495,10 @@ async function window(img, page, host) {
 function imageIndex() {
   return listImages().map((n) => { const m = findImage(n); return { name: n, title: m.title, world: m.world, year: m.year, author: m.author, thumb: m.thumb, output: m.output, caution: m.caution ? true : undefined, tags: m.tags, sound: m.sound, shelf: m.shelf }; });
 }
-const indexText = () => JSON.stringify(imageIndex(), null, 2) + '\n';
+// A local title (oasis/images/<world>/local-*.json: commercial, kept off the site) is listed only in the
+// working copy's index; the committed one is written with --public, without them.
+const isLocal = (n) => /(^|\/)local-/.test(n);
+const indexText = (pub = false) => JSON.stringify(imageIndex().filter((m) => !pub || !isLocal(m.name)), null, 2) + '\n';
 
 /** Whether every layer of `img` is in the cache and every `run` layer built: a test runs it without fetching or building. */
 function ready(img) {
@@ -508,7 +511,7 @@ function ready(img) {
 }
 
 // ---- command line ---------------------------------------------------------------------------------
-export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, dosDir, dockerLayer, ready };
+export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, isLocal, dosDir, dockerLayer, ready };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, name, ...rest] = process.argv.slice(2);
   const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));
@@ -578,7 +581,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       writeFileSync(p, JSON.stringify(img, null, 2) + '\n');
       console.error(`oasis: wrote ${relative(ROOT, p)}; run it with node tools/oasis.mjs run ${as}`);
     }
-    else if (cmd === 'index') { writeFileSync(join(ROOT, 'oasis', 'index.json'), indexText()); console.error('oasis: wrote oasis/index.json'); }
+    else if (cmd === 'index') { const pub = [name, ...rest].includes('--public'); writeFileSync(join(ROOT, 'oasis', 'index.json'), indexText(pub)); console.error(`oasis: wrote oasis/index.json${pub ? ', local titles left out' : ''}`); }
     else if (cmd === 'serve') {
       const port = Number(process.env.OASIS_PORT) || 0;
       STATIC_ONLY = [name, ...rest].includes('--static');

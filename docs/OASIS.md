@@ -132,7 +132,9 @@ DOOM this way: about ten minutes once, then the game is there at every start.
 ## The images
 
 [`oasis.html`](../oasis.html) shows each image's whole recipe — every layer and the archive it comes
-from, the entry, the manifest — from `oasis/index.json`, which `node tools/oasis.mjs index` writes.
+from, the entry, the manifest — from `oasis/index.json`, which `node tools/oasis.mjs index` writes. The committed index is the public
+one, written with `--public`: it leaves out the local titles (`local-*.json`), which only a working
+copy's index lists (a test checks that the committed one names none).
 
 An image is named `<world>/<name>`, its name saying where its contents come from: `docker-*` an image of
 Docker Hub's, `oasis-*` one with a component of MIRAGE's own (`oasis/node`, `oasis/python:3.15`) -- the
