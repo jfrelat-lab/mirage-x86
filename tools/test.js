@@ -8605,6 +8605,26 @@ await (async () => { const { isLocal } = await import('./oasis.mjs'); const { ex
     got = JSON.parse(txt).filter((m) => isLocal(m.name)).map((m) => m.name).join(' ') || 'none'; } catch { got = 'none'; }   // not a git checkout: nothing committed to check
   eq('oasis: the committed oasis/index.json lists no local title', got, 'none'); })();
 
+// The layers (docs/ARCHITECTURE.md, "Layers"): the engine -- the 32-bit CPU, its memory, the recompiler and
+// the machine -- and cpu64 import nothing of the worlds built on them (DOS, MIRAGE-LINUX, -WIN32, -WIN64,
+// macOS, node, the HLE libraries) nor of the pages. Every static and dynamic import of src/ is read; a
+// made-up edge (cpu.js importing win32/api.js) must be caught, so the scan itself is checked.
+await (async () => { const { readFileSync, readdirSync, statSync } = await import('fs'), P = await import('path');
+  const src = new URL('../src/', import.meta.url).pathname, files = [];
+  const walk = (d) => { for (const f of readdirSync(d)) { const p = P.join(d, f); if (statSync(p).isDirectory()) walk(p); else if (f.endsWith('.js')) files.push(p); } };
+  walk(src);
+  const re = /(?:^|[^.\w])(?:import\s*(?:[^'"()]*?\sfrom\s*)?|import\s*\(\s*|export\s*[^'"]*?\sfrom\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+  const edges = [];
+  for (const f of files) { const s = readFileSync(f, 'utf8'); let m; while ((m = re.exec(s))) edges.push([P.relative(src, f), P.relative(src, P.resolve(P.dirname(f), m[1]))]); }
+  const ENGINE = new Set(['cpu.js', 'cpuid.js', 'recompiler.js', 'memory.js', 'machine.js', 'fpu.js', 'mmx.js', 'sse.js', 'cpu-profile.js',
+    'mem-strategy.js', 'derail.js', 'f80.js']);
+  // machine.js knows EMS's segment (ems.js's EMS_SEG) to tell a service trap from guest code; cpu64's PCs use the 8259 and the UART.
+  const ok = (from, to) => ENGINE.has(from) ? ENGINE.has(to) || (from === 'machine.js' && to === 'ems.js')
+    : from.startsWith('cpu64/') ? to.startsWith('cpu64/') || ENGINE.has(to) || to === 'pic.js' || to === 'uart.js' : true;
+  const bad = (list) => list.filter(([a, b]) => !ok(a, b)).map(([a, b]) => `${a} -> ${b}`).join(', ') || 'none';
+  eq('layers: the engine and cpu64 import none of the worlds built on them', [edges.length > 200, bad(edges), bad([['cpu.js', 'win32/api.js'], ['cpu64/rec.js', 'linux.js']])].join(' | '),
+    'true | none | cpu.js -> win32/api.js, cpu64/rec.js -> linux.js'); })();
+
 // ---- in the browser a tick that comes while IF is clear is taken at the next STI -------------------------
 // The browser delivers ticks off the wall clock (timerAuto off). One that came with IF clear was kept
 // only until the next tick, and lost unless IF happened to be set just then: CWSDPMI runs with IF clear
