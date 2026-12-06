@@ -1371,6 +1371,44 @@ await (async () => {
   eq('register locals: a value read back as the Uint32Array gave it', go('r[0]=-1;r[1]=r[0]===4294967295?1:0;', mk()), '4294967295,1,0,0,0,0,0,0');
   eq('register locals: code that uses cpu.reg another way is left as it was', String(localRegs('var x=cpu.reg;x[0]=1;')), 'null');
 })();
+// The calls localRegs cannot follow, found by a scan backwards from each `(` (callsUnfollowed) where two
+// regular expressions over the whole text found them: the same first reason on random token soups.
+await (async () => {
+  const { callsUnfollowed } = await import('../src/recompiler.js');
+  const KW = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']), RCV = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
+  const ref = (code) => {
+    for (const mm of code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) if (!KW.has(mm[1])) return 'call ' + mm[1];
+    for (const mm of code.matchAll(/(?:(?<![\w$.])([\w$]+)|(\)|\]))\s*\.\s*([\w$]+)\s*\(/g))
+      if (mm[2] ? !(mm[2] === ')' && /^(?:[rw](8|16|32)|f(Rd|Wr)(32|64))$/.test(mm[3])) : !RCV.has(mm[1])) return 'receiver ' + (mm[1] || mm[2]) + '.' + mm[3];
+    return null;
+  };
+  const T = ['cpu', 'M', 'm', 'Math', 'dv', 'r[1]', 'foo', 'if', 'while', '1a', '7', '.', ' ', '\n', ' ', '(', '(', ')', ']', '[', 'r8', 'fRd32', 'r64', 'x', ',', '=', '$', '_a'];
+  let seed = 1, bad = 0, found = 0;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  for (let it = 0; it < 30000; it++) {
+    let s = ''; for (let k = 3 + rnd(25); k > 0; k--) s += T[rnd(T.length)];
+    const a = ref(s), b = callsUnfollowed(s); if (a) found++; if (a !== b && bad++ === 0) console.log('  first difference:', JSON.stringify(s), a, b);
+  }
+  eq('register locals: the calls not followed, found as the regular expressions found them', bad === 0 && found > 10000, true);
+})();
+// SSE's integer moves and operations emitted inline (src/sse.js sseInline): the same registers as the calls.
+await (async () => {
+  const { installSSE, sseInline, SSE } = await import('../src/sse.js');
+  const a = {}, b = {}; installSSE(a); installSSE(b);
+  const edge = [0, 1, -1, 0x7fffffff, -0x80000000, 0xffff, 0x10000];
+  let seed = 7, n = 0, bad = 0; const codes = new Set();
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 8; };
+  for (let it = 0; it < 60000; it++) {
+    const code = rnd() % 115, d = rnd() % 9, s = rnd() % 4 === 0 ? -1 : rnd() % 9, imm = rnd() % 4 === 0 ? rnd() % 80 : rnd() & 255;
+    const js = sseInline(code, d, s, imm);
+    if (js === null) continue;
+    for (let k = 0; k < 36; k++) a.xmm.i32[k] = b.xmm.i32[k] = rnd() % 3 === 0 ? edge[rnd() % edge.length] : rnd() * 251;
+    if (code < SSE.ADDSS) a.sse(code, d, s, imm); else a.xmm.op(code, d, s, imm);
+    new Function('cpu', js)(b); n++; codes.add(code + (s < 0 ? 'i' : ''));
+    for (let k = 0; k < 36; k++) if (a.xmm.i32[k] !== b.xmm.i32[k]) { if (bad++ === 0) console.log('  first difference:', code, d, s, imm, js); break; }
+  }
+  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 20 true');
+})();
 await (async () => {
   const { regLocalStats } = await import('../src/recompiler.js'), n0 = regLocalStats.local;
   // mov cx,5; xor ax,ax; l: add ax,cx; dec cx; jnz l; hlt -- a block that loops on itself

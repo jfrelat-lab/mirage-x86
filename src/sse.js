@@ -67,6 +67,49 @@ export const SSE_TABLE = {
   '66f1': [SSE.PSLLW, X], '66f2': [SSE.PSLLD, X], '66f3': [SSE.PSLLQ, X],
 };
 
+/**
+ * The integer moves and operations a block emits as JavaScript instead of calling cpu.sse / cpu.xmm.op
+ * (the same results as their cases below), or null. `s` is -1 for a shift by an immediate. gcc's i686
+ * code for 64-bit arithmetic is made of these -- Ruby's string hashing runs fifty million of them for
+ * two thousand million instructions -- and each call went through the 97-case switch.
+ */
+export function sseInline(code, d, s, imm) {
+  const D = d * 4, S = s * 4, x = (k) => `_xi[${k}]`, L = (f) => f(0) + f(1) + f(2) + f(3);
+  const pre = 'var _xi=cpu.xmm.i32;';
+  if (s < 0) {
+    if (code !== SSE.PSRLQ && code !== SSE.PSLLQ) return null;
+    const n = imm;
+    if (n === 0) return '';
+    let js = pre;
+    for (const k of [D, D + 2]) {
+      if (n > 63) js += `${x(k)}=0;${x(k + 1)}=0;`;
+      else if (code === SSE.PSRLQ) js += n >= 32 ? `${x(k)}=${x(k + 1)}>>>${n - 32};${x(k + 1)}=0;` : `${x(k)}=(${x(k)}>>>${n})|(${x(k + 1)}<<${32 - n});${x(k + 1)}>>>=${n};`;
+      else js += n >= 32 ? `${x(k + 1)}=${x(k)}<<${n - 32};${x(k)}=0;` : `${x(k + 1)}=(${x(k + 1)}<<${n})|(${x(k)}>>>${32 - n});${x(k)}<<=${n};`;
+    }
+    return js;
+  }
+  switch (code) {
+    case SSE.MOVAPS_LD: case SSE.MOVAPS_ST: return d === s ? '' : pre + L((k) => `${x(D + k)}=${x(S + k)};`);
+    case SSE.MOVSD_LD_M: case SSE.MOVQ_LD: return pre + `${x(D)}=${x(S)};${x(D + 1)}=${x(S + 1)};${x(D + 2)}=0;${x(D + 3)}=0;`;
+    case SSE.XORPS: return pre + L((k) => `${x(D + k)}^=${x(S + k)};`);
+    case SSE.ANDPS: case SSE.PAND: return pre + L((k) => `${x(D + k)}&=${x(S + k)};`);
+    case SSE.ORPS: case SSE.POR: return pre + L((k) => `${x(D + k)}|=${x(S + k)};`);
+    case SSE.PADDD: return pre + L((k) => `${x(D + k)}+=${x(S + k)};`);
+    case SSE.PSUBD: return pre + L((k) => `${x(D + k)}-=${x(S + k)};`);
+    // A quadword in its two halves: the low sum's carry into the high.
+    case SSE.PADDQ: return pre + [D, D + 2].map((k) => `{let lo=(${x(k)}>>>0)+(${x(S - D + k)}>>>0);${x(k)}=lo;${x(k + 1)}+=${x(S - D + k + 1)}+(lo>4294967295?1:0);}`).join('');
+    case SSE.PSUBQ: return pre + [D, D + 2].map((k) => `{let lo=(${x(k)}>>>0)-(${x(S - D + k)}>>>0);${x(k)}=lo;${x(k + 1)}-=${x(S - D + k + 1)}+(lo<0?1:0);}`).join('');
+    case SSE.UNPCKLPS: case SSE.PUNPCKLDQ: return pre + `{let d1=${x(D + 1)},s0=${x(S)},s1=${x(S + 1)};${x(D + 1)}=s0;${x(D + 2)}=d1;${x(D + 3)}=s1;}`;
+    case SSE.UNPCKLPD: case SSE.PUNPCKLQDQ: return pre + `${x(D + 2)}=${x(S)};${x(D + 3)}=${x(S + 1)};`;
+    case SSE.PSHUFD: {
+      const from = (k) => S + ((imm >> (2 * k)) & 3);
+      if (d !== s) return pre + L((k) => `${x(D + k)}=${x(from(k))};`);
+      return pre + `{let a=${x(from(0))},b=${x(from(1))},c=${x(from(2))},e=${x(from(3))};${x(D)}=a;${x(D + 1)}=b;${x(D + 2)}=c;${x(D + 3)}=e;}`;
+    }
+    default: return null;
+  }
+}
+
 // VEX-encoded operations (AVX, AVX2): the Linux sizecoding intros of the 2020s reach for a handful —
 // Outline 2021-2023's 256-byte intros by The Orz (VPADDUSB, VPSHUFD, VMOVD, VPSRAVD, VPMOVZXBD, VMOVDQU
 // on YMM). The YMM registers are the XMM ones and an upper half each (cpu.ymmHi): a legacy SSE
@@ -141,13 +184,21 @@ export function installSSE(cpu) {
   /** Load 16 bytes of guest memory into the scratch register. `len` lets MOVSS/PMOVZXBD read less
    *  without touching memory they are not entitled to — a 4-byte read at the end of a segment must
    *  not fault on the 16 bytes an unconditional load would take. */
+  // A dword at a time (len is 4, 8 or 16): memory's r32 and w32 are its four r8 and w8 in one translation,
+  // and go byte by byte themselves where a dword straddles two pages or lands in the VGA window -- so a
+  // fault comes at the same byte as before.
   cpu.xmmLoad = (lin, len) => {
     const m = cpu.mem, base = XMM_SCRATCH * 16;
-    for (let k = 0; k < 16; k++) u8[base + k] = k < len ? m.r8((lin + k) >>> 0) : 0;
+    let k = 0;
+    for (; k + 4 <= len; k += 4) i32[(base + k) >> 2] = m.r32((lin + k) >>> 0);
+    for (; k < len; k++) u8[base + k] = m.r8((lin + k) >>> 0);
+    for (; k < 16; k++) u8[base + k] = 0;
   };
   cpu.xmmStore = (lin, reg, len) => {
     const m = cpu.mem, base = reg * 16;
-    for (let k = 0; k < len; k++) m.w8((lin + k) >>> 0, u8[base + k]);
+    let k = 0;
+    for (; k + 4 <= len; k += 4) m.w32((lin + k) >>> 0, i32[(base + k) >> 2]);
+    for (; k < len; k++) m.w8((lin + k) >>> 0, u8[base + k]);
   };
 
   // ---- VEX: the YMM upper halves and the operations on them ----

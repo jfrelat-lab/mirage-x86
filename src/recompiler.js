@@ -12,7 +12,7 @@
 // returning. The machine loop then fetches the next block.
 
 import { CF, PF, AF, ZF, SF, DF, OF, IF, TF, CS, SS, DS, ES, FS, GS } from './cpu.js';
-import { SSE, SSE_TABLE, VEX, XMM_SCRATCH } from './sse.js';
+import { SSE, SSE_TABLE, VEX, XMM_SCRATCH, sseInline } from './sse.js';
 import { MMX, MMX_OPS, MM_SCRATCH, MM_ENTER, mmxInline, mmLoadPaged, mmStorePaged } from './mmx.js';
 
 // Cap on basic-block length. Overridable because block boundaries are where IRQs are sampled, so
@@ -59,17 +59,58 @@ const NOSELFLOOP = typeof process !== 'undefined' && !!(process.env && process.e
 // MIRAGE_NOREGLOCALS=1: the guest's registers read and written in cpu.reg at every instruction, as before
 // localRegs (below) kept them in a block's own variables.
 const NOREGLOCALS = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOREGLOCALS);
+// MIRAGE_NOSSEINLINE=1: every SSE operation a call into src/sse.js, as before sseInline.
+const NOSSEINLINE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSSEINLINE);
 // The helpers a block calls that neither read nor write the general registers (checked one by one in
-// src/cpu.js, src/fpu.js, src/mmx.js): the flags of an operation, a shift's result, the x87's arithmetic.
+// src/cpu.js, src/fpu.js, src/mmx.js, src/sse.js): the flags of an operation, a shift's result, the x87's arithmetic,
+// SSE's operations and its loads and stores (which fault as a block's own memory accesses do).
 // A call to any other (a push, a far call, an interrupt, a port, IMUL's EDX:EAX form) has the registers
 // written back before it and read again after.
 const REG_PURE = new Set(['setAdd', 'setAdd8', 'setAdd16', 'setAdd32', 'setSub', 'setSub8', 'setSub16', 'setSub32', 'setLogic', 'setLogic8',
   'setLogic16', 'setLogic32', 'setInc32', 'setDec32', 'setAdc', 'setSbb', 'setShiftResult', 'setMul', 'imul16x', 'shl', 'shr', 'sar', 'rol',
   'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fi32', 'fi16', 'fdiv', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
-  'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw']);
+  'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw', 'sse', 'xmmLoad', 'xmmStore']);
 const CALL_RECEIVERS = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
 const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']);
 export const regLocalStats = { blocks: 0, local: 0, bail: {} };
+const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;   // [\w$]
+const isSpace = (c) => c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(String.fromCharCode(c)));
+const MEM_METHOD = /^(?:[rw](8|16|32)|f(Rd|Wr)(32|64))$/;
+/**
+ * The first call in a block's code that localRegs cannot follow, as a reason, or null. Two regexes said it
+ * before, over the whole text -- /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/ (a plain call, keywords aside) and
+ * /(?:(?<![\w$.])([\w$]+)|(\)|\]))\s*\.\s*([\w$]+)\s*\(/ (a call on a receiver) -- and with their lookbehinds
+ * tried at every character they were half of localRegs' time, a twentieth of a Ruby start. Here each `(` is
+ * looked at from where it stands, backwards; the reasons are the same, the plain calls' first.
+ */
+export function callsUnfollowed(code) {
+  let onReceiver = null;
+  for (let i = code.indexOf('('); i >= 0; i = code.indexOf('(', i + 1)) {
+    let e = i - 1; while (e >= 0 && isSpace(code.charCodeAt(e))) e--;
+    let s = e + 1; while (s > 0 && isWord(code.charCodeAt(s - 1))) s--;
+    if (s > e) continue;                                            // no name before it: a grouping, a call of a call
+    const before = s > 0 ? code.charCodeAt(s - 1) : -1, c0 = code.charCodeAt(s);
+    if (!(before >= 0 && (isWord(before) || before === 46)) && !(c0 >= 48 && c0 <= 57)) {
+      const name = code.slice(s, e + 1);
+      if (!KEYWORDS.has(name)) return 'call ' + name;            // a keyword may still be `x. if(`: on to the receivers
+    }
+    if (onReceiver || before !== 46 && !isSpace(before)) continue;
+    let d = s - 1; while (d >= 0 && isSpace(code.charCodeAt(d))) d--;
+    if (d < 0 || code.charCodeAt(d) !== 46) continue;               // not `.name(`
+    let re = d - 1; while (re >= 0 && isSpace(code.charCodeAt(re))) re--;
+    if (re < 0) continue;
+    const method = code.slice(s, e + 1), rc = code.charCodeAt(re);
+    // (cpu.eip=X,m).r32(a), (cpu.eip=X,cpu).fRd32(a): a memory access that says where it is first (src/fpu.js's
+    // float loads and stores are memory alone); any other call on an expression is not followed
+    if (rc === 41 || rc === 93) { if (!(rc === 41 && MEM_METHOD.test(method))) onReceiver = 'receiver ' + code[re] + '.' + method; continue; }
+    if (!isWord(rc)) continue;
+    let rs = re; while (rs > 0 && isWord(code.charCodeAt(rs - 1))) rs--;
+    if (rs > 0 && code.charCodeAt(rs - 1) === 46) continue;         // a.b.c(: not a receiver the regex saw
+    const recv = code.slice(rs, re + 1);
+    if (!CALL_RECEIVERS.has(recv)) onReceiver = 'receiver ' + recv + '.' + method;
+  }
+  return onReceiver;
+}
 
 /**
  * A block's code with the general registers in its own variables ($r0-$r7) instead of cpu.reg's array.
@@ -97,12 +138,8 @@ export function localRegs(code) {
   if (/(?<![\w$.])cpu\.reg(?![\w$])/.test(code)) return bail('cpu.reg');
   if (/(?<![\w$.])r(?![\w$])(?!\[\d\])/.test(code)) return bail('r');
   if (/(?<![\w$.])new\s/.test(code)) return bail('new');
-  for (const mm of code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) if (!KEYWORDS.has(mm[1])) return bail('call ' + mm[1]);
-  for (const mm of code.matchAll(/(?:(?<![\w$.])([\w$]+)|(\)|\]))\s*\.\s*([\w$]+)\s*\(/g)) {
-    // (cpu.eip=X,m).r32(a), (cpu.eip=X,cpu).fRd32(a): a memory access that says where it is first (src/fpu.js's
-    // float loads and stores are memory alone); any other call on an expression is not followed
-    if (mm[2] ? !(mm[2] === ')' && /^(?:[rw](8|16|32)|f(Rd|Wr)(32|64))$/.test(mm[3])) : !CALL_RECEIVERS.has(mm[1])) return bail('receiver ' + (mm[1] || mm[2]) + '.' + mm[3]);
-  }
+  const why = callsUnfollowed(code);
+  if (why) return bail(why);
   const used = new Set(), written = new Set();
   for (const mm of code.matchAll(/(?<![\w$.])r\[(\d)\]/g)) used.add(+mm[1]);
   if (!used.size) return bail('no registers');
@@ -2762,10 +2799,12 @@ export class Recompiler {
         };
         // cpu.sse for the first twenty-one operations (Chrome Revenge's), cpu.xmm.op for the rest.
         const fx = (code) => (code >= SSE.ADDSS ? 'cpu.xmm.op' : 'cpu.sse');
-        const simple = (code, len = 16) => { const o = modrm(); P(`${fx(code)}(${code},${o.reg},${xmmSrc(o, len)},0);`); };
+        // The integer moves and operations as JavaScript in the block (src/sse.js sseInline), the rest called.
+        const xop = (code, d, s, imm) => (NOSSEINLINE ? null : sseInline(code, d, s, imm)) ?? `${fx(code)}(${code},${d},${s},${imm});`;
+        const simple = (code, len = 16) => { const o = modrm(); P(xop(code, o.reg, xmmSrc(o, len), 0)); };
         const withImm = (code, len = 16) => {
           const o = modrm(); const src = xmmSrc(o, len); const imm = f8();
-          P(`${fx(code)}(${code},${o.reg},${src},${imm});`);
+          P(xop(code, o.reg, src, imm));
         };
         // The table of src/sse.js's later operations: [prefix, opcode] -> [operation, bytes a memory
         // source has, 'i' when an immediate follows]. Prefixes: '' none, 66, F3, F2.
@@ -2787,12 +2826,12 @@ export class Recompiler {
         const k = pfx + op2.toString(16).padStart(2, '0');
         if (k === '10' || k === '6610' || k === '6628' || k === '666f' || k === 'F36f') { simple(SSE.MOVAPS_LD); return; }      // MOVUPS, MOVUPD, MOVAPD, MOVDQA, MOVDQU
         if (k === '11' || k === '6611' || k === '6629' || k === '2b' || k === '662b' || k === '667f' || k === 'F37f' || k === '66e7') {
-          const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVAPS_ST},${o.rm},${o.reg},0);`); else store(o, o.reg, 16); return;
+          const o = modrm(); if (o.isReg) P(xop(SSE.MOVAPS_ST, o.rm, o.reg, 0)); else store(o, o.reg, 16); return;
         }
         if (k === 'F210') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVSD_LD : SSE.MOVSD_LD_M},${o.reg},${xmmSrc(o, 8)},0);`); return; }
         if (k === 'F211') { const o = modrm(); if (o.isReg) P(`cpu.xmm.op(${SSE.MOVSD_LD},${o.rm},${o.reg},0);`); else store(o, o.reg, 8); return; }
-        if (k === 'F37e') { const o = modrm(); P(`cpu.xmm.op(${SSE.MOVQ_LD},${o.reg},${xmmSrc(o, 8)},0);`); return; }
-        if (k === '66d6') { const o = modrm(); if (o.isReg) P(`cpu.xmm.op(${SSE.MOVQ_LD},${o.rm},${o.reg},0);`); else store(o, o.reg, 8); return; }
+        if (k === 'F37e') { const o = modrm(); P(xop(SSE.MOVQ_LD, o.reg, xmmSrc(o, 8), 0)); return; }
+        if (k === '66d6') { const o = modrm(); if (o.isReg) P(xop(SSE.MOVQ_LD, o.rm, o.reg, 0)); else store(o, o.reg, 8); return; }
         if (k === '12' || k === '6612') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVHLPS : SSE.MOVLO},${o.reg},${xmmSrc(o, 8)},0);`); return; }   // MOVLPS / MOVHLPS
         if (k === '16' || k === '6616') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVLHPS : SSE.MOVHI},${o.reg},${xmmSrc(o, 8)},0);`); return; }  // MOVHPS / MOVLHPS
         if (k === '13' || k === '6613' || k === '17' || k === '6617') { const o = modrm(); if (o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; } store(o, o.reg, 8, op2 === 0x17); return; }
@@ -2845,10 +2884,10 @@ export class Recompiler {
           const code = { 0x71: { 2: SSE.PSRLW, 4: SSE.PSRAW, 6: SSE.PSLLW }, 0x72: { 2: SSE.PSRLD, 4: SSE.PSRAD, 6: SSE.PSLLD },
             0x73: { 2: SSE.PSRLQ, 3: SSE.PSRLDQ, 6: SSE.PSLLQ, 7: SSE.PSLLDQ } }[op2][o.reg];
           if (code === undefined || !o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
-          P(`cpu.xmm.op(${code},${o.rm},-1,${imm});`); return;
+          P(xop(code, o.rm, -1, imm)); return;
         }
         if (!p66 && !pF3 && op2 === 0x28) { simple(SSE.MOVAPS_LD); return; }
-        if (!p66 && !pF3 && op2 === 0x29) { const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVAPS_ST},${o.rm},${o.reg},0);`); else xmmStore(o, o.reg, 16); return; }
+        if (!p66 && !pF3 && op2 === 0x29) { const o = modrm(); if (o.isReg) P(xop(SSE.MOVAPS_ST, o.rm, o.reg, 0)); else xmmStore(o, o.reg, 16); return; }
         if (pF3 && op2 === 0x10) { const o = modrm(); P(`cpu.sse(${o.isReg ? SSE.MOVSS_LD : SSE.MOVSS_LD_M},${o.reg},${xmmSrc(o, 4)},0);`); return; }
         if (pF3 && op2 === 0x11) { const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVSS_ST},${o.rm},${o.reg},0);`); else xmmStore(o, o.reg, 4); return; }
         // CVTTSS2SI / CVTSS2SI r32, xmm/m32 (truncated; rounded to nearest even, MXCSR's default) and
