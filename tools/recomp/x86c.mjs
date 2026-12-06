@@ -1062,7 +1062,8 @@ const trig = (x) => `fsw=(fsw&~0x600)|((${x})>=9223372036854775808.0||(${x})<=-9
  * too: the function starts from the count as it is at the call (`rest` fewer), or a tick due inside it
  * came that many instructions early (HELIUM ran ahead of MIRAGE), and they are counted again after it.
  */
-const fcallCode = (entry, rest) => `RC_SPILL_ALL ${rest ? `rc_S.ic-=${rest};` : ''}t0=f_${hex(entry)}();if(t0)return t0;RC_FILL_ALL ${rest ? `ic+=${rest};` : ''}`;
+// RC_SPILLTO_<f> and RC_FILLFROM_<f>: what that function reads and writes, filled in by cSource (handOver).
+const fcallCode = (entry, rest) => `RC_SPILLTO_${hex(entry)} ${rest ? `rc_S.ic-=${rest};` : ''}t0=f_${hex(entry)}();if(t0)return t0;RC_FILLFROM_${hex(entry)} ${rest ? `ic+=${rest};` : ''}`;
 
 const PREFIXES = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
 
@@ -1623,7 +1624,7 @@ export function translateCom(com, state, opts = {}) {
       else if (isr && R.kind === 'ret' && !N.ctx.length) term = { kind: 'exit', c: `t0=RW(ssb+sp);sp=(sp+${2 + R.imm})&0xffff;if(t0==0){rc_ic=ic+1;rc_end();}printf("${hex(N.ip)}: ret to %04x from an interrupt handler\\n",t0);return 3;` };
       else if (isr && R.kind === 'exit') term = { kind: 'exit', c: 'rc_ic=ic;rc_end();' };
       else if (isr && R.kind === 'exit21') term = { kind: 'exit', c: `if((ax>>8)==0x4c){rc_ic=ic;rc_end();}printf("${hex(N.ip)}: int 21h ah=%02x where the exit was expected\\n",ax>>8);return 3;` };
-      else if (func && R.kind === 'ret' && !N.ctx.length) term = { kind: 'exit', c: `t0=RW(ssb+sp);sp=(sp+${2 + R.imm})&0xffff;if(t0!=rc_ret){printf("${hex(N.ip)}: ret to %04x, not to its caller's %04x\\n",t0,rc_ret);return 3;}RC_PUT return 0;` };
+      else if (func && R.kind === 'ret' && !N.ctx.length) term = { kind: 'exit', c: `t0=RW(ssb+sp);sp=(sp+${2 + R.imm})&0xffff;if(t0!=rc_ret){printf("${hex(N.ip)}: ret to %04x, not to its caller's %04x\\n",t0,rc_ret);return 3;}RC_PUTF return 0;` };
       else if (R.kind === 'ret' && N.ctx.length) {
         c = `t0=RW(ssb+sp);sp=(sp+${2 + R.imm})&0xffff;if(t0!=${N.ret}){printf("${hex(N.ip)}: ret to %04x, not to its call\\n",t0);return 3;}`;
         term = { kind: 'go', to: N.succ[0] };
@@ -2203,18 +2204,11 @@ function handlerSource(handlers, state) {
   for (const v of [8, 9]) {
     const h = handlers[v];
     if (!h) continue;
-    // Only what the handler reads goes in (with what its entry needs: the stack, CS, the flags it pushes),
-    // and only what it writes comes back (the flags always: its IRET loads them from the frame).
-    // A handler that calls a function (DIGGER's timer) hands it everything through rc_S: all of it.
-    const text = h.body.join('\n'), calls = /RC_SPILL_ALL/.test(text);
-    const reads = SHARED.filter((k) => calls || ['sp', 'ss', 'cs', ...FLAGS].includes(k) || new RegExp(`\\b${k}\\b`).test(text));
-    const writes = SHARED.filter((k) => calls || ['sp', ...FLAGS].includes(k) || new RegExp(`\\b${k}\\s*(=[^=]|[-+*/%&|^]=|<<=|>>=)`).test(text));
-    const spill = reads.map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;';
-    const segs = ['es', 'cs', 'ss', 'ds', 'fs', 'gs'].filter((k) => writes.includes(k)).map((k) => `${k}b=${k}<<4;`).join('');
-    const fill = writes.map((k) => `${k}=rc_S.${k};`).join('') + segs + 'ic=rc_S.ic;';
+    // What goes in at a delivery and comes back: the handler's sets (handOver) -- what it and the
+    // functions it calls read and write, with what its entry needs (the stack, CS, the flags it pushes).
     out += `static int rc_isr${v}(void);
-#define RC_SPILL${v} ${spill}
-#define RC_FILL${v} ${fill}
+#define RC_SPILL${v} RC_SPILLTO_isr${v}
+#define RC_FILL${v} RC_FILLFROM_isr${v}
 `;
   }
   if (handlers[8]) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
@@ -2268,12 +2262,13 @@ const int RC_NBKEYS = ${bios.length};
 
 /**
  * What the program, its timer handler and its functions share: the machine state (rc_S) and the macros
- * that hand it over -- RC_PUT and RC_SPILL_ALL write every local into it, RC_FILL_ALL reads them back --
- * the functions' prototypes, then the handler and the functions themselves.
+ * that hand it over -- RC_PUT writes every local into it (a handler's IRET); at a call to a function
+ * the caller writes and reads back only that function's sets (handOver) -- the functions' prototypes,
+ * then the handler and the functions themselves.
  *
  * A FUNCTION (x86c's `funcs`) starts from rc_S as its caller left it, its return address on the stack
- * (rc_ret, the word its CALL pushed), and at its RET checks the word it pops against that, writes its
- * locals back (RC_PUT) and returns 0; a nonzero answer is the program's exit code, passed up.
+ * (rc_ret, the word its CALL pushed), and at its RET checks the word it pops against that, writes back
+ * what it may have written (handOver) and returns 0; a nonzero answer is the program's exit code, passed up.
  */
 function sharedSource(handlers, functions, state) {
   if (!handlers[8] && !handlers[9] && !functions.length) return '';
@@ -2281,9 +2276,9 @@ function sharedSource(handlers, functions, state) {
   const fill = SHARED.map((k) => `${k}=rc_S.${k};`).join('') + 'esb=es<<4;csb=cs<<4;ssb=ss<<4;dsb=ds<<4;fsb=fs<<4;gsb=gs<<4;ic=rc_S.ic;';
   const fn = (f) => `/* The function at ${hex(f.off)}, a C function of its own (recursive, or called by one that is). */
 static int f_${hex(f.off)}(void) {
-${localDecls(f.body, (k) => (k === 'ic' ? 'rc_S.ic' : `rc_S.${k}`), null, state)}  int rc_ret = RW(ssb + sp);
+${localDecls(f.body, (k) => (k === 'ic' ? 'rc_S.ic' : `RC_IN_${hex(f.off)}_${k}`), null, state)}  int rc_ret = RW(ssb + sp);
   (void)rc_ret;
-${f.body.map((l) => `  ${l}`).join('\n')}
+${f.body.map((l) => `  ${l}`).join('\n').replace(/RC_PUTF/g, `RC_PUTF_${hex(f.off)}`)}
   return 0;
 }
 `;
@@ -2354,7 +2349,57 @@ const int RC_NFILES = ${files.length};
 `;
 }
 
-function cSource(o) { return expandMacros(cSourceRaw(o)); }
+function cSource(o) { return expandMacros(handOver(cSourceRaw(o), o.functions ?? [], o.handlers ?? {})); }
+
+/**
+ * THE HAND-OVER AT A CALL, per callee: the caller writes into rc_S only what the function may read
+ * (its own registers and flags, those of every function it calls, those of the interrupt handlers when
+ * it delivers to them, and what it may write -- a register written on one path only goes back as it
+ * came), and reads back only what it may write; the function's RET writes back that same set. Every
+ * register through rc_S around every call was most of a game's time under PRISM. A name counts as read
+ * if the function's C names it, as written if it assigns it; the sets close over the calls to a fixed
+ * point (recursion included).
+ */
+function handOver(text, functions, handlers) {
+  const names = new RegExp(`\\b(${SHARED.join('|')})\\b`, 'g');
+  const assigned = new RegExp(`(?:\\b(${SHARED.join('|')})\\s*(?:=(?!=)|[-+*/%&|^]=|<<=|>>=|\\+\\+|--))|(?:(?:\\+\\+|--)\\s*(${SHARED.join('|')})\\b)`, 'g');
+  // A segment's base (esb...) is a use of the segment: the callee computes it from its own copy.
+  const setOf = (t, re) => { const out = new Set(); for (const m of t.matchAll(re)) out.add(m[1] ?? m[2]); if (re === names) for (const m of t.matchAll(/\b(es|cs|ss|ds|fs|gs)b\b/g)) out.add(m[1]); return out; };
+  // The units: the functions and the interrupt handlers (isr8, isr9). A function that delivers (RC_IRQS
+  // at its loop heads) hands its state to the handlers there, so they count as its callees.
+  const R = new Map(), W = new Map(), calls = new Map(), isrs = Object.keys(handlers).map((v) => `isr${v}`);
+  const unit = (e, t, extra) => {
+    const r = setOf(t, names), w = setOf(t, assigned);
+    for (const k of extra?.r ?? []) r.add(k);
+    for (const k of extra?.w ?? []) w.add(k);
+    for (const k of w) r.add(k);
+    R.set(e, r); W.set(e, w);
+    calls.set(e, [...new Set([...t.matchAll(/\bf_([0-9a-f]{4})\(/g)].map((m) => m[1]))]);
+  };
+  // A handler takes the stack, CS and the flags it pushes, and gives back the stack and the flags its IRET pops.
+  for (const [v, h] of Object.entries(handlers)) unit(`isr${v}`, h.body.join('\n'), { r: ['sp', 'ss', 'cs', 'fC', 'fP', 'fA', 'fZ', 'fS', 'fO', 'fI', 'fD'], w: ['sp', 'fC', 'fP', 'fA', 'fZ', 'fS', 'fO', 'fI', 'fD'] });
+  for (const f of functions) {
+    const t = f.body.join('\n'), e = hex(f.off);
+    unit(e, t);
+    if (/\bRC_(IRQS|TICK|KEY)\b/.test(t)) calls.get(e).push(...isrs);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [e, cs] of calls) for (const c of cs) {
+      if (!R.has(c)) continue;
+      for (const [M, src] of [[R, R.get(c)], [W, W.get(c)], [R, W.get(c)]]) for (const k of src) if (!M.get(e).has(k)) { M.get(e).add(k); changed = true; }
+    }
+  }
+  const all = new Set(SHARED);
+  const ordered = (set) => SHARED.filter((k) => set.has(k));
+  const segs = (set) => ['es', 'cs', 'ss', 'ds', 'fs', 'gs'].filter((k) => set.has(k)).map((k) => `${k}b=${k}<<4;`).join('');
+  const spill = (e) => ordered(R.get(e) ?? all).map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;';
+  const fill = (e) => { const w = W.get(e) ?? all; return ordered(w).map((k) => `${k}=rc_S.${k};`).join('') + segs(w) + 'ic=rc_S.ic;'; };
+  return text.replace(/\bRC_SPILLTO_([0-9a-f]{4}|isr[89])\b/g, (_, e) => spill(e)).replace(/\bRC_FILLFROM_([0-9a-f]{4}|isr[89])\b/g, (_, e) => fill(e))
+    // A function's locals start from rc_S only for what it may read; the rest are never read (0).
+    .replace(/\bRC_IN_([0-9a-f]{4})_([a-zA-Z]+)\b/g, (_, e, k) => ((R.get(e) ?? all).has(k) ? `rc_S.${k}` : '0'))
+    .replace(/\bRC_PUTF_([0-9a-f]{4})\b/g, (_, e) => ordered(W.get(e) ?? all).map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;');
+}
 function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handlers = {}, functions = [], game = null, keys = [], irqFrom = null }) {
   const snapEnd = game ? 0xc0000 : 0xb0000;
   const r = state.reg, hi = state.regHi ?? [0, 0, 0, 0, 0, 0, 0, 0];
