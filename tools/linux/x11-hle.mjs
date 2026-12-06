@@ -421,8 +421,8 @@ for (const name of names.length ? names : Object.keys(CASES)) {
     // Drawn with requests: frame i of the server against frame i of the HLE run, each from the first with
     // the program's drawing in it (not the server's weave before the window was cleared). ico starts at a
     // random place (its seed the time), so the picture is compared where it is drawn: from the corner of
-    // what is drawn, the same shape, in the same colours. Pixels differ where the rasterisers break a tie
-    // in a line differently (XFree86's zero-width lines against x11-draw.js's): a few per frame.
+    // what is drawn, the same shape, in the same colours, pixel for pixel: a zero-width line's ties broken
+    // as XF86_SVGA breaks them (src/hle/x11.js ZERO_LINE_BIAS; any other bias leaves pixels apart).
     const drawn = (f) => { let k = 0; for (let i = 0; i < f.px.length; i += 3) if (f.px[i] || f.px[i + 1] || f.px[i + 2]) k++; return k && k < c.w * c.h / 20; };
     const from = (fs) => fs.slice(Math.max(0, fs.findIndex(drawn))).slice(0, n);
     const S = from(res.server.frames), H = from(res.hle.frames);
@@ -442,7 +442,7 @@ for (const name of names.length ? names : Object.keys(CASES)) {
     }
     console.log(`${name}: ${S.length} frames on the server, ${H.length} in the HLE run; ${same} the same picture where it is drawn, ` +
       `the others differ in ${worst} pixels at most (${(100 * worst / (c.w * c.h)).toFixed(2)}% of the window${worstK >= 0 ? `, frame ${worstK}` : ''})`);
-    if (S.length < n || H.length < n || worst > c.w * c.h * 0.002) failed = true;
+    if (S.length < n || H.length < n || worst) failed = true;
   } else if (res.server) {
     // Each frame the server showed is one the HLE run put, in the same order, and none is missing: all of
     // them for DOOM (its run ends with the demo), the first n for Quake II (both runs stop after them).

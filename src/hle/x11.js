@@ -11,8 +11,12 @@
 //  - events as a server sends them: the state before the event, root, time, the pointer's place; only
 //    the selected ones; the searches (XWindowEvent, XMaskEvent, XCheck*Event) over the whole queue;
 //  - XFree86 3.3's keymap and modifier map (x11-keys.js), and its keycode for Print;
-//  - the pixels of what is drawn with requests, in a heap of the host's (x11-draw.js views M.u8.buffer);
+//  - XF86_SVGA's bias for a zero-width line's ties (ZERO_LINE_BIAS, PRISM's default being another);
+//  - the pixels of what is drawn with requests, in a heap of the host's (PRISM's `surface` hook), the
+//    window's given an address there for PRISM to present (until PRISM's frame callback, request 12);
 //  - child windows (none, but a number), the window manager's calls.
+//
+// The fonts are the image's: XFree86 3.3's misc and 75dpi directories, when it has them (`fonts`).
 //
 // What PRISM would need for the rest: docs/notes/2026-12-06-x11-hle-input.md (requests 9-18).
 import { HLE_BASE } from './elfso.js';
@@ -36,12 +40,15 @@ const ATTR_EVENT_MASK = 40, CW_EVENT_MASK = 1 << 11;
 /**
  * The server's own memory, for the pixels of windows and pixmaps: one growable buffer, addresses
  * offsets into it (never 0), blocks of a size freed and taken again -- pixmaps come and go by the frame.
+ * `surface(bytes)` is PRISM's hook: a view of a new block, handed back when PRISM lets go of it.
  */
 function surfaceHeap() {
   const buffer = new ArrayBuffer(1 << 20, { maxByteLength: 1 << 30 });
   const free = new Map(), size = new Map();
+  // A surface PRISM no longer holds (a freed pixmap, a window made again at another size): its block is free.
+  const dropped = new FinalizationRegistry((p) => heap.free(p));
   let top = 16;
-  return {
+  const heap = {
     buffer,
     alloc(n) {
       n = (Math.max(4, n) + 15) & ~15;
@@ -51,9 +58,33 @@ function surfaceHeap() {
       const p = top; top += n; size.set(p, n);
       return p;
     },
-    owns: (p) => size.has(p),
     free(p) { const n = size.get(p); if (!free.has(n)) free.set(n, []); free.get(n).push(p); },
+    surface(bytes) { const p = heap.alloc(bytes), v = new Uint32Array(buffer, p, bytes >>> 2); dropped.register(v, p); return v; },
   };
+  return heap;
+}
+
+/*
+ * How XF86_SVGA breaks a tie in a zero-width line (miline.h's bias: no step in the octants named), as
+ * ico measured it against the real server: OCTANT2|OCTANT3|OCTANT4|OCTANT5, every frame of 100 the
+ * same. PRISM's default (OCTANT2|3|4|6) leaves up to 34 pixels a frame apart, X.org's 0 up to 84.
+ * Octant bits as miline.h: XDECREASING 4, YDECREASING 2, YMAJOR 1.
+ */
+const OCTANT = (bits) => 1 << bits;
+const ZERO_LINE_BIAS = OCTANT(2 | 1) | OCTANT(4 | 2 | 1) | OCTANT(4 | 2) | OCTANT(4);
+
+// The font directories of XFree86 3.3 a program finds by XLFD, as its server's default font path has them.
+const FONT_DIRS = ['/usr/X11R6/lib/X11/fonts/misc', '/usr/X11R6/lib/X11/fonts/75dpi'];
+/** PRISM's `fonts`: those of FONT_DIRS the image holds (a fonts.dir), their files read from it when opened. */
+function fontDirs(lx) {
+  if (typeof lx.readFile !== 'function') return null;
+  const text = (p) => { const b = lx.readFile(p); return b ? new TextDecoder().decode(b) : null; };
+  const dirs = [];
+  for (const dir of FONT_DIRS) {
+    const list = text(`${dir}/fonts.dir`);
+    if (list) dirs.push({ dir: list, alias: text(`${dir}/fonts.alias`), read: (file) => lx.readFile(`${dir}/${file}`) });
+  }
+  return dirs.length ? dirs : null;
 }
 
 /**
@@ -66,7 +97,6 @@ function surfaceHeap() {
  */
 export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame = null, screen = [800, 600] } = {}) {
   const { installX11, XLIB_I386 } = await import('../../vendor/prism/src/env/x11.js');
-  const { installX11Draw } = await import('../../vendor/prism/src/env/x11-draw.js');
   const { SLOT } = await import('../../vendor/prism/src/env/webhost.js');
   const m = guestMemory(lx, mem);
   const before = new Set(Object.keys(M.rt));
@@ -74,15 +104,12 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
 
   /*
    * The windows' and pixmaps' pixels (x11-draw.js's surfaces) are the server's, not the program's: they
-   * live here in the host, in a heap of their own that PRISM sees as M.u8.buffer -- x11-draw.js views a
-   * surface as a Uint32Array over M.u8.buffer at its address, and MIRAGE's guest memory is paged, with
-   * no such buffer. A malloc made inside a drawing request is a surface's (x11-draw.js allocates nothing
-   * else); every other one is the program's, in its memory, as before.
+   * live here in the host, in a heap of their own, through PRISM's surface hook -- MIRAGE's guest memory
+   * is paged, with no buffer to view. PRISM presents only a window with an address (item 12, the frame
+   * callback, is not there yet): the window's is its block's offset in the heap (windowAddress below),
+   * and PRISM sees the heap as M.u8.buffer, so the view it makes of that address is the same block.
    */
   const heap = surfaceHeap();
-  const DRAWING = new Set([...Object.keys(installX11Draw({}, {}).api), 'XPutImage', 'XShmPutImage', 'XMapWindow', 'XMapRaised', 'XResizeWindow']);
-  let drawing = false;
-  const gmalloc = M.rt.malloc, gfree = M.rt.free;
   const XM = { ...M, u8: new Proxy({}, { get: (_, k) => (k === 'buffer' ? heap.buffer : M.u8[k]), set: (_, k, v) => { M.u8[k] = v; return true; } }) };
   // PRISM presents a frame drawn with requests only to a control block; this one is read back at onFrame.
   const publish = { ctrl: new Int32Array(64), pal: new Uint8Array(768) };
@@ -94,6 +121,7 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
   const keysTaken = [];
   const state = installX11(XM, {
     publish, screen, shm: true,
+    draw: { surface: (bytes) => heap.surface(bytes), fonts: fontDirs(lx), lineBias: ZERO_LINE_BIAS },
     alloc: (n) => galloc(n),
     imageFuncs: (name) => stub(name),
     wait: () => WAIT,
@@ -121,8 +149,8 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
     },
   });
   M.x11 = state;                                              // glx.js finds the Display's visuals there (XM is M's copy)
-  M.rt.malloc = (n) => (drawing ? heap.alloc(n) : gmalloc(n));
-  M.rt.free = (p) => (drawing && heap.owns(p) ? heap.free(p) : gfree(p));
+  // The window's surface, once PRISM has made it, at its offset in the heap: what present() publishes.
+  const windowAddress = () => { const d = state.window(); if (d && !d.addr && d.px && d.px.buffer === heap.buffer) d.addr = d.px.byteOffset; };
   const prism = {};
   for (const k of Object.keys(M.rt)) if (!before.has(k)) prism[k] = M.rt[k];
 
@@ -367,15 +395,12 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
   Object.assign(M.rt, own);
 
   const names = [...new Set([...Object.keys(prism), ...Object.keys(own)])].filter((n) => /^_?X/.test(n));
-  const call = (name) => {
-    const draws = DRAWING.has(name);
-    return [SIG, (x, ...a) => {
-      ctx = x; drawing = draws;
-      let r;
-      try { r = M.rt[name](...a); } finally { drawing = false; }
-      return r === BLOCK ? r : typeof r === 'number' ? r >>> 0 : undefined;
-    }];
-  };
+  const call = (name) => [SIG, (x, ...a) => {
+    ctx = x;
+    const r = M.rt[name](...a);
+    windowAddress();
+    return r === BLOCK ? r : typeof r === 'number' ? r >>> 0 : undefined;
+  }];
   const lib = (soname, links, pick) => ({ soname, links, dir: '/usr/X11R6/lib', fns: Object.fromEntries(names.filter(pick).map((n) => [n, call(n)])) });
   return {
     libs: [lib('libX11.so.6', ['libX11.so'], (n) => !XEXT.test(n) || n === 'XMissingExtension'), lib('libXext.so.6', ['libXext.so'], (n) => XEXT.test(n))],
