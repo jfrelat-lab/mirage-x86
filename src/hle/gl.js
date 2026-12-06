@@ -41,6 +41,7 @@ glFramebufferRenderbuffer uuuu; glGenerateMipmap u; glBlitFramebuffer iiiiiiiiuu
 glBindFramebufferEXT uu; glFramebufferTexture2DEXT uuuui; glCheckFramebufferStatusEXT u; glBindRenderbufferEXT uu; glRenderbufferStorageEXT uuii;
 glFramebufferRenderbufferEXT uuuu; glGenerateMipmapEXT u; glBlitFramebufferEXT iiiiiiiiuu; glIsFramebufferEXT u; glIsRenderbufferEXT u;
 glScaled ddd; glIsList u; glFogi ui; glFogf uf; glAccum uf; glClearAccum ffff; glStencilFunc uiu; glStencilOp uuu; glColorMask uuuu; glDrawBuffer u; glReadBuffer u; glCallList u; glEndList ; glNewList uu;
+glGetTexLevelParameterfv uiup; glPrioritizeTextures ipp; glTexGenf uuf;
 `;
 
 /** The vectors some entry points take by pointer: their length in floats (or doubles, `d`). */
@@ -180,6 +181,13 @@ export function glu() {
     gluCylinder: ['pdddii', (x, ...a) => x.backend.gl('gluCylinder', a)],
     gluSphere: ['pdii', (x, ...a) => x.backend.gl('gluSphere', a)],
     gluDisk: ['pddii', (x, ...a) => x.backend.gl('gluDisk', a)],
+    // Blender 2.49's: the 3D view's picking and projections, its circles and its error messages.
+    gluPartialDisk: ['pddiidd', (x, ...a) => x.backend.gl('gluPartialDisk', a)],
+    gluQuadricOrientation: ['pu', (x, ...a) => x.backend.gl('gluQuadricOrientation', a)],
+    gluPickMatrix: ['ddddp', (x, ...a) => x.backend.gl('gluPickMatrix', a)],
+    gluProject: ['dddpppppp', (x, ...a) => x.backend.gl('gluProject', a)],
+    gluUnProject: ['dddpppppp', (x, ...a) => x.backend.gl('gluUnProject', a)],
+    gluErrorString: ['u', (x, ...a) => x.backend.gl('gluErrorString', a)],
   } };
 }
 

@@ -11,6 +11,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - The bare PC has an x86-64 processor: memtest86+ and Tiny Core's 64-bit CorePure64 boot from their own CDs, as on a real PC.
 - Programs translated ahead of time to C can now be played with their own keyboard handler: Digger and Lode Runner played from scripted keys, and two more intros, stay exactly as in MIRAGE (tested locally).
 - Packed 64-bit Linux intros unpack and start their real program, as their 32-bit unpackers hand over to it on Linux (tested locally).
+- Blender 2.49, Debian's own 32-bit build, opens its interface with no X server, and renders the default scene as PRISM's build does (tested locally).
+- 32-bit Linux programs that shrink and regrow their heap get clean memory back, as on Linux.
 
 ## 2026-12-05
 

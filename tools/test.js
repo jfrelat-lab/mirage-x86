@@ -5267,6 +5267,34 @@ await (async () => { let got;
     got = [x.r32(x.r32(vi) + 4), x.r32(vi + 4), x.r32(vi + 12), code === `b8${want}cd80c3`, call('glXGetProcAddressARB', str('glNoSuchThing'))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: GLX on Xlib in JavaScript -- the TrueColor visual, glXGetProcAddressARB an entry the program can call', got, '2 2 24 true 0'); })();
+// src/hle/x11-more.js and xinput.js, what Debian squeeze's Blender 2.49b asks beyond DOOM and Quake II: the
+// names ld.so must find (libavdevice's XShmGetImage, bound at load), a property that is not there, libXi's
+// "no XInputExtension", GLU's tesselator and GL's pixel transfer by their signatures; glXGetProcAddressARB an
+// address the program calls (GLEW asks it), NULL for what libGL has not; GL_RED_BITS as the visual's 8 where
+// gl.js refuses the name; and libGLU's gluProject, gluPickMatrix and gluQuadricOrientation (the 3D view's).
+await (async () => { let got;
+  try { const { xlib, glxLibrary } = await import('../src/hle/x11.js'), { prismM, prismEntries } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js');
+    const { HLE_BASE } = await import('../src/hle/elfso.js'), { gl: glTable, glu: gluTable } = await import('../src/hle/gl.js');
+    const { moreX11 } = await import('../src/hle/x11-more.js'), { xinput } = await import('../src/hle/xinput.js'), { installGL } = await import('../vendor/prism/src/env/gl.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const M = prismM(lx, mc.mem); installGL(M, { backend: 'soft' });
+    const X = await xlib(lx, mc.mem, M);
+    const libs = moreX11([...X.libs, xinput(), await glxLibrary(lx, mc.mem, M, X, prismEntries(M, glTable())), prismEntries(M, gluTable())], M);
+    const fns = Object.assign({}, ...libs.map((l) => l.fns)), names = libs.flatMap((l) => Object.keys(l.fns));
+    const x = { ...guestMemory(lx, mc.mem), lx, idOf: (n) => (names.includes(n) ? names.indexOf(n) : undefined) }, call = (n, ...a) => fns[n][1](x, ...a);
+    const sym = (s) => { const p = lx.alloc(64); x.write(p, new TextEncoder().encode(s + '\0')); return p; }, out = lx.alloc(64);
+    const lib = (so) => libs.find((l) => l.soname === so).fns;
+    const bound = ['XShmGetImage', 'XGetWindowProperty', 'XkbSetDetectableAutoRepeat'].every((n) => lib('libX11.so.6')[n]) && ['gluTessVertex', 'gluNewTess'].every((n) => lib('libGLU.so.1')[n]);
+    x.w32(out, 0xdeadbeef); x.w32(out + 8, 7); const prop = call('XGetWindowProperty', 0, 1, 2, 0, 0, 0, 0, out, out + 4, out + 8, out + 12, out + 16);
+    const p = call('glXGetProcAddressARB', sym('glBegin')), stub = [...x.bytes(p, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const want = (HLE_BASE + names.indexOf('glBegin')).toString(16).match(/../g).reverse().join('');
+    call('glGetIntegerv', 0x0d52, out + 20);
+    got = [bound, prop, x.r32(out), x.r32(out + 8), lib('libXi.so.6').XGetExtensionVersion[1](x, 0, sym('XInputExtension')), stub === `b8${want}cd80c3`,
+      call('glXGetProcAddressARB', sym('glMadeUpEXT')), call('glXGetProcAddressARB', sym('XOpenDisplay')), x.r32(out + 20),
+      lib('libGL.so.1').glPixelTransferf[0], lib('libGLU.so.1').gluProject[0], lib('libGLU.so.1').gluPickMatrix[0], lib('libGLU.so.1').gluQuadricOrientation[0], x.str(call('glXGetClientString', 0, 2))].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq("hle: Blender's X and GL calls beyond DOOM's: stand-ins ld.so binds, no XInput, glXGetProcAddressARB's stubs, GL_RED_BITS", got, 'true 0 0 0 0 true 0 0 8 uf dddpppppp ddddp pu 1.2'); })();
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to

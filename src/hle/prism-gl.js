@@ -9,6 +9,8 @@ import { gl as glTable, glu as gluTable, glut as glutTable } from './gl.js';
 import { asound } from './asound.js';
 import { sdl12 } from './sdl12.js';
 import { fxmesa, glide } from './fxmesa.js';
+import { xinput } from './xinput.js';
+import { moreX11 } from './x11-more.js';
 
 /** An M as PRISM's environment modules take it, over a Linux guest's memory. */
 export function prismM(lx, mem) {
@@ -182,9 +184,12 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
   const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
   const make = { sdl12, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
-    glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => X.libs, glx: () => GLX,
+    glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => [...X.libs, xinput()], glx: () => GLX,
     'x11-64': () => X64.libs.map((l) => ({ ...l, x64: true })), 'glx-64': () => [{ ...GLX64, x64: true }] };
   const unknown = names.find((n) => !make[n]);
   if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, gl, glu, glut, asound, fxmesa, glide, x11, glx, x11-64, glx-64)`);
-  return { libs: names.flatMap((n) => make[n]()), backend, frame: () => { shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
+  const libs = names.flatMap((n) => make[n]());
+  // An X program's libraries: what PRISM's Xlib, gl.js and glu.js have not, and GLX's entry points by name (x11-more.js).
+  if (X) moreX11(libs, M);
+  return { libs, backend, frame: () => { shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
 }

@@ -20,6 +20,19 @@
     "shelf": false
   },
   {
+    "name": "linux/blender-2009",
+    "title": "Blender 2.49b (2009) — Debian squeeze's, Xlib, GLX and OpenGL in JavaScript",
+    "world": "linux",
+    "year": 2009,
+    "author": "The Blender Foundation, the Debian project, busybox, PRISM",
+    "thumb": "oasis/thumbs/linux-blender-2009.png",
+    "output": "window",
+    "tags": [
+      "3D",
+      "OpenGL"
+    ]
+  },
+  {
     "name": "linux/clod-2008",
     "title": "You Massive Clod — Fearmoths, 1K for Linux",
     "world": "linux",
