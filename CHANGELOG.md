@@ -13,6 +13,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - A whole DOS game, Lode Runner, is translated ahead of time to C and runs its demo exactly as in MIRAGE (tested locally).
 - Ruby 3.4 runs from Docker Hub's 32-bit image: irb at the prompt, scripts, gems, processes, threads and sockets, as in Docker (tested locally).
 - 32-bit Linux programs start sooner when they map and unmap memory often, and Ruby's hashing runs faster.
+- Code is translated faster, and SSE2's integer instructions run inside the translated code: Ruby starts and hashes sooner.
 - React Router serves its pages, from its production and dev servers.
 - lightningcss and @parcel/watcher install and run, as their WebAssembly builds.
 - Astro's dev server shows its pages, and Astro builds on the command line too.
