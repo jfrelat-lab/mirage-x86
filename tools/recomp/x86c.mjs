@@ -158,18 +158,21 @@ function alu(kind, w, d, s, live) {
   let c = d.pre + (s.pre && s.pre !== d.pre ? s.pre : '');
   if (s.mem && d.mem) throw new Error('two memory operands');
   if (opch) {
+    // AF is undefined after a logical operation; MIRAGE clears it (src/cpu.js setLogic), so here too.
     if (!(live & (ZF | SF | PF))) {
       if (store) c += d.set(`${d.get}${opch}${s.get}`);
       if (live & CF) c += 'fC=0;';
       if (live & OF) c += 'fO=0;';
-      return { c, def: CF | OF | ZF | SF | PF, undef: AF };
+      if (live & AF) c += 'fA=0;';
+      return { c, def: ALL };
     }
     c += `t2=${d.get}${opch}${s.get};`;
     if (live & CF) c += 'fC=0;';
     if (live & OF) c += 'fO=0;';
+    if (live & AF) c += 'fA=0;';
     c += szp('t2', w, live);
     if (store) c += d.set('t2');
-    return { c, def: CF | OF | ZF | SF | PF, undef: AF, use: 0 };
+    return { c, def: ALL, use: 0 };
   }
   const add = kind === 0 || kind === 2;
   const cin = kind === 2 || kind === 3;
@@ -615,15 +618,16 @@ function translateInsn(m, ip0, vol, entryFlags, opts = {}) {
       // MOV AH,4Ch (or AX,4Cxx) just before: the program's exit, with nothing after it to translate --
       // checked at run time, since a jump could land on the INT itself.
       R.kind = 'exit21';
-    } else if (n === 0x10 || n === 0x12 || n === 0x16 || n === 0x21) {
+    } else if (n === 0x10 || n === 0x12 || n === 0x16 || n === 0x21 || (n === 0x13 && opts.game)) {
       // Through the platform layer (rc.h rc_bios), every register in and out. INT 16h reports a key
       // in ZF (it sets or keeps it: a use and a definition); INT 10h's flags are not modelled -- an
       // INT that neither uses nor defines them, so a flag read after it comes from before it. INT
       // 21h AH=4Ch is the program's exit; its other services report in CF (src/dos.js ok/err), which
       // goes in and comes back (one that does not touch it leaves it) -- in a game (opts.game), whose
-      // files report errors there; an intro's INT 21h passes its flags through.
+      // files report errors there; an intro's INT 21h passes its flags through. A game's INT 13h (the
+      // disk BIOS, no drive attached) reports in CF too.
       R.io = n === 0x16;
-      const cf = n === 0x21 && !!opts.game;
+      const cf = (n === 0x21 || n === 0x13) && !!opts.game;
       gen = () => ({ c: `${n === 0x21 ? 'if((ax>>8)==0x4c){rc_ic=ic+ICK+1;rc_end();}' : ''}rg.ax=ax;rg.bx=bx;rg.cx=cx;rg.dx=dx;rg.si=si;rg.di=di;rg.bp=bp;rg.es=es;rg.ds=ds;rg.flags=${n === 0x16 ? 'fZ<<6' : cf ? 'fC' : '0'};`
         + `${n === 0x16 ? 'rc_ic=ic+ICK;if(rc_guard(csb))return 4;' : ''}if((t0=rc_bios(0x${n.toString(16)},&rg))){printf("${hex(ip0)}: int ${hex(n, 2)}h ax=%04x not modelled\\n",ax);return 3;}`
         + `ax=rg.ax;bx=rg.bx;cx=rg.cx;dx=rg.dx;si=rg.si;di=rg.di;bp=rg.bp;${n === 0x10 || n === 0x21 ? 'es=rg.es;esb=es<<4;' : ''}${n === 0x16 ? 'fZ=(rg.flags>>6)&1;' : cf ? 'fC=rg.flags&1;' : ''}`,
@@ -763,8 +767,8 @@ function alu32(kind, d, s, live) {
   let c = d.pre + (s.pre && s.pre !== d.pre ? s.pre : '');
   const z = (r) => (live & ZF ? `fZ=(${r}==0);` : '') + (live & SF ? `fS=${r}>>31;` : '') + (live & PF ? `fP=PAR[${r}&0xff];` : '');
   if (opch) {
-    c += `u2=${d.get}${opch}${s.get};${live & CF ? 'fC=0;' : ''}${live & OF ? 'fO=0;' : ''}${z('u2')}`;
-    return { c: c + (store ? d.set('u2') : ''), def: CF | OF | ZF | SF | PF, undef: AF };
+    c += `u2=${d.get}${opch}${s.get};${live & CF ? 'fC=0;' : ''}${live & OF ? 'fO=0;' : ''}${live & AF ? 'fA=0;' : ''}${z('u2')}`;
+    return { c: c + (store ? d.set('u2') : ''), def: ALL };
   }
   const add = kind === 0 || kind === 2, cin = kind === 2 || kind === 3;
   c += `u0=${d.get};u1=${s.get};u2=u0${add ? '+' : '-'}u1${cin ? (add ? '+fC' : '-fC') : ''};`;
@@ -1561,7 +1565,7 @@ export function translateCom(com, state, opts = {}) {
     return translateCom(com, state, { ...opts, syncAt: outer.header });
   }
   const needIc = isr || irq || count || syncAt !== null || frameAt !== null || [...decoded.values()].some((R) => R.io);
-  let synth = 0;
+  let synth = 0, wantOptimistic = false;
   const N_ip = (b) => b.ip;
   for (const [L, b] of [...blocks]) {
     const lines = [];
@@ -1573,14 +1577,23 @@ export function translateCom(com, state, opts = {}) {
     // (not in service, not masked) and the handler, with this block's address on the stack.
     if (checkIps && checkIps.has(b.ip)) {
       const df = dfAt.get(L) === -1 ? 'fD' : dfAt.get(L) === 1 ? 1 : 0;
-      lines.push(irq.key != null ? `RC_IRQS(${b.ip},${df});` : `if(ic>=rc_tnext&&fI)RC_TICK(${b.ip},${df});`);
+      lines.push(irq.key != null ? `RC_IRQS(${b.ip},${df});` : `if(ic>=rc_tnext&&fI&&!rc_inisr&&ic>=rc_from)RC_TICK(${b.ip},${df});`);
     }
     lines.push(`RC_TRACE(${b.ip});`);
     if (needIc) lines.push(`ic+=${b.n};`);
     let term = null;
     b.nodes.forEach((N, k) => {
       const R = N.R;
-      let c = R.gen ? R.gen(liveOut[N.id], top.get(N.id), dfAt.get(N.id)).c : '';
+      // A shift by CL whose zero count would pass an undefined flag on (another shift by CL after it,
+      // which may pass everything through, makes them all live): the optimistic form, as below.
+      let c;
+      try { c = R.gen ? R.gen(liveOut[N.id], top.get(N.id), dfAt.get(N.id)).c : ''; } catch (e) {
+        // (While the functions' summaries are still assumed, a round before the last, a call reads every
+        // flag: a refusal resting on that waits for the last round, whose C is the one kept.)
+        if (!(e instanceof Refused) || !/undefined for a count above 1/.test(e.message)) throw e;
+        if (collect && !opts._final) c = '';
+        else if (!opts.optimisticShift) { wantOptimistic = true; c = ''; } else throw e;
+      }
       c = c.replace('ICK', `${k - b.n}`);   // the instructions of this block not yet retired
       const last = k === b.n - 1;
       const [fall, taken] = N.succ;
@@ -1670,6 +1683,7 @@ export function translateCom(com, state, opts = {}) {
     try { body = emitStructured(singleExitLoops(blocks, entry), entry); mode = 'structured'; } catch (e) { if (!(e instanceof Refused)) throw e; structureRefused = e.message; }
   }
   if (!body) body = emitGotos(blocks, entry);
+  if (wantOptimistic) return translateCom(com, state, { ...opts, optimisticShift: true });
   // No FLDCW anywhere: the rounding control is the reset's (nearest) for the whole run, so FIST and
   // FRNDINT round without consulting it (tube's two FISTPs a pixel: 3.7 -> 3.0 ms a frame in PRISM).
   if (![...decoded.values()].some((R) => /^fldcw/.test(R.text))) body = body.map((l) => l.replace(/fi16\(([^;]*?),fcw\)/g, 'fi16n($1)').replace(/fround\(([^;]*?),fcw\)/g, 'frnear($1)'));
@@ -1747,9 +1761,16 @@ export function translateCom(com, state, opts = {}) {
 function translateProgram(com, state, opts) {
   const funcs = new Set(), funcInfo = new Map(), dfIn = new Map();
   const unitOpts = (extra) => ({ ...opts, funcs, funcInfo, indirect: new Map(), funcInfoReady: true, _inner: true, _collect: true, ...extra });
+  // The program's interrupt handlers (opts.irq: { tick, key } offsets), units of their own: entered by a
+  // delivery (x86c's RC_IRQS at every unit's loop heads), their calls functions like any other.
+  const irq = opts.irq ?? null;
   const runAll = (final) => {
     const main = translateCom(com, state, unitOpts({ _final: final }));
-    const units = new Map();
+    const units = new Map(), handlers = {};
+    if (irq) for (const [v, off] of [[8, irq.tick], [9, irq.key]]) {
+      if (off === null || off === undefined) continue;
+      handlers[v] = translateCom(com, { ...state, eip: off }, unitOpts({ isr: { vector: v, df: -1 }, func: null, sync: null, syncAt: null, _final: final }));
+    }
     for (let more = true; more;) {
       more = false;
       for (const e of [...funcs].sort((a, b) => a - b)) {
@@ -1759,17 +1780,17 @@ function translateProgram(com, state, opts) {
         units.set(e, translateCom(com, { ...state, eip: e }, unitOpts({ func: { entry: e, df }, isr: null, sync: null, syncAt: null, _final: final })));
       }
     }
-    return { main, units };
+    return { main, units, handlers };
   };
   const key = () => JSON.stringify([[...funcInfo].sort((a, b) => a[0] - b[0]), [...dfIn].sort((a, b) => a[0] - b[0])]);
   let rounds = 0;
   for (;;) {
     if (++rounds > 100) throw new Refused('the functions\' summaries do not settle');
     const was = key(), n0 = funcs.size;
-    const { main, units } = runAll(false);
+    const { main, units, handlers } = runAll(false);
     const info = new Map([...units].map(([e, u]) => [e, { reads: u.reads, def: u.def, ret: 0, dfOut: u.dfOut }]));
     const dfs = new Map();
-    for (const u of [main, ...units.values()]) {
+    for (const u of [main, ...units.values(), ...Object.values(handlers)]) {
       for (const [t, r] of u.callRet) info.get(t).ret |= r;
       for (const [t, ds] of u.callDfs) for (const d of ds) { const o = dfs.get(t); dfs.set(t, o === undefined || o === d ? d : -1); }
     }
@@ -1777,20 +1798,22 @@ function translateProgram(com, state, opts) {
     dfIn.clear(); for (const [e, d] of dfs) dfIn.set(e, d);
     if (key() === was && funcs.size === n0) break;
   }
-  const { main, units } = runAll(true);
+  const { main, units, handlers } = runAll(true);
   const functions = [...units.values()].sort((a, b) => a.off - b.off);
   const guardSet = new Set(main.guardSet);
-  for (const f of functions) for (const a of f.guardSet) guardSet.add(a);
+  for (const f of [...functions, ...Object.values(handlers)]) for (const a of f.guardSet) guardSet.add(a);
+  // The delivery points: every unit's loop heads (the oracle delivers at exactly these addresses).
+  const points = irq ? [...new Set([main, ...functions].flatMap((u) => (u.checkIps ? [...u.checkIps] : [])))].sort((a, b) => a - b) : null;
   const snap = opts.snapshot ?? null;
   const m = new Uint8Array(0x10000);
   if (snap) for (let k = 0; k < 0x10000; k++) m[k] = snap.mem[(state.seg[1] * 16 + k) & 0xfffff];
   const c = cSource({ name: opts.name ?? 'prog', state, image: snap ? Array.from(m) : Array.from(com), base: snap ? 0 : 0x100, body: main.body, guard: [...guardSet].sort((a, b) => a - b),
-    platform: opts.platform ?? null, needIc: true, snap, handler: null, functions, game: opts.game ?? null });
-  const all = [main, ...functions];
+    platform: opts.platform ?? null, needIc: true, snap, handlers, functions, game: opts.game ?? null, keys: opts.keys ?? [], irqFrom: opts.irqFrom ?? null });
+  const all = [main, ...functions, ...Object.values(handlers)];
   const decoded = new Map(); for (const u of all) for (const [ip, R] of u.decoded) decoded.set(ip, R);
   return { c, decoded, nInsns: decoded.size, nNodes: all.reduce((k, u) => k + u.nNodes, 0), nBlocks: all.reduce((k, u) => k + u.nBlocks, 0), rounds,
     mode: functions.every((f) => f.mode === 'structured') && main.mode === 'structured' ? 'structured' : `${all.filter((u) => u.mode !== 'structured').length} of ${all.length} units as gotos`,
-    structureRefused: null, frameIns: [...new Set(all.flatMap((u) => u.frameIns))].sort((a, b) => a - b), syncAt: null, guardBytes: guardSet.size, irqPoints: null, handler: null,
+    structureRefused: null, frameIns: [...new Set(all.flatMap((u) => u.frameIns))].sort((a, b) => a - b), syncAt: null, guardBytes: guardSet.size, irqPoints: points, handler: null,
     functions: functions.map((f) => ({ entry: f.off, nInsns: f.nInsns, nBlocks: f.nBlocks, mode: f.mode, why: f.structureRefused })), blockIps: [...new Set(all.flatMap((u) => u.blockIps))].sort((a, b) => a - b) };
 }
 
@@ -2182,9 +2205,10 @@ function handlerSource(handlers, state) {
     if (!h) continue;
     // Only what the handler reads goes in (with what its entry needs: the stack, CS, the flags it pushes),
     // and only what it writes comes back (the flags always: its IRET loads them from the frame).
-    const text = h.body.join('\n');
-    const reads = SHARED.filter((k) => ['sp', 'ss', 'cs', ...FLAGS].includes(k) || new RegExp(`\\b${k}\\b`).test(text));
-    const writes = SHARED.filter((k) => ['sp', ...FLAGS].includes(k) || new RegExp(`\\b${k}\\s*(=[^=]|[-+*/%&|^]=|<<=|>>=)`).test(text));
+    // A handler that calls a function (DIGGER's timer) hands it everything through rc_S: all of it.
+    const text = h.body.join('\n'), calls = /RC_SPILL_ALL/.test(text);
+    const reads = SHARED.filter((k) => calls || ['sp', 'ss', 'cs', ...FLAGS].includes(k) || new RegExp(`\\b${k}\\b`).test(text));
+    const writes = SHARED.filter((k) => calls || ['sp', ...FLAGS].includes(k) || new RegExp(`\\b${k}\\s*(=[^=]|[-+*/%&|^]=|<<=|>>=)`).test(text));
     const spill = reads.map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;';
     const segs = ['es', 'cs', 'ss', 'ds', 'fs', 'gs'].filter((k) => writes.includes(k)).map((k) => `${k}b=${k}<<4;`).join('');
     const fill = writes.map((k) => `${k}=rc_S.${k};`).join('') + segs + 'ic=rc_S.ic;';
@@ -2194,16 +2218,16 @@ function handlerSource(handlers, state) {
 `;
   }
   if (handlers[8]) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
-  if (RW(0x20) == ${handlers[8].off} && RW(0x22) == cs) { rc_isr0 = 1; RC_SPILL8 rc_S.ip = (IP); rc_S.df = (DF); t0 = rc_isr8(); if (t0) return t0; RC_FILL8 } \\
+  if (RW(0x20) == ${handlers[8].off} && RW(0x22) == cs) { rc_isr0 = 1; RC_SPILL8 rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr8(); rc_inisr--; if (t0) return t0; RC_FILL8 } \\
   else if (RW(0x22) == 0xf000 && RW(0x72) == 0xf000) RL(0x46c) = RL(0x46c) + 1; \\
   else { printf("the timer's vector moved to %04x:%04x\\n", RW(0x22), RW(0x20)); return 3; } } }
 `;
   if (handlers[9]) out += `#define RC_KEY(IP, DF) { t1 = 0; \\
   if (!rc_kirq && rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic && !rc_kobf) { t1 = 1; if (RW(0x26) == 0xf000) rc_kq++; else { rc_kdata = RC_KSCAN[rc_kq++]; rc_kobf = 1; rc_kirq = 1; } } \\
   if (rc_kirq && !rc_isr0 && !rc_isr1 && !(rc_imr & 2)) { \\
-    if (RW(0x24) == ${handlers[9].off} && RW(0x26) == cs) { t1 = 1; rc_kirq = 0; rc_isr1 = 1; RC_SPILL9 rc_S.ip = (IP); rc_S.df = (DF); t0 = rc_isr9(); if (t0) return t0; RC_FILL9 } \\
+    if (RW(0x24) == ${handlers[9].off} && RW(0x26) == cs) { t1 = 1; rc_kirq = 0; rc_isr1 = 1; RC_SPILL9 rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr9(); rc_inisr--; if (t0) return t0; RC_FILL9 } \\
     else { printf("the keyboard's vector moved to %04x:%04x\\n", RW(0x26), RW(0x24)); return 3; } } }
-#define RC_IRQS(IP, DF) for (;;) { ${handlers[8] ? 'if (ic >= rc_tnext && fI) { RC_TICK(IP, DF) continue; } ' : ''}if (fI && (rc_kirq || (rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic))) { RC_KEY(IP, DF) if (t1) continue; } break; }
+#define RC_IRQS(IP, DF) if (!rc_inisr && ic >= rc_from) for (;;) { ${handlers[8] ? 'if (ic >= rc_tnext && fI) { RC_TICK(IP, DF) continue; } ' : ''}if (fI && (rc_kirq || (rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic))) { RC_KEY(IP, DF) if (t1) continue; } break; }
 `;
   out += `#define RC_IRET { t0 = RW(ssb + sp); sp = (sp + 2) & 0xffff; t1 = RW(ssb + sp); sp = (sp + 2) & 0xffff; t2 = RW(ssb + sp); sp = (sp + 2) & 0xffff; \\
   if (t0 != rc_S.ip || t1 != rc_S.cs) { printf("iret to %04x:%04x, not to the interrupted %04x:%04x\\n", t1, t0, rc_S.cs, rc_S.ip); return 3; } \\
@@ -2331,7 +2355,7 @@ const int RC_NFILES = ${files.length};
 }
 
 function cSource(o) { return expandMacros(cSourceRaw(o)); }
-function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handlers = {}, functions = [], game = null, keys = [] }) {
+function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handlers = {}, functions = [], game = null, keys = [], irqFrom = null }) {
   const snapEnd = game ? 0xc0000 : 0xb0000;
   const r = state.reg, hi = state.regHi ?? [0, 0, 0, 0, 0, 0, 0, 0];
   const par = Array.from({ length: 256 }, (_, v) => { let p = 1; for (let x = v; x; x >>= 1) p ^= x & 1; return p; });
@@ -2415,7 +2439,7 @@ static int rc_guard(int csb) {
 }
 
 ${sharedSource(handlers, functions, state)}int rc_main(void) {
-${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] ? `  rc_tnext = ${handlers[8] ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
+${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] ? `  rc_tnext = ${handlers[8] ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
 ${state.dac ? '  { int i; rc_out(0x3c8, 0); for (i = 0; i < 768; i++) rc_out(0x3c9, ENTRYDAC[i]); }   /* the DAC as MIRAGE\'s BIOS left it */\n' : ''}${ivt ? '  memcpy(MEM, LOWMEM, sizeof LOWMEM);\n' : ''}${psp ? '  memcpy(MEM + csb, PSP, 0x100);\n' : '  memset(MEM + csb, 0, 0x100);\n  MEM[csb] = 0xcd; MEM[csb + 1] = 0x20;\n'}  memcpy(MEM + csb + 0x100, IMAGE, sizeof IMAGE);
   RW(ssb + sp) = 0;
 `}${needIc ? '' : '  /* no instruction count: nothing reads it */\n'}${body.map((l) => `  ${l}`).join('\n')}

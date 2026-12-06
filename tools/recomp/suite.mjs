@@ -3,7 +3,7 @@
 // built natively (native.mjs) and under PRISM (run.mjs), its frames compared with MIRAGE's at the same
 // instruction count. Prints one line an intro and exits nonzero if any frame differs.
 //
-//   node tools/recomp/suite.mjs [--frames=30] [--native-only] [--prism-only] [intro ... | minigame]
+//   node tools/recomp/suite.mjs [--frames=30] [--native-only] [--prism-only] [intro ... | minigame | minikbd]
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
@@ -14,6 +14,8 @@ export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunc
 /** Intros run again with a key script (keys/<name>.json): their own INT 9 handler fed, then ESC -- the
  *  frames identical and the program ending at MIRAGE's count. */
 export const KEYED = ['animate', 'omniscent'];
+/** The committed games and the frames each is held to (the local ones, games/, are run by hand). */
+const GAMES = { minigame: 300, minikbd: 300 };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
@@ -22,7 +24,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const frames = +opt('frames', 30);
   const tools = [...(args.includes('--prism-only') ? [] : ['native.mjs']), ...(args.includes('--native-only') ? [] : ['run.mjs'])];
   let bad = 0;
-  const runs = (names.length ? names.filter((x) => x !== 'minigame') : INTROS).map((n) => [n, null]);
+  const runs = (names.length ? names.filter((x) => !(x in GAMES)) : INTROS).map((n) => [n, null]);
   if (!names.length) for (const n of KEYED) runs.push([n, join(HERE, 'keys', `${n}.json`)]);
   for (const [name, keys] of runs) {
     const row = [keys ? `${name}+keys` : name];
@@ -36,10 +38,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
     console.log(row.join('  '));
   }
-  // The committed game (minigame.asm, game.mjs): the function model, a jump table, DOS files, CGA.
-  if (!names.length || names.includes('minigame')) {
-    const n = 300, r = spawnSync(process.execPath, [join(HERE, 'game.mjs'), 'minigame', `--frames=${n}`], { encoding: 'utf8', timeout: 600000, maxBuffer: 1 << 26 });
-    const row = ['minigame'];
+  // The committed games (game.mjs): minigame.asm -- the function model, a jump table, DOS files, CGA;
+  // minikbd.asm -- its own INT 8 and INT 9, played from keys/minikbd.json.
+  for (const [game, n] of Object.entries(GAMES)) {
+    if (names.length ? !names.includes(game) : !n) continue;
+    const r = spawnSync(process.execPath, [join(HERE, 'game.mjs'), game, `--frames=${n}`], { encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 26 });
+    const row = [game];
     for (const label of ['native', 'prism']) {
       const m = new RegExp(`^${label}: (\\d+) frames \\(last at instruction \\d+\\): (\\d+) identical`, 'm').exec(r.stdout);
       const ok = m && +m[1] === n && m[1] === m[2];

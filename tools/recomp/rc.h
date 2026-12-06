@@ -107,6 +107,8 @@ static int rc_pitMode = 3, rc_pitAccess = 3, rc_pitReadHi, rc_pitHiNext, rc_pitL
 static double rc_pitTicks = 65536, rc_pitLoad;
 static double rc_tnext = 1e300, rc_reload = 65536;
 static int rc_isr0, rc_isr1, rc_imr;
+static int rc_inisr;          /* a handler runs: nothing is delivered (a function it shares with the program checks) */
+static double rc_from;        /* nothing is delivered before this count (the oracle's `from`) */
 
 /* THE KEYBOARD (a program with an INT 9 handler of its own, x86c.mjs `irq.key`; rc_kbd set). The
    scripted keys are RC_KAT/RC_KSCAN (emitted by the translator: a scancode at an instruction count).
@@ -120,21 +122,65 @@ static int rc_kbd, rc_kq, rc_kirq, rc_kobf, rc_kdata = 0x9c, rc_portB, rc_ch2set
 extern const double RC_KAT[], RC_BAT[];
 extern const unsigned char RC_KSCAN[];
 extern const int RC_BKEY[], RC_NKEYS, RC_NBKEYS;
+/* The PIT's channel 2 behind port 61h's bit 5, as src/bios.js runs it: before any control word a
+   free-running square wave of the reload; after one, the 8254's modes 0-3 with GATE (port B bit 0),
+   the count in PIT clocks (RC_PITBASE instructions to 65536 of them). */
+static int rc_c2mode = 3, rc_c2access = 3, rc_c2loaded, rc_c2trig, rc_c2lo, rc_c2hi;
+static double rc_c2reload = 65536, rc_c2accum, rc_c2start;
+static double rc_c2now(void) { return floor(RC_T * 65536.0 / RC_PITBASE); }
+static double rc_c2elapsed(void) { return rc_c2accum + (rc_c2loaded && ((rc_portB & 1) || rc_c2mode == 1) ? rc_c2now() - rc_c2start : 0); }
+static int rc_out2(void) {
+  double r = rc_c2reload, e;
+  if (!rc_ch2set) { double half = floor(r / 2); return half > 0 && fmod(rc_c2now(), r) < half; }
+  e = rc_c2elapsed();
+  switch (rc_c2mode) {
+    case 0: return rc_c2loaded && e >= r;
+    case 1: return !rc_c2trig || e >= r;
+    case 2: return !(rc_portB & 1) || fmod(e, r) != r - 1;
+    default: return !(rc_portB & 1) || fmod(e, r) < floor((r + 1) / 2);
+  }
+}
+static void rc_c2load(int r) { rc_c2reload = r == 0 ? 65536 : r; if (rc_ch2set) { rc_c2loaded = 1; rc_c2accum = 0; rc_c2start = rc_c2now(); } }
+static void rc_c2control(int v) {
+  int access = (v >> 4) & 3;
+  if (!access) return;
+  rc_ch2set = 1; rc_c2access = access; rc_c2mode = (v >> 1) & 7; if (rc_c2mode > 5) rc_c2mode -= 4;
+  rc_c2loaded = rc_c2trig = 0; rc_c2accum = 0; rc_c2hi = 0;
+}
+static void rc_c2write(int v) {
+  v &= 0xff;
+  if (rc_ch2set && rc_c2access == 1) { rc_c2load(v); return; }
+  if (rc_ch2set && rc_c2access == 2) { rc_c2load(v << 8); return; }
+  if (!rc_c2hi) { rc_c2lo = v; rc_c2hi = 1; return; }
+  rc_c2hi = 0; rc_c2load((v << 8) | rc_c2lo);
+}
+static void rc_portBw(int v) {
+  int was = rc_portB & 1;
+  if (rc_ch2set && rc_c2loaded && was && !(v & 1) && rc_c2mode != 1) rc_c2accum += rc_c2now() - rc_c2start;   /* GATE falls: the count pauses */
+  rc_portB = v & 0xff;
+  if (rc_ch2set && !was && (rc_portB & 1)) {                                                                   /* GATE rises */
+    if (rc_c2mode >= 1 && rc_c2mode <= 3) { rc_c2accum = 0; rc_c2trig = 1; }
+    rc_c2start = rc_c2now();
+  }
+}
 static int rc_kport(int p) {
   if (p == 0x60) { rc_kobf = 0; return rc_kdata; }
   if (p == 0x64) return rc_kobf ? 0x1d : 0x1c;
-  if (p == 0x61) {
-    double now = floor(RC_T * 65536.0 / RC_PITBASE);
-    if (rc_ch2set) { printf("port 61h read with PIT channel 2 programmed: not modelled\n"); exit(3); }
-    return (rc_portB & 0x0f) | ((((int)floor(RC_T / 18)) & 1) << 4) | ((fmod(now, 65536.0) < 32768.0 ? 1 : 0) << 5);
-  }
+  if (p == 0x61) return (rc_portB & 0x0f) | ((((int)floor(RC_T / 18)) & 1) << 4) | (rc_out2() << 5);
   return rc_in(p);
 }
 /* The MPU-401 at 330h/331h as src/midi.js has it (omniscent's music): ready to receive always, data
    to read while an acknowledgement (FEh, for a reset or the UART-mode command) waits. The MIDI itself
    goes nowhere: it is not part of a frame. */
 static int rc_mpuAck, rc_mpuUart;
+#ifdef RC_GAME
+static void rc_cga3d9(int v);   /* the CGA's colour select register, written directly (below) */
+static int rc_cga3d9r(void);
+#endif
 static int rc_inx(int p) {
+#ifdef RC_GAME
+  if (p == 0x3d9) return rc_cga3d9r();
+#endif
   if (p == 0x331) return rc_mpuAck ? 0x00 : 0x80;
   if (p == 0x330) { if (rc_mpuAck) rc_mpuAck--; return 0xfe; }
   if (rc_kbd && p >= 0x60 && p <= 0x64) return rc_kport(p);
@@ -181,9 +227,13 @@ static int rc_pitr(void) {
 #define rc_inp(p) ((p) == 0x3da ? rc_beam() : (p) == 0x40 ? rc_pitr() : rc_inx(p))
 #endif
 static void rc_outp(int p, int v) {
-  if (p == 0x40 || p == 0x43) { if (p == 0x43 && ((v >> 6) & 3) == 2) rc_ch2set = 1; rc_pitw(p, v); }
-  else if (p == 0x42) rc_ch2set = 1;
-  else if (p == 0x61) rc_portB = v & 0xff;
+  if (p == 0x43 && ((v >> 6) & 3) == 2) rc_c2control(v);
+  else if (p == 0x40 || p == 0x43) rc_pitw(p, v);
+  else if (p == 0x42) rc_c2write(v);
+  else if (p == 0x61) rc_portBw(v);
+#ifdef RC_GAME
+  else if (p == 0x3d9) rc_cga3d9(v);
+#endif
   else if (p == 0x331) { v &= 0xff; if (v == 0xff) { rc_mpuUart = 0; rc_mpuAck++; } else if (v == 0x3f) { rc_mpuUart = 1; rc_mpuAck++; } else if (!rc_mpuUart) rc_mpuAck++; }
   /* ICW1; a non-specific EOI (the highest in service: IRQ0, else IRQ1), or a specific one */
   else if (p == 0x20) { if (v & 0x10) rc_isr0 = rc_isr1 = rc_imr = 0; else if (!(v & 0x08) && ((v >> 5) & 7) == 1) { if (rc_isr0) rc_isr0 = 0; else rc_isr1 = 0; } else if ((v & 0xe7) == 0x60) rc_isr0 = 0; else if ((v & 0xe7) == 0x61) rc_isr1 = 0; }
@@ -231,6 +281,10 @@ static void rc_cgaToAttr(int bg, int intensity, int palette) {
     if (palette >= 0) rc_atc[i] = (rc_atc[i] & ~0x01) | (palette & 1);
   }
 }
+/* Port 3D9h as src/bios.js has it: the byte kept (read back), and in modes 4 and 5 the background,
+   intensity and palette through the attribute registers, as INT 10h AH=0Bh sets them. */
+static void rc_cga3d9(int v) { rc_cgaColor = v & 0xff; if (MEM[0x449] == 4 || MEM[0x449] == 5) rc_cgaToAttr(v & 0x0f, v & 0x10, (v >> 5) & 1); }
+static int rc_cga3d9r(void) { return rc_cgaColor; }
 static void rc_glyphCGA(int c, int col, int row, int color) {
   int fg = (color & 3) ? (color & 3) : 3, x0 = col * 8, y0 = row * 8, gy, half, p;
   for (gy = 0; gy < 8; gy++) {
@@ -404,6 +458,15 @@ static int rc_bios(int n, rc_regs *r) {
     return 0x1000 | r->ax;
   }
   if (n == 0x12) { r->ax = RW(0x413); return 0; }   /* memory size, from the BIOS data area */
+  if (n == 0x13) {
+    /* The disk BIOS with no drive attached, as MIRAGE runs a game (src/disk.js): A:'s reset succeeds,
+       anything else that needs a medium (a read, a write, a verify) fails with 80h, not ready. */
+    int code = (ah == 0x00 && (r->dx & 0xff) == 0) ? 0 : (ah == 0x00 || ah == 0x02 || ah == 0x03 || ah == 0x04) ? 0x80 : -1;
+    if (code < 0) return 0x1300 | ah;
+    r->ax = (r->ax & 0xff) | (code << 8);
+    if (code) r->flags |= 1; else r->flags &= ~1;
+    return 0;
+  }
   if (n == 0x16) {
     /* The scripted keys' BIOS side (RC_BAT/RC_BKEY): MIRAGE's keyQueue, which src/keyboard.js fills
        at each key press beside the scancodes; here a key is in it from its count on. */

@@ -2,13 +2,13 @@
 // PRISM, and held to MIRAGE frame by frame at the same guest instruction count -- the step after the
 // intros (ROADMAP: "Static recompilation, x86 to C, compiled by PRISM").
 //
-//   node tools/recomp/game.mjs loderun [--frames=600] [--every=1] [--native-only] [--prism-only]
+//   node tools/recomp/game.mjs loderun [--frames=600] [--every=1] [--native-only] [--prism-only] [--keys=<name>|none]
 //   node tools/recomp/game.mjs loderun --bench [--frames=200] [--warmup=50]
 //   node tools/recomp/game.mjs loderun --play       the native executable in a window, at the game's own pace
 //
 // What a game needs beyond an intro, and where it is:
 //   * THE PROFILE (oracle.mjs oracleProfile): MIRAGE runs the game as the oracle does -- one instruction a
-//     block, no timer, no key -- and records every instruction it ran, the targets of every jump and call
+//     block, only the oracle's ticks and keys -- and records every instruction it ran, the targets of every jump and call
 //     through a register or memory, the interrupts, the files opened, the beam. The translation is of the
 //     code MIRAGE ran: a branch to code it never ran stops the C (exit 6) rather than translating bytes
 //     that may be data, and a jump table is a branch to the targets it was seen to take. The profile runs
@@ -21,14 +21,21 @@
 //     written from src/bios.js and src/dos.js; the modes' tables, the 8x8 font and the files' bytes
 //     taken from MIRAGE and emitted into the C (tools/recomp/out, git-ignored: they are the game's).
 //   * THE FRAME: the video memory of the mode (CGA: B800's 16 KB and the attribute registers), sampled
-//     at each frame point (INT 16h's key check), MIRAGE run to the same count and hashed the same way.
-//     The input is none: the game's own attract mode plays (Lode Runner's demo levels), and after the
-//     last frame the C stops there (rc.h: an ESC answer at a frame point ends a game's run).
+//     at each frame point (INT 16h's key check, or an address of the game's: GAMES frameAt), MIRAGE run
+//     to the same count and hashed the same way. After the last frame the C stops there (rc.h: an ESC
+//     answer at a frame point ends a game's run).
+//   * THE INPUT: none (the game's attract mode plays: Lode Runner's demo levels), or a key script
+//     (--keys, keys/<name>.json; a game's own by default): the same keys at the same instruction counts
+//     in the C and in MIRAGE, through INT 16h's queue and, for a game with its own INT 9, its handler.
+//   * THE INTERRUPTS: a game that points INT 8 or INT 9 into its own code has those handlers translated
+//     (x86c.mjs handlerSource) and its ticks and keys delivered from the count it does so on, at the
+//     C's delivery points (its loop heads) -- the profile taken with the same deliveries, again until
+//     the points settle (prepareGame).
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, rmSync } from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { join } from 'path';
-import { HERE, ROOT, OUT } from './common.mjs';
+import { join, basename } from 'path';
+import { HERE, ROOT, OUT, loadKeys } from './common.mjs';
 import { translateCom } from './x86c.mjs';
 import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine } from './oracle.mjs';
 import { writePNG, dac6to8 } from '../frame.mjs';
@@ -42,6 +49,12 @@ export const GAMES = {
   // its data file -- the regression that runs where games/ is not.
   minigame: { src: 'minigame.asm', dir: 'MINIGAME', prog: 'MINIGAME.COM', video: 'cga', limit: 8e6,
     data: { 'MINI.DAT': Uint8Array.from({ length: 64 }, (_, i) => (i * 73 + 41) & 0xff) } },
+  // Digger (Windmill Software, 1983): one .COM, CGA mode 4, its own INT 8 (the speaker's music) and INT 9
+  // (a table of the keys held), a reset and reads of A: through INT 13h (no drive: they fail as under
+  // MIRAGE), the pace from a delay loop. Its frame point: the digger's turn (4939h), once a game cycle.
+  digger: { dir: 'DIGGER', prog: 'digger.com', video: 'cga', limit: 40e6, frameAt: 0x4939, keys: 'digger' },
+  // minikbd.asm, committed: a game's own INT 8 and INT 9 (DIGGER's needs), played from keys/minikbd.json.
+  minikbd: { src: 'minikbd.asm', dir: 'MINIKBD', prog: 'MINIKBD.COM', video: 'cga', limit: 5e6, frameAt: 0x103, keys: 'minikbd' },
 };
 
 const IDLE_KEY = 0x9c;
@@ -49,7 +62,7 @@ const CLANG = process.env.CC ?? '/usr/bin/clang';
 const SDL2_CONFIG = process.env.SDL2_CONFIG ?? '/opt/homebrew/bin/sdl2-config';
 
 /** Everything the translation takes from MIRAGE: the profile, the snapshot, the platform's tables. */
-export async function prepareGame(name, { limit } = {}) {
+export async function prepareGame(name, { limit, keys = null, keysName = '' } = {}) {
   const g = GAMES[name];
   if (!g) throw new Error(`no game ${name} (${Object.keys(GAMES).join(', ')})`);
   const dir = g.src ? join(OUT, name) : join(ROOT, 'games', g.dir), path = join(dir, g.prog);
@@ -61,13 +74,27 @@ export async function prepareGame(name, { limit } = {}) {
   if (!existsSync(path)) throw new Error(`${path}: the game is not here (games/ is local)`);
   const game = { dir: g.dir, video: g.video };
   limit ??= g.limit;
+  keys = keys?.length ? keys : null;
   mkdirSync(OUT, { recursive: true });
   if (!existsSync(join(OUT, '.gitignore'))) writeFileSync(join(OUT, '.gitignore'), '*\n');
-  const pf = join(OUT, `${name}.profile.json`);
-  let profile = existsSync(pf) ? JSON.parse(readFileSync(pf, 'utf8')) : null;
-  if (!profile || profile.limit !== limit || g.src) { profile = oracleProfile(path, { limit, game }); writeFileSync(pf, JSON.stringify(profile)); }
-  if (profile.outside) throw new Error(`${name}: MIRAGE ran ${profile.outside} instructions outside its code segment: not modelled`);
-  if (profile.beams.length !== 1) throw new Error(`${name}: the beam changed during the profile (${profile.beams.length} settings): not modelled`);
+  // THE PROFILE, and the interrupts: a game that points INT 8 or INT 9 into its own code (oracleProfile's
+  // `hooked`, vec8, vec9) has its handlers translated and its ticks and keys delivered from that count on
+  // (x86c.mjs irq, oracle.mjs delivery) -- at the C's delivery points, which the translation finds from
+  // the profile, and the profile depends on them: profiled again with the points until they settle.
+  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys });
+  const cached = existsSync(pf) && !g.src ? JSON.parse(readFileSync(pf, 'utf8')) : null;
+  let profile, irq;
+  const save = () => { if (!g.src) writeFileSync(pf, JSON.stringify({ tag, profile, irq })); };
+  if (cached?.tag === tag) ({ profile, irq } = cached);
+  else {
+    profile = oracleProfile(path, { limit, game, keys });
+    irq = null;
+    if (profile.vec8 !== null || profile.vec9 !== null) {
+      const from = Math.max(...[8, 9].filter((v) => profile[`vec${v}`] !== null).map((v) => profile.hooked[v]));
+      irq = { cs: profile.cs, points: null, from, tick: profile.vec8, key: profile.vec9 };
+      profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
+    }
+  }
   const snap = oracleSnapshot(path, { at: 0, game });
   // The platform: MIRAGE's own numbers. The modes as its INT 10h AH=00h sets them, each on a fresh machine.
   const m = await mirageMachine(path, { game });
@@ -80,22 +107,42 @@ export async function prepareGame(name, { limit } = {}) {
   }
   // The files it opened, as they are on disk (a name not there fails to open, as under MIRAGE).
   const names = new Map(readdirSync(dir).map((f) => [f.toUpperCase(), f]));
-  const files = [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
-    .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) }));
-  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null };
-  return { name, path, game: { ...game, modes, files, font8x8: Array.from(m.mc.font8x8) }, profile, snap, platform };
+  const platformOf = (profile) => ({
+    game: { ...game, modes, font8x8: Array.from(m.mc.font8x8), files: [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
+      .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) })) },
+    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null },
+  });
+  const prep0 = { name, path, keys, frameAt: g.frameAt ?? null, snap };
+  if (irq) for (let round = 0; ; round++) {
+    if (round > 4) throw new Error(`${name}: the delivery points do not settle`);
+    const { tr } = translateGame({ ...prep0, profile, irq, ...platformOf(profile) }, { write: false });
+    if (JSON.stringify(tr.irqPoints) === JSON.stringify(irq.points)) break;
+    irq = { ...irq, points: tr.irqPoints };
+    profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
+  }
+  if (!cached || cached.tag !== tag) save();
+  if (profile.outside) throw new Error(`${name}: MIRAGE ran ${profile.outside} instructions outside its code segment: not modelled`);
+  if (profile.beams.length !== 1) throw new Error(`${name}: the beam changed during the profile (${profile.beams.length} settings): not modelled`);
+  return { ...prep0, ...platformOf(profile), profile, irq };
 }
 
+/** The interrupts as the oracle delivers them (oracle.mjs delivery): which ones, from when, where. */
+const oracleIrq = (irq) => irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null, key: irq.key !== null };
+
 /** Translate (the function model, from the profile and the snapshot) and write out/<name>.c. */
-export function translateGame(prep, { structured = true } = {}) {
-  const { snap, profile } = prep;
+export function translateGame(prep, { structured = true, write = true } = {}) {
+  const { snap, profile, irq } = prep;
   const t0 = performance.now();
   const state = { reg: snap.reg, regHi: snap.regHi, seg: snap.seg, eip: snap.eip, flags: snap.flags, ftop: snap.fpu.ftop };
   const tr = translateCom(new Uint8Array(0), state, {
     name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
     profile: { ips: new Set(profile.ips), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [+k, v])) },
+    keys: prep.keys ?? [], frameAt: prep.frameAt ?? null,
+    ...(irq ? { irq: { tick: irq.tick, key: irq.key }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
   });
+  if (irq && write && JSON.stringify(tr.irqPoints) !== JSON.stringify(irq.points)) throw new Error(`${prep.name}: the delivery points moved since the profile`);
   const file = `${prep.name}.c`;
+  if (!write) return { tr, file, ms: performance.now() - t0 };
   writeFileSync(join(OUT, file), tr.c);
   writeFileSync(join(OUT, 'rc.h'), readFileSync(join(HERE, 'rc.h')));
   return { tr, file, ms: performance.now() - t0 };
@@ -183,7 +230,7 @@ export async function mirageGameTimes(prep, counts) {
 
 /** Frames against the oracle: { same, first }. */
 function compare(prep, rows) {
-  const want = rows.length ? oracleHashes(prep.path, rows.map((x) => x.ic), { game: { dir: prep.game.dir, video: prep.game.video } }) : [];
+  const want = rows.length ? oracleHashes(prep.path, rows.map((x) => x.ic), { game: { dir: prep.game.dir, video: prep.game.video }, irq: oracleIrq(prep.irq), keys: prep.keys }) : [];
   let same = 0, first = null;
   rows.forEach((row, k) => { if (want[k]?.hash === row.hash) same++; else if (!first) first = { ...row, want: want[k] }; });
   return { same, first };
@@ -197,7 +244,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const flag = (k) => args.includes(`--${k}`);
   const name = args.find((a) => !a.startsWith('--')) ?? 'loderun';
   const FRAMES = +opt('frames', 600), EVERY = +opt('every', 1);
-  const prep = await prepareGame(name, { limit: opt('limit') ? +opt('limit') : undefined });
+  // The keys: --keys=<name> (keys/<name>.json) or a path; the game's own script by default; --keys=none.
+  const keysName = ((k) => (k === 'none' ? '' : k))(opt('keys', GAMES[name]?.keys ?? ''));
+  const prep = await prepareGame(name, { limit: opt('limit') ? +opt('limit') : undefined, keysName,
+    keys: keysName ? loadKeys(existsSync(keysName) ? keysName : join(HERE, 'keys', `${keysName}.json`)) : null });
   if (flag('play')) {
     const { exe } = buildGameNative(prep);
     console.log(`${name}: ${exe}`);

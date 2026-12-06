@@ -126,22 +126,31 @@ export function oracleValues(path, addrs, { limit = 1.5e9 } = {}) {
  * (`outside`), and the 3DAh beam at the end. tools/recomp/game.mjs translates what this saw run: the
  * code MIRAGE ran is the code the C has, and a path the profile never took stops the C (exit 6).
  */
-export function oracleProfile(path, { limit, game = null }) {
-  const r = spawnSync(process.execPath, [SELF, path, '--profile', String(limit)], { encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game) });
+export function oracleProfile(path, { limit, game = null, irq = null, keys = null }) {
+  const r = spawnSync(process.execPath, [SELF, path, '--profile', String(limit)], { encoding: 'utf8', maxBuffer: 1 << 28,
+    env: childEnv(game, { ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}), ...(keys && keys.length ? { RC_KEYS: JSON.stringify(keys) } : {}) }) });
   if (r.status !== 0) throw new Error(`oracle profile: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
 
 async function profileMain(path, limit) {
   const m = await mirageMachine(path);
+  // The interrupts and keys delivered as the oracle delivers them (RC_IRQ, RC_KEYS: see delivery).
+  delivery(m, process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null, process.env.RC_KEYS ? JSON.parse(process.env.RC_KEYS) : []);
   const { cpu, mc } = m, u8 = mc.mem.u8, cs = cpu.seg[1], csb = cs * 16;
+  // When the program first points INT 8 and INT 9 into its own code (`hooked`), and where they point at the end.
+  // A BIOS routine a handler chains to (F000, an HLE stub) is not the program's code: not `outside`.
+  const vecIn = (v) => (u8[v * 4 + 2] | (u8[v * 4 + 3] << 8)) === cs;
+  const hooked = { 8: null, 9: null };
   const ips = new Set(), ind = new Map(), ints = {}, files = [];
   let outside = 0, beams = new Set();
   const PFX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
   const asciiz = (a) => { let s = ''; for (let k = 0; k < 128 && u8[a + k]; k++) s += String.fromCharCode(u8[a + k]); return s; };
   while (!m.fault() && !m.dos.programDone && cpu.cycles < limit) {
+    if (m.poll) m.poll();
+    for (const v of [8, 9]) if (hooked[v] === null && vecIn(v)) hooked[v] = cpu.cycles;
     let via = -1;
-    if (cpu.seg[1] !== cs) outside++;
+    if (cpu.seg[1] !== cs) { if (cpu.seg[1] !== 0xf000) outside++; }
     else {
       const ip = cpu.eip & 0xffff;
       ips.add(ip);
@@ -160,7 +169,8 @@ async function profileMain(path, limit) {
     if (via >= 0 && cpu.seg[1] === cs) { if (!ind.has(via)) ind.set(via, new Set()); ind.get(via).add(cpu.eip & 0xffff); }
   }
   beams.add(JSON.stringify(beamOf(mc)));
-  return { cs, limit, cycles: cpu.cycles, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside,
+  const vec = (v) => (vecIn(v) ? u8[v * 4] | (u8[v * 4 + 1] << 8) : null);
+  return { cs, limit, cycles: cpu.cycles, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
     ips: [...ips].sort((x, y) => x - y), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files,
     beams: [...beams].map((b) => JSON.parse(b)) };
 }
@@ -191,10 +201,11 @@ export function delivery(m, irq, keys = []) {
     };
   }
   if (!irq) return m;
-  const pts = new Set(irq.points), kb = mc.kb, pic = mc.pic.master, hw = irq.key ? keys : [];
+  const pts = irq.points ? new Set(irq.points) : null, kb = mc.kb, pic = mc.pic.master, hw = irq.key ? keys : [];
   let kq = 0, kirq = false;
   const nest = [];     // the handlers delivered and not returned from: where they return to
-  const here = () => cpu.seg[1] === irq.cs && pts.has(cpu.eip & 0xffff) && (cpu.flags & IF) && cpu.cycles >= irq.from;
+  // points null: anywhere in the program's code (a first profile, before the points are known).
+  const here = () => cpu.seg[1] === irq.cs && (!pts || pts.has(cpu.eip & 0xffff)) && (cpu.flags & IF) && cpu.cycles >= irq.from;
   const settle = () => {
     while (nest.length) {
       const t = nest[nest.length - 1];
@@ -218,18 +229,24 @@ export function delivery(m, irq, keys = []) {
     }
     return changed;
   };
+  // What is due here, delivered: the tick, then the keyboard, again until neither has anything to do.
+  m.poll = () => {
+    for (;;) {
+      if (!settle() || !here()) return;
+      if (tickDue()) {
+        if (cpu.cycles - mc.nextTimerCycle > 8 * mc.pitReload) mc.nextTimerCycle = cpu.cycles;
+        mc.nextTimerCycle += mc.pitReload;
+        enter(() => mc.tickTimer());
+        continue;
+      }
+      if ((kirq || (kq < hw.length && hw[kq].at <= cpu.cycles)) && keyStep()) continue;
+      return;
+    }
+  };
   m.runTo = (n) => {
     while (!m.fault() && !dos.programDone && cpu.cycles < n) {
+      m.poll();
       const free = settle();
-      if (free && here()) {
-        if (tickDue()) {
-          if (cpu.cycles - mc.nextTimerCycle > 8 * mc.pitReload) mc.nextTimerCycle = cpu.cycles;
-          mc.nextTimerCycle += mc.pitReload;
-          enter(() => mc.tickTimer());
-          continue;
-        }
-        if ((kirq || (kq < hw.length && hw[kq].at <= cpu.cycles)) && keyStep()) continue;
-      }
       // To the snapshot's count in one go; then to the next tick or key in steps of at most a thousand
       // (a write to the PIT moves the tick), and from there one instruction at a time, to the next place
       // it may come; one at a time too while a handler runs (its return is watched for) or a key waits.

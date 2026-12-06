@@ -1,0 +1,52 @@
+// gametrace.mjs — trace.mjs for a game (game.mjs): where its native build first parts from MIRAGE, to
+// the block. The build with RC_TRACE_ON prints, at each block head between two instruction counts, the
+// count, the address and the registers; MIRAGE runs the same span one instruction at a time (the
+// oracle's configuration, its ticks and keys delivered where the C takes them) and records the same.
+//
+//   node tools/recomp/gametrace.mjs <game> <from> <to> [--keys=<name>|none]
+import { spawnSync } from 'child_process';
+import { existsSync } from 'fs';
+import { join } from 'path';
+import { HERE, loadKeys } from './common.mjs';
+import { GAMES, prepareGame, buildGameNative } from './game.mjs';
+import { mirageMachine, delivery } from './oracle.mjs';
+
+const args = process.argv.slice(2);
+const [name, fromArg, toArg] = args.filter((a) => !a.startsWith('--'));
+const from = +fromArg, to = +toArg;
+const k = args.find((a) => a.startsWith('--keys='))?.slice(7) ?? GAMES[name]?.keys ?? '';
+const keysName = k === 'none' ? '' : k;
+const prep = await prepareGame(name, { keysName, keys: keysName ? loadKeys(existsSync(keysName) ? keysName : join(HERE, 'keys', `${keysName}.json`)) : null });
+const b = buildGameNative(prep, { defines: ['RC_TRACE_ON'], suffix: '_trace' });
+const r = spawnSync(b.exe, ['--frames=1000000', '--key=156', '--quiet'], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...process.env, RC_TRACE: `${from},${to}` } });
+const C = new Map();
+for (const l of r.stdout.split('\n')) if (l.startsWith('T ')) { const f = l.split(' '); C.set(+f[1], f.slice(2).join(' ')); }
+console.log(`C: ${C.size} block heads between ${from} and ${to}`);
+
+const m = await mirageMachine(prep.path, { game: { dir: prep.game.dir, video: prep.game.video } });
+const { mc, cpu, dos } = m, heads = new Set(b.tr.blockIps), irq = prep.irq;
+const hex = (v) => (v & 0xffff).toString(16);
+delivery(m, irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null, key: irq.key !== null }, prep.keys ?? []);
+const cs = cpu.seg[1];
+m.runTo(from);
+const M = new Map();
+while (!m.fault() && !dos.programDone && cpu.cycles < to) {
+  m.poll();   // a delivery due here first: the C records the handler's head at the same count, last
+  const ip = cpu.eip & 0xffff;
+  if (cpu.seg[1] === cs && heads.has(ip)) M.set(cpu.cycles, `${hex(ip)} ${[0, 1, 2, 3, 4, 5, 6, 7].map((j) => hex(cpu.reg[j])).join(' ')} ${(cpu.flags & 0x8d5).toString(16)}`);
+  m.runTo(cpu.cycles + 1);
+}
+const counts = [...C.keys()].filter((c) => M.has(c)).sort((a, x) => a - x);
+let prev = [];
+for (const c of counts) {
+  const a = C.get(c).split(' '), w = M.get(c).split(' ');
+  if (a.slice(0, 9).join(' ') !== w.slice(0, 9).join(' ')) {
+    console.log('first difference at', c);
+    for (const p of prev.slice(-8)) console.log('   ', p, '\n      C', C.get(p), '\n      M', M.get(p));
+    console.log('  >', c, '\n      C', C.get(c), '\n      M', M.get(c), '\n        (ip ax cx dx bx sp bp si di flags)');
+    process.exit(0);
+  }
+  prev.push(c);
+}
+const onlyC = [...C.keys()].filter((c) => !M.has(c)).sort((a, x) => a - x), onlyM = [...M.keys()].filter((c) => !C.has(c)).sort((a, x) => a - x);
+console.log(`no difference in ${counts.length} block heads both recorded; only C ${onlyC.length} (first ${onlyC[0]}), only MIRAGE ${onlyM.length} (first ${onlyM[0]})`);

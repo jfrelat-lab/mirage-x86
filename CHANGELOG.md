@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - The bare PC can have ACPI (a checkbox on the boot page): ReactOS gets past its kernel to its desktop, and Linux switches the machine off when told to.
 - 64-bit Linux programs can draw in OpenGL under X, with libGL and libX11 answered in JavaScript, picture for picture as the 32-bit ones (tested locally).
 - The bare PC has an x86-64 processor: memtest86+ and Tiny Core's 64-bit CorePure64 boot from their own CDs, as on a real PC.
+- Programs translated ahead of time to C can now be played with their own keyboard handler: Digger and Lode Runner played from scripted keys, and two more intros, stay exactly as in MIRAGE (tested locally).
 
 ## 2026-12-05
 
