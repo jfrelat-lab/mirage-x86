@@ -124,9 +124,13 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     w32in = apis.input; w32wm = apis.wm;
     w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: 'C:\\' + (root ? img.entry.run.slice(root === '/' ? 1 : root.length + 1).split('/').join('\\') : img.entry.run.split('/').pop()), args: (img.entry.args || []).join(' '), apis, backend: hle.backend });
   } else if (m.hle) {
-    const [{ installHLE }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
+    const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
     hle = await prismLibraries(lx, mc.mem, m.hle);
-    for (const f of installHLE(lx, mc.mem, mc.cpu, hle.libs, hle.backend)) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
+    // x86-64 libraries ("x11-64", "glx-64") as ELF64 objects where Debian's ld.so looks; their traps answered by linux64.
+    const libs32 = hle.libs.filter((l) => !l.x64), libs64 = hle.libs.filter((l) => l.x64);
+    const files = [...installHLE(lx, mc.mem, mc.cpu, libs32, hle.backend),
+      ...(libs64.length ? installHLE64(lx, mc.mem, libs64, hle.backend, { dir: '/usr/lib/x86_64-linux-gnu' }).files : [])];
+    for (const f of files) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
   }
   lx.epoch = Math.floor(Date.now() / 1000);
   const e = img.entry || {};
@@ -194,11 +198,14 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const sdlIn = hle && m.hle && m.hle.includes('sdl12') && hle.backend.events ? hle.backend : null;
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
   // An X program on MIRAGE's libX11 (machine.hle "x11", src/hle/x11.js) gets them as KeyPress and KeyRelease,
-  // XFree86's keycodes (the E0 keys among them); a key wakes a program waiting in XNextEvent.
-  const xIn = hle && m.hle && m.hle.includes('x11') && hle.backend.xkeys ? hle.backend.xkeys : null;
-  const xPush = xIn && (await import('./hle/x11.js')).xKeys(xIn);
-  const toX = (codes) => { xPush(codes); mc.blocked = false; };
-  const xMouse = xIn && hle.backend.xmouse;
+  // XFree86's keycodes (the E0 keys among them); a key wakes a program waiting in XNextEvent. An x86-64 one
+  // ("x11-64", src/hle/x11-64.js) gets PC scan codes as PRISM's Xlib has them (an E0 prefix dropped).
+  const x64 = !!(m.hle && m.hle.includes('x11-64'));
+  const xIn = hle && m.hle && (m.hle.includes('x11') || x64) && hle.backend.xkeys ? hle.backend.xkeys : null;
+  const xPush = xIn && !x64 && (await import('./hle/x11.js')).xKeys(xIn);
+  const toX = x64 ? (codes) => { for (const c of codes) if (c !== 0xe0) xIn.push({ down: !(c & 0x80), scan: c & 0x7f, ascii: 0 }); }
+    : (codes) => { xPush(codes); mc.blocked = false; };
+  const xMouse = xIn && !x64 && hle.backend.xmouse;
   const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn ? { length: 0, shift() {}, push() {} } : typed,
     pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
   if (!term) keyboard.attach(window, { text: canvas });              // and text that comes without keys (pasted, composed); a page terminal takes its own

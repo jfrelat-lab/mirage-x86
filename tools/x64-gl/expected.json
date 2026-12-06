@@ -1,0 +1,40 @@
+{
+ "glxspin": {
+  "stdout": "screen 0 root yes 1x1\nvisual depth 24 class 4\nexpose 160x120\nwindow 160x120\nglGenBuffersARB found\nbuffers made\nframe 0 f690f6ab\nframe 1 1c7a7910\nframe 2 8b179ef8\nframe 3 dd6270c8\nframe 4 9b91560b\nframe 5 54ccb8f5\nframe 6 a3e6aecd\nframe 7 a66a4d4f\nframe 8 fe5f8027\nframe 9 72976458\nframe 10 b02c4938\nframe 11 2f261652\ndone 12 frames\n",
+  "frames": [
+   "870fb30108cb3f43",
+   "894c6347a067686b",
+   "81b6091c96aa86fb",
+   "078962ed40cfdc90",
+   "94b344c872bb086a",
+   "1d801beb1c34db8d",
+   "e5dc01f865cff0a2",
+   "95a37dd298e5e963",
+   "d39bcccd4716be06",
+   "44e010894a2d6ed9",
+   "9f31fdc06ba92a58",
+   "1837920c99e0b783"
+  ]
+ },
+ "glxspin glsl nodraw": {
+  "stdout": "screen 0 root yes 1x1\nvisual depth 24 class 4\nexpose 160x120\nwindow 160x120\nglGenBuffersARB found\nbuffers made\nglsl program made, res at 0\nframe 0 f690f6ab\nframe 1 1c7a7910\nframe 2 8b179ef8\nframe 3 dd6270c8\nframe 4 9b91560b\nframe 5 54ccb8f5\nframe 6 a3e6aecd\nframe 7 a66a4d4f\nframe 8 fe5f8027\nframe 9 72976458\nframe 10 b02c4938\nframe 11 2f261652\ndone 12 frames\n",
+  "frames": [
+   "870fb30108cb3f43",
+   "894c6347a067686b",
+   "81b6091c96aa86fb",
+   "078962ed40cfdc90",
+   "94b344c872bb086a",
+   "1d801beb1c34db8d",
+   "e5dc01f865cff0a2",
+   "95a37dd298e5e963",
+   "d39bcccd4716be06",
+   "44e010894a2d6ed9",
+   "9f31fdc06ba92a58",
+   "1837920c99e0b783"
+  ]
+ },
+ "xstripes": {
+  "stdout": "depth 24 white ffffff black 000000\ndrawn 0\ndrawn 1\ndrawn 2\n",
+  "frames": []
+ }
+}

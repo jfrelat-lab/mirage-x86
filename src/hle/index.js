@@ -10,12 +10,17 @@
 // for the tests (src/hle/sdl12.js, gl.js); then PRISM's environment modules (sdl12, gl, glu), the same
 // code PRISM's programs call, on MIRAGE's memory.
 import { makeSharedObject, HLE_BASE } from './elfso.js';
+import { makeSharedObject64, stub64, STUB64 } from './elfso64.js';
 import { guestMemory } from './memory.js';
 
 const SIZE = { i: 4, u: 4, p: 4, f: 4, d: 8 };
 
-/** Install `libs` on `lx` with `backend`; returns the files to put in the tree ({ path, bytes, links }). */
-export function installHLE(lx, mem, cpu, libs, backend, { dir = '/usr/lib' } = {}) {
+/**
+ * Install `libs` on `lx` with `backend`; returns the files to put in the tree ({ path, bytes, links }).
+ * `entries`: glXGetProcAddress and SDL_GL_GetProcAddress answer a stub of the function made in the process
+ * (cdecl, as elfso.js's); left out, they answer NULL, as before -- the images that run today were checked so.
+ */
+export function installHLE(lx, mem, cpu, libs, backend, { dir = '/usr/lib', entries = false } = {}) {
   const table = [];                                        // id -> { name, sig, fn, lib }
   const files = [];
   for (const lib of libs) {
@@ -25,8 +30,25 @@ export function installHLE(lx, mem, cpu, libs, backend, { dir = '/usr/lib' } = {
     const at = lib.dir || dir;
     files.push({ path: `${at}/${lib.soname}`, bytes: makeSharedObject(lib.soname, names, first), links: (lib.links || []).map((l) => `${at}/${l}`) });
   }
-  hleDispatch(lx, mem, cpu, table, backend);
+  const x = hleDispatch(lx, mem, cpu, table, backend);
+  if (entries) x.entries = stubsIn(lx, x, STUB32, (id) => { const v = (HLE_BASE + id) >>> 0; return [0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3]; });
   return files;
+}
+
+const STUB32 = 8;
+/** x.entries: the address of a stub trapping with `id` (`code(id)`, `size` bytes), made in the process's memory once per address space. */
+function stubsIn(lx, m, size, code) {
+  const made = new WeakMap();
+  return (id) => {
+    let s = made.get(lx.pages);
+    if (!s) made.set(lx.pages, s = { at: 0, end: 0, by: new Map() });
+    if (!s.by.has(id)) {
+      if (s.at + size > s.end) { s.at = lx.alloc(0x1000); s.end = s.at + 0x1000; }
+      m.write(s.at, Uint8Array.from(code(id)));
+      s.by.set(id, s.at); s.at += size;
+    }
+    return s.by.get(id);
+  };
 }
 
 /**
@@ -36,6 +58,38 @@ export function installHLE(lx, mem, cpu, libs, backend, { dir = '/usr/lib' } = {
  */
 export function hleDispatch(lx, mem, cpu, table, backend) {
   const m = guestMemory(lx, mem);
+  const x = hleContext(lx, mem, cpu, table, backend, m);
+  lx.hle = (id) => {
+    const f = table[id];
+    if (!f) return -38;                                       // ENOSYS
+    // At the INT 80h in the stub, [ESP] is the caller's return address, the arguments follow.
+    let p = (cpu.reg[4] >>> 0) + 4;
+    const args = [];
+    for (const c of f.sig) {
+      args.push(c === 'f' ? m.f32(p) : c === 'd' ? m.f64(p) : c === 'i' ? m.r32(p) | 0 : m.r32(p));
+      p += SIZE[c];
+    }
+    if (backend.trace) backend.trace(f.name, args);
+    const r = f.fn(x, ...args);
+    if (r && typeof r === 'object' && 'st0' in r) {          // a double, returned on the x87 stack
+      cpu.ftop = (cpu.ftop - 1) & 7; cpu.fst[cpu.ftop] = r.st0; cpu.focc[cpu.ftop] = 1;
+      if ('edx' in r) cpu.reg[2] = r.edx >>> 0;
+      return r.eax === undefined ? HLE_BASE + id : r.eax;
+    }
+    if (r && typeof r === 'object' && 'edx' in r) { cpu.reg[2] = r.edx >>> 0; return r.eax >>> 0; }   // a 64-bit result: EDX:EAX
+    // A void function leaves EAX as the stub set it, nonzero as a real library's scratch value is: the
+    // 1K intros read it back -- Metatunnel draws glRecti(-eax, -eax, eax, eax) after glColor4ubv.
+    return r === undefined ? HLE_BASE + id : r;
+  };
+  lx.hleTable = table;
+  return x;
+}
+
+/**
+ * The context `x` a library's functions get: guest memory (`m`, guestMemory's), lx, the backend, the CPU,
+ * the waits, entry points by name (x.entry: the address x.entries(id) gives, where something sets it).
+ */
+function hleContext(lx, mem, cpu, table, backend, m) {
   const byName = new Map(table.map((f, id) => [f.name, id]));
   const BLOCK = lx.BLOCK;
   let ctx;
@@ -63,30 +117,57 @@ export function hleDispatch(lx, mem, cpu, table, backend) {
     idOf: (name) => byName.get(name),
   };
   ctx = { until: new Map() };
-  lx.hle = (id) => {
-    const f = table[id];
-    if (!f) return -38;                                       // ENOSYS
-    // At the INT 80h in the stub, [ESP] is the caller's return address, the arguments follow.
-    let p = (cpu.reg[4] >>> 0) + 4;
+  return x;
+}
+
+/**
+ * The x86-64 libraries (elfso64.js) of `libs` for the x86-64 processes of `lx`: their files, as installHLE's,
+ * and their traps answered through lx.hle64 (linux64's SYSCALL; lx.x64, its `k`, may come later: the page
+ * enables linux64 at the first ELF64 program). The same library tables as i386's, the
+ * same signature letters, read as the System V AMD64 convention passes them: i, u, p in RDI RSI RDX RCX(R10)
+ * R8 R9 then the stack, f and d in XMM0-7 then the stack, each stack argument an 8-byte slot in order.
+ * A result: a number in RAX (a negative one sign-extended), `{ xmm: v }` a double in XMM0, `{ xmmf: v }` a
+ * float; undefined leaves RAX as the stub set it, as on i386. x.cpu64 is the running CPU64, x.k linux64's.
+ * glXGetProcAddress's entry points (x.entries) are stubs made in the process's memory, one per function asked.
+ */
+export function installHLE64(lx, mem, libs, backend, { dir = '/usr/lib' } = {}) {
+  const table = [], files = [];
+  for (const lib of libs) {
+    const names = Object.keys(lib.fns), first = table.length;
+    for (const name of names) { const [sig, fn] = lib.fns[name]; table.push({ name, sig, fn, lib }); }
+    const at = lib.dir64 || dir;
+    files.push({ path: `${at}/${lib.soname}`, bytes: makeSharedObject64(lib.soname, names, first), links: (lib.links || []).map((l) => `${at}/${l}`) });
+  }
+  const m = guestMemory(lx, mem);
+  const x = hleContext(lx, mem, null, table, backend, m);
+  Object.defineProperty(x, 'k', { get: () => lx.x64 });
+  Object.defineProperty(x, 'cpu64', { get: () => lx.x64.cpu });
+  x.entries = stubsIn(lx, m, STUB64, stub64);                 // glXGetProcAddress's, per address space
+  const INT = [7, 6, 2, 10, 8, 9];                              // RDI RSI RDX R10 (the caller's RCX) R8 R9
+  lx.hle64 = (id) => {
+    const k = lx.x64, f = table[id], c = k.cpu;
+    if (!f) return -38;                                         // ENOSYS
     const args = [];
-    for (const c of f.sig) {
-      args.push(c === 'f' ? m.f32(p) : c === 'd' ? m.f64(p) : c === 'i' ? m.r32(p) | 0 : m.r32(p));
-      p += SIZE[c];
+    let gi = 0, fi = 0, sp = c.get64(4) + 8;                    // [RSP]: the return address; the stack arguments above
+    for (const t of f.sig) {
+      if (t === 'f' || t === 'd') {
+        if (fi < 8) { args.push(t === 'f' ? c.xf32[4 * fi] : c.xf64[2 * fi]); fi++; } else { args.push(t === 'f' ? m.f32(sp) : m.f64(sp)); sp += 8; }
+      } else {
+        const v = gi < 6 ? c.rl[INT[gi++]] : m.r32((sp += 8) - 8);
+        args.push(t === 'i' ? v | 0 : v >>> 0);
+      }
     }
     if (backend.trace) backend.trace(f.name, args);
     const r = f.fn(x, ...args);
-    if (r && typeof r === 'object' && 'st0' in r) {          // a double, returned on the x87 stack
-      cpu.ftop = (cpu.ftop - 1) & 7; cpu.fst[cpu.ftop] = r.st0; cpu.focc[cpu.ftop] = 1;
-      if ('edx' in r) cpu.reg[2] = r.edx >>> 0;
-      return r.eax === undefined ? HLE_BASE + id : r.eax;
+    if (r === undefined) return HLE_BASE + id;
+    if (typeof r === 'object' && r !== null && ('xmm' in r || 'xmmf' in r)) {
+      if ('xmm' in r) c.xf64[0] = r.xmm; else { c.xf32[0] = r.xmmf; c.x32[1] = 0; }
+      c.x32[2] = 0; c.x32[3] = 0;
+      return k.KEEP;
     }
-    if (r && typeof r === 'object' && 'edx' in r) { cpu.reg[2] = r.edx >>> 0; return r.eax >>> 0; }   // a 64-bit result: EDX:EAX
-    // A void function leaves EAX as the stub set it, nonzero as a real library's scratch value is: the
-    // 1K intros read it back -- Metatunnel draws glRecti(-eax, -eax, eax, eax) after glColor4ubv.
-    return r === undefined ? HLE_BASE + id : r;
+    return r;                                                   // a number, lx.BLOCK or k.KEEP, as a system call's
   };
-  lx.hleTable = table;
-  return x;
+  return { files, x, table };
 }
 
 /** The bytes a signature's arguments take on the stack: what a stdcall function pops. */

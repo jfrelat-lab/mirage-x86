@@ -77,12 +77,16 @@ export function prismEntries(M, table) {
  * "x11": libX11.so.6 and libXext.so.6 (src/hle/x11.js), an X program's window with no X server; its frames
  * are `frame()`'s too, its keys `backend.xkeys` (PC scan codes). "glx" (after "x11"): libGL.so.1 with GLX, its
  * window an X one of x11's, its swaps `frame()`'s.
+ * "x11-64" and "glx-64": the same for x86-64 programs (src/hle/x11-64.js, gl64.js), libraries with `x64` set,
+ * which src/hle/index.js installHLE64 installs (in /usr/lib/x86_64-linux-gnu, where Debian's ld.so looks).
  */
 export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'asound'], { extensions = [] } = {}) {
   const M = prismM(lx, mem);
   // Xlib alone (machine.hle ["x11"]: an X program with no X server) needs no WebGL.
-  const onlyX = names.every((n) => n === 'x11');
+  const onlyX = names.every((n) => n === 'x11' || n === 'x11-64');
   if (names.includes('glx') && !names.includes('x11')) throw new Error('machine.hle: glx needs x11 (its window is an X one)');
+  if (names.includes('glx-64') && !names.includes('x11-64')) throw new Error('machine.hle: glx-64 needs x11-64 (its window is an X one)');
+  if (names.includes('x11') && names.includes('x11-64')) throw new Error('machine.hle: x11 and x11-64 are one X server each: one of them');
   const { createD3D9 } = onlyX ? {} : await import('../../vendor/prism/src/env/d3d9.js');
   const gl = onlyX ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions });
   if (!onlyX) (await import('../../vendor/prism/src/env/glu.js')).installGlu(M);
@@ -154,11 +158,33 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
     // holds the pointer (a grab, DGA's mouse): the page locks it then and sends its moves.
     backend.xkeys = keys; backend.xmouse = mouse; backend.xgrabbed = () => X.grabbed(); backend.xframes = 0;
   }
+  // libX11 for x86-64 programs (src/hle/x11-64.js): a window of 32-bit pixels, drawn by core requests, as the picture.
+  let X64 = null;
+  if (names.includes('x11-64')) {
+    const { xlib64 } = await import('./x11-64.js');
+    const m = guestMemory(lx, mem), keys = [];
+    let canvas = null, image = null;
+    X64 = await xlib64(lx, mem, M, {
+      keyboard: { pending: () => keys.length, next: () => keys.shift() || null },
+      onFrame: ({ addr, w, h }) => {
+        if (typeof OffscreenCanvas === 'undefined') return;
+        if (!canvas || canvas.width !== w || canvas.height !== h) { canvas = new OffscreenCanvas(w, h); image = new ImageData(w, h); }
+        const px = image.data, b = m.bytes(addr, w * h * 4);
+        for (let i = 0; i < w * h; i++) { px[4 * i] = b[4 * i + 2]; px[4 * i + 1] = b[4 * i + 1]; px[4 * i + 2] = b[4 * i]; px[4 * i + 3] = 255; }
+        canvas.getContext('2d').putImageData(image, 0, 0);
+        if (frame && frame.close) frame.close();
+        frame = canvas.transferToImageBitmap(); shown = false; backend.xframes++;
+      },
+    });
+    backend.xkeys = keys; backend.xframes = 0;
+  }
+  const GLX64 = names.includes('glx-64') ? await (await import('./gl64.js')).glxLibrary64(lx, mem, M, X64, { onSwap: () => backend.swap() }) : null;
   // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
   const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
   const make = { sdl12, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
-    glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => X.libs, glx: () => GLX };
+    glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => X.libs, glx: () => GLX,
+    'x11-64': () => X64.libs.map((l) => ({ ...l, x64: true })), 'glx-64': () => [{ ...GLX64, x64: true }] };
   const unknown = names.find((n) => !make[n]);
-  if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, gl, glu, glut, asound, fxmesa, glide, x11, glx)`);
+  if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, gl, glu, glut, asound, fxmesa, glide, x11, glx, x11-64, glx-64)`);
   return { libs: names.flatMap((n) => make[n]()), backend, frame: () => { shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
 }

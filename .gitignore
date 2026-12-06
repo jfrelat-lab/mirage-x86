@@ -45,3 +45,8 @@ tools/x64-go/.cache/
 
 # Windows programs fetched for MIRAGE-WIN64 tests: never committed
 tools/win64/targets/
+
+# tools/x64-gl's i386 builds, glibc builds and Mesa's frames (tools/x64-gl/build.mjs), never committed
+tools/x64-gl/bin32/
+tools/x64-gl/glibc/
+tools/x64-gl/oracle/

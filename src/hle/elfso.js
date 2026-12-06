@@ -14,7 +14,7 @@
 export const HLE_BASE = 0x48000000;
 
 /** The SysV ELF hash (the System V ABI, DT_HASH). */
-const elfHash = (name) => {
+export const elfHash = (name) => {
   let h = 0;
   for (let i = 0; i < name.length; i++) {
     h = ((h << 4) + name.charCodeAt(i)) >>> 0;

@@ -535,8 +535,13 @@ export async function glxLibrary(lx, mem, M, X, glLib, { onSwap = null } = {}) {
   };
   Object.assign(M.rt, own);
   const fns = { ...glLib.fns };
+  // GetProcAddress by this library's own stubs (installHLE's x.entries; NULL where it has none), not PRISM's,
+  // whose functions are bound in its compiler's table.
+  for (const n of ['glXGetProcAddress', 'glXGetProcAddressARB']) fns[n] = ['p', (x, name) => x.entry(x.str(name))];
   for (const n of new Set([...Object.keys(prism), ...Object.keys(own)])) {
-    if (!/^glX/.test(n) || n === 'glXGetCurrentContext' || n === 'glXGetCurrentDrawable') continue;
+    // glXGetProcAddress stays gl.js's (a stub of this library, installHLE's x.entries): PRISM's binds through its
+    // own compiler's function table, which MIRAGE's M has not.
+    if (!/^glX/.test(n) || /^glX(GetCurrentContext|GetCurrentDrawable|GetProcAddress)/.test(n)) continue;
     fns[n] = [SIG, (x, ...a) => { const r = M.rt[n](...a); return typeof r === 'number' ? r >>> 0 : undefined; }];
   }
   return { soname: 'libGL.so.1', links: ['libGL.so', 'libMesaGL.so', 'libMesaGL.so.2'], fns };

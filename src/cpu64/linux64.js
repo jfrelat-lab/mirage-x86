@@ -32,7 +32,8 @@ export const STOP = -1;                      // a RIP no instruction has: cpu.ru
  */
 const VENDOR = 'AuthenticAMD';
 const EFAULT = 14, ENOSYS = 38, EINVAL = 22, EINTR = 4, ENOMEM = 12;
-const VFORK_WAIT = 0x7f00;                   // no system call: a CLONE_VFORK parent's wait for its child (cloneProcess)
+const HLE_TRAP = 0x48000000;                 // src/hle/elfso.js's HLE_BASE: RAX of an HLE library's stub (elfso64.js)
+const VFORK_WAIT = 0x7f00;                 // no system call: a CLONE_VFORK parent's wait for its child (cloneProcess)
 const QUANTUM_CHECK = 1e5;                   // instructions between two looks at the quantum (linux.js's: 20 ms of guest time)
 
 /** cpu64's memory interface on lx's pages: virtual address -> mem.u8 offset, through a TLB. */
@@ -692,10 +693,13 @@ export function installLinux64(lx, machine, opts = {}) {
   const syscall = (c) => {
     const n = c.get64(0), regs = [7, 6, 2, 10, 8, 9];
     const a = regs.map((r) => c.rl[r] >>> 0), s64 = (i) => c.get64(regs[i]);
-    const name = SYSCALL_NAMES[n] || `sys_${n}`, sw = lx.switches;
-    if (k.trace && n !== VFORK_WAIT && k.waiting.get(lx.pid) !== c.rip - 2) k.trace.push(name);   // a call that waits is traced once, not at each try
+    // From HLE_TRAP: no system call, a function of a library made in JavaScript (src/hle/index.js installHLE64)
+    // trapping with its id; answered as a call is, its waits and signals the same. Not traced: a library call.
+    const hle = n >= HLE_TRAP && n < HLE_TRAP + 0x1000000 && !X[n] && lx.hle64;
+    const name = hle ? 'hle' : SYSCALL_NAMES[n] || `sys_${n}`, sw = lx.switches;
+    if (k.trace && !hle && n !== VFORK_WAIT && k.waiting.get(lx.pid) !== c.rip - 2) k.trace.push(name);   // a call that waits is traced once, not at each try
     tick(c);                                                                    // the guest's clock (lx.now, lx.mono)
-    const f = X[n];
+    const f = hle ? () => lx.hle64(n - HLE_TRAP) : X[n];
     let r;
     if (!f) { k.unimplemented.set(n, (k.unimplemented.get(n) || 0) + 1); r = -ENOSYS; } else r = f(a, s64);
     mem.flush();
