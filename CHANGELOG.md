@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-06
 
 - X programs without an X server take the mouse and every key as the real server gives them, rest while they wait for input, and show what they draw with X's own drawing calls.
+- The bare PC can have ACPI (a checkbox on the boot page): ReactOS gets past its kernel to its desktop, and Linux switches the machine off when told to.
 
 ## 2026-12-05
 

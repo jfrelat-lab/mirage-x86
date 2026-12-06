@@ -10,7 +10,7 @@ is only suspected. What is planned about them is in [ROADMAP.md](ROADMAP.md); wh
 |---|---|
 | Sound | No Gravis Ultrasound. ADPCM and recording play silence. General MIDI plays through MIRAGE's own small synthesizer, not a Roland or Microsoft sound set: the notes are the program's, the timbres are approximations. |
 | A network card | Systems run without a network; QNX's demo disk stops asking for one. |
-| ACPI | ReactOS (installed for an ACPI machine) stops in its kernel: "did NOT find RSDT". |
+| ACPI by default; sleep states | ACPI is an option (`acpi`, src/acpi.js): off, ReactOS (installed for an ACPI machine) stops in its kernel with "did NOT find RSDT". On, there is no MADT (no APIC: one processor, the 8259), no S1-S4 (a guest can only switch the machine off), and the reset register stops the machine instead of restarting it. Windows 2000/XP's ACPI HAL is untested: the Windows images at hand were installed with the standard HAL. |
 | A floppy *controller* | The BIOS serves drive A:, but a system that drives the controller itself cannot read a floppy. |
 | IDE bus-master DMA | The registers exist and move no data; disks and the CD-ROM are PIO only. |
 | SSE3 and later, FXSAVE, 64-bit mode | The profiles stop at a Pentium 4: MMX, SSE and SSE2 (`pentiummmx`, `pentium3`, `pentium4`). |
@@ -22,7 +22,7 @@ is only suspected. What is planned about them is in [ROADMAP.md](ROADMAP.md); wh
 | System | Where it stops | Cause |
 |---|---|---|
 | Windows 2000 | its boot screen, progress bar empty, at the default headless rate | **Speed**: the boot screen scrolls a band from a timer DPC; at 3.3 M instructions a guest second each step costs 0.1-0.15 guest s and the DPC takes 99 % of the processor. At 5 times the rate (`MIRAGE_PITRELOAD=912920`) it reaches the desktop. |
-| ReactOS 0.4.15 | a stop in the kernel | **Known**: no ACPI tables. |
+| ReactOS 0.4.15 | its desktop wallpaper, no taskbar after 900 guest s (with `acpi`; without, a stop in the kernel: no ACPI tables) | **Unknown**: not investigated past the wallpaper — it may only be slow. |
 | Plan 9 (9legacy) | after the kernel is entered | **Known**: it runs with an instruction pointer above FFFFh in a 16-bit code segment, which MIRAGE does not handle. |
 | Damn Small Linux 4.4.10 | a black screen at runlevel 5 | **Unknown**: not investigated — it may only be slow. |
 | XCOM (`xcom144.img`) | its 640×480 screen draws as noise | **Display, suspected**: the system runs (HDPMI32, its FreeDOS); its desktop was drawn in 2026-09. |

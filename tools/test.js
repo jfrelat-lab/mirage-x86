@@ -624,6 +624,62 @@ await (async () => { const mc = new Machine({ memSize: 16 << 20 }); installBIOS(
   out(0xc002, 1, 0x04); mc.raiseIRQ(14);
   eq('...an IDE interrupt sets the bus-master INTERRUPT bit, which writing 1 clears', [inp(0xc002, 1) & 4, (out(0xc002, 1, 0x04), inp(0xc002, 1) & 4)].join(), '4,0'); })();
 
+// ---- ACPI (src/acpi.js): the tables, read as an OS reads them, and the PIIX4 PM hardware ---------
+// Off by default; with `acpi: true` the shape of QEMU -M pc's (tools/acpidump.asm, docs/notes/
+// 2026-12-06-acpi.md). ReactOS 0.4.15 stopped "did NOT find RSDT" without them.
+await (async () => { const { walkAML, resources } = await import('./acpi-compare.mjs');
+  const plain = new Machine({ memSize: 16 << 20 }); installBIOS(plain, { pci: true });
+  const hasRsdp = (m) => { for (let a = 0xe0000; a < 0x100000; a += 16) if (String.fromCharCode(...m.mem.u8.subarray(a, a + 8)) === 'RSD PTR ') return a; return 0; };
+  eq('ACPI is off unless asked for: no RSDP, no PM ports, F000:D100 untouched', [hasRsdp(plain), !!plain.portRead[0x608], plain.mem.u8.subarray(0xfd100, 0xfd124).every((x) => !x)].join(), '0,false,true');
+  const mc = new Machine({ memSize: 64 << 20 }); installBIOS(mc, { acpi: true, serial: true }); const cpu = mc.cpu, u8 = mc.mem.u8;
+  // Physical reads: the tables are above 1 MiB, and Memory.r32 wraps there while A20 is closed.
+  const r32 = (a) => (u8[a] | (u8[a + 1] << 8) | (u8[a + 2] << 16) | (u8[a + 3] << 24)) >>> 0, r16 = (a) => u8[a] | (u8[a + 1] << 8), sum = (a, n) => u8.subarray(a, a + n).reduce((s, x) => (s + x) & 0xff, 0);
+  const sig = (a) => String.fromCharCode(...u8.subarray(a, a + 4));
+  const rsdp = hasRsdp(mc);
+  eq('...on: the RSDP at F000:D100, revision 2, both checksums good', [rsdp.toString(16), u8[rsdp + 15], sum(rsdp, 20), sum(rsdp, 36)].join(), 'fd100,2,0,0');
+  const rsdt = r32(rsdp + 16), xsdt = r32(rsdp + 24), fadt = r32(rsdt + 36), dsdt = r32(fadt + 40), facs = r32(fadt + 36);
+  eq('...RSDT and XSDT name one FADT; it names the FACS (64-byte aligned) and the DSDT', [sig(rsdt), sig(xsdt), r32(rsdt + 4), r32(xsdt + 4), r32(xsdt + 36) === fadt, sig(fadt), sig(facs), facs & 63, sig(dsdt)].join(), 'RSDT,XSDT,40,44,true,FACP,FACS,0,DSDT');
+  eq('...every table checksums to 0 over its length', [rsdt, xsdt, fadt, dsdt].map((a) => sum(a, r32(a + 4))).join(), '0,0,0,0');
+  eq('...the FADT: revision 3, 244 bytes; SCI 9, SMI_CMD B2h (F1h/F0h), PM1a 600h/604h, timer 608h, GPE0 AFE0h',
+    [u8[fadt + 8], r32(fadt + 4), r16(fadt + 46), r32(fadt + 48).toString(16), u8[fadt + 52].toString(16), u8[fadt + 53].toString(16),
+      r32(fadt + 56).toString(16), r32(fadt + 64).toString(16), r32(fadt + 76).toString(16), r32(fadt + 80).toString(16)].join(), '3,244,9,b2,f1,f0,600,604,608,afe0');
+  eq('...IAPC_BOOT_ARCH says there is an 8042 (Linux skips the keyboard otherwise); reset register CF9h <- 06h',
+    [r16(fadt + 109) & 2, u8[fadt + 116], r32(fadt + 120).toString(16), u8[fadt + 128]].join(), '2,1,cf9,6');
+  const ns = walkAML(u8.subarray(dsdt, dsdt + r32(dsdt + 4)));
+  const want = ['\\_PR_.CPU0', '\\_S5_', '\\_PIC', '\\_SB_.PCI0._HID', '\\_SB_.PCI0._CRS', '\\_SB_.PCI0._PRT', '\\_SB_.PCI0.ISA_.PRQ0',
+    '\\_SB_.PCI0.ISA_.KBD_._CRS', '\\_SB_.PCI0.ISA_.COM1._CRS', '\\_SB_.LNKA._SRS', '\\_SB_.LNKD._CRS', '\\_SB_.LNKS._PRS'];
+  eq('...the DSDT parses to its end, with the processor, \\_S5, PCI0 and its routing, the ISA devices, the links', want.filter((n) => !ns.has(n)).join() || 'all', 'all');
+  eq('...\\_S5 is {0,0,0,0}: SLP_TYP 0, the PIIX4\'s soft-off', [...ns.get('\\_S5_').data].map((x) => x.toString(16)).join(' '), '12 6 4 0 0 0 0');
+  const win = resources(ns.get('\\_SB_.PCI0._CRS').data).filter(([t]) => t === 0x87).map(([, d]) => new DataView(d.buffer, d.byteOffset).getUint32(10, true).toString(16));
+  eq('...PCI0\'s memory windows: the VGA hole, and from the framebuffer (BAR0 of 02.0) up', win.join(), `a0000,${mc.vbeFbBase.toString(16)}`);
+  eq('...the HID of PCI0 is PNP0A03 as iasl encodes EisaId', [...ns.get('\\_SB_.PCI0._HID').data].map((x) => x.toString(16)).join(' '), 'c 41 d0 a 3');
+  // E820: the tables' 64 KiB reserved, under the framebuffer.
+  cpu.setSeg(ES, 0x0100); const ranges = []; let ebx = 0, n = 0;
+  do {
+    cpu.reg[0] = 0xe820; cpu.reg[2] = 0x534d4150; cpu.reg[1] = 20; cpu.reg[3] = ebx; cpu.di = 0; mc.intHandlers[0x15](cpu, mc);
+    ranges.push(`${mc.mem.r32(0x1000).toString(16)}+${mc.mem.r32(0x1008).toString(16)}:${mc.mem.r32(0x1010)}`); ebx = cpu.reg[3] >>> 0;
+  } while (ebx && ++n < 10);
+  const base = mc.acpi.base;
+  eq('...E820 reserves the tables\' 64 KiB just under the framebuffer, and they are inside it', [ranges.join(' '), [rsdt, xsdt, fadt, dsdt, facs].every((a) => a >= base && a < base + 0x10000)].join(),
+    `0+a0000:1 f0000+10000:2 100000+${(base - 0x100000).toString(16)}:1 ${base.toString(16)}+10000:2 ${mc.vbeFbBase.toString(16)}+400000:2,true`);
+  eq('...and the XMS pool stops below them', mc.xms.max <= base, true);
+  // The hardware.
+  const out = (p, sz, v) => mc.portWrite[p](p, sz, v), inp = (p, sz) => mc.portRead[p](p, sz) >>> 0;
+  out(0xcf8, 4, 0x80000b00);
+  const pmId = inp(0xcfc, 4); out(0xcf8, 4, 0x80000b40);
+  eq('...PCI 01.3 is the PIIX4 PM function (8086:7113), PMBA 601h', [pmId.toString(16), inp(0xcfc, 4).toString(16)].join(), '71138086,601');
+  eq('...SCI_EN is off until the OS writes ACPI_ENABLE to SMI_CMD, and off again after ACPI_DISABLE', [inp(0x604, 2), (out(0xb2, 1, 0xf1), inp(0x604, 2)), (out(0xb2, 1, 0xf0), inp(0x604, 2))].join(), '0,1,0');
+  cpu.cycles = 0; const t0 = inp(0x608, 4); cpu.cycles = mc.pitBase; const t1 = inp(0x608, 4);
+  eq('...the PM timer counts three per PIT clock (196608 in the BIOS tick of 65536), 24 bits', [t1 - t0, inp(0x608, 4) < 0x1000000].join(), '196608,true');
+  out(0xb2, 1, 0xf1); out(0x602, 2, 0x0100); mc.irqPendingMask = 0; mc.acpi.powerButton();
+  const raised = (mc.irqPendingMask >> 9) & 1;
+  out(0x600, 2, 0x0100);
+  eq('...the power button: PWRBTN_STS with PWRBTN_EN raises the SCI on IRQ 9; writing 1 clears status and line', [raised, (mc.irqPendingMask >> 9) & 1, inp(0x600, 2) & 0x100].join(), '1,0,0');
+  cpu.cycles = 0; out(0x600, 2, 1); cpu.cycles = mc.pitBase * 43;            // past 2^23 counts
+  eq('...TMR_STS when bit 23 of the timer changes', inp(0x600, 2) & 1, 1);
+  cpu.flags |= 0x200; cpu.halted = false; out(0x604, 2, 0x2000 | (0 << 10));
+  eq('...SLP_TYP 0 with SLP_EN switches the machine off: halted, interrupts off', [mc.acpi.off, cpu.halted, cpu.flags & 0x200].join(), 'S5,true,0'); })();
+
 // ---- VBE 4F02h with a standard VGA mode number --------------------------------------------------
 // VBE 2.0 §4.5 lets 4F02h set modes below 100h, and SeaVGABIOS does; Windows NT 3.51's video
 // miniport resets the screen with 4F02h BX=0003h and got 014Fh here.

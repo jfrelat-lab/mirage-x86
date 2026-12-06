@@ -13,6 +13,7 @@ import { installPS2Mouse } from './ps2mouse.js';
 import { installDisk } from './disk.js';
 import { installIDE } from './ide.js';
 import { installPCI } from './pci.js';
+import { installACPI } from './acpi.js';
 import { installUART } from './uart.js';
 import { installDISPI } from './dispi.js';
 import { installCirrus } from './cirrus.js';
@@ -959,7 +960,11 @@ export function installBIOS(machine, opts = {}) {
     if ((cpu.reg[0] >>> 0) === 0xe820 && (cpu.reg[2] >>> 0) === 0x534d4150) {
       const fb = machine.vbeFbBase >>> 0;
       const fbEnd = Math.min(mem.size, fb + (machine.vbeFbBytes || 2 * 1024 * 1024));
-      const map = [[0, 0xa0000, 1], [0xf0000, 0x10000, 2], [0x100000, Math.min(fb, RAM) - 0x100000, 1], [fb, fbEnd - fb, 2]];
+      // With ACPI (src/acpi.js) its tables take the top 64 KiB below that, reserved as SeaBIOS reserves them.
+      const low = machine.acpi ? machine.acpi.base : Math.min(fb, RAM);
+      const map = [[0, 0xa0000, 1], [0xf0000, 0x10000, 2], [0x100000, low - 0x100000, 1]];
+      if (machine.acpi) map.push([low, Math.min(fb, RAM) - low, 2]);
+      map.push([fb, fbEnd - fb, 2]);
       if (fbEnd < RAM) map.push([fbEnd, RAM - fbEnd, 1]);                     // RAM above the aligned framebuffer
       const i = cpu.reg[3] >>> 0;
       if (i >= map.length || (cpu.reg[1] >>> 0) < 20) { cpu.flags |= CF; cpu.ah = 0x86; return; }
@@ -1459,7 +1464,10 @@ export function installBIOS(machine, opts = {}) {
   // since the drivers of 1998 look for it there — XFree86 3.3.2's read a null device list without one.
   const vgaKind = opts.vga ?? (typeof process !== 'undefined' && process.env ? process.env.MIRAGE_VGA : undefined);
   machine.vgaKind = vgaKind;
-  const pciOn = opts.pci ?? (pciEnv || vgaKind === 'cirrus');
+  // ACPI (src/acpi.js): off unless asked for — `acpi: true`, or MIRAGE_ACPI=1 — and it brings the PCI
+  // bus, which its tables describe and its power-management function sits on, as QEMU's -M pc does.
+  const acpiOn = opts.acpi ?? (typeof process !== 'undefined' && !!process.env && process.env.MIRAGE_ACPI === '1');
+  const pciOn = (opts.pci ?? (pciEnv || vgaKind === 'cirrus')) || acpiOn;
   if (pciOn) installPCI(machine);   // after installRTC: it wraps INT 1Ah for AH=B1h
   // The display at 02.0 is QEMU's 1234:1111, and drivers that find it program it through its DISPI
   // ports (src/dispi.js) rather than the VBE BIOS: they come with the PCI bus.
@@ -1470,8 +1478,10 @@ export function installBIOS(machine, opts = {}) {
   // "no serial ports", and DOS programs that probe them rely on it. `serial: true` or MIRAGE_SERIAL=1.
   const serialEnv = typeof process !== 'undefined' && process.env && process.env.MIRAGE_SERIAL === '1';
   if (opts.serial ?? serialEnv) installUART(machine);
+  if (acpiOn) installACPI(machine);   // after the UART (COM1 in its DSDT) and the bus
   if (opts.xms !== false) installXMS(machine);   // XMS driver (extended memory above 1 MiB via INT 2Fh + f000:0100 entry)
   if (machine.xms) machine.xms.max = Math.min(machine.xms.max, VBE_FB_LIN);   // keep XMS out of the framebuffer
+  if (machine.xms && machine.acpi) machine.xms.max = Math.min(machine.xms.max, machine.acpi.base);   // and the ACPI tables
   if (opts.ems !== false) installEMS(machine);   // EMS — after XMS: shares its pool via xms.top
   // DPMI is optional in the same shape as XMS and EMS. `dpmi: false` (or MIRAGE_NODPMI=1, for the
   // tools that take no options) leaves the guest with no host, which is what DOSBox-X does — it ships

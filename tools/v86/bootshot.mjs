@@ -7,6 +7,7 @@
 // presses it at each (Windows 95's three dialogs before its desktop); ESC=1120 presses Esc likewise
 // (Windows ME's Add New Hardware wizard). KEYS="1180:38,0f,8f,b8;1190:01,81" sends raw set-1 scancodes
 // at each guest second (here Alt+Tab, then Esc).
+// MIRAGE_ACPI=1 gives the machine ACPI (src/acpi.js); a shutdown through \_S5 ends the run.
 // With MIRAGE_SERIAL=1, what the guest sends to COM1 is written to <outdir>/serial.txt (ReactOS's debug log).
 // An .iso image boots El Torito (src/boot.js bootCD); CDROM=<iso> puts a disc in the drive beside a disk.
 import { readFileSync, mkdirSync, writeFileSync, appendFileSync, openSync, readSync, fstatSync, closeSync } from 'fs';
@@ -62,7 +63,8 @@ for (let t = STEP; t <= SECS && !fault; t += STEP) {
     if (enterAt && c.cycles > enterAt) { enterAt = enters.shift() || 0; mc.pushScancodes([0x1c, 0x9c]); mc.keyQueue.push({ scan: 0x1c, ascii: 13 }); }
     mc.runSlice(20000); mc.pumpKeyboard();
   }
-  if (c.halted && !(c.flags & 0x200)) fault = { message: `dead: HLT with IF=0 at ${(c.seg[1] >>> 0).toString(16)}:${(c.eip >>> 0).toString(16)} — the guest stopped itself` };
+  if (mc.acpi && mc.acpi.off) fault = { message: `powered off through ACPI (${mc.acpi.off}) at ${t} s` };
+  else if (c.halted && !(c.flags & 0x200)) fault = { message: `dead: HLT with IF=0 at ${(c.seg[1] >>> 0).toString(16)}:${(c.eip >>> 0).toString(16)} — the guest stopped itself` };
   v.frame = 16; v.render();
   const W = v.imgW, H = v.imgH, rgb = new Uint8Array(W * H * 3); let nz = 0;
   for (let i = 0; i < W * H; i++) { const p = v.u32[i]; rgb[i * 3] = p & 0xff; rgb[i * 3 + 1] = (p >> 8) & 0xff; rgb[i * 3 + 2] = (p >> 16) & 0xff; if (p & 0xffffff) nz++; }

@@ -22,7 +22,8 @@ note; **no** — absent.
 |---|---|---|
 | ISA PC: 8259 pair, 8254 timer, 8042 keyboard controller, CMOS | yes | QEMU `-M isapc`, DOSBox-X |
 | PCI: i440FX host bridge, PIIX3 ISA bridge and IDE, a display function, $PIR, the PCI BIOS | option (`pci`) | QEMU `-M pc`: the first 128 bytes of each function's configuration space are identical (`tools/pcidump.asm`) |
-| ACPI, a local APIC, USB | no | — |
+| ACPI 2.0: RSDP, RSDT/XSDT, FADT, FACS and a DSDT in AML; the PIIX4 power-management function (PM timer, SCI on IRQ 9 through the 8259, SMI_CMD, power-off through `\_S5`, the reset register) | option (`acpi`, brings `pci`) | QEMU `-M pc`'s tables and ports (`tools/acpidump.asm`, `tools/acpi-compare.mjs`), `iasl -d`, Linux 5.4's boot log against QEMU's |
+| A local APIC (so no MADT), USB | no | — |
 
 ### Processor
 

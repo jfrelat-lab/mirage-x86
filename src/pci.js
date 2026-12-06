@@ -31,7 +31,7 @@ const PIR = [
 ];
 
 /** One PCI function: 256 bytes of configuration space and, per byte, the bits software may write. */
-class Fn {
+export class Fn {
   constructor(devfn, dwords, writable = {}) {
     this.devfn = devfn;
     this.cfg = new Uint8Array(256);

@@ -28,6 +28,7 @@ one level up ([ARCHITECTURE](../ARCHITECTURE.md), [COMPATIBILITY](../COMPATIBILI
 | [win64.md](win64.md) | 64-bit Windows programs (PE32+) on cpu64 and the Win32 HLE: the design, the x64 convention both ways, the structures that move, a COFF linker of our own for test programs, the stages and the test targets. |
 | [2026-12-06-x11-hle-input.md](2026-12-06-x11-hle-input.md) | Xlib in JavaScript, the quick wins: XFree86's keycodes and keymap, events with the state a server writes, `XNextEvent` that waits, the page's mouse, drawing requests shown (ico); xmodmap, xev and ico against the real server; PRISM requests 9-18. |
 | [2026-12-05-x11-hle.md](2026-12-05-x11-hle.md) | Xlib and GLX in JavaScript for i386 X programs, no X server: the structures a binary reads through Xlib's macros, MIT-SHM, DOOM and Quake II (ref_softx, ref_glx) frame for frame against XFree86, what PRISM would need, what Xt/Xaw programs would. |
+| [2026-12-06-acpi.md](2026-12-06-acpi.md) | ACPI for the 32-bit PC: QEMU -M pc's tables and PIIX4 ports read with a boot probe, the design (ACPI 2.0 tables, an AML encoder, the PM timer from the guest clock, the SCI on IRQ 9), Linux 5.4's boot log against QEMU's, ReactOS past "did NOT find RSDT", power-off through `\_S5`. |
 | [win16-spike.md](win16-spike.md) | A feasibility study: running 16-bit Windows programs directly, without booting Windows. |
 
 ## Writing a note
