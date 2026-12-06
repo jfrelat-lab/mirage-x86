@@ -51,6 +51,8 @@ needs beyond the defaults (16 MiB, the `386` profile, no PCI).
 | <img src="compat/qnx.png" width="160" alt=""> | QNX 4.05 demo disk | 🟠 Starts | the welcome screen; stops asking for a network card | — | 2026-11-05 |
 | <img src="compat/kolibri.png" width="160" alt=""> | KolibriOS | 🟢 Plays | the desktop | `586` | 2026-11-05 |
 | <img src="compat/gentleos.png" width="160" alt=""> | GentleOS/16 | 🟢 Renders | its screen, pixel-identical to QEMU | — | 2026-11-05 |
+| | memtest86+ 8.10, x86-64 (*official media*, its ISO) | 🟢 Plays | its test screen, tests #1-#3 with no error; the frame and labels are QEMU's | 256 MiB, `x86-64` | 2026-12-06 |
+| | Tiny Core Linux CorePure64 17.1, x86-64 (*official media*, its ISO) | 🟢 Plays | ISOLINUX, Linux 6.18 to `tc@box:~$`, the same screen as QEMU; `uname -m` says x86_64 | 256 MiB, `x86-64` | 2026-12-06 |
 | | XCOM (a small graphical OS, `xcom144.img`) | 🟠 Starts | boots through its FreeDOS and HDPMI32 to a 640×480 screen that draws as noise, as on 2026-10-20; the desktop was seen in 2026-09 | — | 2026-11-05 |
 | <img src="compat/os-beos.png" width="160" alt=""> | BeOS 5 | 🟢 Plays | the desktop, Tracker and Deskbar (Enter at the partition menu) | 128 MiB, `586`, PCI | 2026-11-05 |
 | <img src="compat/os-reactos.png" width="160" alt=""> | ReactOS 0.4.15 | 🟠 Starts | its desktop wallpaper, the pointer and user-mode code running at 900 guest s, no taskbar yet; without ACPI it stopped in its kernel ("did NOT find RSDT") | 256 MiB, `pentiumpro`, ACPI | 2026-12-06 |

@@ -39,10 +39,11 @@ export const PF_P = 1, PF_W = 2, PF_U = 4, PF_RSVD = 8, PF_I = 16;
 const tags = () => new Float64Array(TLB_N).fill(NaN);
 
 export class PagedMemory {
-  /** `ramSize`: bytes of RAM at physical 0 (a multiple of 4 KiB, below 2 GiB). */
-  constructor(ramSize) {
+  /** `ramSize`: bytes of RAM at physical 0 (a multiple of 4 KiB, below 2 GiB); `u8`: those bytes, when
+   *  they already exist (the 32-bit machine's RAM, src/cpu64/pclong.js). */
+  constructor(ramSize, u8 = null) {
     this.ramSize = ramSize;
-    this.u8 = new Uint8Array(ramSize);
+    this.u8 = u8 || new Uint8Array(ramSize);
     this.paging = false;                     // CR0.PG
     this.cr3 = 0;                            // the PML4's physical address
     this.wp = false;                         // CR0.WP: supervisor writes honour read-only pages

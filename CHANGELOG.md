@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - X programs without an X server take the mouse and every key as the real server gives them, rest while they wait for input, and show what they draw with X's own drawing calls.
 - The bare PC can have ACPI (a checkbox on the boot page): ReactOS gets past its kernel to its desktop, and Linux switches the machine off when told to.
 - 64-bit Linux programs can draw in OpenGL under X, with libGL and libX11 answered in JavaScript, picture for picture as the 32-bit ones (tested locally).
+- The bare PC has an x86-64 processor: memtest86+ and Tiny Core's 64-bit CorePure64 boot from their own CDs, as on a real PC.
 
 ## 2026-12-05
 

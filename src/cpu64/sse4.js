@@ -26,6 +26,7 @@
 
 import { T, U, V, MM0, src, copy, arith32, arith64, nan32, nan64, rint, s8, u8, s16 } from './sse.js';
 import { ARITH, ZF, CF } from './alu.js';
+import { pcmpgtq, pcmpstr } from './sse42.js';
 
 const u16 = (v) => (v > 65535 ? 65535 : v < 0 ? 0 : v);
 
@@ -159,6 +160,7 @@ function sse41(cpu, op, b, s) {
       const p = BigInt(x[Dd + i]) * BigInt(x[Sd + i]);
       x[Rd + i] = Number(BigInt.asIntN(32, p)); x[Rd + i + 1] = Number(BigInt.asIntN(32, p >> 32n));
     } return true;
+    case 0x37: pcmpgtq(x, Rd, Dd, Sd); return true;                                    // PCMPGTQ (SSE4.2, sse42.js)
     case 0x29: for (const i of [0, 2]) { const m = x[Dd + i] === x[Sd + i] && x[Dd + i + 1] === x[Sd + i + 1] ? -1 : 0; x[Rd + i] = m; x[Rd + i + 1] = m; } return true;   // PCMPEQQ
     case 0x2a: if (!op.mem) return false; copy(x, U, s); return true;                    // MOVNTDQA
     case 0x2b: for (let i = 0; i < 4; i++) { uw[Rw + i] = u16(x[Dd + i]); uw[Rw + 4 + i] = u16(x[Sd + i]); } return true;   // PACKUSDW
@@ -206,6 +208,7 @@ function sse41i(cpu, op, b, s) {
     case 0x09: { const m = roundMode(cpu, imm); for (let i = 0; i < 2; i++) round64(cpu, m, (R >> 3) + i, (S >> 3) + i); return true; }
     case 0x0a: copy(x, U, V); round32(cpu, roundMode(cpu, imm), Rd, Sd); return true;  // ROUNDSS: the rest is the destination's
     case 0x0b: copy(x, U, V); round64(cpu, roundMode(cpu, imm), R >> 3, S >> 3); return true;
+    case 0x60: case 0x61: case 0x62: case 0x63: pcmpstr(cpu, op, b - 0x60, D, S); return 'flags';   // PCMPxSTRx (SSE4.2): ECX or XMM0
     case 0x0c: for (let i = 0; i < 4; i++) x[Rd + i] = (imm >> i) & 1 ? x[Sd + i] : x[Dd + i]; return true;   // BLENDPS
     case 0x0d: for (let i = 0; i < 4; i++) x[Rd + i] = (imm >> (i >> 1)) & 1 ? x[Sd + i] : x[Dd + i]; return true;   // BLENDPD
     case 0x0e: for (let i = 0; i < 8; i++) uw[Rw + i] = (imm >> i) & 1 ? uw[Sw + i] : uw[Dw + i]; return true;   // PBLENDW

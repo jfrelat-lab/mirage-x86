@@ -10,6 +10,8 @@
 // Flags are computed eagerly into one EFLAGS integer. That is a deliberate v1
 // choice: correctness first, with lazy flags as a known performance follow-up.
 
+import { sysCpuid } from './cpuid.js';
+
 // EFLAGS bit masks
 export const CF = 1 << 0, PF = 1 << 2, AF = 1 << 4, ZF = 1 << 6,
              SF = 1 << 7, TF = 1 << 8, IF = 1 << 9, DF = 1 << 10, OF = 1 << 11,
@@ -61,6 +63,12 @@ export class CPU {
     this.cr4 = 0;                    // only PSE (bit 4) is implemented: 4 MiB pages — see setCR4
     this.cr2 = 0;                    // faulting linear address, set on #PF
     this.cr0 = 0x00000010;           // machine status word: PE=0 (real mode), ET=1 (387 present).
+    // Long mode (the 'x86-64' profile only; src/cpu64/pclong.js). EFER is an MSR; CR0.PG written with
+    // EFER.LME set ACTIVATES long mode (lma) instead of turning 32-bit paging on: this core keeps
+    // running the few compatibility-mode instructions up to the far transfer into a 64-bit code
+    // segment with translation off (they are identity-mapped, as the architecture requires), and
+    // that transfer sets `longEntry`, which ends the slice: the Machine hands the CPU over to cpu64.
+    this.efer = 0; this.lma = false; this.longEntry = false; this.cr0Long = 0;
     // Set when a write lands inside the block that is CURRENTLY EXECUTING. A block is compiled from
     // the bytes it saw at translation time, so an in-place decryptor that rewrites its own tail runs
     // the stale form: Mystic Towers executed INT 2Fh as INT 00h that way. Declared here rather than
@@ -233,8 +241,11 @@ export class CPU {
     this.segRO[i] = (isCode || !(access & 2)) ? 1 : 0;
     // The same bit is called D on a code segment and B on a stack segment: 32-bit default operand
     // size for CS, 32-bit stack pointer for SS.
-    if (i === CS) this.csD = (gran & 0x40) ? 1 : 0;
-    else if (i === SS) this.ssB = (gran & 0x40) ? 1 : 0;
+    if (i === CS) {
+      this.csD = (gran & 0x40) ? 1 : 0;
+      // A 64-bit code segment (L) with long mode active: this core stops here and cpu64 goes on.
+      if ((gran & 0x20) && this.lma) { this.longEntry = true; this.tbudget = 0; }
+    } else if (i === SS) this.ssB = (gran & 0x40) ? 1 : 0;
   }
 
   /** Raw descriptor fields for a selector, or null for the null selector. */
@@ -354,6 +365,11 @@ export class CPU {
    */
   cpuid() {
     const leaf = this.reg[0] >>> 0, P = this.profile || {};
+    if (P.longMode) {                                    // one CPU, two engines: the 64-bit one's answers
+      const r = sysCpuid(leaf, P.vendor || 'MIRAGE      ', false);
+      this.reg[0] = r[0]; this.reg[3] = r[1]; this.reg[1] = r[2]; this.reg[2] = r[3];
+      return;
+    }
     if (leaf === 0) {
       this.reg[0] = P.p6 ? 2 : 1;                        // highest leaf we answer
       // "MIRAGE  " padded to twelve bytes, in the EBX:EDX:ECX order CPUID uses — or the profile's
@@ -415,12 +431,15 @@ export class CPU {
     const n = this.reg[1] >>> 0;
     if (n === 0x10) { this.reg[0] = this.cycles >>> 0; this.reg[2] = Math.floor(this.cycles / 4294967296) >>> 0; return true; }
     if (n === 0x17 || n === 0x1b || n === 0x2a || n === 0x8b) { this.reg[0] = 0; this.reg[2] = 0; return true; }
+    if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.reg[0] = this.efer | (this.lma ? 0x400 : 0); this.reg[2] = 0; return true; }
     this.raise(13, 0); return false;
   }
   wrmsr() {
     if (this.cpl !== 0 || (this.flags & 0x20000)) { this.raise(13, 0); return false; }
     const n = this.reg[1] >>> 0;
     if (n === 0x10 || n === 0x17 || n === 0x1b || n === 0x2a || n === 0x79 || n === 0x8b) return true;   // writes ignored
+    // EFER (x86-64 profile): SCE, LME, NXE kept; LMA is the processor's, read-only.
+    if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.efer = this.reg[0] & 0x901; return true; }
     this.raise(13, 0); return false;
   }
 
@@ -875,6 +894,12 @@ export class CPU {
     // Notify on any change to PAGING-IN-EFFECT, which is PG *and* PE: clearing PE with PG still set
     // turns translation off just as clearing PG does, and memory caches that answer.
     const was = this.pagingOn;
+    // x86-64 profile: PG with PE and EFER.LME activates long mode, and this core's paging stays off
+    // (see `lma` in the constructor). PG with CR4.PAE and no LME is PAE paging, which this core lacks.
+    if ((v & 0x80000001) === (0x80000001 | 0) && this.profile && this.profile.longMode) {
+      if (this.efer & 0x100) { this.lma = true; this.cr0Long = v >>> 0; v &= 0x7fffffff; }
+      else if (this.cr4 & 0x20) throw new Error('x86-64 profile: PAE paging outside long mode is not implemented (boot a 32-bit profile)');
+    } else if (this.lma && !(v & 0x80000000)) this.lma = false;
     this.cr0 = v >>> 0;
     if (this.pagingOn !== was) this.onPagingChange && this.onPagingChange();
   }
@@ -884,7 +909,9 @@ export class CPU {
    *  Plan 9 (9legacy) maps its kernel with 4 MiB pages when CPUID says PSE, and without them its
    *  loader panics at "vmap: va=0x81000000" — QEMU with `-cpu pentium,-pse` panics identically. */
   setCR4(v) {
-    const was = this.cr4; this.cr4 = (v & 0x10) >>> 0;
+    // The x86-64 profile keeps every bit (PAE, PGE, OSFXSR...): cpu64 takes them over in long mode.
+    const was = this.cr4; this.cr4 = ((this.profile && this.profile.longMode) ? v : v & 0x10) >>> 0;
+    if (((was ^ this.cr4) & 0x10) === 0) return;
     if (was !== this.cr4 && this.pagingOn) this.onPagingChange && this.onPagingChange();
   }
 

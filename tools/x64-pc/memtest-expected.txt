@@ -1,0 +1,25 @@
+      Memtest86+ v8.10      . Intel Core i7 9xx (Nehalem Class Core i7)
+CLK/Temp: 1000MHz           . Pass  4% #
+L1 Cache:   32KB   197 MB/s . Test 70% ############################
+L2 Cache:    4MB   309 MB/s . Test #4  [Moving inversions, 8 bit pattern]
+L3 Cache:   16MB     3 GB/s . Testing: 4MB - 255MB [251MB of 255MB]
+Memory  :  255MB  1.92 GB/s . Pattern: 0x4040404040404040
+................................................................................
+CPU: 1 Cores 1 Threads    SMP: Disabled   . Time:  0:00:04  Status: Testing  \
+Using: All Cores                          . Pass:  0        Errors: 0
+................................................................................
+
+
+
+
+
+
+
+
+
+
+
+
+
+                      QEMU Standard PC (i440FX + PIIX, 1996)
+ <ESC> Exit  <F1> Configuration  <Space> Scroll Lock            8.10.49468.x64

@@ -21,7 +21,7 @@ export const K = {
   LOOP: 35, SETCC: 36, CMOVCC: 37, BT: 38, BSF: 39, BSR: 40, BSWAP: 41, CBW: 42, CWD: 43,
   STR: 44, FLAG: 45, LAHF: 46, SAHF: 47, PUSHF: 48, POPF: 49, LEAVE: 50, NOP: 51, XADD: 52,
   CMPXCHG: 53, SYSCALL: 54, HLT: 55, MOV_MOFFS: 56, SSE: 57, X87: 58, CPUID: 59, RDTSC: 60, CMPXCHG8B: 61,
-  SYS: 62, SYSX: 63,
+  SYS: 62, SYSX: 63, POPCNT: 64, CRC32: 65,
 };
 export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]));
 
@@ -31,12 +31,12 @@ export const KNAME = Object.fromEntries(Object.entries(K).map(([n, v]) => [v, n]
  */
 export const SYS = {
   // K.SYS
-  IRET: 1, LRET: 2, INT: 3, SYSRET: 4, MOV_CR_W: 5, WRMSR: 6, INVLPG: 7,
+  IRET: 1, LRET: 2, INT: 3, SYSRET: 4, MOV_CR_W: 5, WRMSR: 6, INVLPG: 7, LJMP: 8, LCALL: 9,
   // K.SYSX
   CLI: 20, STI: 21, IN: 22, OUT: 23, MOV_CR_R: 24, MOV_DR_R: 25, MOV_DR_W: 26, RDMSR: 27, SWAPGS: 28,
   CLTS: 29, WBINVD: 30, LTR: 31, LLDT: 32, STR: 33, SLDT: 34, SGDT: 35, SIDT: 36, LGDT: 37, LIDT: 38,
   SMSW: 39, LMSW: 40, MOV_SR_W: 41, MOV_SR_R: 42, VERR: 43, VERW: 44, LAR: 45, LSL: 46, RDTSCP: 47,
-  RDPMC: 48, CLFLUSH: 49,
+  RDPMC: 48, CLFLUSH: 49, INS: 50, OUTS: 51,
 };
 
 /** String operations (K.STR's `sub`). */
@@ -121,6 +121,9 @@ export const SSE = new Map();
   for (const op of [0x08, 0x09, 0x0c, 0x0d, 0x0e, 0x40, 0x41, 0x42]) put(M2 | P, op, '16ai');
   put(M2 | P, 0x0a, '4i'); put(M2 | P, 0x0b, '8i'); put(M2 | P, 0x21, '4i');   // ROUNDSS, ROUNDSD, INSERTPS
   for (const op of [0x14, 0x15, 0x16, 0x17, 0x20, 0x22]) put(M2 | P, op, 'i');   // PEXTR*, EXTRACTPS, PINSRB/D/Q: their own operand widths
+  // SSE4.2 (sse42.js): PCMPGTQ; PCMPESTRM/ESTRI/ISTRM/ISTRI, whose memory operand may be unaligned.
+  put(M1 | P, 0x37, '16a');
+  for (const op of [0x60, 0x61, 0x62, 0x63]) put(M2 | P, op, '16i');
 }
 
 const breg = (n, rex) => (!rex && n >= 4 && n < 8 ? n + 12 : n);
@@ -265,6 +268,8 @@ export function decode(mem, addr) {
       case 0xeb: op.k = K.JMP; op.target = s8(); break;
       case 0xf4: op.k = K.HLT; break;
       // System instructions (system.js). IN/OUT: `imm` the port, -1 for DX.
+      case 0x6c: case 0x6d: case 0x6e: case 0x6f:            // INS, OUTS (REP too): one exec runs them all
+        op.k = K.SYSX; op.sub = b < 0x6e ? SYS.INS : SYS.OUTS; op.sz = b & 1 ? (p66 ? 16 : 32) : 8; break;
       case 0xfa: op.k = K.SYSX; op.sub = SYS.CLI; break;
       case 0xfb: op.k = K.SYSX; op.sub = SYS.STI; break;
       case 0xe4: case 0xe5: case 0xe6: case 0xe7:
@@ -308,7 +313,10 @@ export function decode(mem, addr) {
           case 2: op.k = K.CALL_E; op.sz = 64; break;
           case 4: op.k = K.JMP_E; op.sz = 64; break;
           case 6: op.k = K.PUSH_E; op.sz = dsz; break;
-          default: op.k = K.UD;                                // 3/5: far CALL/JMP, 7: invalid
+          case 3: case 5:                                      // far CALL/JMP m16:16/32/64 (system mode)
+            if (!op.mem) { op.k = K.UD; break; }
+            op.k = K.SYS; op.sub = op.sub === 3 ? SYS.LCALL : SYS.LJMP; op.sz = W ? 64 : p66 ? 16 : 32; break;
+          default: op.k = K.UD;                                // 7: invalid
         }
         break;
       }
@@ -401,7 +409,15 @@ export function decode(mem, addr) {
       case 0xbd: op.k = op.rep === 1 ? K.UD : K.BSR; op.sz = vsz; modrm(false, false); break;
       case 0xc0: op.k = K.XADD; op.sz = 8; modrm(true, true); break;
       case 0xc1: op.k = K.XADD; op.sz = vsz; modrm(false, false); break;
-      case 0x38: case 0x3a: sseOp((b === 0x38 ? 0x1000 : 0x2000) | f8()); break;   // the three-byte maps: SSSE3, SSE4.1 (sse4.js)
+      case 0x38: case 0x3a: {                                 // the three-byte maps: SSSE3, SSE4.1 (sse4.js), SSE4.2
+        const c = f8();
+        if (b === 0x38 && (c === 0xf0 || c === 0xf1) && op.rep === 2) {   // CRC32 r32/r64, r/m8/16/32/64 (sse42.js)
+          op.k = K.CRC32; op.sz = W ? 64 : 32; op.ssz = c === 0xf0 ? 8 : W ? 64 : p66 ? 16 : 32;
+          modrm(false, c === 0xf0); break;
+        }
+        sseOp((b === 0x38 ? 0x1000 : 0x2000) | c); break;
+      }
+      case 0xb8: if (op.rep === 1) { op.k = K.POPCNT; op.sz = vsz; modrm(false, false); } else op.k = K.UD; break;
       default:
         if (b >= 0x40 && b <= 0x4f) { op.k = K.CMOVCC; op.cc = b & 15; op.sz = vsz; modrm(false, false); }
         else if (b >= 0x80 && b <= 0x8f) { op.k = K.JCC; op.cc = b & 15; op.target = f32(); }

@@ -15,6 +15,8 @@ import { execMMX } from './mmx.js';
 import { execX87, x87Regs } from './x87.js';
 import { execX87Double, x87Regs as x87RegsDouble } from './x87d.js';
 import { Rec64 } from './rec.js';
+import { CPUID1_ECX } from '../cpuid.js';
+import { crc32c, popcnt } from './sse42.js';
 import {
   out, alu, add, sub, shift, shiftd, szp, mulU32, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, CF, PF, AF, ZF, SF, DF, OF, ARITH,
@@ -45,7 +47,7 @@ export const CPUID1_EDX = 0x07808111;
  * CPUID.1:ECX: SSE3 (0), SSSE3 (9), SSE4.1 (19) -- each whole (sse4.js; SSE3's FISTTP is the x87's). Not
  * SSE4.2, POPCNT, CX16 (CMPXCHG16B is there, the bit is not claimed) or anything later.
  */
-export const CPUID1_ECX = (1 << 0) | (1 << 9) | (1 << 19);
+export { CPUID1_ECX } from '../cpuid.js';
 
 export class CPU64 {
   /**
@@ -432,6 +434,16 @@ export class CPU64 {
         break;
       }
       case K.BT: this.bt(op); break;
+      case K.POPCNT: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, sz), h = sz === 64 ? this.h : 0;
+        this.setReg(op.reg, sz, popcnt(this, l, h, sz), 0);
+        break;
+      }
+      case K.CRC32: {
+        const l = this.getE(op, op.mem ? this.ea(op) : 0, op.ssz), h = op.ssz === 64 ? this.h : 0;
+        this.setReg(op.reg, op.sz, crc32c(this.rl[op.reg], l, h, op.ssz >> 3), 0);
+        break;
+      }
       case K.BSF: case K.BSR: {
         const l = this.getE(op, op.mem ? this.ea(op) : 0, sz), h = sz === 64 ? this.h : 0;
         const v = sz === 16 ? l & 0xffff : l;

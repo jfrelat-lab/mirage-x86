@@ -72,6 +72,7 @@ export class Machine {
     // float to an int between two FLDCW that set PC to single and back, so a program doing that per
     // pixel (Mesa, XFree86 3.3.2's gamma table) spent nearly all its time revalidating.
     this.rec = new Recompiler(this.cpu);
+    this.longMode = opts.longMode || null;          // the x86-64 profile's hand-over (enterLongMode)
     // Paging plumbing. Memory needs the CPU to walk CR3, and any change to the mapping invalidates
     // both the software TLB and every translated block (their emitted addresses assumed the old
     // one). Enabling paging also forces the `paged` memory strategy: it is the only emission that
@@ -1090,7 +1091,19 @@ export class Machine {
     if (this.rtcPoll) this.rtcPoll();          // the RTC's periodic interrupt (src/rtc.js)
     if (this.sbPoll) this.sbPoll();            // the Sound Blaster plays what DMA has for it (src/sb.js)
     if (this.preempt) this.preempt();          // MIRAGE-LINUX: a process that kept the CPU its quantum gives way
-    return this.rec.run(this, maxBlocks);
+    const n = this.rec.run(this, maxBlocks);
+    // The x86-64 profile's far transfer into 64-bit code (cpu.js `longEntry`): cpu64 takes over.
+    if (this.cpu.longEntry) this.enterLongMode();
+    return n;
+  }
+
+  /** Hand the CPU over to cpu64 at the long-mode transition. `opts.longMode` is the function that
+   *  does it (src/cpu64/pclong.js's enterLongMode), passed by whoever builds an x86-64 machine, so a
+   *  machine that never asks for one does not load the 64-bit CPU. */
+  enterLongMode() {
+    this.cpu.longEntry = false;
+    if (!this.longMode) { const e = new Error('long mode entered, but this machine was built without opts.longMode (src/cpu64/pclong.js)'); if (this.onError) { this.onError(e); return; } throw e; }
+    this.longMode(this);
   }
 
   /** A handler calls this to wait on input: yield, and arrange for the service to be re-entered.

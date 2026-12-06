@@ -4,7 +4,7 @@
 // tools/v86/*.mjs do. Minimal on purpose: pick an image, a CPU profile and RAM, boot, watch.
 //
 // URL parameters (so a boot can be bookmarked):
-//   ?img=boot/v86/bl3-5.img   image to boot (a served path)   ?cpu=386|586|pentium|686|pentiumpro   ?mem=64 (MiB)
+//   ?img=boot/v86/bl3-5.img   image to boot (a served path)   ?cpu=386|586|pentium|686|pentiumpro|x86-64   ?mem=64 (MiB)
 //   ?clock=realtime|turbo   ?pci=1 (QEMU -M pc's bus)   ?com1=1 (a 16550A and a console under the screen)
 //   ?acpi=1 (ACPI tables and power management, with the PCI bus: src/acpi.js)
 //
@@ -68,7 +68,10 @@ async function loadFonts(mc) {
 async function boot(name, raw) {
   stop();
   const memSize = Number(memSel.value) << 20;
-  const mc = new Machine({ memSize, cpu: cpuSel.value });
+  // x86-64: real and protected mode on the 32-bit core, long mode on cpu64 from the far jump into a
+  // 64-bit code segment on (src/cpu64/pclong.js). Loaded only for that profile.
+  const longMode = cpuSel.value === 'x86-64' ? (await import('./cpu64/pclong.js')).enterLongMode : null;
+  const mc = new Machine({ memSize, cpu: cpuSel.value, longMode });
   // A bare PC: no EMS (see tools/harness.mjs). PCI = QEMU's -M pc rather than -M isapc; COM1 = a
   // 16550A whose transmit side fills the console under the screen (src/pci.js, src/uart.js).
   installBIOS(mc, { ems: false, pci: pciBox.checked || acpiBox.checked, acpi: acpiBox.checked, serial: comBox.checked });
@@ -165,15 +168,18 @@ function loop() {
 
 const h = (v, n = 4) => (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
 function showStatus(s) {
-  const c = s.mc.cpu, sec = 18.2065 * s.mc.pitBase;
+  const c = s.mc.cpu, sec = 18.2065 * s.mc.pitBase, c64 = s.mc.cpu64;
   const now = performance.now(), guest = c.cycles / sec, host = (now - s.host0) / 1000;
-  if (!s.rateT || now - s.rateT > 1000) { s.mips = s.rateT ? (c.cycles - s.rateC) / (now - s.rateT) / 1000 : 0; s.rateT = now; s.rateC = c.cycles; }
+  // In long mode the instruction rate is cpu64's retired count (cpu.cycles moves once per LONG_SCALE of
+  // them); the rate restarts when the counter changes at the hand-over.
+  const count = c64 ? c64.instret : c.cycles, switched = !!c64 !== !!s.rate64;
+  if (!s.rateT || switched || now - s.rateT > 1000) { s.mips = s.rateT && !switched ? (count - s.rateC) / (now - s.rateT) / 1000 : 0; s.rateT = now; s.rateC = count; s.rate64 = !!c64; }
   if (s.mc.acpi && s.mc.acpi.off) { status.textContent = `${s.name} · ${s.mc.acpi.off === 'S5' ? 'powered off (ACPI S5)' : 'reset requested (ACPI)'}`; return; }
-  const mode = (c.flags & 0x20000) ? 'V86' : (c.cr0 & 1) ? ((c.cr0 >>> 31) ? 'PM+paging' : 'PM') : 'real';
+  const mode = c64 ? 'long' : (c.flags & 0x20000) ? 'V86' : (c.cr0 & 1) ? ((c.cr0 >>> 31) ? 'PM+paging' : 'PM') : 'real';
   const f = s.fault();
   status.textContent = `${s.name} · ${f ? 'FAULT: ' + String(f.message || f).slice(0, 160) : s.paused ? 'paused' : 'running'} · ` +
     (s.turbo ? `guest ${guest.toFixed(1)} s (x${host > 0 ? (guest / host).toFixed(2) : '–'} real time) · ` : `${host.toFixed(0)} s · `) +
-    `CPU ${s.mips.toFixed(1)} M instr/s · ${mode} ${h(c.seg[1])}:${h(c.eip, (c.cr0 & 1) ? 8 : 4)} · ` +
+    `CPU ${s.mips.toFixed(1)} M instr/s · ${mode} ${c64 ? 'RIP ' + BigInt.asUintN(64, BigInt(c64.rip)).toString(16).toUpperCase() : `${h(c.seg[1])}:${h(c.eip, (c.cr0 & 1) ? 8 : 4)}`} · ` +
     `video mode ${h(s.mc.mem.u8[0x449], 2)}h`;          // physically: a paging OS may unmap page 0
 }
 

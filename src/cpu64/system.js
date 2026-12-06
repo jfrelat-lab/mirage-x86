@@ -26,7 +26,8 @@
 // Not here: real mode, compatibility mode, task switches, call gates, the LDT, SMEP/SMAP, PCID,
 // XSAVE, debug-register breakpoints, the TSS I/O bitmap (CPL 3 needs IOPL 3 for port I/O).
 
-import { CPU64, CpuFault, CPUID1_ECX } from './cpu.js';
+import { CPU64, CpuFault } from './cpu.js';
+import { sysCpuid, SYS_CPUID1_EDX } from '../cpuid.js';
 import { K, SYS, decode } from './decode.js';
 import { PageFault } from './memory.js';
 import { CF, ZF } from './alu.js';
@@ -46,13 +47,7 @@ export class Halt { constructor(next) { this.next = next; } }
 /** The machine cannot go on (triple fault, compatibility mode, HLT with interrupts off). */
 export class MachineStop extends Error {}
 
-/**
- * CPUID in system mode. Leaf 1 EDX: FPU PSE TSC MSR PAE CX8 PGE CMOV MMX FXSR SSE SSE2 -- what an
- * x86-64 Linux kernel requires (arch/x86/include/asm/required-features.h) and cpu64 implements; APIC
- * when the machine has a local APIC. Leaf 1 ECX: user mode's (SSE3, SSSE3, SSE4.1). 0x80000001 EDX: SYSCALL
- * and LM. No NX, no XSAVE, no SSE4.2 or later.
- */
-export const SYS_CPUID1_EDX = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 13) | (1 << 15) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26);
+export { SYS_CPUID1_EDX };
 
 export class SysCPU64 extends CPU64 {
   /** `opts`: CPU64's (engine, x87) and `apic` (a local APIC answers at 0xfee00000: CPUID says so). */
@@ -183,12 +178,30 @@ export class SysCPU64 extends CPU64 {
         this.io.out(port, op.sz >> 3, v);
         return next;
       }
+      case SYS.INS: case SYS.OUTS: {
+        if (this.cpl > this.iopl()) this.gp(op, 0);
+        const n = op.sz >> 3, port = this.rl[2] & 0xffff, step = this.flags & 0x400 ? -n : n, m = this.mem;
+        let count = op.rep ? (op.a32 ? this.rl[1] >>> 0 : this.get64(1)) : 1;
+        const ins = op.sub === SYS.INS, r = ins ? 7 : 6;
+        const segBase = ins ? 0 : op.seg === 4 ? this.fsBase : op.seg === 5 ? this.gsBase : 0;
+        let a = op.a32 ? this.rl[r] >>> 0 : this.get64(r);
+        while (count > 0) {
+          if (ins) { const v = this.io.in(port, n); this.wr(a, op.sz, v, 0); }
+          else { const v = n === 1 ? m.r8(segBase + a) : n === 2 ? m.r16(segBase + a) : m.r32(segBase + a); this.io.out(port, n, v); }
+          a += step; if (op.a32) a = a >>> 0;
+          count--;
+          if (op.rep) { if (op.a32) { this.rl[1] = count; this.rh[1] = 0; } else this.set64(1, count); }
+          if (op.a32) { this.rl[r] = a | 0; this.rh[r] = 0; } else this.set64(r, a);
+        }
+        return next;
+      }
       case SYS.INT:
         if (op.cnt === 0 || op.cnt === 1) this.deliver(op.imm, { soft: true, next, op });   // INT n, INT3: DPL checked
         else this.deliver(op.imm, { next, op });
         return this.rip;
       case SYS.IRET: return this.iret(op);
       case SYS.LRET: return this.lret(op);
+      case SYS.LJMP: case SYS.LCALL: return this.lfar(op);
       case SYS.SYSRET: return this.sysret(op);
       case SYS.SWAPGS: {
         this.needCpl0(op);
@@ -380,16 +393,7 @@ export class SysCPU64 extends CPU64 {
 
   /** CPUID (system mode): vendor MIRAGE (or opts.vendor), family 6, the features of SYS_CPUID1_EDX. */
   sysCpuid() {
-    const leaf = this.rl[0] >>> 0, v = this.vendor;
-    const w = (s, i) => s.charCodeAt(i) | (s.charCodeAt(i + 1) << 8) | (s.charCodeAt(i + 2) << 16) | (s.charCodeAt(i + 3) << 24);
-    const brand = 'MIRAGE x86-64 system CPU'.padEnd(48, '\0');
-    let a = 0, b = 0, c = 0, d = 0;
-    if (leaf === 0) { a = 1; b = w(v, 0); d = w(v, 4); c = w(v, 8); }
-    else if (leaf === 1) { a = 0x0600; b = 0x00010800; c = CPUID1_ECX; d = SYS_CPUID1_EDX | (this.apic ? 1 << 9 : 0); }   // 64-byte CLFLUSH line, one logical CPU
-    else if (leaf === 0x80000000) a = 0x80000008;
-    else if (leaf === 0x80000001) d = (1 << 29) | (1 << 11);
-    else if (leaf >= 0x80000002 && leaf <= 0x80000004) { const o = (leaf - 0x80000002) * 16; a = w(brand, o); b = w(brand, o + 4); c = w(brand, o + 8); d = w(brand, o + 12); }
-    else if (leaf === 0x80000008) a = 0x3028;                          // 48 linear, 40 physical address bits
+    const [a, b, c, d] = sysCpuid(this.rl[0], this.vendor, this.apic);
     this.rl[0] = a; this.rl[3] = b; this.rl[1] = c; this.rl[2] = d;
     this.rh[0] = this.rh[3] = this.rh[1] = this.rh[2] = 0;
   }
@@ -479,6 +483,22 @@ export class SysCPU64 extends CPU64 {
     this.flags = (this.flags & ~mask) | (fl & mask) | 2;
     this.set64(4, rsp);
     return rip;
+  }
+  /** JMP/CALL far through a memory pointer (FF /5, FF /3): offset then selector, at op.sz. */
+  lfar(op) {
+    const n = op.sz >> 3, m = this.mem, a = this.ea(op);
+    const off = n === 8 ? m.r32(a + 4) * TWO32 + (m.r32(a) >>> 0) : n === 4 ? m.r32(a) >>> 0 : m.r16(a);
+    const sel = m.r16(a + n);
+    if ((sel & 3) !== this.cpl && (sel & 0xfffc)) throw new MachineStop('far transfer to another privilege level');
+    const oldCs = this.sreg[1];
+    this.loadCs(op, sel);
+    if (op.sub === SYS.LCALL) {
+      const sp = this.get64(4) - 2 * n;
+      const put = (at, v) => { if (n === 8) this.wr(at, 64, v | 0, Math.floor(v / TWO32) | 0); else this.wr(at, n * 8, v, 0); };
+      put(sp + n, oldCs); put(sp, op.next);
+      this.set64(4, sp);
+    }
+    return off;
   }
   lret(op) {
     const n = op.sz >> 3, m = this.mem, sp = this.get64(4);
