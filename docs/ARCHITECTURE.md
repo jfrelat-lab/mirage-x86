@@ -139,7 +139,12 @@ What the two cores share, and what they do not: the system calls (one table, `li
 | `linuxrun.js`, `vtconsole.js` | A Linux image in the page: its file tree from the OASIS server, the canvas, the keys; the VGA text console. |
 | `hle/` | Libraries made in JavaScript for Linux programs (`elfso.js` builds the shared object, `index.js` dispatches): `sdl12.js`, `asound.js`, `gl.js` (the GL and GLU tables), `prism-gl.js` (PRISM's `gl.js` and `d3d9.js` on guest memory, and the window they draw in), `trace.js` (the headless backend that records). |
 | `win32/index.js`, `win32/dll.js` | MIRAGE-WIN32: the PE loader, the process laid out as Windows XP lays it out, threads and their TEBs; a DLL made as a real PE image whose exports trap into JavaScript. |
-| `win32/api.js` | kernel32, user32, gdi32, winmm (waveOut), msvcrt, lz32, ntdll, opengl32 (XP's 368 ordinals) and glu32. |
+| `win32/api.js` | The DLLs' tables (`win32Apis`): runs the parts below in order over one shared object, merges in classic.js, modern.js, mingw.js and ucrt.js, and adds the small DLLs (lz32, ntdll, msimg32, comdlg32, crypt32...). |
+| `win32/common.js` | What the DLLs share: the window state, the code page's strings, the language, and the first part (files, strings, the disk). |
+| `win32/kernel32.js`, `win32/msvcrt.js` | kernel32 (memory, files, processes and threads, waits, time); msvcrt's own functions beside the UCRT's. |
+| `win32/windows.js`, `win32/user32.js` | user32's windows (classes, order, dialogs, the controls, list and tree views, messages across threads, SEH) and its table. |
+| `win32/gdi32.js`, `win32/opengl32.js`, `win32/winmm.js` | gdi32 (DCs, text, blits, DIBs); opengl32 (XP's 368 ordinals) and glu32; winmm (waveOut, MCI video, mmio). |
+| `win32/input.js`, `win32/wsock32.js` | The visitor's keys and mouse as window messages; Winsock 1.1 on a network with nobody else on it. |
 | `win32/d3d9.js` | d3d9.dll and d3dx9_24..43.dll: the COM objects and their vtables in guest memory, each method reading what it points to and handing it to the device model (PRISM's `d3d9.js` in a page, `recordD3D9()` headless). |
 | `win32/truetype.js`, `win32/textmesh.js`, `win32/fonts.js` | A TrueType font's outlines as GDI's `GGO_NATIVE` gives them; D3DXCreateText's mesh from them (Wine's algorithm); the fonts an image names, found in the page (the visitor's, or DejaVu Sans). |
 
