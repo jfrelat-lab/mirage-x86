@@ -203,7 +203,8 @@ export function seh64Apis({ st, send, sendsOf, back }) {
     if (back && pc === back(x)) {                                    // a call the HLE made into the program: on from that API
       const s = sendsOf(x).filter((f) => f.esp0 >= sp).sort((a, b) => a.esp0 - b.esp0)[0];
       if (!s) return null;
-      copy(x, ctx + CTX.rip, s.esp0, 8); setReg(x, ctx, 4, s.esp0 + 8);
+      if (s.from) copy(x, ctx, s.from, CTX.size);                    // a call made by the dispatcher or the unwinder
+      else { copy(x, ctx + CTX.rip, s.esp0, 8); setReg(x, ctx, 4, s.esp0 + 8); }
       return { handler: 0, data: 0, frame: sp, base: 0, fe: 0 };
     }
     const l = lookup(x, pc);
@@ -216,8 +217,18 @@ export function seh64Apis({ st, send, sendsOf, back }) {
   };
 
   // ---- calls into the program, and back to a context ----------------------------------------------------------
-  /** `fn(args)` in the program, then `k(result)`: the answer as a signed 32-bit value. */
-  const call = (x, fn, args, k) => send(x, [{ fn, args }], (r) => { depth++; try { return k(r | 0); } finally { depth--; } }, 0);
+  /**
+   * `fn(args)` in the program, then `k(result)`: the answer as a signed 32-bit value. `from`: the CONTEXT a walk
+   * from inside `fn` goes on at past this call (up(): the dispatcher's and the unwinder's own frames are not the
+   * program's, and their stack holds no return address -- an exception raised inside a handler, as libgcc's
+   * collided unwind raises one, is walked on from the exception being dispatched, or from RtlUnwindEx's caller).
+   */
+  const call = (x, fn, args, k, from) => {
+    const r = send(x, [{ fn, args }], (v) => { depth++; try { return k(v | 0); } finally { depth--; } }, 0);
+    const s = sendsOf(x);
+    if (from && s.length) s[s.length - 1].from = from;
+    return r;
+  };
   /** Room on the stack below RSP (16-aligned), for records and contexts the walk keeps while it calls. */
   const below = (x, n) => { const sp = Math.floor((x.abi.sp() - n - 0x40) / 16) * 16; x.abi.setSp(sp); return sp + 0x20; };
   /** On at the CONTEXT: the calls made into the program since it was saved are abandoned. */
@@ -256,7 +267,7 @@ export function seh64Apis({ st, send, sendsOf, back }) {
     };
     const unhandled = () => {
       if (!unhandledFilter) return end(x, rec);
-      return call(x, unhandledFilter, [ptrs], (r) => (r === -1 ? continueAt() : end(x, rec)));
+      return call(x, unhandledFilter, [ptrs], (r) => (r === -1 ? continueAt() : end(x, rec)), ctx);
     };
     const frames = () => {
       const pc = get64(x, a + CTX.rip);
@@ -268,11 +279,11 @@ export function seh64Apis({ st, send, sendsOf, back }) {
       x.write(dc, new Uint8Array(0x50));
       put64(x, dc, pc); put64(x, dc + 8, f.base); put64(x, dc + 0x10, f.fe); put64(x, dc + 0x18, f.frame);
       put64(x, dc + 0x28, a); put64(x, dc + 0x30, f.handler); put64(x, dc + 0x38, f.data);
-      return call(x, f.handler, [rec, f.frame, ctx, dc], (r) => (r === 0 ? continueAt() : next()));   // ExceptionContinueExecution: 0
+      return call(x, f.handler, [rec, f.frame, ctx, dc], (r) => (r === 0 ? continueAt() : next()), ctx);   // ExceptionContinueExecution: 0
     };
     const veh = (i) => {
       if (i >= vectored.length) { copy(x, a, ctx, CTX.size); return frames(); }
-      return call(x, vectored[i].fn, [ptrs], (r) => (r === -1 ? continueAt() : veh(i + 1)));   // EXCEPTION_CONTINUE_EXECUTION
+      return call(x, vectored[i].fn, [ptrs], (r) => (r === -1 ? continueAt() : veh(i + 1)), ctx);   // EXCEPTION_CONTINUE_EXECUTION
     };
     return veh(0);
   };
@@ -295,7 +306,8 @@ export function seh64Apis({ st, send, sendsOf, back }) {
    */
   const unwindEx = (x, target, ip, rec, value, ctxArg) => {
     const sp = x.abi.sp(), ret = get64(x, sp);
-    const area = below(x, 2 * CTX.size + 0x50 + REC), a = area, b = a + CTX.size, dc = b + CTX.size;
+    const area = below(x, 3 * CTX.size + 0x50 + REC), a = area, b = a + CTX.size, caller = b + CTX.size, dc = caller + CTX.size;
+    captureCpu(x, x.cpu64, caller, ret, sp + 8);                     // its caller's: where a walk from a handler it calls goes on
     const d = active.length ? active[active.length - 1] : null;
     if (d && sp < d.sp) copy(x, a, d.ctx, CTX.size);                  // inside the dispatch: from the exception's frame
     else captureCpu(x, x.cpu64, a, ret, sp + 8);
@@ -319,7 +331,7 @@ export function seh64Apis({ st, send, sendsOf, back }) {
       x.write(dc, new Uint8Array(0x50));
       put64(x, dc, pc); put64(x, dc + 8, f.base); put64(x, dc + 0x10, f.fe); put64(x, dc + 0x18, f.frame); put64(x, dc + 0x20, ip);
       put64(x, dc + 0x28, a); put64(x, dc + 0x30, f.handler); put64(x, dc + 0x38, f.data);
-      return call(x, f.handler, [rec, f.frame, a, dc], () => { x.w32(rec + 4, x.r32(rec + 4) & ~TARGET_UNWIND); return next(); });
+      return call(x, f.handler, [rec, f.frame, a, dc], () => { x.w32(rec + 4, x.r32(rec + 4) & ~TARGET_UNWIND); return next(); }, caller);
     };
     return frames();
   };

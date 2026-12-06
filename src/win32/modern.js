@@ -131,7 +131,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     }],
     LoadLibraryW: ['p', (x, w) => withA(x, w, (a) => A(kernel32, 'LoadLibraryA')(x, a))],
     LoadLibraryExW: ['ppu', (x, w) => withA(x, w, (a) => A(kernel32, 'LoadLibraryA')(x, a))],
-    DisableThreadLibraryCalls: ['p', () => 1],
+    DisableThreadLibraryCalls: ['p', (x, m) => { if (x.win.quiet) x.win.quiet.add(m); return 1; }],   // no DLL_THREAD_* for its DllMain (src/win32/threadcalls.js)
     OutputDebugStringW: ['p', () => 0],
     CreateEventW: ['puup', (x, sa, manual, initial, name) => withA(x, name, (n) => A(kernel32, 'CreateEventA')(x, sa, manual, initial, n))],
     WaitForSingleObjectEx: ['puu', (x, h, ms) => A(kernel32, 'WaitForSingleObject')(x, h, ms)],
@@ -186,6 +186,20 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     for (const [a, b] of ex ? CLASSEX64 : CLASS64) x.w32(t + b, x.r32(wc + a));
     if (ex) x.w32(t, 48);
     try { return fn(t); } finally { x.win.heapFree(t); }
+  };
+  // The other way (GetClassInfo*): `fn` fills an i386 WNDCLASS(EX), copied out in x64's layout (the counts and
+  // the style 4 bytes, the rest 8; WNDCLASSEX's cbSize the caller's). On i386, the structure itself.
+  const INT64 = new Set([0, 4, 16, 20]);
+  st.wndClassOut = (x, wc, ex, fn) => {
+    if (x.abi.slot === 4) return fn(wc);
+    const t = x.win.heapAlloc(48);
+    try {
+      x.write(t, new Uint8Array(48));
+      const r = fn(t); if (!r) return r;
+      if (!ex) x.w32(wc + 4, 0);
+      for (const [a, b] of ex ? CLASSEX64 : CLASS64) { if (INT64.has(a)) x.w32(wc + a, x.r32(t + b)); else x.abi.wr(wc + a, x.r32(t + b)); }
+      return r;
+    } finally { x.win.heapFree(t); }
   };
   const classA = (x, wc, size, menuAt, nameAt, fn) => {
     const t = x.win.heapAlloc(size), keep = [];
@@ -380,7 +394,10 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     ToAscii: ['uuppu', (x, vk, scan, state, buf) => { const shift = state && (x.r8(state + 0x10) & 0x80), c = vkChar(vk, shift); if (!c) return 0; x.w16(buf, c.charCodeAt(0) & 0xff); return 1; }],
     ToAsciiEx: ['uuppup', (x, vk, scan, state, buf) => { const shift = state && (x.r8(state + 0x10) & 0x80), c = vkChar(vk, shift); if (!c) return 0; x.w16(buf, c.charCodeAt(0) & 0xff); return 1; }],
     // WNDCLASSEXA: its size, then a WNDCLASSA's fields, then the small icon.
-    GetClassInfoExA: ['ppp', (x, inst, name, wcx) => { const t = x.win.heapAlloc(40); try { if (!A(user32, 'GetClassInfoA')(x, inst, name, t)) return 0; x.write(wcx + 4, x.bytes(t, 40)); x.w32(wcx + 44, 0); superHint(x, name, wcx, true); return 1; } finally { x.win.heapFree(t); } }],
+    GetClassInfoExA: ['ppp', (x, inst, name, wcx) => {
+      const r = st.wndClassOut(x, wcx, true, (o) => { const t = x.win.heapAlloc(40); try { if (!st.classInfo32(x, name, t)) return 0; x.write(o + 4, x.bytes(t, 40)); x.w32(o + 44, 0); return 1; } finally { x.win.heapFree(t); } });
+      if (r) superHint(x, name, wcx, true); return r;
+    }],
     InvalidateRgn: ['ppi', (x, h, rgn, erase) => A(user32, 'InvalidateRect')(x, h, 0, erase)],
     // ValidateRgn: the window painted, as ValidateRect has it (AWT's WM_PAINT validates so, after GetUpdateRgn).
     ValidateRgn: ['pp', (x, h) => A(user32, 'ValidateRect')(x, h, 0)],

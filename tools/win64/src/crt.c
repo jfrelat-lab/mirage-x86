@@ -6,7 +6,8 @@
  *    many times, its result read back;
  *  - malloc: blocks aligned to two pointers, 16 bytes on x64 (MOVAPS-safe), 8 on i386, as Windows' heaps align them;
  *  - __declspec(thread): the TLS directory (tools/win64/link.mjs makes it), gs:[58h], the index; a TLS
- *    callback the loader calls before the entry point, with the module and DLL_PROCESS_ATTACH;
+ *    callback the loader calls before the entry point, with the module and DLL_PROCESS_ATTACH, and on a new
+ *    thread when it starts (DLL_THREAD_ATTACH, its TLS block already its own) and ends (DLL_THREAD_DETACH);
  *  - a thread (CreateThread): its own copy of the __declspec(thread) variable, from the template (the TLS
  *    directory's, through its TEB's gs:[58h]); a TlsAlloc slot of its own; its parameter, its exit code.
  * link: --dll msvcrt.dll=printf,sprintf,qsort,malloc,free,floorf,sqrtf */
@@ -47,9 +48,11 @@ static int cmp(const void *a, const void *b) {
 __declspec(thread) int tlsCounter = 40;
 static void *seenModule;
 static DWORD seenReason;
-static int seenCounter;
+static int seenCounter, threadAttach, threadDetach, attachSaw;
 static void __stdcall onTls(void *module, DWORD reason, void *reserved) {
-  if (reason != 1) return;                                       /* DLL_PROCESS_ATTACH only (a thread's attach: not here yet) */
+  if (reason == 2) { threadAttach++; attachSaw = tlsCounter; return; }  /* DLL_THREAD_ATTACH: on the new thread, its own copy */
+  if (reason == 3) { threadDetach++; return; }                    /* DLL_THREAD_DETACH */
+  if (reason != 1) return;                                       /* DLL_PROCESS_ATTACH */
   seenModule = module; seenReason = reason; seenCounter = tlsCounter; tlsCounter += 2;
 }
 
@@ -99,6 +102,7 @@ void start(void) {
   GetExitCodeThread(t, &code);
   printf("thread: saw %d, slot was %d, exit %lu; main's %d, slot %d, stack %s\n", threadSaw, threadSlotWas, code, tlsCounter, (int)(size_t)TlsGetValue(slot),
     threadMisaligned ? "misaligned" : "aligned");
+  printf("tls: the thread's attach %d (saw %d), detach %d\n", threadAttach, attachSaw, threadDetach);
 
   /* The structures whose pointers and sizes are 8 bytes on x64, read as this width's compiler lays them out. */
   SYSINFO si; GetSystemInfo(&si);

@@ -34,6 +34,7 @@ const PROGRAMS = [
     out: 'printf: -42 str 3000000000 beef z|    7|ab  |\ndoubles: 3.142 0.5 1.234568e+04\nint64: -1234567890123 18000000000000000000 123456789abc\n' +
       'many: 1 2 3 4 5 6 7 8\nsprintf: id-009-2.4 (10)\nqsort: -100 -3 -1 0 2 5 7 8 42 64 99 1099511627776 (compared, stack aligned)\n' +
       'malloc: aligned to two pointers\ntls: callback called, reason 1, saw 40, now 42\nthread: saw 40, slot was 0, exit 99; main\'s 42, slot 7, stack aligned\n' +
+      'tls: the thread\'s attach 1 (saw 40), detach 1\n' +
       'sysinfo: page 4096, granularity 65536, processors 1, mask 1; query whole, committed yes, stack\'s own yes\nfloats: floorf 2, sqrtf(2) 1.4142\n' },
   // A program as MinGW-w64's gcc makes it (tools/win64/build-mingw.sh): its own start-up and main(argc, argv),
   // its printf (MinGW's, through fputc and fwrite on &_iob[1] or __iob_func()), msvcrt's strtoll, qsort,
@@ -46,16 +47,30 @@ const PROGRAMS = [
       'tls: 40 now 42\ngetenv PATH: set\nargvw 5: [one] [two words] [a"q] [tail\\] end null\ntick64: high zero, as GetTickCount\n' +
       'filetime: precise within a second\n' },
   // DLLs of the program's own (MinGW's): mylib.dll imported -- mapped, moved, its DllMain run before the entry
-  // point --, plugin.dll loaded with LoadLibraryA (its DllMain then), importing mylib's function and variable.
+  // point --, plugin.dll loaded with LoadLibraryA (its DllMain then), importing mylib's function and variable. Two
+  // threads (one returning, one calling ExitThread): mylib told of each start and end, on that thread (DLL_THREAD_ATTACH,
+  // DLL_THREAD_DETACH); the plugin not (DisableThreadLibraryCalls).
   { name: 'dlls', dlls: ['mylib.dll', 'plugin.dll'], status: 5, err: 'mirage: GetProcAddress(plugin.dll, nothing): none\n',
     out: 'mylib: attach, loaded statically\nmain: add3 1006, mul64 21000000000, counter 101\nplugin: attach, mylib already there\n' +
-      'main: plugin C:\\plugin.dll, sum 1116, no such export 1\nmain: again the same 1, free 1 1\n' },
+      'main: plugin C:\\plugin.dll, sum 1116, no such export 1\nmain: threads 3 7, mylib saw adad, the plugin 0\n' +
+      'main: again the same 1, free 1 1\n' },
   // Stage 3 (MinGW's): two threads with their own __thread copy, a counting semaphore, their results; a window's
   // class and messages (WNDCLASSW and MSG in x64's layout, the procedure called through x64's convention, LPARAM
-  // signed), GWLP_USERDATA; DirectSound's COM (8-byte vtables and out pointers), a buffer locked where it wraps.
+  // signed), GWLP_USERDATA; DirectSound's COM (8-byte vtables and out pointers), a buffer locked where it wraps. CREATESTRUCT,
+  // PAINTSTRUCT, WNDCLASS and WNDCLASSEX as GetClassInfoW and GetClassInfoExW write them: each in its width's layout.
   { name: 'gui', status: 0, max: 3e7,
-    out: 'threads: main\'s own 5, waiting 0\nthreads: results 120 160, both ran 2, main\'s still 5\nloop: message 1 for the window yes, lParam -5\n' +
+    out: 'threads: main\'s own 5, waiting 0\nthreads: results 120 160, both ran 2, main\'s still 5\n' +
+      'create: params yes, instance yes, 200x100 at 10,20, style yes, ex 40000, name yes, class yes\npaint: dc yes, the client area yes, erase 0\n' +
+      'class: 1, proc yes, instance yes, style 3, extra 8 16, brush yes; ex: 1, size kept, proc yes, extra 8 16, small icon none\n' +
+      'loop: message 1 for the window yes, lParam -5\n' +
       'proc: WM_USER+1 wp 1234 lp -5 data 4242\nsend: 21\ndsound: lock 96 + 104, written through\n' },
+  // C++ exceptions (MinGW's g++, libstdc++ and libgcc linked in): on x64 an SEH exception, libgcc's
+  // _GCC_specific_handler over RtlUnwindEx (src/win64/seh.js); on i386 the program's own unwinder. Destructors
+  // while unwinding, a base class's catch, a rethrow, libstdc++'s bad_cast, a constructor that throws, a catch
+  // passed over, 200 throws in a loop.
+  { name: 'cxx', status: 4,
+    out: 'int: 14, trail x3y2z1321\nderived: derived, n 9\nrethrow: 10, trail 321R\nbad_cast: caught, a std::exception yes\n' +
+      'constructor: 42, trail abBA\npassed over: 42, to the outer frame\nloop: 200 caught, sum 40200\n' },
   // Stage 4 (clang's __try, x64 only): a page fault dispatched to an __except, its record's parameters; RaiseException
   // through a declining filter and a __finally (filters first, the __finally while unwinding, the except block last);
   // a filter continuing; a vectored handler stepping over #DE; RtlVirtualUnwind's walk; the unhandled-exception

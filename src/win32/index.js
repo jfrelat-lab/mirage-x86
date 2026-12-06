@@ -20,6 +20,7 @@ import { makeDll } from './dll.js';
 import { makeHeap, HEAP_BASE } from './heap.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { hleDispatch, argBytes } from '../hle/index.js';
+import { threadCalls, stub32, THREAD_ATTACH, THREAD_DETACH } from './threadcalls.js';
 
 const PAGE = 0x1000;
 const TEB = 0x7ffde000, PEB = 0x7ffdf000, FS_SEL = 0x3b;           // GDT entry 7, RPL 3: XP's FS
@@ -320,14 +321,39 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
     let sp = top - 16;
     w32(sp, threadExitStub); w32(sp + 4, param >>> 0); w32(sp + 8, 0);
     tlsBlocks(teb);
-    const tid = lx.spawnThread({ eip: start, esp: sp, fsIndex: FS_SEL >> 3, fsBase: teb });
+    // DLL_THREAD_ATTACH (src/win32/threadcalls.js): a stub makes the calls, then jumps to the start routine.
+    const calls = threadCalls(win, base, tls.find((r) => r.base === base));
+    let eip = start;
+    if (calls.length) { const b = stub32(calls, THREAD_ATTACH, { start }); eip = heapAlloc(b.length); wr(eip, b); }
+    const tid = lx.spawnThread({ eip, esp: sp, fsIndex: FS_SEL >> 3, fsBase: teb });
     w32(teb + 0x24, tid);
+    made.add(tid);
     return tid;
+  };
+  /*
+   * ExitThread on a thread made by createThread: DLL_THREAD_DETACH first. Its stack is left for a stub that makes
+   * the calls, then calls ExitThread again (this time the end): ExitThread's own `ret 4` goes into the stub, the
+   * code in EAX. Returns the code then, or null (no calls to make: the thread ends now).
+   */
+  const made = new Set(), ending = new Set();
+  const threadEnding = (code) => {
+    const tid = lx.pid;
+    if (!made.has(tid) || ending.has(tid)) return null;
+    ending.add(tid);
+    const calls = threadCalls(win, base, tls.find((r) => r.base === base));
+    if (!calls.length) return null;
+    const b = stub32(calls, THREAD_DETACH, { exitThread: modules.get('kernel32.dll').exports.get('ExitThread') || 0 }), at = heapAlloc(b.length);
+    wr(at, b);
+    const sp = (((cpu.reg[4] >>> 0) - 0x200) & ~15) >>> 0;
+    w32(sp, at); w32(sp + 4, code >>> 0);                                // [ESP]: ExitThread's return, into the stub
+    cpu.reg[4] = sp;
+    return code >>> 0;
   };
   const win = {
     /** Whether a system DLL of that name is made here (ddraw.dll, dsound.dll...): it is "in" system32. */
     made: (name) => images.has(name.toLowerCase().replace(/^.*[\\/]/, '')),
-    base, path, args, modules, loaded, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, createThread,
+    base, path, args, modules, loaded, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, createThread, threadEnding,
+    quiet: new Set(),                                                 // DisableThreadLibraryCalls' modules (src/win32/threadcalls.js)
     /** GetProcAddress: an export by name or ordinal, 0 when there is none. */
     proc: (mod, name) => (typeof name === 'number' ? mod.byOrdinal.get(name) : mod.exports.get(name)) || 0,
     moduleAt: (b) => [...modules.values(), exeMod].find((m) => m.base === b >>> 0) || null,

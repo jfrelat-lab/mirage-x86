@@ -414,7 +414,7 @@ export function ucrtApis({ st, send }) {
     _errno: ['', (x) => errnoP(x), cd],
     _invalid_parameter_noinfo: ['', () => 0, cd], _invalid_parameter_noinfo_noreturn: ['', (x) => { x.win.say('invalid parameter'); x.lx.exitProcess(0xc000000d); return 0; }, cd],
     _beginthreadex: ['puppup', (x, sa, stack, fn, arg, flags, pid) => { const tid = x.win.createThread(fn, arg); if (pid) x.w32(pid, tid); return 0x2000 + tid; }, cd],
-    _endthreadex: ['u', (x, c) => { x.lx.exitThread(c); return 0; }, cd],
+    _endthreadex: ['u', (x, c) => { const d = x.win.threadEnding ? x.win.threadEnding(c) : null; if (d !== null) return d; x.lx.exitThread(c); return 0; }, cd],   // ExitThread's: the DLLs told first
   };
   const heapFns = {
     malloc: ['u', malloc, cd], free: ['p', free, cd], realloc: ['pu', realloc, cd], _msize: ['p', (x, p) => heap(x).heapSize(p), cd],

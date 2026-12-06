@@ -408,7 +408,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     }],
     GetModuleHandleA: ['p', (x, name) => { if (!name) return x.win.base; const m = x.win.modules.get(x.str(name).toLowerCase().replace(/^.*\\/, '')); return m ? m.base : 0; }],
     ExitProcess: ['u', (x, code) => { x.lx.exitProcess(code); return 0; }],
-    ExitThread: ['u', (x, code) => { if (st.threadWindowsGone) st.threadWindowsGone(x, x.lx.pid); x.lx.exitThread(code); return 0; }],
+    // A thread's DLLs told first (DLL_THREAD_DETACH: x.win.threadEnding leaves the stack to a stub that makes the
+    // calls and comes back here), then the end.
+    ExitThread: ['u', (x, code) => { const d = x.win.threadEnding ? x.win.threadEnding(code) : null; if (d !== null) return d; if (st.threadWindowsGone) st.threadWindowsGone(x, x.lx.pid); x.lx.exitThread(code); return 0; }],
     GetTickCount: ['', (x) => ms(x)],
     // GetTickCount64: the same milliseconds, not wrapping after 49.7 days (a ULONGLONG: EDX:EAX, RAX).
     GetTickCount64: ['', (x) => { const t = ms(x); return { eax: t >>> 0, edx: Math.floor(t / 4294967296) }; }],
@@ -988,12 +990,11 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     // What CreateWindowEx sends before it returns: WM_NCCREATE and WM_CREATE with the CREATESTRUCT
     // made of its own arguments (on the caller's stack, in CREATESTRUCT's order reversed), then
     // WM_SIZE and WM_MOVE.
-    const a = (x.cpu.reg[4] >>> 0) + 4, cs = x.win.heapAlloc(48);
-    [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].forEach((k, i) => x.w32(cs + 4 * i, x.r32(a + 4 * k)));
+    const cs = createStruct(x);
     // WS_VISIBLE: shown and activated before CreateWindowEx returns, as Windows does it -- Quake II
     // creates its window visible and only takes the mouse once WM_ACTIVATE has said it is active.
     const shown = st.shown ? (st.active = true, ACTIVATE) : [];
-    st.wins.set(st.hwnd, { hwnd: st.hwnd, main: true, tid: x.lx.pid, cls: key, parent: 0, id: 0, ex: x.r32(a), erase: true, z: zNext() });   // its first WM_PAINT erases
+    st.wins.set(st.hwnd, { hwnd: st.hwnd, main: true, tid: x.lx.pid, cls: key, parent: 0, id: 0, ex: x.abi.rd(x.abi.argAt(0)), erase: true, z: zNext() });   // its first WM_PAINT erases
     // An overlapped window placed by Windows (CW_USEDEFAULT) gets its WM_SIZE and WM_MOVE when first shown,
     // not from CreateWindowEx (Wine's WIN_NEED_SIZE): Solitaire makes its game after CreateWindowEx returns,
     // and its WM_SIZE, sent before, read through a pointer still null.
@@ -1003,9 +1004,32 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
   };
   // WH_CBT's HCBT_CREATEWND (3), before WM_NCCREATE: MFC attaches its CWnd to the window there, and
   // takes a creation it never heard of for one that failed.
+  // CREATESTRUCT made of CreateWindowEx's twelve arguments (dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y,
+  // nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam): its fields are those in reverse. i386's: twelve
+  // 4-byte fields, 48 bytes; x64's: the four pointers 8 bytes, then cy, cx, y, x, style, the two names at 56
+  // and 64, dwExStyle at 72 -- 80 bytes. `params` replaces lpCreateParams (a dialog's).
+  const createStruct = (x, params) => {
+    const at = (k) => x.abi.argAt(k), cs = x.win.heapAlloc(80);
+    const arg = x.abi.slot === 4 ? (k) => x.r32(at(k)) : (k) => (x.r32(at(k) + 4) | 0) * 4294967296 + x.r32(at(k));   // all of a slot: a handle's sign
+    const v = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map(arg);
+    if (params !== undefined) v[0] = params;
+    if (x.abi.slot === 4) { v.forEach((k, i) => x.w32(cs + 4 * i, k)); return cs; }
+    x.write(cs, new Uint8Array(80));
+    [0, 1, 2, 3].forEach((i) => x.abi.wr(cs + 8 * i, v[i]));
+    [4, 5, 6, 7, 8].forEach((i, j) => x.w32(cs + 32 + 4 * j, v[i]));
+    x.abi.wr(cs + 56, v[9]); x.abi.wr(cs + 64, v[10]); x.w32(cs + 72, v[11]);
+    return cs;
+  };
+  // A class's WNDCLASSA in i386's layout at `wc` (GetClassInfo's body): as registered, or a system class's procedure.
+  st.classInfo32 = (x, name, wc) => {
+    const key = name < 0x10000 ? name : x.str(name, 256).toLowerCase(), info = st.classInfo.get(key);
+    if (info) { x.write(wc, info); return 1; }
+    const proc = systemProc(x, key); if (!proc) return 0;
+    x.write(wc, new Uint8Array(40)); x.w32(wc + 4, proc); x.w32(wc + 36, name); return 1;
+  };
   const cbt = (x, hwnd, cs) => {
     const hook = st.hooks.get(5); if (!hook) return [];
-    const p = x.win.heapAlloc(8); x.w32(p, cs); x.w32(p + 4, 0);
+    const p = x.win.heapAlloc(16); x.abi.wr(p, cs); x.abi.wr(p + x.abi.slot, 0);   // CBT_CREATEWND: lpcs, hwndInsertAfter
     return [{ fn: hook, args: [3, hwnd, p] }];
   };
   /** A window that is not the main one: a child (a control), a dialog, a second top-level window. */
@@ -1040,9 +1064,7 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     // framed window were never drawn.
     if (rec.visible) { invalidate(hwnd, true, true); if (top) wm.dirty = true; }
     if (!proc) return hwnd;
-    const a = (x.cpu.reg[4] >>> 0) + 4, cs = x.win.heapAlloc(48);
-    [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].forEach((k, i) => x.w32(cs + 4 * i, x.r32(a + 4 * k)));
-    if (extra.params !== undefined) x.w32(cs, extra.params);
+    const cs = createStruct(x, extra.params);
     const to = (m) => [m[0], m[1], m[2], hwnd];
     return send(x, [...cbt(x, hwnd, cs), to([0x81, 0, cs]), to([0x01, 0, cs]), to([0x05, 0, () => ((rec.h & 0xffff) << 16 | (rec.w & 0xffff)) >>> 0]), to([0x03, 0, 0])],
       () => hwnd, extra.pop ?? 48);
@@ -2518,13 +2540,9 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     // WNDCLASS(EX) in i386's layout (st.regClassA, st.regClassExA: the W forms' too); x64's copied into it first.
     RegisterClassA: ['p', (x, wc) => st.wndClass32(x, wc, false, (t) => st.regClassA(x, t))],
     RegisterClassExA: ['p', (x, wc) => st.wndClass32(x, wc, true, (t) => st.regClassExA(x, t))],
-    // A class's WNDCLASSA as it was registered (the system's own: their procedure), or 0 when there is none.
-    GetClassInfoA: ['ppp', (x, inst, name, wc) => {
-      const key = name < 0x10000 ? name : x.str(name, 256).toLowerCase(), info = st.classInfo.get(key);
-      if (info) { x.write(wc, info); return 1; }
-      const proc = systemProc(x, key); if (!proc) return 0;
-      x.write(wc, new Uint8Array(40)); x.w32(wc + 4, proc); x.w32(wc + 36, name); return 1;
-    }],
+    // A class's WNDCLASSA as it was registered (the system's own: their procedure), or 0 when there is none;
+    // x64's layout made from i386's (st.wndClassOut).
+    GetClassInfoA: ['ppp', (x, inst, name, wc) => st.wndClassOut(x, wc, false, (t) => st.classInfo32(x, name, t))],
     // SM_CXSCREEN, SM_CYSCREEN (the desktop, or the mode a program set), SM_CYCAPTION and the frames as
     // The classic style, the work area above the taskbar (TASKBAR).
     GetSystemMetrics: ['i', (x, n) => {
@@ -2747,9 +2765,11 @@ export function win32Apis({ gl, glu, fonts, files = {}, env = {}, codepage = 125
     // erased first (WM_ERASEBKGND) when it was invalidated so.
     BeginPaint: ['pp', (x, hwnd, ps) => {
       const w = hwnd !== st.hwnd && win(hwnd), hdc = dcFor(hwnd), erase = (win(hwnd) || {}).erase;
-      x.write(ps, new Uint8Array(64)); x.w32(ps, hdc); x.w32(ps + 16, w ? w.w : st.w); x.w32(ps + 20, w ? w.h : st.h);
+      // x64's: hdc 8 bytes, so fErase at 8 and rcPaint at 12; 72 bytes in all.
+      const o = x.abi.slot === 8 ? 4 : 0;
+      x.write(ps, new Uint8Array(64 + 2 * o)); x.abi.wr(ps, hdc); x.w32(ps + 16 + o, w ? w.w : st.w); x.w32(ps + 20 + o, w ? w.h : st.h);
       st.invalid.delete(hwnd); if (win(hwnd)) win(hwnd).erase = false;
-      if (erase) return send(x, [[0x14, hdc, 0, hwnd]], (r) => { x.w32(ps + 4, r ? 0 : 1); return hdc; }, 8);   // WM_ERASEBKGND: the class's brush (Minesweeper's grey)
+      if (erase) return send(x, [[0x14, hdc, 0, hwnd]], (r) => { x.w32(ps + 4 + o, r ? 0 : 1); return hdc; }, 8);   // WM_ERASEBKGND: the class's brush (Minesweeper's grey)
       return hdc;
     }],
     EndPaint: ['pp', () => 1],

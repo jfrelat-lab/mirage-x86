@@ -28,6 +28,7 @@ import { peHeader64, mapImage64, relocate64, readImports64, readExports64 } from
 import { adapt64, abi64, with64 } from './abi.js';
 import { makeHeap, HEAP_BASE } from '../win32/heap.js';
 import { win64Threads } from './threads.js';
+import { threadCalls } from '../win32/threadcalls.js';
 import { captureCpu, KI_REC, REC } from './seh.js';
 
 const PAGE = 0x1000, TWO32 = 4294967296;
@@ -232,7 +233,10 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
   };
   // Threads (src/win64/threads.js): CreateThread's, each with its TEB, stack and TLS; linux.js switches them.
   const k32 = modules.get('kernel32.dll').exports;
-  win.createThread = win64Threads({ lx, c, mem, teb: TEB, peb: PEB, tlsMods, heapAlloc, w64, exitThread: k32.get('ExitThread') || 0 });
+  win.quiet = new Set();                                               // DisableThreadLibraryCalls' modules
+  const threads = win64Threads({ lx, c, mem, teb: TEB, peb: PEB, tlsMods, heapAlloc, w64, exitThread: k32.get('ExitThread') || 0,
+    notify: () => threadCalls(win, base, exeTls) });
+  win.createThread = threads.createThread; win.threadEnding = threads.threadEnding;
   const x = hleDispatch(lx, machine.mem, machine.cpu, table, backend);
   x.win = win; x.cpu64 = c;
   x.abi = abi64(x, c);
