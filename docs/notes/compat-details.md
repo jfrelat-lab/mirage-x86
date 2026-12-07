@@ -83,9 +83,9 @@ current status; this keeps the how.
 
 - **Atrium (4K, Breakpoint 2008)**: after some 18 G instructions of precalculation: `D3DXCreateBox` meshes placed by an `ID3DXMatrixStack` and `D3DXVec3TransformCoordArray`, HLSL shaders
 
-- **Darwinism**: its frames run headless; PRISM does not draw its fixed-function stage yet (COLOROP SELECTARG1 of the texture factor, no texture, no pixel shader), nor its stencil
+- **Darwinism**: its frames run headless with no Direct3D call missing (2026-12-07, PRISM 76f4c23: 11 frames in 30 guest seconds); its fixed-function stage (COLOROP SELECTARG1 of the texture factor) and stencil still to be seen in the page
 
-- **Wishful Twisting**: after 13 G instructions it calls `IDirect3DDevice9::Reset` with its creation parameters, not in PRISM yet; headless it then draws (an `ID3DXMatrixStack`, 700,000 calls a frame)
+- **Wishful Twisting**: after 13 G instructions it calls `IDirect3DDevice9::Reset` with its creation parameters, which PRISM now has: headless it goes on to 1,253 frames in 180 guest seconds (2026-12-07, an `ID3DXMatrixStack`, 700,000 calls a frame); its picture still to be seen in the page
 
 - **Stiletto**: its skinned mesh and its nine Tahoma words are made and it presents headless; it draws with the fixed function (lights, material, no shader). Its camera moves
 
