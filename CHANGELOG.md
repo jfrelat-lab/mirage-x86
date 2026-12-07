@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - The DOS player's text screen can be selected and copied like any text, and a SAVE button downloads the files a program wrote.
 - DOS 1's file calls work, for the oldest programs that still use them.
 - The clock chip now ticks its once-a-second update and rings its alarm, which Linux's clock tool waits for.
+- A page address can set the machine's starting date and time with `?date=`.
 
 ## 2026-12-06
 

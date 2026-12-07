@@ -917,6 +917,13 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   eq('8 Hz with PIE: no IRQ 8 before an eighth of a second, one after', [early, (mc.irqPendingMask >> 8) & 1].join(), '0,1');
   eq('...register C says PF and IRQF, and reading it clears them', [r(0x0c).toString(16), r(0x0c)].join(), 'c0,0'); })();
 
+// ---- a chosen start date: MIRAGE_RTC=<date> (and ?date= on the pages) --------------------------
+await (async () => { const was = process.env.MIRAGE_RTC; process.env.MIRAGE_RTC = '2026-12-07T09:30';
+  const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc);
+  if (was === undefined) delete process.env.MIRAGE_RTC; else process.env.MIRAGE_RTC = was;
+  const r = (reg) => { mc.portWrite[0x70](0x70, 1, reg); return mc.portRead[0x71](0x71, 1) & 0xff; };
+  eq('MIRAGE_RTC=2026-12-07T09:30: the chip reads 26-12-07 09:30 and century 20', [0x09, 0x08, 0x07, 0x04, 0x02, 0x32].map((i) => r(i).toString(16)).join(), '26,12,7,9,30,20'); })();
+
 // ---- the RTC's update cycle: UF once a second, UIE's IRQ 8, the alarm, and UIP before the edge ----
 // Linux's hwclock waits on the update interrupt (/dev/rtc), and --directisa polls UIP for its rising
 // edge: both waited for ever while UIP stayed clear and no update ever ended.

@@ -800,8 +800,11 @@ export function installDOS(machine, vfs) {
       case 0x2a: {                                                    // get date
         // Same source as AH=2Ch below, for the same reason: a constant is a value no caller can ever
         // see change. The epoch is 1990-01-01, a Monday, which is also what vfs.js stamps on files.
+        // A clock moved from its epoch (a chosen start, the host's clock, a guest's write to the chip) is read off
+        // the chip, which counts from the same tick; the default stays the exact integer path.
+        const rtc = machine.rtc, moved = rtc && (rtc.offsetMs || rtc.host);
         const days = ((mem.r32(0x46c) >>> 0) / 1573040) | 0;         // 1800B0h ticks per day
-        const d = new Date(Date.UTC(1990, 0, 1 + days));
+        const d = moved ? rtc.now() : new Date(Date.UTC(1990, 0, 1 + days));
         cpu.cx = d.getUTCFullYear();
         cpu.dx = ((d.getUTCMonth() + 1) << 8) | d.getUTCDate();
         cpu.al = d.getUTCDay();                                       // 0 = Sunday
@@ -817,7 +820,9 @@ export function installDOS(machine, vfs) {
         // Hundredths within the day, from the SAME ticks-per-day constant AH=2Ah uses, so the two
         // roll over on the same tick: scaling by 5493/1000 instead drifted, and the time returned to
         // zero seven seconds before the date advanced. The remainder is taken first to stay under 2^53.
-        const hs = Math.floor(((mem.r32(0x46c) >>> 0) % 1573040) * 8640000 / 1573040);
+        const rtc = machine.rtc, moved = rtc && (rtc.offsetMs || rtc.host);
+        const hs = moved ? Math.floor((rtc.now().getTime() % 86400000) / 10)
+          : Math.floor(((mem.r32(0x46c) >>> 0) % 1573040) * 8640000 / 1573040);
         cpu.cx = (((hs / 360000) | 0) << 8) | (((hs / 6000) | 0) % 60);
         cpu.dx = ((((hs / 100) | 0) % 60) << 8) | (hs % 100);
         break;

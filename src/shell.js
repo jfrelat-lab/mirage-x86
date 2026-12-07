@@ -210,8 +210,18 @@ Shell.prototype.builtins = {
   RMDIR(rest) { this.builtins.RD.call(this, rest); },
   SET() { this.print('PATH=C:\\\r\nCOMSPEC=C:\\COMMAND.COM\r\nPROMPT=$p$g\r\n'); },
   PATH() { this.print('PATH=C:\\\r\n'); },
-  DATE() { this.print('Current date is Wed 06-17-2026\r\n'); },
-  TIME() { this.print('Current time is 12:00:00.00\r\n'); },
+  // The chip's date and time (src/rtc.js): the 1990 epoch plus the run's ticks, a ?date= start, or
+  // the host's clock in real time. Read as UTC, as the chip's registers are.
+  DATE() {
+    const d = this.machine.rtc ? this.machine.rtc.now() : new Date(Date.UTC(1990, 0, 1));
+    const p2 = (n) => String(n).padStart(2, '0');
+    this.print(`Current date is ${'Sun Mon Tue Wed Thu Fri Sat'.split(' ')[d.getUTCDay()]} ${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}-${d.getUTCFullYear()}\r\n`);
+  },
+  TIME() {
+    const d = this.machine.rtc ? this.machine.rtc.now() : new Date(Date.UTC(1990, 0, 1));
+    const p2 = (n) => String(n).padStart(2, '0');
+    this.print(`Current time is ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}.${p2((d.getUTCMilliseconds() / 10) | 0)}\r\n`);
+  },
   VOL() { this.print(' Volume in drive C is ' + this.vfs.label + '\r\n'); },
   MEM() {
     this.print('\r\n  655360 bytes total conventional memory\r\n');

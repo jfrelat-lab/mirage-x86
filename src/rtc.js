@@ -71,6 +71,13 @@ export function installRTC(machine) {
   // are not "in the future" (Damn Small Linux's tar warned for every file of its 1990 boot). The
   // BDA tick stays at 08:00, so the offset is the host's instant minus that boot instant.
   if (env === 'hostdate') rtc.offsetMs = Date.now() - (RTC_EPOCH_MS + BOOT_HOUR * 3600000);
+  // A chosen start, as a date the host can parse ("2026-12-07T09:30", read as UTC like the chip's
+  // registers): MIRAGE_RTC=<date> in the tools, ?date=<date> on any page. The clock then runs from it
+  // in guest time headless and in turbo, and in host time in the page's real-time mode.
+  const asked = env && env !== 'host' && env !== 'hostdate' ? env
+    : typeof location !== 'undefined' ? new URLSearchParams(location.search).get('date') : null;
+  const startMs = asked ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(asked) || !asked.includes('T') ? asked : asked + 'Z') : NaN;
+  if (Number.isFinite(startMs)) rtc.offsetMs = startMs - (RTC_EPOCH_MS + BOOT_HOUR * 3600000);
   machine.rtc = rtc;
 
   // Divider on and a 1.024 kHz periodic rate, 24-hour BCD with no daylight saving, and a battery
@@ -121,7 +128,7 @@ export function installRTC(machine) {
   /** Run on the host's clock from now on (the bare-PC page, in real time), and re-seed the century as
    *  the POST would have: it is RAM, seeded above from the epoch, and switching the clock alone left
    *  19h there — INT 1Ah AH=04h answered 1926 and MS-DOS fell back to its 1980 default. */
-  rtc.useHostClock = () => { rtc.host = true; rtc.offsetMs = 0; rtc.ram[CENTURY_AT] = rtc.ram[CENTURY_PS2] = bcd((rtc.now().getUTCFullYear() / 100) | 0); };
+  rtc.useHostClock = () => { rtc.host = true; rtc.offsetMs = Number.isFinite(startMs) ? startMs - Date.now() : 0; rtc.ram[CENTURY_AT] = rtc.ram[CENTURY_PS2] = bcd((rtc.now().getUTCFullYear() / 100) | 0); };
 
   // A real BIOS seeds the BDA tick from the RTC during POST, which is why a booted DOS shows a time
   // of day and not the time since power-on. Seeding it is also what gives every service ONE source:

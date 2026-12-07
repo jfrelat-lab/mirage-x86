@@ -35,7 +35,9 @@ is only suspected. What is planned about them is in [ROADMAP.md](ROADMAP.md); wh
   (above) needs 5 times the rate. A rate per profile is on the roadmap.
 - **The real-time clock starts at 1 January 1990, 08:00** in headless runs, so that runs repeat
   exactly; a guest then sees files "from the future". `MIRAGE_RTC=hostdate` starts it at the host's
-  date instead.
+  date instead, `MIRAGE_RTC=2026-12-07T09:30` (or `?date=2026-12-07T09:30` on a page) at a chosen one.
+  Linux without ACPI reads the 1990 year as 2090 and warns that the clock is invalid; a date from 2000
+  on avoids it.
 - **The timer interrupt rate is capped** at about 1165 Hz (a reload of 1024 PIT ticks). Keen 4 and Wolf3D ask for 561 and 700 Hz and get them; Chrome Revenge asks for 17.5 kHz
   and gets 1165. `MIRAGE_PITFLOOR` lowers the floor.
 - **The second compilation tier is off** (`MIRAGE_TIER2=1` turns it on for work on it): a fused loop
