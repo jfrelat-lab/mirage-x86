@@ -286,6 +286,15 @@ function unimplemented(what, lin, mem, rec) {
   return msg;
 }
 
+/** EIP above FFFFh in a 16-bit code segment. In protected mode it is real — a far JMP/CALL or IRET
+ *  with a 32-bit offset loads it, and the CPU fetches there up to the segment's limit: 9legacy's
+ *  real-mode trampoline does `jmp far 0048:00100229` into a 16-bit segment and runs on at 10022Bh.
+ *  Truncating it to 16 bits, as every dispatch did, ran the IVT at 0048:0229 instead. The same
+ *  trampoline then clears CR0.PE and runs on at 1002xxh in real mode, as QEMU does: only a 16-bit
+ *  JMP/CALL/RET truncates EIP. V86 mode keeps the wrap; so did real mode's sequential advance past
+ *  FFFFh (SEQ), where the CPU would #GP on the 64 KiB limit — it now runs on instead. */
+const wideIP = (cpu) => (cpu.flags & 0x20000) === 0;
+
 export class Recompiler {
   constructor(cpu) {
     this.cpu = cpu;
@@ -704,7 +713,7 @@ export class Recompiler {
     // three dispatch sites did — silently discards the high half: test386 jumps to its paged alias
     // 0xE00F4F6D, we dispatched 0x4F6D, decoded zeroed RAM there and walked memory until the IDT.
     // `ipAdd` inside translate has been width-aware all along; only entry was not.
-    const ip0 = cpu.csD ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
+    const ip0 = (cpu.csD || (cpu.eip > 0xffff && wideIP(cpu))) ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
     const lin = this.pagedMode ? ((cpu.base[CS] + ip0) >>> 0) : ((cpu.base[CS] + ip0) & this.MM);
     // O(1) array index, no hashing. blk.ip0 guards the rare case of one linear addr
     // reached via different CS:IP (the emitted jump targets bake in ip0).
@@ -760,7 +769,7 @@ export class Recompiler {
           // one comparison per block for both, as there was one for the timer alone.
           if (cpu.cycles >= machine.nextEvent) machine.serviceEvents();
         }
-        const ip0 = cpu.csD ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
+        const ip0 = (cpu.csD || (cpu.eip > 0xffff && wideIP(cpu))) ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
         const lin = paged ? ((cpu.base[CS] + ip0) >>> 0) : ((cpu.base[CS] + ip0) & MM);
         // Trap Flag (hardware single-step): when TF is set, run exactly ONE instruction and
         // then fire INT 1. Uncached — each trapped instruction is freshly decoded, so a
@@ -966,7 +975,7 @@ export class Recompiler {
    *  and the (future) step debugger. Does not pollute the block cache. */
   stepOne() {
     const cpu = this.cpu;
-    const ip0 = cpu.csD ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
+    const ip0 = (cpu.csD || (cpu.eip > 0xffff && wideIP(cpu))) ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
     const lin = this.pagedMode ? ((cpu.base[CS] + ip0) >>> 0) : ((cpu.base[CS] + ip0) & this.MM);
     const blk = this.translate(lin, ip0, 1);
     this.curBlk = blk;
@@ -1148,8 +1157,11 @@ export class Recompiler {
     const SEQ = () => (!d && ip < ipLast) ? ip + 0x10000 : ip;
 
     // ---- byte fetch (decode-time reads from memory) ----
-    const f8 = () => { const b = mem.r8(mask(linStart - ip0 + ip)); ip = ipAdd(ip, 1); return b; };
-    const f16 = () => { const w = mem.r16(mask(linStart - ip0 + ip)); ip = ipAdd(ip, 2); return w; };
+    // A 16-bit code segment entered above FFFFh (wideIP, at the top of this file) fetches on without wrapping, as the
+    // CPU does up to the segment's limit; its 16-bit branch targets still truncate through ipAdd.
+    const fAdd = (!d && ip0 > 0xffff) ? (a, b) => (a + b) >>> 0 : ipAdd;
+    const f8 = () => { const b = mem.r8(mask(linStart - ip0 + ip)); ip = fAdd(ip, 1); return b; };
+    const f16 = () => { const w = mem.r16(mask(linStart - ip0 + ip)); ip = fAdd(ip, 2); return w; };
     const fs8 = () => { const b = f8(); return b < 128 ? b : b - 256; };
     const f32 = () => { const lo = f16(), hi = f16(); return (lo | (hi << 16)) >>> 0; };   // disp32 / moffs32 (0x67)
     // An immediate of n bytes, as a JS expression. Normally the constant, formatted by `fmt`. If the

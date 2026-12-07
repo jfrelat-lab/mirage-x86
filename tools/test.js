@@ -943,6 +943,20 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   cpu.cycles = mc.rtc.nextUpdate + 1; mc.rtcPoll();
   eq('AIE with don\'t-care alarms: the alarm rings every second, its registers read back', [(mc.irqPendingMask >> 8) & 1, r(0x0c).toString(16), r(0x03).toString(16)].join(), '1,b0,ff'); })();
 
+// ---- EIP above FFFFh in a 16-bit protected-mode code segment ----------------------------------
+// 9legacy's trampoline does `jmp far 0048:00100229` into a 16-bit segment and runs on there; every
+// dispatch truncated EIP to 16 bits and ran the IVT at 0048:0229 instead (a triple fault).
+await (async () => { const mc = new Machine({ memSize: 2 << 20 }); const cpu = mc.cpu, m = mc.mem;
+  const GDT = 0x8000; m.setA20(true); mc.rec.setMask(m.mask);
+  cpu.gdtr.base = GDT; cpu.gdtr.limit = 0xff;
+  const desc = (i, access, gran) => { const a = GDT + i * 8; m.w16(a, 0xffff); m.w16(a + 2, 0); m.w8(a + 4, 0); m.w8(a + 5, access); m.w8(a + 6, gran); m.w8(a + 7, 0); };
+  desc(1, 0x9a, 0x8f); desc(2, 0x92, 0xcf);                                 // 16-bit code, 4 GiB limit
+  m.blit(0x100000, Uint8Array.from([0xb8, 0x34, 0x12, 0x40, 0xf4]));        // mov ax,1234h ; inc ax ; hlt
+  m.blit(0x000000, Uint8Array.from([0xb8, 0x55, 0x55, 0xf4]));              // the wrapped address
+  cpu.setCR0(0x00000001); cpu.setSeg(CS, 0x08); cpu.setSeg(SS, 0x10); cpu.reg[4] = 0x9000;
+  cpu.eip = 0x100000; cpu.halted = false; cpu.reg[0] = 0; mc.runSlice(50);
+  eq('16-bit code at EIP 100000h runs there, not at 0000h, and EIP goes on past FFFFh', [(cpu.reg[0] & 0xffff).toString(16), (cpu.eip >>> 0).toString(16)].join(), '1235,100005'); })();
+
 // ---- D8: a CR3 load keeps the translated blocks, and a remapped page is still caught -----------
 // Windows 9x reloads CR3 with the same value thousands of times a minute; dropping every block each
 // time cost Windows ME 35% of its host time in translate(). Blocks now survive the load and are
