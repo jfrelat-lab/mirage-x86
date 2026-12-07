@@ -25,7 +25,7 @@ Effort: **S** a few hours, **M** a day or two, **L** more; ✅ done, 🔶 partly
 | DMA — done: the 8237 pair (current address and count, terminal count, auto-init) feeding the Sound Blaster. To do: the 82077 floppy controller, bus-master IDE DMA that moves data | 🔶 M |
 | **A Cirrus Logic CL-GD5446** (`src/cirrus.js`, `vga: 'cirrus'` / `MIRAGE_VGA=cirrus`, OASIS `machine.vga`) — done: the extensions behind the VGA's ports (SR6 unlock, CR27 part ID, memory and bus registers as the card's BIOS leaves them), extended 8/15/16/24/32-bit modes from its CRTC, the banked A000 window (one or two banks, 4 or 16 KiB units), the hidden DAC, the hardware cursor and its colours — checked against the real CL-GD5436/46 BIOS 1.25 under QEMU (`tools/cirprobe.asm`). XFree86 3.3's `clgd5446` driver runs on it at 800x600. To do: the PCI device (1013:00B8) and its linear aperture, the BitBLT engine (XFree86's acceleration, Windows 95's and NT's Cirrus drivers), its own VGA BIOS's VBE modes setting its registers | 🔶 M |
 | A `486` profile; MMX for a Pentium II | M |
-| RTC alarm and update interrupts, a valid CMOS checksum; COM2-4; a parallel-port stub | S |
+| COM2-4; a parallel-port stub | S |
 
 ## Performance
 

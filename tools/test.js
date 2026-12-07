@@ -917,6 +917,25 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   eq('8 Hz with PIE: no IRQ 8 before an eighth of a second, one after', [early, (mc.irqPendingMask >> 8) & 1].join(), '0,1');
   eq('...register C says PF and IRQF, and reading it clears them', [r(0x0c).toString(16), r(0x0c)].join(), 'c0,0'); })();
 
+// ---- the RTC's update cycle: UF once a second, UIE's IRQ 8, the alarm, and UIP before the edge ----
+// Linux's hwclock waits on the update interrupt (/dev/rtc), and --directisa polls UIP for its rising
+// edge: both waited for ever while UIP stayed clear and no update ever ended.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc); const cpu = mc.cpu;
+  const w = (r, v) => { mc.portWrite[0x70](0x70, 1, r); mc.portWrite[0x71](0x71, 1, v); };
+  const r = (reg) => { mc.portWrite[0x70](0x70, 1, reg); return mc.portRead[0x71](0x71, 1) & 0xff; };
+  const sec = 18.2065 * mc.pitBase;
+  w(0x0b, 0x12); r(0x0c); mc.irqPendingMask = 0;
+  cpu.cycles = mc.rtc.nextUpdate - sec * 0.001;
+  const uip = r(0x0a) >> 7;
+  mc.rtcPoll();
+  const before = (mc.irqPendingMask >> 8) & 1;
+  cpu.cycles = mc.rtc.nextUpdate + 1; mc.rtcPoll();
+  eq('UIE: UIP high just before the update, IRQ 8 after it, not before', [uip, before, (mc.irqPendingMask >> 8) & 1].join(), '1,0,1');
+  eq('...register C says IRQF and UF, and UIP has fallen', [r(0x0c).toString(16), r(0x0a) >> 7].join(), '90,0');
+  w(0x0b, 0x22); w(0x01, 0xff); w(0x03, 0xff); w(0x05, 0xff); mc.irqPendingMask = 0;
+  cpu.cycles = mc.rtc.nextUpdate + 1; mc.rtcPoll();
+  eq('AIE with don\'t-care alarms: the alarm rings every second, its registers read back', [(mc.irqPendingMask >> 8) & 1, r(0x0c).toString(16), r(0x03).toString(16)].join(), '1,b0,ff'); })();
+
 // ---- D8: a CR3 load keeps the translated blocks, and a remapped page is still caught -----------
 // Windows 9x reloads CR3 with the same value thousands of times a minute; dropping every block each
 // time cost Windows ME 35% of its host time in translate(). Blocks now survive the load and are

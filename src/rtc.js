@@ -49,7 +49,8 @@ const unbcd = (b) => (((b >> 4) & 0x0f) * 10) + (b & 0x0f);
 const SEC = 0x00, MIN = 0x02, HOUR = 0x04, DOW = 0x06, DOM = 0x07, MONTH = 0x08, YEAR = 0x09;
 const REG_A = 0x0a, REG_B = 0x0b, REG_C = 0x0c, REG_D = 0x0d;
 const CENTURY_AT = 0x32, CENTURY_PS2 = 0x37;
-const TIME_REGS = new Set([SEC, 0x01, MIN, 0x03, HOUR, 0x05, DOW, DOM, MONTH, YEAR]);
+const TIME_REGS = new Set([SEC, MIN, HOUR, DOW, DOM, MONTH, YEAR]);
+const ALARM = [[0x01, SEC], [0x03, MIN], [0x05, HOUR]];     // alarm register, and the clock register it matches
 
 const B_SET = 0x80, B_DSE = 0x01;
 
@@ -95,7 +96,7 @@ export function installRTC(machine) {
       : reg === DOM ? d.getUTCDate()
       : reg === MONTH ? d.getUTCMonth() + 1
       : reg === YEAR ? d.getUTCFullYear() % 100
-      : 0;                                                 // the alarm registers: never set here
+      : 0;
     return binary ? raw & 0xff : bcd(raw);
   };
 
@@ -191,6 +192,7 @@ export function installRTC(machine) {
     if (TIME_REGS.has(i)) return readTime(i);
     if (!written.has(i)) { const v = config(i); if (v >= 0) return v; }
     if (i === REG_C) { const v = rtc.ram[REG_C]; rtc.ram[REG_C] = 0; return v; }   // cleared by reading
+    if (i === REG_A) return rtc.ram[REG_A] | (uip() ? 0x80 : 0);
     return rtc.ram[i];
   });
   // THE PERIODIC INTERRUPT. Register A's low nibble picks a rate from the 32.768 kHz time base —
@@ -199,26 +201,50 @@ export function installRTC(machine) {
   // not implemented: Windows NT 3.51's HAL calibrates KeStallExecutionProcessor on it — it masks
   // every IRQ but 8, writes A = 2Dh (8 Hz) and B = 42h (PIE), and counts — so it counted for ever at
   // hal.dll+8390. Time is the PIT's: cpu.cycles at the machine's calibrated rate.
-  const B_PIE = 0x40, C_IRQF = 0x80, C_PF = 0x40;
+  const B_PIE = 0x40, B_AIE = 0x20, B_UIE = 0x10, C_IRQF = 0x80, C_PF = 0x40, C_AF = 0x20, C_UF = 0x10;
   rtc.nextPeriodic = Infinity;
+  const secCycles = () => 18.2065 * (machine.pitBase || 0x10000);
+  const running = () => (rtc.ram[REG_A] & 0x70) === 0x20;
   const periodCycles = () => {
     const rate = rtc.ram[REG_A] & 0x0f;
-    if (!rate || (rtc.ram[REG_A] & 0x70) !== 0x20) return 0;   // no rate, or the divider is not running
+    if (!rate || !running()) return 0;                     // no rate, or the divider is not running
     const hz = rate === 1 ? 256 : rate === 2 ? 128 : 32768 >> (rate - 1);
-    return (18.2065 * (machine.pitBase || 0x10000)) / hz;
+    return secCycles() / hz;
   };
   const schedule = () => {
     const p = periodCycles();
     rtc.nextPeriodic = (p && (rtc.ram[REG_B] & B_PIE)) ? machine.cpu.cycles + p : Infinity;
   };
+  // THE UPDATE CYCLE, once a guest second while the divider runs and SET is clear: UF always, AF when
+  // the three alarm registers match the time (C0h-FFh in one is "don't care"), and IRQF with IRQ 8
+  // for whichever of them register B enables. Linux's hwclock waits on the update interrupt through
+  // /dev/rtc to catch the second's edge, and timed out ("select() to /dev/rtc to wait for clock tick
+  // timed out") while it was missing.
+  rtc.nextUpdate = machine.cpu.cycles + secCycles();
   // Called once per run slice (machine.runSlice). A slice is ~15 guest ms, so fast rates deliver at
   // most one interrupt per slice — PF says "at least one period elapsed", which is all a guest learns.
   machine.rtcPoll = () => {
-    if (machine.cpu.cycles < rtc.nextPeriodic) return;
-    rtc.ram[REG_C] |= C_PF | C_IRQF;
-    machine.raiseIRQ(8);
-    const p = periodCycles();
-    rtc.nextPeriodic = p ? Math.max(rtc.nextPeriodic + p, machine.cpu.cycles + p / 4) : Infinity;
+    const now = machine.cpu.cycles;
+    if (now < rtc.nextPeriodic && now < rtc.nextUpdate) return;
+    let flags = 0;
+    if (now >= rtc.nextPeriodic) {
+      flags |= C_PF | C_IRQF;
+      const p = periodCycles();
+      rtc.nextPeriodic = p ? Math.max(rtc.nextPeriodic + p, now + p / 4) : Infinity;
+    }
+    if (now >= rtc.nextUpdate) {
+      const s = secCycles();
+      rtc.nextUpdate = Math.max(rtc.nextUpdate + s, now + s / 4);
+      const b = rtc.ram[REG_B];
+      if (running() && !(b & B_SET)) {
+        let f = C_UF;
+        if (ALARM.every(([a, t]) => rtc.ram[a] >= 0xc0 || rtc.ram[a] === readTime(t))) f |= C_AF;
+        if (f & b & (B_UIE | B_AIE)) f |= C_IRQF;
+        flags |= f;
+      }
+    }
+    rtc.ram[REG_C] |= flags;
+    if (flags & C_IRQF) machine.raiseIRQ(8);
   };
 
   machine.onPortWrite(0x71, (_p, _s, v) => {
@@ -232,10 +258,14 @@ export function installRTC(machine) {
     if (i === REG_B && ((was ^ b) & B_PIE)) schedule();
   });
 
-  // UIP is left CLEAR for ever. The datasheet has it rise for about 2 ms before each update, and a
-  // careful guest polls until it falls before reading the time; a guest that polls for it to RISE
-  // would spin, but that is not what the documented sequence asks for, and an emulated clock has no
-  // update window to protect — every read here is already atomic.
+  // UIP rises 244 us before each update and falls when it ends 2 ms later (datasheet). A careful
+  // guest polls until it falls before reading the time; hwclock --directisa and the BIOSes that time
+  // the CPU polls for it to RISE, and spun for ever while it stayed clear.
+  function uip() {
+    if (!running() || (rtc.ram[REG_B] & B_SET)) return false;
+    const left = rtc.nextUpdate - machine.cpu.cycles;
+    return left >= 0 && left < secCycles() * 0.002244;
+  }
 
   machine.hookInterrupt(0x1a, (c) => {
     switch (c.ah) {
