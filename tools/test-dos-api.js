@@ -1227,6 +1227,32 @@ function asciiz(mc, cpu, off, str) {
     [int21(c, 0x49, (cpu) => { cpu.setSeg(0, its); }).cf, int21(c, 0x49, (cpu) => { cpu.setSeg(0, mine); }).cf].join(), '1,0');
 }
 
+{ // the FCB file calls (DOS 1): open, sequential and random records through the DTA, size, create, rename
+  const c = mk({ "C:\\DATA.BIN": Uint8Array.from({ length: 300 }, (_, i) => i & 0xff) });
+  const lin = (o) => (c.cpu.seg[3] << 4) + o;
+  const fcb = (o, nm) => { for (let i = 0; i < 37; i++) c.mc.mem.w8(lin(o) + i, 0); c.mc.mem.w8(lin(o), 0);
+    for (let i = 0; i < 11; i++) c.mc.mem.w8(lin(o) + 1 + i, nm.charCodeAt(i)); };
+  const call = (ah, o = 0x300, pre) => int21(c, ah, (cpu) => { cpu.dx = o; if (pre) pre(cpu); }).ax & 0xff;
+  int21(c, 0x1a, (cpu) => { cpu.dx = 0x400; });
+  fcb(0x300, "DATA    BIN");
+  eq("0Fh opens, size and record size in the FCB", [call(0x0f), c.mc.mem.r32(lin(0x310)), c.mc.mem.r16(lin(0x30e))].join(), "0,300,128");
+  eq("14h reads record 0 then 1", [call(0x14), c.mc.mem.r8(lin(0x400 + 5)), call(0x14), c.mc.mem.r8(lin(0x400))].join(), "0,5,0,128");
+  eq("14h reads a partial last record, padded", [call(0x14), c.mc.mem.r8(lin(0x400 + 43)), c.mc.mem.r8(lin(0x400 + 44)), call(0x14)].join(), "3,43,0,1");
+  c.mc.mem.w32(lin(0x321), 1);
+  eq("21h reads the random record", [call(0x21), c.mc.mem.r8(lin(0x400 + 1))].join(), "0,129");
+  c.mc.mem.w16(lin(0x30e), 100); c.mc.mem.w32(lin(0x321), 0);
+  eq("27h reads CX records", [call(0x27, 0x300, (cpu) => { cpu.cx = 3; }), c.cpu.cx & 0xffff, c.mc.mem.r8(lin(0x400 + 299)), c.mc.mem.r32(lin(0x321))].join(), "0,3,43,3");
+  eq("10h closes", call(0x10), 0);
+  fcb(0x340, "NEW     TXT");
+  eq("16h creates", call(0x16, 0x340), 0);
+  for (let i = 0; i < 128; i++) c.mc.mem.w8(lin(0x400) + i, 0x41);
+  eq("15h writes a record", [call(0x15, 0x340), c.mc.mem.r32(lin(0x350)), call(0x10, 0x340), c.vfs.resolve("C:\\NEW.TXT").node.data.length].join(), "0,128,0,128");
+  fcb(0x340, "NEW     TXT"); c.mc.mem.w16(lin(0x34e), 64);
+  eq("23h gives the size in records", [call(0x23, 0x340), c.mc.mem.r32(lin(0x361))].join(), "0,2");
+  fcb(0x340, "NEW     TXT"); for (let i = 0; i < 11; i++) c.mc.mem.w8(lin(0x351) + i, "OLD     TXT".charCodeAt(i));
+  eq("17h renames, 13h deletes, 0Fh then fails", [call(0x17, 0x340), (fcb(0x340, "OLD     TXT"), call(0x13, 0x340)), call(0x0f, 0x340)].join(), "0,0,255");
+}
+
 // ----------------------------------------------------------------------------
 console.log(`\nmirage DOS/BIOS services: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFailures:'); for (const f of fails) console.log('  ✗ ' + f); process.exit(1); }

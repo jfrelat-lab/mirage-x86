@@ -88,3 +88,10 @@ body.show-hud #hud { display: block; }
 }
 #drop.show { display: flex; }
 #drop div { border: 2px dashed var(--accent); border-radius: 10px; padding: 30px 50px; color: var(--accent); font-size: 15px; }
+/* The text screen as text of the page, over the canvas and invisible: selected and copied as any text
+   (src/main.js). Only in a text mode, and only while the program has not taken the mouse. */
+#text-layer { position: absolute; inset: 0; margin: 0; overflow: hidden; display: none; color: transparent;
+  font-family: monospace; white-space: pre; cursor: text; user-select: text; }
+#text-layer::selection, #text-layer div::selection { background: rgba(108, 182, 255, .35); color: transparent; }
+body.text-screen #text-layer { display: block; }
+#stage:fullscreen #text-layer { inset: auto; width: min(100vw, 133.333vh); height: min(100vh, 75vw); }

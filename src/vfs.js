@@ -147,6 +147,7 @@ export class VFS {
     const bytes = data instanceof Uint8Array ? data : Uint8Array.from(data);
     if (node && node.type === 'file') node.data = bytes;
     else parent.children.set(name, fileNode(name, bytes));
+    (node && node.type === 'file' ? node : parent.children.get(name)).written = true;
     return true;
   }
 
@@ -261,6 +262,7 @@ export class VFS {
       if (!opts.create || !parent) return -1;
       n = fileNode(name, new Uint8Array(0)); parent.children.set(name, n);
     } else if (opts.truncate) n.data = new Uint8Array(0);
+    if (opts.create || opts.truncate) n.written = true;           // the page offers what a program wrote for download
     const fd = this._allocFd();
     this._setEntry(fd, { node: n, pos: 0, path });
     return fd;
@@ -293,6 +295,7 @@ export class VFS {
     if (need > h.node.data.length) {
       const grown = new Uint8Array(need); grown.set(h.node.data); h.node.data = grown;
     }
+    h.node.written = true;
     h.node.data.set(bytes, h.pos); h.pos += bytes.length; return bytes.length;
   }
 

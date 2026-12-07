@@ -148,3 +148,74 @@ soundBtn.addEventListener('click', () => {
   if (soundOn) app.audioOut.start();
 });
 hudBtn.addEventListener('click', () => { const on = document.body.classList.toggle('show-hud'); app.setProfiling(on); sync(hudBtn, on); });
+
+// ---- the text screen as text, download what a program wrote ------------------
+// In a text mode, the screen's characters are laid over the canvas as invisible text of the page, cell
+// for cell: a drag selects, Ctrl+C copies, as in OASIS Live's terminal. Not while the program has taken
+// the mouse (INT 33h reset): its clicks are its own. Code page 437's upper half as Unicode.
+const CP437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
+const CP437_LOW = ' ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼';
+const layer = document.getElementById('text-layer');
+if (layer) {
+  const measure = document.createElement('canvas').getContext('2d');
+  let shown = '';
+  const refresh = () => {
+    const mem = app.machine.mem, mode = mem.r8(0x449) & 0x7f;
+    const on = (mode <= 3 || mode === 7) && !(app.machine.mouse && app.machine.mouse.claimed);
+    document.body.classList.toggle('text-screen', on);
+    if (!on) return;
+    const sel = getSelection();
+    if (sel && !sel.isCollapsed && layer.contains(sel.anchorNode)) return;      // not under a selection being made
+    const cols = mem.r16(0x44a) || 80, rows = (mem.r8(0x484) || 24) + 1;
+    const base = (mode === 7 ? 0xb0000 : 0xb8000) + mem.r16(0x44e);
+    let text = '';
+    for (let y = 0; y < rows; y++) {
+      let s = '';
+      for (let x = 0; x < cols; x++) { const c = mem.r8(base + (y * cols + x) * 2); s += c >= 128 ? CP437[c - 128] : c < 32 ? CP437_LOW[c] : c < 127 ? String.fromCharCode(c) : '⌂'; }
+      text += s.trimEnd() + '\n';
+    }
+    const w = canvas.clientWidth, h = canvas.clientHeight, key = `${w}x${h}x${cols}x${rows}\n${text}`;
+    if (key === shown) return;
+    shown = key;
+    const lh = h / rows;
+    measure.font = `${lh}px monospace`;
+    Object.assign(layer.style, { fontSize: `${lh}px`, lineHeight: `${lh}px`, letterSpacing: `${w / cols - measure.measureText('M').width}px` });
+    layer.textContent = text;
+  };
+  setInterval(refresh, 300);
+  // A click that selects nothing gives the keyboard back to the machine, as a click on the screen does.
+  layer.addEventListener('mouseup', () => { if (!String(getSelection())) canvas.dispatchEvent(new PointerEvent('pointerdown')); });
+}
+
+// A stored (uncompressed) zip: enough to hand back a game's saves and a program's output.
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+function storedZip(files) {
+  const parts = [], dir = [];
+  let off = 0;
+  for (const [name, data] of files) {
+    let crc = ~0; for (const b of data) crc = CRC[(crc ^ b) & 0xff] ^ (crc >>> 8); crc = ~crc >>> 0;
+    const nm = new TextEncoder().encode(name), h = new DataView(new ArrayBuffer(30)), d = new DataView(new ArrayBuffer(46));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 10, true); h.setUint32(14, crc, true);
+    h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nm.length, true);
+    d.setUint32(0, 0x02014b50, true); d.setUint16(4, 10, true); d.setUint16(6, 10, true); d.setUint32(16, crc, true);
+    d.setUint32(20, data.length, true); d.setUint32(24, data.length, true); d.setUint16(28, nm.length, true); d.setUint32(42, off, true);
+    parts.push(h.buffer, nm, data); dir.push(d.buffer, nm);
+    off += 30 + nm.length + data.length;
+  }
+  const size = dir.reduce((s, p) => s + p.byteLength, 0), end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, size, true); end.setUint32(16, off, true);
+  return new Blob([...parts, ...dir, end.buffer], { type: 'application/zip' });
+}
+document.getElementById('save-files')?.addEventListener('click', (e) => {
+  const files = [];
+  const walk = (n, path) => { for (const [k, c] of n.children) c.type === 'file' ? c.written && files.push([path + k, c.data]) : c.children && walk(c, path + k + '/'); };
+  walk(app.vfs.root, '');
+  const btn = e.currentTarget;
+  if (!files.length) { const was = btn.textContent; btn.textContent = 'NOTHING'; setTimeout(() => { btn.textContent = was; }, 1200); return; }
+  const one = files.length === 1;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(one ? new Blob([files[0][1]]) : storedZip(files));
+  a.download = one ? files[0][0].split('/').pop() : 'mirage-c.zip';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});

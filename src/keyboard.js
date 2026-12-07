@@ -130,6 +130,7 @@ export class Keyboard {
 
   _onDown(e) {
     if (e.metaKey) return;          // leave browser/OS shortcuts alone
+    if (e.ctrlKey && e.code === 'KeyC' && typeof getSelection === 'function' && String(getSelection())) return;   // copies the selection
 
     // (1) hardware path: MAKE scancode → port 0x60 + IRQ1 (for INT-9h games).
     const s = CODE2SCAN[e.code];

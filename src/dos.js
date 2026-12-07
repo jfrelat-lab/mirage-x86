@@ -353,6 +353,83 @@ export function installDOS(machine, vfs) {
   /** Bytes of a DS:DX transfer that fit before the segment wraps. */
   const segCap = (count, off) => Math.min(count, 0x10000 - off);
 
+  /**
+   * The FCB file calls of DOS 1 (AH=0Fh-17h, 21h-24h, 27h-28h). The FCB at DS:DX names the file (an
+   * extended FCB's FFh header is skipped); records go through the DTA; AL is the result (00h done,
+   * FFh failed; for reads 01h end of file, 03h a partial record padded with zeros). Our handle lives in
+   * the FCB's reserved bytes 18h-1Bh, marked 'FC' so a stale FCB is not mistaken for an open one.
+   */
+  function fcbCall(cpu, fn) {
+    let f = cpu.base[DS] + (cpu.dx & 0xffff);
+    if (mem.r8(f) === 0xff) f += 7;
+    const text = (o, n) => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(mem.r8(f + o + i)); return s.trimEnd(); };
+    const name = (o = 1) => { const st = text(o, 8), ex = text(o + 8, 3); return ex ? `${st}.${ex}` : st; };
+    const size = () => mem.r16(f + 0x0e) || 128;
+    const h = mem.r16(f + 0x1a) === 0x4346 ? vfs.handles.get(mem.r16(f + 0x18)) : null;
+    const fd = mem.r16(f + 0x18);
+    const opened = (n) => {
+      mem.w16(f + 0x0c, 0); mem.w16(f + 0x0e, 128);
+      mem.w32(f + 0x10, vfs.handles.get(n).node.data.length);
+      mem.w16(f + 0x14, 0); mem.w16(f + 0x16, 0);
+      mem.w16(f + 0x18, n); mem.w16(f + 0x1a, 0x4346);
+      cpu.al = 0;
+    };
+    const seqRec = () => mem.r16(f + 0x0c) * 128 + mem.r8(f + 0x20);
+    const setSeq = (r) => { mem.w16(f + 0x0c, (r >>> 7) & 0xffff); mem.w8(f + 0x20, r & 0x7f); };
+    // One record at record number r: read into the DTA (AL 0, 1 or 3) or written from it (AL 0).
+    const rec = (r, write) => {
+      const rs = size(), dta = dos.dta;
+      vfs.seek(fd, r * rs, 0);
+      if (write) {
+        const buf = new Uint8Array(rs); for (let i = 0; i < rs; i++) buf[i] = mem.r8(dta + i);
+        vfs.writeBytes(fd, buf); mem.w32(f + 0x10, h.node.data.length); return 0;
+      }
+      const d = vfs.read(fd, rs);
+      for (let i = 0; i < rs; i++) mem.w8(dta + i, i < d.length ? d[i] : 0);
+      return d.length === rs ? 0 : d.length ? 3 : 1;
+    };
+    switch (fn) {
+      case 0x0f: { const n = vfs.openFile(name(), { create: false }); if (n >= 0 && !vfs.handles.get(n).node) vfs.close(n); n < 0 || !vfs.handles.get(n) ? (cpu.al = 0xff) : opened(n); break; }
+      case 0x16: { const n = vfs.openFile(name(), { create: true, truncate: true }); n < 0 ? (cpu.al = 0xff) : opened(n); break; }
+      case 0x10: cpu.al = h && vfs.close(fd) ? 0 : 0xff; mem.w16(f + 0x1a, 0); break;
+      case 0x13: cpu.al = vfs.unlink(name()) ? 0 : 0xff; break;
+      case 0x17: cpu.al = vfs.rename(name(), name(0x11)) ? 0 : 0xff; break;
+      case 0x23: {                                                   // size in records, into the random record
+        const n = vfs.openFile(name(), { create: false });
+        if (n < 0) { cpu.al = 0xff; break; }
+        const len = vfs.handles.get(n).node ? vfs.handles.get(n).node.data.length : 0; vfs.close(n);
+        mem.w32(f + 0x21, Math.ceil(len / size())); cpu.al = 0; break;
+      }
+      case 0x24: mem.w32(f + 0x21, seqRec()); break;
+      case 0x14: case 0x15: {                                        // sequential: the current record, then the next
+        if (!h) { cpu.al = 0xff; break; }
+        const r = seqRec(); cpu.al = rec(r, fn === 0x15);
+        if (cpu.al !== 1) setSeq(r + 1);
+        break;
+      }
+      case 0x21: case 0x22: {                                        // random: the random record, which stays
+        if (!h) { cpu.al = 0xff; break; }
+        const r = mem.r32(f + 0x21); setSeq(r); cpu.al = rec(r, fn === 0x22); break;
+      }
+      case 0x27: case 0x28: {                                        // random block: CX records from the random record
+        if (!h) { cpu.al = 0xff; break; }
+        let r = mem.r32(f + 0x21), done = 0, res = 0;
+        const want = cpu.cx & 0xffff;
+        if (fn === 0x28 && !want) {                                  // CX=0: the file is cut or grown to that record
+          const len = r * size(), d = h.node.data, nd = new Uint8Array(len); nd.set(d.subarray(0, Math.min(len, d.length)));
+          h.node.data = nd; mem.w32(f + 0x10, len); cpu.al = 0; break;
+        }
+        const rs = size(), base = dos.dta;
+        for (; done < want && res === 0; done++, r++) {
+          const save = dos.dta; dos.dta = base + done * rs;
+          res = rec(r, fn === 0x28); dos.dta = save;
+          if (res === 1) break;
+        }
+        mem.w32(f + 0x21, r); setSeq(r); cpu.cx = done; cpu.al = res; break;
+      }
+    }
+  }
+
   // allocTop = the top of the program block plus every live dynamic allocation. Recomputed after a
   // free/resize so reclaimed memory is actually handed back (a bump allocator that never lowered
   // allocTop made games that alloc-a-temp-then-free-it-then-alloc-the-real-heap — e.g. the SCUMM
@@ -704,6 +781,8 @@ export function installDOS(machine, vfs) {
       case 0x0b: cpu.al = keyReady() ? 0xff : 0x00; break; // stdin status, a pending scan code included
       case 0x0c: { machine.keyQueue.length = 0; dos.pendingScan = -1; const fn = cpu.al; cpu.ah = fn; if (fn === 1 || fn === 7 || fn === 8) { if (!keyReady()) return machine.block(2); cpu.al = readKey(); } break; }
       case 0x0e: cpu.al = 1; break;                                  // select disk → 1 drive
+      case 0x0f: case 0x10: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
+      case 0x21: case 0x22: case 0x23: case 0x24: case 0x27: case 0x28: fcbCall(cpu, cpu.ah); break;
       case 0x19: cpu.al = 2; break;                                  // current drive = C
       case 0x1a: dos.dta = cpu.base[DS] + (cpu.dx & 0xffff); break;  // set DTA
       // Set/get vector. For a DPMI client running in protected mode these address the client's

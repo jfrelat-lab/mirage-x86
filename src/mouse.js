@@ -43,7 +43,7 @@ export function installMouse(machine) {
   // ---- INT 33h service ----
   machine.hookInterrupt(0x33, (cpu) => {
     switch (cpu.ax & 0xffff) {
-      case 0x0000: reset(); cpu.ax = 0xffff; cpu.bx = 2; break;                 // reset + detect (present, 2 buttons)
+      case 0x0000: reset(); st.claimed = true; cpu.ax = 0xffff; cpu.bx = 2; break;                 // reset + detect (present, 2 buttons)
       case 0x0001: st.visible++; break;                                         // show cursor
       case 0x0002: st.visible--; break;                                         // hide cursor
       case 0x0003: cpu.cx = st.x & 0xffff; cpu.dx = st.y & 0xffff; cpu.bx = st.buttons; break;               // get position + buttons

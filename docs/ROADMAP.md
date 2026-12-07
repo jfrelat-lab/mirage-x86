@@ -45,19 +45,17 @@ Rule for all of them: a change that speeds up the paged systems must not slow th
 
 | Item | Effort |
 |---|---|
-| Extended (E0h) scancodes for the arrow and navigation keys | S |
 | Heretic on its own extender, without our DPMI host | M |
 | Quake, pixel for pixel against DOSBox-X | M |
 | More demos and games as test candidates; re-run the titles marked *Unknown* in COMPATIBILITY.md | M |
-| The FCB file calls of INT 21h; the two failing checks of `tools/test-dos-api.js` | S |
+| Text-mode software with a mouse, as test candidates: Norton Commander (its panels, the INT 33h mouse in text mode, the text layer stepping aside), then Volkov Commander and DOS Navigator | S |
 | **Kept moments (snapshots)**: a running machine saved in the browser and started again from there -- a demo's precalculation, a game's loading, an interpreter's start-up done once. ✅ The engine (`src/snapshot.js`): the machine's data graph (registers, memory, devices, the DOS player's shell), shared objects and cycles kept, restored IN PLACE into a machine built afresh so its installers' closures see it; what closures keep in their own variables declared with `snapHook`; packed (gzip). `tools/snapcheck.mjs` checks the golden set and games against the uninterrupted machine, exact under `MIRAGE_MAXOPS=1` (42 of 42, DOOM after 160 M instructions; otherwise a timer-reading program's timeline moves with its translations made again). ✅ DOS player: Keep and Forget, one moment per title in Cache Storage. ✅ MIRAGE-LINUX: its kernel's state kept on `lx` (free frames, futexes, ptys, removed paths) or by hook (the console's keyboard); the page's clock goes on from the moment; Keep and Forget per image (`tools/linux/snapcheck.mjs` types before and after). ✅ Compact: a buffer packed as its non-zero 4 KiB pages; frames zeroed when given back; an image's files the program only read kept by path, and memory's pages that copy one of their pages kept as that page (BusyBox's shell: 7.4 MB → 79 KB). To do: an HLE library's state (the GL intros), MIRAGE-WIN32 (waveOut's position; Direct3D/OpenGL state read back from WebGL), an image declaring the moment to keep (after its precalculation), a moment shared as a file | L |
 
 ## Exchanges with the host
 
 | Item | Effort |
 |---|---|
-| Drop files into C:, download what a program wrote | S |
-| Paste text as keystrokes, copy text off a text screen | S |
+| **A host folder as C:** (File System Access API, Chrome and Edge): a game's saves land in a real folder, no download step; elsewhere a C: explorer beside the screen (list, drop in, download, delete). Replaces the SAVE button | M |
 | A floppy or CD image built from dropped files | M |
 | Read and write the hard-disk image from the page | M |
 | The network card with no cable, then a cable between two machines, then between distant players | L |
