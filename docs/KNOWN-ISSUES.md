@@ -10,12 +10,12 @@ is only suspected. What is planned about them is in [ROADMAP.md](ROADMAP.md); wh
 |---|---|
 | Sound | No Gravis Ultrasound. ADPCM and recording play silence. General MIDI plays through MIRAGE's own small synthesizer, not a Roland or Microsoft sound set: the notes are the program's, the timbres are approximations. |
 | A network card | Systems run without a network; QNX's demo disk stops asking for one. |
-| ACPI by default; sleep states | ACPI is an option (`acpi`, src/acpi.js): off, ReactOS (installed for an ACPI machine) stops in its kernel with "did NOT find RSDT". On, there is no MADT (no APIC: one processor, the 8259), no S1-S4 (a guest can only switch the machine off), and the reset register stops the machine instead of restarting it. Windows 2000/XP's ACPI HAL is untested: the Windows images at hand were installed with the standard HAL. |
+| ACPI by default; sleep states | ACPI is an option (`acpi`, src/acpi.js): off, ReactOS (installed for an ACPI machine) stops in its kernel with "did NOT find RSDT". On, there is a MADT only with the APICs (`apic`), no S1-S4 (a guest can only switch the machine off), and the reset register stops the machine instead of restarting it. Windows 2000/XP's ACPI HAL is untested: the Windows images at hand were installed with the standard HAL. |
 | A floppy *controller* | The BIOS serves drive A:, but a system that drives the controller itself cannot read a floppy. |
 | IDE bus-master DMA | The registers exist and move no data; disks and the CD-ROM are PIO only. |
 | SSE3 and later, FXSAVE, 64-bit mode | The profiles stop at a Pentium 4: MMX, SSE and SSE2 (`pentiummmx`, `pentium3`, `pentium4`). |
 | An 80-bit x87 | Floating point is IEEE double. Programs that depend on extended precision differ. |
-| USB, a local APIC, more than one processor | — |
+| USB, more than one processor; the APICs by default | The APICs (`apic`, src/apic.js) are an option, reached through paging only (every OS that uses them maps them first), with no TSC-deadline timer. |
 
 ## Systems that do not boot
 

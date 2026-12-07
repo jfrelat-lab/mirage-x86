@@ -5,8 +5,9 @@
 //
 // Optional: `installBIOS(machine, { acpi: true })`, MIRAGE_ACPI=1 in the tools, `?acpi=1` on boot.html.
 // Off, nothing here exists and the machine is the one every image has always booted on. On, it brings
-// the PCI bus with it (src/pci.js), as QEMU's -M pc always has both. No APIC, so no MADT: uniprocessor,
-// interrupts through the 8259 pair.
+// the PCI bus with it (src/pci.js), as QEMU's -M pc always has both. Uniprocessor; with the APICs
+// (src/apic.js, `apic: true`) a MADT says where they are, otherwise there is none and interrupts go
+// through the 8259 pair.
 //
 // The reference is QEMU 11.1 -M pc with SeaBIOS, read with tools/acpidump.asm and compared with
 // tools/acpi-compare.mjs; the DSDT is checked with `iasl -d` (tools/acpi-iasl.sh). The design and
@@ -246,10 +247,26 @@ export function dsdt({ memLo, serial }) {
 }
 
 /**
+ * The MADT (ACPI 2.0 §5.2.10.4), as SeaBIOS writes it for one CPU: the local APIC, the I/O APIC with
+ * global interrupts from 0, the PIT's IRQ 0 on GSI 2, the SCI level-triggered and active high, and
+ * LINT1 as the NMI. PCAT_COMPAT: the 8259 pair is there too.
+ */
+export function madt() {
+  const entries = flat([
+    [0, 8, 0, 0, le(1, 4)],                                       // processor 0, APIC ID 0, enabled
+    [1, 12, 0, 0, le(0xfec00000, 4), le(0, 4)],                   // I/O APIC 0
+    [2, 10, 0, 0, le(2, 4), le(0, 2)],                            // ISA IRQ 0 -> GSI 2, bus-conforming
+    [2, 10, 0, SCI_IRQ, le(SCI_IRQ, 4), le(0x000d, 2)],          // the SCI: level, active high
+    [4, 6, 0xff, le(0, 2), 1],                                    // every processor's LINT1 is NMI
+  ]);
+  return table('APIC', 1, flat([le(0xfee00000, 4), le(1, 4), entries]));
+}
+
+/**
  * Every table, laid out from `base` (64-byte aligned): FACS, DSDT, FADT, RSDT, XSDT; and the RSDP.
  * Returns { blobs: [[address, bytes]...], rsdp, addr: {FACS, DSDT, FACP, RSDT, XSDT} }.
  */
-export function buildTables({ base, memLo, serial }) {
+export function buildTables({ base, memLo, serial, apic }) {
   const addr = {}, blobs = [];
   let at = base;
   const place = (sig, bytes) => { addr[sig] = at; blobs.push([at, bytes]); at = (at + bytes.length + 15) & ~15; };
@@ -257,8 +274,10 @@ export function buildTables({ base, memLo, serial }) {
   const d = dsdt({ memLo, serial });
   place('DSDT', d);
   place('FACP', fadt(addr.FACS, addr.DSDT));
-  place('RSDT', table('RSDT', 1, le(addr.FACP, 4)));
-  place('XSDT', table('XSDT', 1, le(addr.FACP, 8)));
+  if (apic) place('APIC', madt());
+  const list = apic ? [addr.FACP, addr.APIC] : [addr.FACP];
+  place('RSDT', table('RSDT', 1, flat(list.map((a) => le(a, 4)))));
+  place('XSDT', table('XSDT', 1, flat(list.map((a) => le(a, 8)))));
   if (at > base + ACPI_BYTES) throw new Error('ACPI tables overflow their region');
   const rsdp = flat([ascii('RSD PTR '), 0, ascii(OEM_ID.padEnd(6)), 2, le(addr.RSDT, 4), le(36, 4), le(addr.XSDT, 8), 0, 0, 0, 0]);
   const sum = (n) => rsdp.slice(0, n).reduce((s, x) => s + x, 0) & 0xff;
@@ -278,7 +297,7 @@ export function installACPI(machine) {
   const fb = machine.vbeFbBase >>> 0;
   const top = fb && fb < RAM ? fb : RAM;
   const base = (top - ACPI_BYTES) & ~0xffff;
-  const { blobs, rsdp, addr } = buildTables({ base, memLo: top, serial: !!machine.serial });
+  const { blobs, rsdp, addr } = buildTables({ base, memLo: top, serial: !!machine.serial, apic: !!machine.lapic });
   for (const [a, bytes] of blobs) mem.u8.set(bytes, a);
   mem.u8.set(rsdp, RSDP_ADDR);
 

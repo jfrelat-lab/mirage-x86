@@ -747,6 +747,8 @@ export class Machine {
   tickTimer(force = false) {
     // Only to reproduce ROADMAP F8 (our DPMI host answering under a booted kernel): see reclaimVector.
     if (this.reclaimMultiplex) this.reclaimVector(0x2f);
+    // An I/O APIC that has the PIT's pin unmasked takes the tick for the local APIC (src/apic.js).
+    if (this.ioapic && this.ioapic.take(0)) { this.timerLatched = false; return; }
     // With IF clear the tick is not LOST: IRQ0 stays requested in the PIC until something lets it
     // in. On a PC the thing that lets it in is often a BIOS service — see biosIrqWindow. `force`
     // is that window.
@@ -765,7 +767,8 @@ export class Machine {
     const pic = this.pic;
     if (pic) {
       pic.raise(0);
-      if (pic.pending() !== 0) return;        // masked, or an ISR of equal/higher priority is open
+      if (pic.pending() !== 0 || this.picCut) return;   // masked, an ISR of equal/higher priority is open,
+                                              // or the local APIC no longer passes the 8259 through
       pic.acknowledge();                      // clears IRR bit 0, sets ISR bit 0
     }
     this.cpu.halted = false;                  // the timer IRQ wakes a HLT even with the BIOS-default
@@ -832,7 +835,7 @@ export class Machine {
   serviceTimer(force = false) {
     if (this.cpu.cycles - this.nextTimerCycle > 8 * this.pitReload) this.nextTimerCycle = this.cpu.cycles;
     this.nextTimerCycle += this.pitReload;
-    this.cpu.deadline = this.nextTimerCycle;   // a running tier-2 region bails here to let the next tick fire
+    this.cpu.deadline = this.lapic ? Math.min(this.nextTimerCycle, this.devDeadline) : this.nextTimerCycle;   // a running tier-2 region bails here to let the next tick fire
     this.tickTimer(force);
   }
 
@@ -883,7 +886,7 @@ export class Machine {
     const floor = (typeof process !== 'undefined' && process.env && +process.env.MIRAGE_PITFLOOR) || (this.pitBase >> 6);
     this.pitReload = Math.max(floor, r);
     this.nextTimerCycle = this.cpu.cycles + this.pitReload;
-    this.cpu.deadline = this.nextTimerCycle;
+    this.cpu.deadline = this.lapic ? Math.min(this.nextTimerCycle, this.devDeadline) : this.nextTimerCycle;
     this.rearm();
   }
 
@@ -922,11 +925,12 @@ export class Machine {
 
   /** Raise IRQ1 (keyboard) into a guest-installed INT 9 handler, if any. */
   raiseKeyboardIRQ() {
+    if (this.ioapic && this.ioapic.take(1)) return true;
     if (!(this.cpu.flags & IF)) return false;
     const pic = this.pic;
     if (pic) {
       pic.raise(1);
-      if (pic.pending() !== 1) return false;  // masked, or a higher-priority ISR is still open
+      if (pic.pending() !== 1 || this.picCut) return false;  // masked, or a higher-priority ISR is still open
     }
     if (this.dpmiIrq(9, pic)) return true;
     // In protected mode — V86 included — through the IDT, like IRQ0 and IRQ12. There was no such
@@ -957,6 +961,7 @@ export class Machine {
   serviceHwInts() {
     if (!this.hwIrqPending || !(this.cpu.flags & IF)) return;
     this.hwIrqPending = false;
+    if (this.lapic) this.lapic.deliver();                            // src/apic.js: its IRR first
     if (this.timerLatched && !this.timerAuto) this.tickTimer();      // a tick that came while IF was clear
     // Two sources share the guard. Raising IRQ1 for a mouse packet delivered the keyboard ISR a
     // stale scancode, so each is raised only for itself.
@@ -980,7 +985,7 @@ export class Machine {
    */
   drainPIC() {
     const cpu = this.cpu, pic = this.pic;
-    if (!pic || !(cpu.flags & IF) || !(cpu.cr0 & 1) || (this.dpmi && this.dpmi.active)) return;
+    if (!pic || this.picCut || !(cpu.flags & IF) || !(cpu.cr0 & 1) || (this.dpmi && this.dpmi.active)) return;
     const irq = pic.pending();
     if (irq < 0) return;
     const vec = pic.acknowledge();
@@ -999,8 +1004,12 @@ export class Machine {
   /** A device event due at a CYCLE count, checked by the run loop at every block boundary with IF set
    *  — the Sound Blaster's end of block, which a driver probing for its IRQ waits a few ms for. Each
    *  device re-arms devDeadline in its own poll. */
-  armDevice(cycle) { if (cycle < this.devDeadline) this.devDeadline = cycle; if (cycle < this.nextEvent) this.nextEvent = cycle; }
-  serviceDevices() { this.devDeadline = Infinity; if (this.sbPoll) this.sbPoll(); }
+  armDevice(cycle) {
+    if (cycle < this.devDeadline) this.devDeadline = cycle;
+    if (cycle < this.nextEvent) this.nextEvent = cycle;
+    if (this.lapic && cycle < this.cpu.deadline) this.cpu.deadline = cycle;   // its timer ends a tier-2 region too
+  }
+  serviceDevices() { this.devDeadline = Infinity; if (this.sbPoll) this.sbPoll(); if (this.lapicPoll) this.lapicPoll(); }
   /** nextEvent: the earliest of the next PIT tick (headless) and the next device event, which the run
    *  loop compares cpu.cycles with once per block. Recomputed whenever either moves. */
   rearm() { this.nextEvent = Math.min(this.timerAuto ? this.nextTimerCycle : Infinity, this.devDeadline); }
@@ -1013,10 +1022,11 @@ export class Machine {
   lowerIRQ(n) { this.irqPendingMask &= ~(1 << n); if (this.pic) this.pic.lower(n); }
   deliverIRQ(n) {
     const cpu = this.cpu, pic = this.pic;
+    if (this.ioapic && this.ioapic.take(n)) return true;
     if (!(cpu.flags & IF)) return false;
     if (pic) {
       pic.raise(n);
-      if (pic.pending() !== n) return false;          // masked, or a higher-priority ISR is still open
+      if (pic.pending() !== n || this.picCut) return false;   // masked, or a higher-priority ISR is still open
       pic.acknowledge();
     }
     cpu.halted = false;
@@ -1052,10 +1062,11 @@ export class Machine {
    *  false when the PIC will not take it yet; the packet stays pending. */
   raiseMouseIRQ() {
     const cpu = this.cpu, pic = this.pic;
+    if (this.ioapic && this.ioapic.take(12)) { this.mouseIrqPending = false; return true; }
     if (!(cpu.flags & IF)) return false;
     if (pic) {
       pic.raise(12);
-      if (pic.pending() !== 12) return false;   // masked, or a higher-priority ISR is still open
+      if (pic.pending() !== 12 || this.picCut) return false;   // masked, or a higher-priority ISR is still open
       pic.acknowledge();
     }
     this.mouseIrqPending = false;
@@ -1084,9 +1095,19 @@ export class Machine {
     // would deadlock: advance to the next timer deadline and deliver the tick to wake it. (The
     // browser path uses wall-clock tickTimer instead.) Moktar's GAME.TDT does STI;HLT between
     // its decryption passes; without this it never resumes headless.
-    if (this.cpu.halted && this.timerAuto && (this.cpu.flags & IF)) {
-      if (this.cpu.cycles < this.nextTimerCycle) this.cpu.cycles = this.nextTimerCycle;
-      this.serviceTimer();                       // fires INT 8; tickTimer clears cpu.halted
+    if (this.cpu.halted && (this.timerAuto || (this.lapic && this.devDeadline !== Infinity)) && (this.cpu.flags & IF)) {
+      if (this.lapic) {
+        // With a local APIC the next event may be its timer rather than the PIT (src/apic.js). Its
+        // timer counts guest cycles, which a halted CPU does not make: in the page too (no timerAuto)
+        // a HLT skips to it, or an OS that stopped the PIT for it would never wake.
+        const t = Math.min(this.nextTimerCycle, this.devDeadline);
+        if (this.cpu.cycles < t) this.cpu.cycles = t;
+        this.serviceEvents();
+        if (this.hwIrqPending) this.serviceHwInts();
+      } else {
+        if (this.cpu.cycles < this.nextTimerCycle) this.cpu.cycles = this.nextTimerCycle;
+        this.serviceTimer();                     // fires INT 8; tickTimer clears cpu.halted
+      }
     }
     if (this.rtcPoll) this.rtcPoll();          // the RTC's periodic interrupt (src/rtc.js)
     if (this.sbPoll) this.sbPoll();            // the Sound Blaster plays what DMA has for it (src/sb.js)

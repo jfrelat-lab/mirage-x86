@@ -69,7 +69,7 @@ export function installFPU(cpu) {
     // A page an access has reached is filled in the recompiler's fast table (memory.js _afterAccess),
     // as an integer access does: a page only floats are read from -- Warcraft III's vertices -- stayed
     // on this path after every CR3 load otherwise, a translation and an array per load.
-    if ((a & 0xfff) + len <= 0x1000) { const t = mem.xlat(a, false); if (t >= 0) mem._afterAccess(a >>> 12); return [dv, t]; }
+    if ((a & 0xfff) + len <= 0x1000) { const t = mem.xlat(a, false); if (t >= 0) mem._afterAccess(a >>> 12); if (t !== -2) return [dv, t]; }   // -2: a device page (memory.js mmio), byte by byte
     for (let i = 0; i < len; i++) pscratch.setUint8(i, mem.r8((a + i) >>> 0));
     return [pscratch, 0];
   };
@@ -78,6 +78,7 @@ export function installFPU(cpu) {
     const mem = cpu.mem; a >>>= 0;
     if ((a & 0xfff) + len <= 0x1000) {
       const t = mem.xlat(a, true);
+      if (t === -2) { fill(pscratch, 0); for (let i = 0; i < len; i++) mem.w8((a + i) >>> 0, pscratch.getUint8(i)); return; }
       fill(dv, t);
       if (t >= 0) mem._afterAccess(a >>> 12);
       if (mem.codePage[a >>> 12]) mem._dirty(a, len);

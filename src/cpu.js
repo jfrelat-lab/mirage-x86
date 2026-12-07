@@ -355,8 +355,8 @@ export class CPU {
    * (CMOVcc, FCMOVcc, FCOMI). Nothing else. In particular SSE is NOT claimed although src/sse.js
    * exists: it implements the sixteen instructions one 1K intro uses, and a guest that read an SSE
    * bit here would be entitled to the whole extension. MMX (23) on the 'pentiummmx' profile only,
-   * whose whole instruction set src/mmx.js has (the Pentium Pro has none). No SEP, no PGE, no MTRR,
-   * no APIC.
+   * whose whole instruction set src/mmx.js has (the Pentium Pro has none). No SEP, no PGE, no MTRR;
+   * APIC (9) only on a machine with one (src/apic.js).
    *
    * The vendor string is not a copy of anyone's. Claiming GenuineIntel would route a guest down a
    * path chosen for a chip we are not, and an unknown vendor is a truthful answer that software is
@@ -387,7 +387,7 @@ export class CPU {
       this.reg[1] = 0;                                   // ECX: none of the later extensions
       // EDX: FPU (0), PSE (3), TSC (4), CX8 (8); on a P6 also MSR (5) and CMOV (15); MMX (23), SSE (25),
       // SSE2 (26) as the profile has them.
-      this.reg[2] = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 8) | (P.p6 ? (1 << 5) | (1 << 15) : 0) | (P.mmx ? 1 << 23 : 0) | (P.sse ? 1 << 25 : 0) | (P.sse2 ? 1 << 26 : 0);
+      this.reg[2] = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 8) | (P.p6 ? (1 << 5) | (1 << 15) : 0) | (P.mmx ? 1 << 23 : 0) | (P.sse ? 1 << 25 : 0) | (P.sse2 ? 1 << 26 : 0) | (this.lapic ? 1 << 9 : 0);   // APIC: src/apic.js
       return;
     }
     if (leaf === 2 && P.p6) {                            // cache and TLB descriptors, a Pentium Pro's:
@@ -417,7 +417,8 @@ export class CPU {
    * registers a guest reads on a Pentium Pro that advertises nothing optional:
    *   10h  the time-stamp counter, what RDTSC reads (a write is ignored: the counter is the cycle count)
    *   17h  platform ID, 8Bh  microcode revision — zero: none loaded
-   *   1Bh  APIC base — zero: no local APIC (CPUID says so too)
+   *   1Bh  APIC base — zero: no local APIC (CPUID says so too); with src/apic.js, FEE00900h (BSP,
+   *        enabled), and a write's bit 11 turns it off
    *   2Ah  power-on configuration — zero
    *   79h  BIOS update trigger, write-only: a write is taken and no update is applied, so 8Bh still
    *        reads zero. Windows 2000's update.sys carries a Pentium Pro microcode update for our
@@ -430,6 +431,7 @@ export class CPU {
     if (this.cpl !== 0 || (this.flags & 0x20000)) { this.raise(13, 0); return false; }
     const n = this.reg[1] >>> 0;
     if (n === 0x10) { this.reg[0] = this.cycles >>> 0; this.reg[2] = Math.floor(this.cycles / 4294967296) >>> 0; return true; }
+    if (n === 0x1b && this.lapic) { this.reg[0] = this.lapic.msr(); this.reg[2] = 0; return true; }   // src/apic.js
     if (n === 0x17 || n === 0x1b || n === 0x2a || n === 0x8b) { this.reg[0] = 0; this.reg[2] = 0; return true; }
     if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.reg[0] = this.efer | (this.lma ? 0x400 : 0); this.reg[2] = 0; return true; }
     this.raise(13, 0); return false;
@@ -437,6 +439,7 @@ export class CPU {
   wrmsr() {
     if (this.cpl !== 0 || (this.flags & 0x20000)) { this.raise(13, 0); return false; }
     const n = this.reg[1] >>> 0;
+    if (n === 0x1b && this.lapic) { this.lapic.setMsr(this.reg[0]); return true; }
     if (n === 0x10 || n === 0x17 || n === 0x1b || n === 0x2a || n === 0x79 || n === 0x8b) return true;   // writes ignored
     // EFER (x86-64 profile): SCE, LME, NXE kept; LMA is the processor's, read-only.
     if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.efer = this.reg[0] & 0x901; return true; }

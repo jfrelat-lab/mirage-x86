@@ -10,7 +10,7 @@ Effort: **S** a few hours, **M** a day or two, **L** more; ✅ done, 🔶 partly
 
 | Item | Effort |
 |---|---|
-| 🔶 ACPI (option `acpi`, 2026-12-06: the tables, the PIIX4 power-management function, power-off): Windows 2000/XP's ACPI HAL is untested for want of an image installed with it; a local APIC and I/O APIC with a MADT; sleep states | M |
+| 🔶 ACPI (option `acpi`, 2026-12-06: the tables, the PIIX4 power-management function, power-off): Windows 2000/XP's ACPI HAL is untested for want of an image installed with it; ✅ a local APIC and I/O APIC with a MADT (option `apic`, 2026-12-07: Linux 4.16 runs on them); sleep states | M |
 | Optional: a cycle rate per CPU profile in turbo and headless runs, where a guest second is 3.32 M instructions whatever the profile. Not a fidelity gap: in real time MIRAGE runs as fast as the host, as QEMU and v86 do, and DOSBox-X's fixed cycles and QEMU's `-icount` do not follow the CPU model either. It would move every headless measurement, goldens included | S |
 | Haiku: no desktop after its boot splash (all seven icons lit) | M |
 | Try Alpine Linux (i686), Damn Small Linux's desktop, a full FreeDOS install | S each |

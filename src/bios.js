@@ -14,6 +14,7 @@ import { installDisk } from './disk.js';
 import { installIDE } from './ide.js';
 import { installPCI } from './pci.js';
 import { installACPI } from './acpi.js';
+import { installAPIC } from './apic.js';
 import { installUART } from './uart.js';
 import { installDISPI } from './dispi.js';
 import { installCirrus } from './cirrus.js';
@@ -1466,7 +1467,10 @@ export function installBIOS(machine, opts = {}) {
   machine.vgaKind = vgaKind;
   // ACPI (src/acpi.js): off unless asked for — `acpi: true`, or MIRAGE_ACPI=1 — and it brings the PCI
   // bus, which its tables describe and its power-management function sits on, as QEMU's -M pc does.
-  const acpiOn = opts.acpi ?? (typeof process !== 'undefined' && !!process.env && process.env.MIRAGE_ACPI === '1');
+  // The APICs (src/apic.js) likewise, `apic: true` or MIRAGE_APIC=1; they bring ACPI, whose MADT is
+  // how an OS finds them.
+  const apicOn = opts.apic ?? (typeof process !== 'undefined' && !!process.env && process.env.MIRAGE_APIC === '1');
+  const acpiOn = (opts.acpi ?? (typeof process !== 'undefined' && !!process.env && process.env.MIRAGE_ACPI === '1')) || apicOn;
   const pciOn = (opts.pci ?? (pciEnv || vgaKind === 'cirrus')) || acpiOn;
   if (pciOn) installPCI(machine);   // after installRTC: it wraps INT 1Ah for AH=B1h
   // The display at 02.0 is QEMU's 1234:1111, and drivers that find it program it through its DISPI
@@ -1478,6 +1482,7 @@ export function installBIOS(machine, opts = {}) {
   // "no serial ports", and DOS programs that probe them rely on it. `serial: true` or MIRAGE_SERIAL=1.
   const serialEnv = typeof process !== 'undefined' && process.env && process.env.MIRAGE_SERIAL === '1';
   if (opts.serial ?? serialEnv) installUART(machine);
+  if (apicOn) installAPIC(machine);   // before ACPI, whose MADT describes it
   if (acpiOn) installACPI(machine);   // after the UART (COM1 in its DSDT) and the bus
   if (opts.xms !== false) installXMS(machine);   // XMS driver (extended memory above 1 MiB via INT 2Fh + f000:0100 entry)
   if (machine.xms) machine.xms.max = Math.min(machine.xms.max, VBE_FB_LIN);   // keep XMS out of the framebuffer

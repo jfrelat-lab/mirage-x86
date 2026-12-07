@@ -680,6 +680,45 @@ await (async () => { const { walkAML, resources } = await import('./acpi-compare
   cpu.flags |= 0x200; cpu.halted = false; out(0x604, 2, 0x2000 | (0 << 10));
   eq('...SLP_TYP 0 with SLP_EN switches the machine off: halted, interrupts off', [mc.acpi.off, cpu.halted, cpu.flags & 0x200].join(), 'S5,true,0'); })();
 
+// ---- the APICs (src/apic.js): a local APIC and an I/O APIC, the MADT, reached through paging -------
+// Off by default; with `apic: true` SeaBIOS's hand-off under QEMU -M pc. Linux 4.16 programs both
+// (its timer on the local APIC, every IRQ through the I/O APIC) and boots to its shell.
+await (async () => {
+  const cpuid1 = (m) => { m.cpu.reg[0] = 1; m.cpu.cpuid(); return (m.cpu.reg[2] >>> 9) & 1; };
+  const msr1b = (m) => { m.cpu.reg[1] = 0x1b; m.cpu.rdmsr(); return (m.cpu.reg[0] >>> 0).toString(16); };
+  const plain = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(plain, { pci: true });
+  eq('APICs off unless asked for: CPUID says none, MSR 1Bh reads 0, no device window', [cpuid1(plain), msr1b(plain), plain.mem.mmio].join(), '0,0,');
+  const mc = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(mc, { apic: true }); const cpu = mc.cpu, m = mc.mem, u8 = m.u8;
+  eq('...on: CPUID leaf 1 EDX bit 9, IA32_APIC_BASE FEE00900h (BSP, enabled), and ACPI with it', [cpuid1(mc), msr1b(mc), !!mc.acpi].join(), '1,fee00900,true');
+  const r32 = (a) => (u8[a] | (u8[a + 1] << 8) | (u8[a + 2] << 16) | (u8[a + 3] << 24)) >>> 0, sig = (a) => String.fromCharCode(...u8.subarray(a, a + 4));
+  const rsdt = r32(0xfd100 + 16), tables = [r32(rsdt + 36), r32(rsdt + 40)], madt = tables[1];
+  const sum = u8.subarray(madt, madt + r32(madt + 4)).reduce((s, x) => (s + x) & 0xff, 0);
+  const ents = []; for (let a = madt + 44; a < madt + r32(madt + 4); a += u8[a + 1]) ents.push([...u8.subarray(a, a + u8[a + 1])].map((x) => x.toString(16)).join(' '));
+  eq('...the RSDT lists the FADT and a MADT that checksums; local APIC at FEE00000h, PCAT_COMPAT', [tables.map(sig).join('+'), sum, r32(madt + 36).toString(16), r32(madt + 40)].join(), 'FACP+APIC,0,fee00000,1');
+  eq('...its entries: CPU 0, the I/O APIC at FEC00000h, IRQ 0 on GSI 2, the SCI level/high, LINT1 NMI', ents.join(' | '),
+    '0 8 0 0 1 0 0 0 | 1 c 0 0 0 0 c0 fe 0 0 0 0 | 2 a 0 0 2 0 0 0 0 0 | 2 a 0 9 9 0 0 0 d 0 | 4 6 ff 0 0 1');
+  // Paging on, with FEC00000h-FEFFFFFFh mapped by one 4 MiB page: the registers answer there.
+  m.setA20(true); m.dv.setUint32(0x10000, 0x83, true); m.dv.setUint32(0x10000 + 0x3fb * 4, (0xfec00000 | 0x83) >>> 0, true);
+  cpu.cr3 = 0x10000; cpu.cr4 |= 0x10; cpu.cr0 = (cpu.cr0 | 0x80000001) >>> 0; m.rebuildPageTables();
+  const L = (o) => m.r32((0xfee00000 + o) >>> 0).toString(16), LW = (o, v) => m.w32((0xfee00000 + o) >>> 0, v);
+  const IO = (i) => { m.w32(0xfec00000, i); return m.r32(0xfec00010).toString(16); }, IOW = (i, v) => { m.w32(0xfec00000, i); m.w32(0xfec00010, v); };
+  eq('...the local APIC through paging: version 50014h, SVR 1FFh, LINT0 ExtINT, LINT1 NMI, timer masked', [L(0x30), L(0xf0), L(0x350), L(0x360), L(0x320)].join(), '50014,1ff,700,400,10000');
+  eq('...the I/O APIC: 24 entries, version 20h; every pin masked; the 8259 passes through LINT0', [IO(1), IO(0x10 + 2 * 2), !!mc.picCut].join(), '170020,10000,false');
+  // The PIT's tick, once pin 2 is unmasked, goes to the local APIC and not to the 8259.
+  IOW(0x10 + 2 * 2, 0x31); mc.pic.master.irr = 0; mc.tickTimer();
+  eq('...pin 2 unmasked (vector 31h): a PIT tick is pending at 31h in the local APIC, not in the 8259', [mc.lapic.pendingVector().toString(16), mc.pic.master.irr & 1].join(), '31,0');
+  LW(0x80, 0x50); cpu.flags |= 0x200;
+  eq('...TPR 50h holds vector 31h back; PPR reads 50h', [mc.lapic.deliver(), L(0xa0), mc.lapic.pendingVector().toString(16)].join(), 'false,50,31');
+  LW(0x350, 0x10700);
+  eq('...masking LINT0 cuts the 8259 off', !!mc.picCut, true);
+  IOW(0x10 + 2 * 9, 0x8039); mc.ioapic.take(9);
+  eq('...a level pin (the SCI): taken once, its remote IRR then holds the next until an EOI', [(mc.ioapic.entry(9)[0] >> 14) & 1, mc.ioapic.take(9)].join(), '1,true');
+  // The timer: one-shot, divide by 1, 1000 bus clocks of one guest cycle each.
+  LW(0x3e0, 0xb); LW(0x320, 0x42); const c0 = cpu.cycles; LW(0x380, 1000); cpu.cycles = c0 + 400;
+  const mid = L(0x390); cpu.cycles = c0 + 1000; mc.serviceDevices();
+  eq('...the timer counts down one per cycle and, at zero, requests its vector (42h, above 39h and 31h)', [mid, L(0x390), mc.lapic.pendingVector().toString(16)].join(), '258,0,42');
+})();
+
 // ---- VBE 4F02h with a standard VGA mode number --------------------------------------------------
 // VBE 2.0 §4.5 lets 4F02h set modes below 100h, and SeaVGABIOS does; Windows NT 3.51's video
 // miniport resets the screen with 4F02h BX=0003h and got 014Fh here.

@@ -758,7 +758,7 @@ export class Recompiler {
     // A tier-2 region runs its loop internally without re-entering this dispatch loop, so it must
     // bail when a PIT tick comes due (else a timer-delay loop promoted to a region spins forever,
     // never letting INT 8 advance the counter it waits on). cpu.deadline is that bail threshold.
-    cpu.deadline = machine.timerAuto ? machine.nextTimerCycle : Infinity;
+    cpu.deadline = machine.timerAuto ? (machine.lapic ? Math.min(machine.nextTimerCycle, machine.devDeadline) : machine.nextTimerCycle) : (machine.lapic ? machine.devDeadline : Infinity);
     machine.rearm();
     let n = 0;
     try {
