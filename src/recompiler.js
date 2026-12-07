@@ -176,6 +176,7 @@ const NOSIDEEXIT = typeof process !== 'undefined' && !!(process.env && process.e
 const NOSKIP = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSKIP);
 // MIRAGE_NOMEMO=1: no translation memo across reset() (see _memoGet).
 const NOMEMO = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOMEMO);
+const NOCOUNT = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOCOUNT === '1');   // see _countLoop
 // The memo is bounded by the source it holds, as the code cache is: each entry keeps its compiled
 // function, which V8 charges at about eight times the source. Bounded by count (200 000 blocks), it
 // held 1.3 GB once paged blocks grew (followed jumps and calls, 2e0bb67): Linux 3.x, TinyCore and
@@ -363,7 +364,7 @@ export class Recompiler {
     this.heat = new Map();         // lin -> exec count (for the JIT heatmap)
     this.profiling = false;        // gate heat tracking off the hot path
     this.realChain = !NOREALCHAIN; // chained blocks without paging (translate): MIRAGE_NOREALCHAIN=1, or false here
-    this.stats = { compiles: 0, exec: 0, invalidations: 0, t2compiles: 0, t2evicts: 0, flushes: 0, derailBlocks: 0, memoHits: 0 };
+    this.stats = { compiles: 0, exec: 0, invalidations: 0, t2compiles: 0, t2evicts: 0, flushes: 0, derailBlocks: 0, memoHits: 0, countSkipped: 0 };
     // The translation memo: blocks kept across reset() under paging, by where they start and in what
     // mode, each with the bytes it was translated from. An exec drops the block cache (another program
     // at the same addresses), but the next exec of the SAME program finds its bytes again: make runs
@@ -907,6 +908,7 @@ export class Recompiler {
       if (memoKey !== null && !blk.vol && !this._udSeen) this._memoPut(memoKey, blk);
     }
     blk.epoch = this.epoch;
+    if (blk.count === 4 && blk.countLoop === undefined && !NOCOUNT) this._countLoop(lin, blk);
     if (this.pagedMode) { blk.ph0 = this._frame(blk.linStart); blk.ph1 = this._frame(blk.linEnd - 1); }
     if (this.banksUsed) blk.snap = this._bytes(blk.linStart, blk.linEnd);
     // A block this long was produced by bytes that never branch, and the commonest such byte is 0x00
@@ -930,6 +932,46 @@ export class Recompiler {
     this.codeBytes += blk.bodyLen || 0;
     this.stats.compiles++;
     return blk;
+  }
+
+  /**
+   * A COUNTING LOOP, run in one go: a block that is exactly
+   *     inc dword [X]; mov eax,[X]; cmp eax,K; jbe <itself>
+   * in 32-bit code. Plan 9's genrandom kernel process is this loop (count to 100000, then see
+   * whether the entropy ring needs more; the clock interrupt turns each count into a byte), and a
+   * boot that waits for entropy spent about 60% of its host time in it, one iteration a block.
+   * Here the iterations up to the next event (a PIT tick, a device's, the tier-2 deadline) are done
+   * at once: the counter gets its final value, cpu.cycles what they would have cost, and the LAST
+   * iteration still runs as translated, so EAX, the flags and EIP are its own. Nothing can see the
+   * difference: interrupts only arrive at events, and the loop touches nothing else. Excluded from
+   * tier-2 regions (canFault), which would otherwise inline it. MIRAGE_NOCOUNT=1 turns it off.
+   */
+  _countLoop(lin, blk) {
+    blk.countLoop = false;
+    if (!this.cpu.csD || blk.linEnd - blk.linStart > 19) return;
+    const m = this.mem, b = [];
+    try { for (let i = 0; i < blk.linEnd - blk.linStart; i++) b.push(m.r8((lin + i) >>> 0)); } catch (e) { return; }
+    const d32 = (o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+    if (b[0] !== 0xff || b[1] !== 0x05) return;                       // inc dword [disp32]
+    const X = d32(2);
+    let o = 6;
+    if (b[o] === 0x8b && b[o + 1] === 0x05 && d32(o + 2) === X) o += 6;   // mov eax,[disp32]
+    else if (b[o] === 0xa1 && d32(o + 1) === X) o += 5;                 // mov eax,[moffs32]
+    else return;
+    if (b[o] !== 0x3d) return;                                          // cmp eax,imm32
+    const K = d32(o + 1); o += 5;
+    if (b[o] !== 0x76 || o + 2 !== b.length || o + 2 + ((b[o + 1] << 24) >> 24) !== 0) return;   // jbe back to the start
+    const inner = blk.fn, R = this;
+    blk.countLoop = true; blk.canFault = true;
+    blk.fn = function countLoop(cpu, bk) {
+      const M = R._machine, mem = M.mem, a = (cpu.base[DS] + X) >>> 0, w = (mem.r32(a) + 1) >>> 0;
+      if (w <= K) {
+        const left = K - w + 2;                                         // iterations still to run, this one included
+        const k = Math.min(left - 1, Math.floor((Math.min(M.nextEvent, cpu.deadline) - cpu.cycles) / 4) - 1);
+        if (k > 0) { mem.w32(a, (w - 1 + k) >>> 0); cpu.cycles += 4 * k; R.stats.countSkipped += k; }
+      }
+      inner(cpu, bk);
+    };
   }
 
   /** What a translation depends on besides its bytes: where it starts, the code size, real/V86 or
