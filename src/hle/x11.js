@@ -47,7 +47,6 @@ function fontDirs(lx) {
  */
 export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame = null, screen = [800, 600] } = {}) {
   const { installX11 } = await import('../../vendor/prism/src/env/x11.js');
-  const { keysymName } = await import('../../vendor/prism/src/env/x11-keymap.js');
   const m = guestMemory(lx, mem);
   const before = new Set(Object.keys(M.rt));
   let frames = 0;
@@ -101,34 +100,10 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
     return a.stubs.get(name);
   };
   const BLOCK = lx.BLOCK;
-  let pointerSet = false;
-  const placed = (w) => {
-    const at = !pointerSet && mouse && mouse.position ? mouse.position() : null;
-    if (at && w) { pointerSet = true; state.pointer.x = at.x; state.pointer.y = at.y; }
-    return w;
-  };
-  const keysymStrings = new WeakMap();
 
   const own = {
     // The Display's name: $DISPLAY's when the program passes none.
     XOpenDisplay: (name) => prism.XOpenDisplay(name || gstr(lx.getenv('DISPLAY') || ':0')),
-    // The pointer is where the page's is when the first window appears: that is no motion.
-    XCreateWindow: (...a) => placed(prism.XCreateWindow(...a)),
-    XCreateSimpleWindow: (...a) => placed(prism.XCreateSimpleWindow(...a)),
-    // A keysym's name, in the memory of the process that asks (PRISM keeps one copy, which a second
-    // process -- xmodmap -pke, then -pm -- would read in memory it does not have).
-    XKeysymToString: (ks) => {
-      const name = keysymName(ks >>> 0);
-      if (!name) return 0;
-      let c = keysymStrings.get(lx.pages);
-      if (!c) keysymStrings.set(lx.pages, c = new Map());
-      if (!c.has(name)) c.set(name, gstr(name));
-      return c.get(name);
-    },
-    // Xlib's XCheck*Event flush the requests first (_XEventsQueued, QueuedAfterFlush): what a client that
-    // draws and only checks for events (ico) has drawn is shown there.
-    ...Object.fromEntries(['XCheckWindowEvent', 'XCheckMaskEvent', 'XCheckTypedEvent', 'XCheckTypedWindowEvent', 'XCheckIfEvent']
-      .filter((n) => prism[n]).map((n) => [n, (d, ...a) => { prism.XFlush(d); return prism[n](d, ...a); }])),
     XGetAtomName: (d, atom) =>{ for (const [name, id] of state.atoms) if (id === atom) return gstr(name); return 0; },
     // XParseGeometry's "=WxH+X-Y": the mask of what it found (XValue 1, YValue 2, Width 4, Height 8, XNegative 16, YNegative 32).
     XParseGeometry: (spec, x, y, w, h) => {
