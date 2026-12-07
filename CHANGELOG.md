@@ -9,7 +9,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - DOS 1's file calls work, for the oldest programs that still use them.
 - The clock chip now ticks its once-a-second update and rings its alarm, which Linux's clock tool waits for.
 - A page address can set the machine's starting date and time with `?date=`.
-- Plan 9 now boots its kernel and mounts its disk.
+- Plan 9 boots to its shell.
+- The clock keeps running under systems that never call the BIOS timer, such as Plan 9 and Linux.
 
 ## 2026-12-06
 

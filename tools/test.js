@@ -924,6 +924,17 @@ await (async () => { const was = process.env.MIRAGE_RTC; process.env.MIRAGE_RTC 
   const r = (reg) => { mc.portWrite[0x70](0x70, 1, reg); return mc.portRead[0x71](0x71, 1) & 0xff; };
   eq('MIRAGE_RTC=2026-12-07T09:30: the chip reads 26-12-07 09:30 and century 20', [0x09, 0x08, 0x07, 0x04, 0x02, 0x32].map((i) => r(i).toString(16)).join(), '26,12,7,9,30,20'); })();
 
+// ---- a frozen BIOS tick: the chip runs on guest time when INT 8 no longer advances 0040:006C ----
+// A protected-mode system never runs the BIOS's INT 8: the chip read 08:00:30 for ever, and 9legacy's
+// timesync spun on port 71h waiting for its second to turn over.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc); const cpu = mc.cpu;
+  const r = (reg) => { mc.portWrite[0x70](0x70, 1, reg); return mc.portRead[0x71](0x71, 1) & 0xff; };
+  const sec = 18.2065 * mc.pitBase, s0 = r(0x00);
+  cpu.cycles += 3.5 * sec; const s1 = r(0x00);
+  const tick = mc.mem.r32(0x46c); mc.mem.w32(0x46c, tick + 1); const s2 = r(0x00);
+  const bcd = (b) => (b >> 4) * 10 + (b & 15);
+  eq('a frozen tick: 3.5 guest seconds later the seconds moved by 3, and do not go back when the tick moves', [bcd(s1) - bcd(s0), bcd(s2) - bcd(s0)].join(), '3,3'); })();
+
 // ---- the RTC's update cycle: UF once a second, UIE's IRQ 8, the alarm, and UIP before the edge ----
 // Linux's hwclock waits on the update interrupt (/dev/rtc), and --directisa polls UIP for its rising
 // edge: both waited for ever while UIP stayed clear and no update ever ended.

@@ -56,7 +56,7 @@ needs beyond the defaults (16 MiB, the `386` profile, no PCI).
 | | XCOM (a small graphical OS, `xcom144.img`) | 🟠 Starts | boots through its FreeDOS and HDPMI32 to a 640×480 screen that draws as noise, as on 2026-10-20; the desktop was seen in 2026-09 | — | 2026-11-05 |
 | <img src="compat/os-beos.png" width="160" alt=""> | BeOS 5 | 🟢 Plays | the desktop, Tracker and Deskbar (Enter at the partition menu) | 128 MiB, `586`, PCI | 2026-11-05 |
 | <img src="compat/os-reactos.png" width="160" alt=""> | ReactOS 0.4.15 | 🟠 Starts | its desktop wallpaper, the pointer and user-mode code running at 900 guest s, no taskbar yet; without ACPI it stopped in its kernel ("did NOT find RSDT") | 256 MiB, `pentiumpro`, ACPI | 2026-12-06 |
-| <img src="compat/os-plan9.png" width="160" alt=""> | Plan 9 (9legacy) | 🔴 Fails | the kernel boots, mounts its disk and stops at "kfs...gunzip..." | PCI | 2026-12-07 |
+| <img src="compat/os-plan9.png" width="160" alt=""> | Plan 9 (9legacy) | 🟢 Works | the `term%` shell in text mode (menu choice 4), as QEMU; 256 MB | PCI | 2026-12-07 |
 | <img src="compat/os-haiku.png" width="160" alt=""> | Haiku | 🟠 Starts | its boot splash with all seven icons lit (Enter at the Boot Manager), then no desktop after 900 guest s | 256 MiB, `pentiumpro`, PCI | 2026-11-05 |
 | <img src="compat/mikeos.png" width="160" alt=""> | MikeOS 4.7 | 🟢 Plays | its interface chooser (program menu or command line) | — | 2026-11-05 |
 | <img src="compat/freenos.png" width="160" alt=""> | FreeNOS 1.0.3 | 🟢 Plays | its system information and a shell; its timer reads "0 ticks" | 256 MiB, `686` | 2026-11-05 |

@@ -90,8 +90,24 @@ export function installRTC(machine) {
    *  answering a port, not the CPU — through mem.r32 it went through the guest's page tables, and
    *  Linux 2.2 (v86's bl3-5.img), which does not map low memory when it reads the CMOS clock, took a
    *  page fault at 0000046Ch inside `in al,71h` and panicked. */
-  rtc.now = () => new Date((rtc.host ? Date.now()
-    : RTC_EPOCH_MS + (mem.r32phys(0x46c) >>> 0) * (MS_PER_DAY / TICKS_PER_DAY)) + rtc.offsetMs);
+  rtc.now = () => new Date((rtc.host ? Date.now() : guestMs()) + rtc.offsetMs);
+  // A FROZEN TICK. Only the BIOS's INT 8 advances 0040:006C, and a protected-mode system never runs
+  // it: the chip read 08:00:30 for ever, and 9legacy's timesync, which waits for the RTC's second to
+  // turn over, read port 71h 5,500 times a guest second without end. When the tick has not moved for
+  // two of its periods the chip runs on guest time instead; the time gained is kept (folded into
+  // offsetMs) if the tick moves again, so the clock never goes back. Under DOS the tick moves every
+  // period and the chip reads exactly what it read before.
+  rtc.lastTick = -1; rtc.lastTickCycles = 0; rtc.frozenMs = 0;
+  const guestMs = () => {
+    const t = mem.r32phys(0x46c) >>> 0, cyc = machine.cpu.cycles, per = machine.pitBase || 0x10000;
+    if (t !== rtc.lastTick) {
+      rtc.offsetMs += rtc.frozenMs; rtc.frozenMs = 0;
+      rtc.lastTick = t; rtc.lastTickCycles = cyc;
+    } else if (cyc - rtc.lastTickCycles > 2 * per) {
+      rtc.frozenMs = (cyc - rtc.lastTickCycles) * 1000 / (18.2065 * per);
+    }
+    return RTC_EPOCH_MS + t * (MS_PER_DAY / TICKS_PER_DAY) + rtc.frozenMs;
+  };
 
   /** One clock register, encoded the way register B says to. */
   const readTime = (reg) => {
