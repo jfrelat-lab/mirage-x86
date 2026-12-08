@@ -501,8 +501,10 @@ export class CPU64 {
         const sl = this.getReg(op.reg, sz), sh = this.h;
         const r = add(sz, dl, dh, sl, sh, 0), rh = out.h;
         this.setArith(out.f);
-        this.setReg(op.reg, sz, dl, dh);
-        this.setE(op, a, sz, r, rh);
+        // Memory first: a write fault (a read-only or copy-on-write page) restarts the instruction
+        // with the source register intact. A register destination is written last (XADD r, r).
+        if (op.mem) { this.setE(op, a, sz, r, rh); this.setReg(op.reg, sz, dl, dh); }
+        else { this.setReg(op.reg, sz, dl, dh); this.setE(op, a, sz, r, rh); }
         break;
       }
       case K.CMPXCHG: {

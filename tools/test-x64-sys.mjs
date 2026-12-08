@@ -286,6 +286,27 @@ const expectPF = (fn, code, name) => {
   }
 }
 
+// ---- a locked read-modify-write that takes a write fault restarts with its registers intact ----
+// LOCK XADD [rsi], eax on a read-only page: the #PF (copy-on-write, a zero page) comes before
+// EAX changes, so the retry once the page is writable adds the same amount (musl's a_fetch_add;
+// Alpine's nlplug-findfs deadlocked on it).
+for (const engine of ['interp', 'rec']) {
+  const m = new PagedMemory(4 << 20), t = new Tables(m, 0x100000);
+  t.map(0x400000, 0x200000, 3); const pte = t.map(0x401000, 0x201000, 1);
+  m.cr3 = t.root; m.paging = true; m.wp = true;
+  const code = [0xf0, 0x0f, 0xc1, 0x06, 0xf4];                       // lock xadd [rsi], eax; hlt
+  for (let i = 0; i < code.length; i++) m.pw(0x200000 + i, 1, code[i]);
+  m.pw32(0x201000, 10);
+  const cpu = new CPU64(m, { engine, hot: 1 });
+  cpu.rip = 0x400000; cpu.set64(6, 0x401000); cpu.set64(0, 5); cpu.set64(4, 0x400800);
+  let fault = null; try { cpu.run(0x400004, 100); } catch (e) { fault = e; }
+  const eaxAtFault = cpu.rl[0];
+  m.pw32(pte, 0x201003); m.flush();
+  cpu.rip = 0x400000; cpu.run(0x400004, 100);
+  ok(fault instanceof PageFault && eaxAtFault === 5 && cpu.rl[0] === 10 && m.pr32(0x201000) === 15,
+    `XADD restarted after a write fault on ${engine}`, `fault ${fault && fault.constructor.name}, eax ${eaxAtFault} then ${cpu.rl[0]}, memory ${m.pr32(0x201000)}`);
+}
+
 // ---- the test kernel, against QEMU ----
 {
   const bin = new Uint8Array(readFileSync(join(KDIR, 'kernel.bin')));

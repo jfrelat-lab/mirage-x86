@@ -3141,7 +3141,8 @@ export class Recompiler {
         case 0xb7: { const o = modrm(); P(rW(o.reg, sz, `(${rmR(o, 16)}&0xffff)`)); return; } // MOVZX r,Ew
         case 0xbe: { const o = modrm(); P(rW(o.reg, sz, `((${rmR(o, 8)})<<24>>24)`)); return; } // MOVSX r,Eb
         case 0xbf: { const o = modrm(); P(rW(o.reg, sz, `((${rmR(o, 16)})<<16>>16)`)); return; } // MOVSX r,Ew
-        case 0xc0: case 0xc1: { const o = modrm(); const size = op2 === 0xc0 ? 8 : sz; const d = NT(), s = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${s}=${rR(o.reg, size)};var ${rr}=(${d}+${s})${M(size)};${rW(o.reg, size, d)}${rmW(o, size, rr)}cpu.setAdd(${d},${s},${rr},${size});`); return; } // XADD
+        // XADD m: the store before the register, so a write #PF restarts with the source intact.
+        case 0xc0: case 0xc1: { const o = modrm(); const size = op2 === 0xc0 ? 8 : sz; const d = NT(), s = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${s}=${rR(o.reg, size)};var ${rr}=(${d}+${s})${M(size)};${o.isReg ? rW(o.reg, size, d) + rmW(o, size, rr) : rmW(o, size, rr) + rW(o.reg, size, d)}cpu.setAdd(${d},${s},${rr},${size});`); return; } // XADD
         // CPUID, but only on a part that has one (src/cpu-profile.js). This case sits here, right
         // above `default`, so that a CPU without it FALLS THROUGH to the #UD path below — putting it
         // anywhere else and breaking out of the switch would have made the opcode a silent no-op on

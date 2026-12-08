@@ -2436,7 +2436,7 @@ await (async () => {
   // PUSH and POP m that #PF commit ESP only once the store succeeded. Both moved ESP first, so the
   // restart moved it again: KolibriOS's libini ran `pop [ebx]` into a fresh heap page and returned
   // with EBX/ESI/EDI restored one slot off, and @ICON gave up reading icon.ini.
-  const pf = (code, setup) => {
+  const pf = (code, setup, cr0 = 0x80000001) => {
     const mc = new Machine({ memSize: 4 << 20 });
     const cpu = mc.cpu, mem = mc.mem;
     mem.setA20(true); mc.rec.MM = mem.mask;
@@ -2446,7 +2446,7 @@ await (async () => {
     for (let p = 0; p < 16; p++) mem.w32(0x11000 + p * 4, ((p << 12) | 0x07) >>> 0);
     mem.w32(0x11000 + 7 * 4, 0);                                            // page 7 (0x7000): absent
     setup(cpu, mem);
-    cpu.setCR3(0x10000); cpu.setCR0(0x80000001);
+    cpu.setCR3(0x10000); cpu.setCR0(cr0);
     let n = 0;
     mc.protInt = (v) => { if (v === 14) { n++; mem.dv.setUint32(0x11000 + 7 * 4, 0x7007, true); mem.rebuildPageTables(); } };
     for (let i = 0; i < 20 && !cpu.halted; i++) mc.runSlice(4);
@@ -2456,6 +2456,10 @@ await (async () => {
     eq('PUSH onto an absent stack page: one #PF, then one slot pushed', [n, (cpu.sp & 0xffff).toString(16), mem.u8[0x7ffe] | (mem.u8[0x7fff] << 8)].join(), '1,7ffe,4660'); }
   { const { cpu, mem, n } = pf([0x8f, 0x07, 0xf4], (cpu, mem) => { cpu.sp = 0x3000; cpu.reg[3] = 0x7000; mem.u8[0x3000] = 0x78; mem.u8[0x3001] = 0x56; mem.u8[0x3002] = 0x34; mem.u8[0x3003] = 0x12; });   // pop [bx] ; hlt
     eq('POP [mem] into an absent page: one #PF, then ESP up by one slot only', [n, (cpu.sp & 0xffff).toString(16), (mem.u8[0x7000] | (mem.u8[0x7001] << 8)).toString(16)].join(), '1,3002,5678'); }
+  // LOCK XADD [bx], eax on a read-only page under CR0.WP: EAX was written before the store faulted,
+  // so the restart added the old memory value instead (musl's a_fetch_add, Alpine's nlplug-findfs).
+  { const { cpu, mem, n } = pf([0xf0, 0x66, 0x0f, 0xc1, 0x07, 0xf4], (cpu, mem) => { cpu.reg[3] = 0x7000; cpu.reg[0] = 5; mem.w32(0x11000 + 7 * 4, 0x7005); mem.w32(0x7000, 10); }, 0x80010001);   // lock xadd [bx],eax ; hlt
+    eq('XADD [mem] on a read-only page: one #PF, then EAX gets the old value and memory the sum', [n, cpu.reg[0], mem.r32(0x7000)].join(), '1,10,15'); }
 })();
 await (async () => {
   // INVLPG after a PTE rewrite: the next access sees the NEW frame. The software TLB was refreshed
