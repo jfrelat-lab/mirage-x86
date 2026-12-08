@@ -71,8 +71,7 @@
       <option value="realtime" selected>real time</option><option value="turbo">turbo</option>
     </select></label>
     <label title="a PCI bus as QEMU -M pc presents it (i440FX, PIIX3 IDE, display): Windows NT, 9legacy and BeOS need it; off = QEMU -M isapc"><input id="pci" type="checkbox"> PCI</label>
-    <label title="ACPI tables and power management (PIIX4), with the PCI bus: ReactOS needs it; Linux and Windows' ACPI HAL use it, and shut the machine down through it"><input id="acpi" type="checkbox"> ACPI</label>
-    <label title="A local APIC and an I/O APIC, with ACPI's MADT that describes them: Linux puts its timer and every interrupt on them"><input id="apic" type="checkbox"> APIC</label>
+    <label title="ACPI tables and power management (PIIX4), with the PCI bus: with the local APIC and I/O APIC its MADT describes; ReactOS needs it; Linux and Windows' ACPI HAL use it, and shut the machine down through it"><input id="acpi" type="checkbox"> ACPI</label>
     <label title="a 16550A serial port on COM1, with a console below the screen: Linux, the BSDs and Plan 9 can use it as their console"><input id="com1" type="checkbox"> COM1</label>
     <label title="the Sound Blaster 16 and the PC speaker, in real time only"><input id="sound" type="checkbox" checked> Sound</label>
     <button id="boot">Boot</button>

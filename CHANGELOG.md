@@ -11,7 +11,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - A page address can set the machine's starting date and time with `?date=`.
 - Plan 9 boots to its shell.
 - The clock keeps running under systems that never call the BIOS timer, such as Plan 9 and Linux.
-- The bare PC can have APICs (a checkbox on the boot page), the interrupt controllers modern systems expect: Linux 4 runs its timer and devices on them.
+- The bare PC has APICs whenever it has ACPI, the interrupt controllers modern systems expect: Linux 4 runs its timer and devices on them.
 
 ## 2026-12-06
 

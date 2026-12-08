@@ -205,7 +205,14 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20, cpu: 'pentiumpro
   // was KMODE_EXCEPTION_NOT_HANDLED. The write is taken, nothing is applied: 8Bh still reads zero.
   gp = 0; cpu.reg[1] = 0x79; cpu.reg[0] = 0x81234000; cpu.reg[2] = 0; const upd = cpu.wrmsr();
   cpu.reg[1] = 0x8b; cpu.reg[0] = 5; cpu.reg[2] = 5; cpu.rdmsr();
-  eq('...WRMSR 79h (BIOS update trigger) is taken, and the microcode revision (8Bh) stays zero', [upd, gp, cpu.reg[0], cpu.reg[2]].join(), 'true,0,0,0'); })();
+  eq('...WRMSR 79h (BIOS update trigger) is taken, and the microcode revision (8Bh) stays zero', [upd, gp, cpu.reg[0], cpu.reg[2]].join(), 'true,0,0,0');
+  // Plan 9 arms its watchdog through PerfEvtSel0 (186h) once it has a local APIC: a #GP there was a
+  // panic in *init*. The P6's four performance MSRs keep what is written; a 586 has none of them.
+  gp = 0; cpu.reg[1] = 0x186; cpu.reg[0] = 0x530079; cpu.reg[2] = 0; const ev = cpu.wrmsr();
+  cpu.reg[1] = 0xc1; cpu.reg[0] = 0xfff00000; cpu.reg[2] = 0x1ff; cpu.wrmsr();
+  cpu.reg[1] = 0x186; cpu.rdmsr(); const sel = (cpu.reg[0] >>> 0).toString(16); cpu.reg[1] = 0xc1; cpu.rdmsr();
+  const p5 = new Machine({ memSize: 1 << 20, cpu: '586' }).cpu; let gp5 = 0; p5.raise = (n) => { gp5 = n; }; p5.reg[1] = 0x186; const ev5 = p5.wrmsr();
+  eq('...PerfEvtSel0 and PerfCtr0 (40 bits) keep what is written; on a 586, 186h is #GP', [ev, gp, sel, (cpu.reg[0] >>> 0).toString(16), cpu.reg[2], ev5, gp5].join(), 'true,0,530079,fff00000,255,false,13'); })();
 
 // ---- CMOVcc (0F 40-4F): MOV Gv,Ev only if the condition holds; flags untouched. -------
 // AX=5; CMP AX,5 (ZF=1); CMOVZ CX,BX copies (taken); CMOVNZ DX,BX does not (not taken).
@@ -638,7 +645,7 @@ await (async () => { const { walkAML, resources } = await import('./acpi-compare
   const rsdp = hasRsdp(mc);
   eq('...on: the RSDP at F000:D100, revision 2, both checksums good', [rsdp.toString(16), u8[rsdp + 15], sum(rsdp, 20), sum(rsdp, 36)].join(), 'fd100,2,0,0');
   const rsdt = r32(rsdp + 16), xsdt = r32(rsdp + 24), fadt = r32(rsdt + 36), dsdt = r32(fadt + 40), facs = r32(fadt + 36);
-  eq('...RSDT and XSDT name one FADT; it names the FACS (64-byte aligned) and the DSDT', [sig(rsdt), sig(xsdt), r32(rsdt + 4), r32(xsdt + 4), r32(xsdt + 36) === fadt, sig(fadt), sig(facs), facs & 63, sig(dsdt)].join(), 'RSDT,XSDT,40,44,true,FACP,FACS,0,DSDT');
+  eq('...RSDT and XSDT name one FADT (a 386: no APICs, no MADT); it names the FACS (64-byte aligned) and the DSDT', [sig(rsdt), sig(xsdt), r32(rsdt + 4), r32(xsdt + 4), r32(xsdt + 36) === fadt, sig(fadt), sig(facs), facs & 63, sig(dsdt)].join(), 'RSDT,XSDT,40,44,true,FACP,FACS,0,DSDT');
   eq('...every table checksums to 0 over its length', [rsdt, xsdt, fadt, dsdt].map((a) => sum(a, r32(a + 4))).join(), '0,0,0,0');
   eq('...the FADT: revision 3, 244 bytes; SCI 9, SMI_CMD B2h (F1h/F0h), PM1a 600h/604h, timer 608h, GPE0 AFE0h',
     [u8[fadt + 8], r32(fadt + 4), r16(fadt + 46), r32(fadt + 48).toString(16), u8[fadt + 52].toString(16), u8[fadt + 53].toString(16),
@@ -681,13 +688,17 @@ await (async () => { const { walkAML, resources } = await import('./acpi-compare
   eq('...SLP_TYP 0 with SLP_EN switches the machine off: halted, interrupts off', [mc.acpi.off, cpu.halted, cpu.flags & 0x200].join(), 'S5,true,0'); })();
 
 // ---- the APICs (src/apic.js): a local APIC and an I/O APIC, the MADT, reached through paging -------
-// Off by default; with `apic: true` SeaBIOS's hand-off under QEMU -M pc. Linux 4.16 programs both
+// They come with ACPI on a P6 profile (`apic: false` leaves them out), in SeaBIOS's hand-off under QEMU -M pc. Linux 4.16 programs both
 // (its timer on the local APIC, every IRQ through the I/O APIC) and boots to its shell.
 await (async () => {
   const cpuid1 = (m) => { m.cpu.reg[0] = 1; m.cpu.cpuid(); return (m.cpu.reg[2] >>> 9) & 1; };
   const msr1b = (m) => { m.cpu.reg[1] = 0x1b; m.cpu.rdmsr(); return (m.cpu.reg[0] >>> 0).toString(16); };
   const plain = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(plain, { pci: true });
-  eq('APICs off unless asked for: CPUID says none, MSR 1Bh reads 0, no device window', [cpuid1(plain), msr1b(plain), plain.mem.mmio].join(), '0,0,');
+  eq('APICs off without ACPI: CPUID says none, MSR 1Bh reads 0, no device window', [cpuid1(plain), msr1b(plain), plain.mem.mmio].join(), '0,0,');
+  const withAcpi = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(withAcpi, { acpi: true });
+  const without = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(without, { acpi: true, apic: false });
+  const old = new Machine({ memSize: 32 << 20, cpu: '586' }); installBIOS(old, { acpi: true });
+  eq('...ACPI brings them on a P6, `apic: false` leaves them out, a 586 has none', [cpuid1(withAcpi), !!withAcpi.mem.mmio, cpuid1(without), !!without.mem.mmio, cpuid1(old), !!old.mem.mmio].join(), '1,true,0,false,0,false');
   const mc = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(mc, { apic: true }); const cpu = mc.cpu, m = mc.mem, u8 = m.u8;
   eq('...on: CPUID leaf 1 EDX bit 9, IA32_APIC_BASE FEE00900h (BSP, enabled), and ACPI with it', [cpuid1(mc), msr1b(mc), !!mc.acpi].join(), '1,fee00900,true');
   const r32 = (a) => (u8[a] | (u8[a + 1] << 8) | (u8[a + 2] << 16) | (u8[a + 3] << 24)) >>> 0, sig = (a) => String.fromCharCode(...u8.subarray(a, a + 4));

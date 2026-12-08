@@ -60,7 +60,7 @@ MIDI, enough to boot Windows 95 and 98 from their own disks).
 | DOS | games and demos in real mode, with EMS/XMS and DOS extenders |
 | Operating systems (bare PC) | Windows 3.0 to ME, NT 3.51 and 2000 to the desktop, BeOS 5, Linux 2.2 and 2.4, QNX, KolibriOS, OpenBSD, NetBSD, FreeDOS; ReactOS with ACPI on (`?acpi=1`); memtest86+ and Tiny Core 64 on the x86-64 profile |
 
-Not yet: Windows XP and later, Haiku, networking, a 64-bit OS beyond a shell (no APIC). Per-title status is in
+Not yet: Windows XP and later, Haiku, networking, a 64-bit OS beyond a shell. Per-title status is in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), what fails and why in [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
 ## How fast

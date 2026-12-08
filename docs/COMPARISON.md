@@ -86,7 +86,7 @@ Each line is one capability, so that it can be checked on its own.
 | MMX | ➖ | ✅ | ✅ ❔ | ✅ ❔ | ✅ `pentiummmx` and up, against Docker i386 |
 | SSE, SSE2 | ➖ | ✅ (and later) | 🟡 ❔ | ✅ ❔ | ✅ `pentium3` (SSE) and `pentium4` (SSE2), against Docker i386; a few SSE4.1 operations |
 | AVX, AVX2, BMI2 | ➖ (the host's CPU) | ✅ AVX/AVX2 in TCG ❔ | ❌ | ❌ | 🟡 eight VEX operations on XMM and YMM (VMOVDQU/A, VPMOVZXBD, VPSRAVD, VPADDUSB, VMOVD, VPSHUFD, VPBROADCASTB, VBROADCASTSS) and BMI2's SARX: what The Orz's Linux intros use, not the whole extension |
-| PAE, APIC, SMP | ➖ | ✅ | ❌ | 🟡 APIC ❔ | ❌ |
+| PAE, APIC, SMP | ➖ | ✅ | ❌ | 🟡 APIC ❔ | 🟡 APIC (with ACPI); no PAE, no SMP |
 
 ## Machine and devices
 
@@ -94,7 +94,7 @@ Each line is one capability, so that it can be checked on its own.
 |---|---|---|---|---|---|
 | 8259, 8254, 8042, CMOS/RTC | ➖ | ✅ | ✅ | ✅ | ✅ checked against QEMU `-M isapc` and DOSBox-X |
 | PCI | ➖ | ✅ | ✅ | ✅ | 🟡 option `pci` (i440FX, PIIX3) |
-| ACPI | ➖ | ✅ | ❌ | 🟡 ❔ | 🟡 option `acpi`: the tables, the PM timer, the SCI and power-off; no APIC, no sleep states |
+| ACPI | ➖ | ✅ | ❌ | 🟡 ❔ | 🟡 option `acpi`: the tables, the PM timer, the SCI and power-off, the APICs' MADT; no sleep states |
 | VGA: text, planar, mode 13h, Mode X | ➖ | ✅ | ✅ | ✅ | ✅ pixel-compared with QEMU and DOSBox-X |
 | VBE 2.0 linear framebuffer | ➖ | ✅ | ✅ | ✅ | ✅ to 1024×768, 32 bpp |
 | S3 / Cirrus / Voodoo accelerators | ➖ | ✅ Cirrus | ✅ S3, Voodoo ❔ | ❌ | 🟡 a Cirrus CL-GD5446 (option `vga: 'cirrus'`): its extended modes, banked window and hardware cursor, checked against its own BIOS under QEMU, enough for XFree86 3.3; no BitBLT engine, no PCI aperture yet |
@@ -179,5 +179,5 @@ world — DOS, Linux user space, Win16, a bootable PC — a machine profile, an 
 fetched on demand) run with `oasis run <image>` in a terminal, a native window or the browser, with
 a commit that saves the whole machine so that a URL resumes a program where it was.
 
-What MIRAGE does not do (yet): 64-bit, NT-family Windows, networking, USB, an APIC, an 80-bit x87,
+What MIRAGE does not do (yet): 64-bit, NT-family Windows, networking, USB, more than one processor, an 80-bit x87,
 and speed close to native-code emulators.

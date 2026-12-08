@@ -1467,10 +1467,13 @@ export function installBIOS(machine, opts = {}) {
   machine.vgaKind = vgaKind;
   // ACPI (src/acpi.js): off unless asked for — `acpi: true`, or MIRAGE_ACPI=1 — and it brings the PCI
   // bus, which its tables describe and its power-management function sits on, as QEMU's -M pc does.
-  // The APICs (src/apic.js) likewise, `apic: true` or MIRAGE_APIC=1; they bring ACPI, whose MADT is
-  // how an OS finds them.
-  const apicOn = opts.apic ?? (typeof process !== 'undefined' && !!process.env && process.env.MIRAGE_APIC === '1');
-  const acpiOn = (opts.acpi ?? (typeof process !== 'undefined' && !!process.env && process.env.MIRAGE_ACPI === '1')) || apicOn;
+  // The APICs (src/apic.js) come with ACPI on a P6 profile, whose MADT is how an OS finds them, as on
+  // every PC since the Pentium Pro (a 386 or 486 had none on the chip): `apic: false` or MIRAGE_APIC=0
+  // leaves them out; `apic: true` or MIRAGE_APIC=1 brings them, and ACPI with them, on any profile.
+  const env = (k) => (typeof process !== 'undefined' && !!process.env ? process.env[k] : undefined);
+  const apicEnv = env('MIRAGE_APIC'), apicAsk = opts.apic ?? (apicEnv === undefined ? undefined : apicEnv === '1');
+  const acpiOn = (opts.acpi ?? env('MIRAGE_ACPI') === '1') || apicAsk === true;
+  const apicOn = apicAsk ?? (acpiOn && !!(machine.cpu.profile && machine.cpu.profile.p6));
   const pciOn = (opts.pci ?? (pciEnv || vgaKind === 'cirrus')) || acpiOn;
   if (pciOn) installPCI(machine);   // after installRTC: it wraps INT 1Ah for AH=B1h
   // The display at 02.0 is QEMU's 1234:1111, and drivers that find it program it through its DISPI

@@ -7,7 +7,7 @@
 //   ?img=boot/v86/bl3-5.img   image to boot (a served path)   ?cpu=386|586|pentium|686|pentiumpro|x86-64   ?mem=64 (MiB)
 //   ?clock=realtime|turbo   ?pci=1 (QEMU -M pc's bus)   ?com1=1 (a 16550A and a console under the screen)
 //   ?acpi=1 (ACPI tables and power management, with the PCI bus: src/acpi.js)
-//   ?apic=1 (a local APIC and an I/O APIC, with ACPI and its MADT: src/apic.js)
+//   ?apic=0 (no local APIC and I/O APIC: they come with ACPI otherwise, src/apic.js)
 //
 // Two clocks. REAL TIME (the default, as v86 and dos.html do it): the PIT fires on the wall clock at
 // the rate the guest programmed, and the CPU runs as fast as the host allows in between, so a game
@@ -30,7 +30,8 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('screen'), status = $('status'), pick = $('image'), fileIn = $('file');
 installFullscreen($('stage'), $('fullscreen'));
 const cpuSel = $('cpu'), memSel = $('mem'), clockSel = $('clock'), bootBtn = $('boot'), pauseBtn = $('pause');
-const mouseHint = $('mousehint'), pciBox = $('pci'), acpiBox = $('acpi'), apicBox = $('apic'), comBox = $('com1'), serialPane = $('serial'), serialOut = $('serialOut'), serialIn = $('serialIn');
+const mouseHint = $('mousehint'), pciBox = $('pci'), acpiBox = $('acpi'), comBox = $('com1'), serialPane = $('serial'), serialOut = $('serialOut'), serialIn = $('serialIn');
+const noApic = new URLSearchParams(location.search).get('apic') === '0';
 const TICK_MS = 1000 / 18.2065;
 const FRAME_MS = 12;
 
@@ -75,7 +76,7 @@ async function boot(name, raw) {
   const mc = new Machine({ memSize, cpu: cpuSel.value, longMode });
   // A bare PC: no EMS (see tools/harness.mjs). PCI = QEMU's -M pc rather than -M isapc; COM1 = a
   // 16550A whose transmit side fills the console under the screen (src/pci.js, src/uart.js).
-  installBIOS(mc, { ems: false, pci: pciBox.checked || acpiBox.checked || apicBox.checked, acpi: acpiBox.checked || apicBox.checked, apic: apicBox.checked, serial: comBox.checked });
+  installBIOS(mc, { ems: false, pci: pciBox.checked || acpiBox.checked, acpi: acpiBox.checked, apic: noApic ? false : undefined, serial: comBox.checked });
   serialOut.textContent = '';
   serialPane.style.display = mc.serial ? 'block' : 'none';
   if (mc.serial) {
@@ -214,7 +215,6 @@ async function bootSelected() {
   url.searchParams.set('img', pick.value); url.searchParams.set('cpu', cpuSel.value); url.searchParams.set('mem', memSel.value); url.searchParams.set('clock', clockSel.value);
   url.searchParams.set('pci', pciBox.checked ? '1' : '0'); url.searchParams.set('com1', comBox.checked ? '1' : '0');
   url.searchParams.set('acpi', acpiBox.checked ? '1' : '0');
-  url.searchParams.set('apic', apicBox.checked ? '1' : '0');
   history.replaceState(null, '', url);
   // A .gz image (the FreeDOS disk of the home page: 64 MB, 25 MB compressed) is inflated here.
   const res = await fetchWhole(pick.value);   // in parts on a static host (src/fetch-whole.js)
@@ -236,7 +236,7 @@ pauseBtn.addEventListener('click', () => {
   if (!session) return;
   session.paused = !session.paused; pauseBtn.textContent = session.paused ? 'Resume' : 'Pause';
 });
-for (const el of [pick, cpuSel, memSel, clockSel, pciBox, acpiBox, apicBox, comBox, serialIn]) el.addEventListener('keydown', (e) => e.stopPropagation());
+for (const el of [pick, cpuSel, memSel, clockSel, pciBox, acpiBox, comBox, serialIn]) el.addEventListener('keydown', (e) => e.stopPropagation());
 serialIn.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || !session || !session.mc.serial) return;
   session.mc.serial.receive(serialIn.value + '\r'); serialIn.value = '';
@@ -249,11 +249,10 @@ if (q.get('clock')) clockSel.value = q.get('clock');
 if (q.get('pci')) pciBox.checked = q.get('pci') === '1';
 if (q.get('com1')) comBox.checked = q.get('com1') === '1';
 if (q.get('acpi')) acpiBox.checked = q.get('acpi') === '1';
-if (q.get('apic')) apicBox.checked = q.get('apic') === '1';
 // From the home page's gallery: the machine is set up for a system whose disk the visitor brings.
 if (q.get('for') && !q.get('img')) {
   const idle = $('idle'), b = idle.querySelector('b');
   b.textContent = `Set up for ${q.get('for')}`;
-  idle.querySelector('p').textContent = `CPU ${cpuSel.value}, ${memSel.value} MiB${pciBox.checked ? ', PCI' : ''}${acpiBox.checked ? ', ACPI' : ''}${apicBox.checked ? ', APIC' : ''}. Open your own disk image of ${q.get('for')} (Open a file…), then press Boot.`;
+  idle.querySelector('p').textContent = `CPU ${cpuSel.value}, ${memSel.value} MiB${pciBox.checked ? ', PCI' : ''}${acpiBox.checked ? ', ACPI' : ''}. Open your own disk image of ${q.get('for')} (Open a file…), then press Boot.`;
 }
 listImages().then(() => { if (q.get('img')) { pick.value = q.get('img'); tryBoot(); } });
