@@ -2486,23 +2486,6 @@ await (async () => {
   eq('...and FLD / FSTP m64 too', [mem.dv.getFloat64(0x9028, true), mem.dv.getFloat64(0x5028, true)].join(), '2.5,0');
 })();
 await (async () => {
-  // A counting loop (recompiler _countLoop): `inc dword [3000h]; mov eax,[3000h]; cmp eax,1000;
-  // jbe $-17; hlt` runs its iterations at once, up to the next event, and ends exactly as executed:
-  // the counter, EAX, the flags of the last compare and one cycle per instruction.
-  const mc = new Machine({ memSize: 4 << 20 }), cpu = mc.cpu, mem = mc.mem;
-  mem.setA20(true); mc.rec.MM = mem.mask;
-  cpu.setSeg(CS, 0x100); cpu.eip = 0; cpu.setSeg(DS, 0); cpu.setSeg(ES, 0); cpu.setSeg(SS, 0); cpu.csD = 1;
-  mem.blit(0x1000, Uint8Array.from([0xff, 0x05, 0, 0x30, 0, 0, 0x8b, 0x05, 0, 0x30, 0, 0, 0x3d, 0xe8, 0x03, 0, 0, 0x76, 0xed, 0xf4]));
-  mem.w32(0x3000, 5); mc.timerAuto = false; mc.nextEvent = Infinity; mc.devDeadline = Infinity;
-  const c0 = cpu.cycles;
-  for (let i = 0; i < 50 && !cpu.halted; i++) mc.runSlice(8);
-  eq('a counting loop is run in one go and ends as executed: counter, EAX, CF/ZF clear, 4 cycles an iteration',
-    [mem.r32(0x3000), cpu.reg[0], cpu.flags & 0x41, cpu.cycles - c0 - 1, mc.rec.stats.countSkipped > 900].join(), '1001,1001,0,3984,true');
-  mem.w32(0x3000, 0); cpu.halted = false; cpu.eip = 0; mc.devDeadline = cpu.cycles + 400;
-  const c1 = cpu.cycles; mc.runSlice(1);
-  eq('...but never past the next event: one due in 400 cycles ends the block there, the last iteration run as translated', [mem.r32(0x3000), cpu.cycles - c1].join(), '100,400');
-})();
-await (async () => {
   // PUSH and POP inline under paging take SS's base: "flat" is a 4 GiB expand-up limit, not a zero
   // base. HDPMI32's stack (xcom144) has a base, and its pushes landed at ESP itself: the host halted.
   const mc = new Machine({ memSize: 4 << 20 }), cpu = mc.cpu, mem = mc.mem;
