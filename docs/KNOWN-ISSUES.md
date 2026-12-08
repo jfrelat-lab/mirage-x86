@@ -15,7 +15,7 @@ is only suspected. What is planned about them is in [ROADMAP.md](ROADMAP.md); wh
 | IDE bus-master DMA | The registers exist and move no data; disks and the CD-ROM are PIO only. |
 | SSE3 and later, FXSAVE, 64-bit mode | The profiles stop at a Pentium 4: MMX, SSE and SSE2 (`pentiummmx`, `pentium3`, `pentium4`). |
 | An 80-bit x87 | Floating point is IEEE double. Programs that depend on extended precision differ. |
-| USB, more than one processor; the APICs without ACPI | The APICs (src/apic.js) come with ACPI only, reached through paging only (every OS that uses them maps them first), with no TSC-deadline timer; the P6's performance counters keep what is written and do not count. |
+| USB, more than one processor; the APICs without ACPI | The APICs (src/apic.js) come with ACPI only, not yet on the x86-64 PC (its long-mode engine has no path to them), reached through paging only (every OS that uses them maps them first), with no TSC-deadline timer; the P6's performance counters keep what is written and do not count. |
 
 ## Systems that do not boot
 

@@ -698,6 +698,8 @@ await (async () => {
   const withAcpi = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(withAcpi, { acpi: true });
   const without = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(without, { acpi: true, apic: false });
   const old = new Machine({ memSize: 32 << 20, cpu: '586' }); installBIOS(old, { acpi: true });
+  const x64 = new Machine({ memSize: 32 << 20, cpu: 'x86-64' }); installBIOS(x64, { acpi: true });
+  eq('...not yet on the x86-64 PC, whose long-mode engine has no path to them', [!!x64.acpi, !!x64.lapic, !!x64.mem.mmio].join(), 'true,false,false');
   eq('...ACPI brings them on a P6, `apic: false` leaves them out, a 586 has none', [cpuid1(withAcpi), !!withAcpi.mem.mmio, cpuid1(without), !!without.mem.mmio, cpuid1(old), !!old.mem.mmio].join(), '1,true,0,false,0,false');
   const mc = new Machine({ memSize: 32 << 20, cpu: 'pentiumpro' }); installBIOS(mc, { apic: true }); const cpu = mc.cpu, m = mc.mem, u8 = m.u8;
   eq('...on: CPUID leaf 1 EDX bit 9, IA32_APIC_BASE FEE00900h (BSP, enabled), and ACPI with it', [cpuid1(mc), msr1b(mc), !!mc.acpi].join(), '1,fee00900,true');
