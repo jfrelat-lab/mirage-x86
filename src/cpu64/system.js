@@ -70,6 +70,9 @@ export class SysCPU64 extends CPU64 {
     this.idle = 0;                                       // TSC ticks spent halted (added to instret)
     this.log = null;                                     // (msg) => void: unknown MSRs, #UD, odd events
     this.frames = new Map();                             // frame -> Set of the linear pages decoded from it
+    this.upperFrame = new Map();                         // an upper-half page decoded -> the frame it came from
+    this.upperLog = [];                                  // the upper-half pages, in the order they were decoded
+    this.rootsChecked = new Map();                       // a CR3 -> how much of upperLog it was checked against
     mem.onCodeWrite = (f) => this.codeFrameWritten(f);
     this.flags = 0x2;
   }
@@ -91,6 +94,7 @@ export class SysCPU64 extends CPU64 {
           list = []; this.codePages.set(p, list);
           const f = this.mem.codePage(p === p0 ? a : p * 4096);
           if (f >= 0) { let s = this.frames.get(f); if (s === undefined) this.frames.set(f, s = new Set()); s.add(p); }
+          if (p < 0) { this.upperFrame.set(p, f); this.upperLog.push(p); }
         }
         list.push(a);
       }
@@ -106,6 +110,28 @@ export class SysCPU64 extends CPU64 {
   /** A new CR3: the lower half's decoded code belonged to the old address space. */
   dropUserCode() {
     for (const p of [...this.codePages.keys()]) if (p >= 0) this.smc(p * 4096, 1);
+  }
+  /** The upper half is kept across CR3 loads, as every kernel maps itself alike in each address space;
+   *  but not always at the same frames: OpenBSD's Meltdown tables map an unpatched copy of its entry
+   *  code where the kernel's tables have the patched one. Pages decoded from another frame than the
+   *  new root maps are dropped; each root is checked against the pages decoded since its last check. */
+  checkUpperCode(root) {
+    const log = this.upperLog, m = this.mem;
+    const from = this.rootsChecked.get(root) ?? 0;
+    if (from === log.length) return;
+    for (let i = from; i < log.length; i++) {
+      const p = log[i];
+      if (!this.codePages.has(p)) continue;
+      const now = m.peekFrame(p * 4096);
+      if (now >= 0 && now !== this.upperFrame.get(p)) this.smc(p * 4096, 1);
+    }
+    if (log.length >= 1 << 16) {                         // compacted: the pages still decoded, each once
+      const keep = [...new Set(log)].filter((p) => this.codePages.has(p));
+      log.length = 0; log.push(...keep); this.rootsChecked.clear();
+      for (const p of [...this.upperFrame.keys()]) if (!this.codePages.has(p)) this.upperFrame.delete(p);
+    }
+    if (this.rootsChecked.size >= 4096) this.rootsChecked.clear();
+    this.rootsChecked.set(root, log.length);
   }
   setCpl(c) { this.cpl = c; this.mem.setUser(c === 3); }
 
@@ -332,6 +358,7 @@ export class SysCPU64 extends CPU64 {
         const v = (hi & 0xfffff) * TWO32 + ((lo & ~0xfff) >>> 0);
         this.cr3 = v; m.cr3 = v; m.flush();
         this.dropUserCode();
+        this.checkUpperCode(v);
         return;
       }
       case 4:

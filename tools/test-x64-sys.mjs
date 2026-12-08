@@ -22,6 +22,7 @@ import { PagedMemory, PF_P, PF_W, PF_U, PF_RSVD } from '../src/cpu64/paging.js';
 import { FlatMemory, PageFault } from '../src/cpu64/memory.js';
 import { CPU64, CpuFault } from '../src/cpu64/cpu.js';
 import { PC64 } from '../src/cpu64/pc64.js';
+import { SysCPU64 } from '../src/cpu64/system.js';
 import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -305,6 +306,27 @@ for (const engine of ['interp', 'rec']) {
   cpu.rip = 0x400000; cpu.run(0x400004, 100);
   ok(fault instanceof PageFault && eaxAtFault === 5 && cpu.rl[0] === 10 && m.pr32(0x201000) === 15,
     `XADD restarted after a write fault on ${engine}`, `fault ${fault && fault.constructor.name}, eax ${eaxAtFault} then ${cpu.rl[0]}, memory ${m.pr32(0x201000)}`);
+}
+
+// ---- kernel code mapped from another frame under another CR3 ----
+// OpenBSD's Meltdown tables map an unpatched copy of its entry code at the kernel's address; the
+// code decoded under the kernel's CR3 ran under the user's, without its SWAPGS and CR3 switch.
+// Here K holds `mov eax, 1` in root A's frame and `mov eax, 2` in root B's; the shared page loads B.
+for (const engine of ['interp', 'rec']) {
+  const m = new PagedMemory(4 << 20), K = -0x80000000;
+  const ta = new Tables(m, 0x100000), tb = new Tables(m, 0x180000);
+  ta.map(K, 0x200000, 3); ta.map(K + 0x1000, 0x202000, 3);
+  tb.map(K, 0x201000, 3); tb.map(K + 0x1000, 0x202000, 3);
+  const le32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  const put = (pa, bytes) => bytes.forEach((b, i) => m.pw(pa + i, 1, b));
+  put(0x200000, [0xb8, 1, 0, 0, 0, 0xe9, ...le32(0xff6)]);           // mov eax, 1; jmp K+0x1000
+  put(0x201000, [0xb8, 2, 0, 0, 0, 0xe9, ...le32(0xff6)]);           // mov eax, 2; jmp K+0x1000
+  put(0x202000, [0x83, 0xf9, 0, 0x75, 0x0a, 0xff, 0xc1, 0x0f, 0x22, 0xdb, 0xe9, ...le32(-0x100f), 0xf4]);
+  m.cr3 = ta.root; m.paging = true;                                  // cmp ecx, 0; jne end; inc ecx; mov cr3, rbx; jmp K; end: hlt
+  const cpu = new SysCPU64(m, { engine, hot: 1 });
+  cpu.cr3 = ta.root; cpu.rip = K; cpu.set64(3, tb.root);
+  cpu.run(K + 0x100f, 100);
+  ok(cpu.rl[0] === 2 && cpu.rl[1] === 1, `kernel code from another frame after a CR3 load on ${engine}`, `eax ${cpu.rl[0]}, ecx ${cpu.rl[1]}`);
 }
 
 // ---- the test kernel, against QEMU ----

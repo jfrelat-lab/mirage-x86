@@ -172,6 +172,26 @@ export class PagedMemory {
     }
     return 0;                                                  // not reached
   }
+  /** The frame `a` maps to under the current CR3, or -1: a walk with no fault, no Accessed bit, no TLB fill. */
+  peekFrame(a) {
+    if (!this.paging) return Math.floor(a / PAGE);
+    if (!(a >= -LIM && a < LIM)) return -1;
+    const hi = Math.floor(a / TWO32), lo = a - hi * TWO32;
+    let tbl = this.cr3;
+    for (let lvl = 0; lvl < 4; lvl++) {
+      const i = lvl === 0 ? (hi >>> 7) & 511 : lvl === 1 ? ((hi & 0x7f) << 2) | (lo >>> 30) : lvl === 2 ? (lo >>> 21) & 511 : (lo >>> 12) & 511;
+      const el = this.pr32(tbl + i * 8), eh = this.pr32(tbl + i * 8 + 4);
+      if (!(el & P)) return -1;
+      const top = (eh & 0xfffff) * TWO32;
+      if (lvl === 3) return (top + ((el & ~0xfff) >>> 0)) / PAGE;
+      if ((lvl === 1 || lvl === 2) && (el & PS)) {
+        const span = lvl === 2 ? 0x200000 : 0x40000000, base = top + ((el & (lvl === 2 ? 0xffe00000 : 0xc0000000)) >>> 0);
+        return (base + (lo & (span - 1) & ~0xfff)) / PAGE;
+      }
+      tbl = top + ((el & ~0xfff) >>> 0);
+    }
+    return -1;
+  }
   fault(a, write, fetch, bits) {
     throw new PageFault(a, write, bits | (write ? PF_W : 0) | (this.user ? PF_U : 0) | (fetch && this.nxe ? PF_I : 0));
   }

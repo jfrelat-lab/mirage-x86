@@ -55,6 +55,7 @@ needs beyond the defaults (16 MiB, the `386` profile, no PCI).
 | | memtest86+ 8.10, x86-64 (*official media*, its ISO) | 🟢 Plays | its test screen, tests #1-#3 with no error; the frame and labels are QEMU's | 256 MiB, `x86-64` | 2026-12-06 |
 | | Tiny Core Linux CorePure64 17.1, x86-64 (*official media*, its ISO) | 🟢 Plays | ISOLINUX, Linux 6.18 to `tc@box:~$`, the same screen as QEMU; `uname -m` says x86_64 | 256 MiB, `x86-64` | 2026-12-06 |
 | | Alpine Linux 3.25 virt, x86-64 (*official media*, its ISO) | 🟢 Plays | ISOLINUX, Linux 7.3 and OpenRC to `localhost login:` on the screen and COM1, as on QEMU; with ACPI (the CD is on the PCI IDE) | 512 MiB, `x86-64`, ACPI | 2026-12-08 |
+| | OpenBSD 8.0 amd64 (*official media*, `cd80.iso`) | 🟠 Starts | its kernel (with its Meltdown page tables) to the installer's first question, as on QEMU | 256 MiB, `x86-64` | 2026-12-08 |
 | | XCOM (a small graphical OS, `xcom144.img`) | 🟠 Starts | boots through its FreeDOS and HDPMI32 to a 640×480 screen that draws as noise, as on 2026-10-20; the desktop was seen in 2026-09 | — | 2026-11-05 |
 | <img src="compat/os-beos.png" width="160" alt=""> | BeOS 5 | 🟢 Plays | the desktop, Tracker and Deskbar (Enter at the partition menu) | 128 MiB, `586`, PCI | 2026-11-05 |
 | <img src="compat/os-reactos.png" width="160" alt=""> | ReactOS 0.4.15 | 🟠 Starts | its desktop wallpaper, the pointer and user-mode code running at 900 guest s, no taskbar yet; without ACPI it stopped in its kernel ("did NOT find RSDT") | 256 MiB, `pentiumpro`, ACPI | 2026-12-06 |

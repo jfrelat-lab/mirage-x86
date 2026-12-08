@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-08
 
 - 64-bit Alpine Linux boots from its CD to the login prompt.
+- 64-bit OpenBSD starts its installer.
 
 ## 2026-12-07
 
