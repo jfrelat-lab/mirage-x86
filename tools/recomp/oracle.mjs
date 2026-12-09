@@ -65,6 +65,15 @@ export async function mirageMachine(path, { game = gameOf() } = {}) {
   let fault = null; mc.onError = (e) => { fault = e; };
   dos.load(new Uint8Array(readFileSync(path)), '', game ? `C:\\${basename(path).toUpperCase()}` : 'C:\\PROG');
   const cpu = mc.cpu;
+  // A HLT with IF set, as headless MIRAGE (timerAuto) takes it (src/machine.js runSlice): on to the
+  // next tick's count, the tick served (serviceTimer: the next one a reload on, or from now when more
+  // than eight late), which wakes it. Ticks come here at no other time; with the program's own INT 8
+  // or 1Ch the C refuses the HLT (x86c.mjs).
+  const slice = mc.runSlice.bind(mc);
+  mc.runSlice = (n) => {
+    if (cpu.halted && (cpu.flags & 0x200) && !mc.timerAuto) { if (cpu.cycles < mc.nextTimerCycle) cpu.cycles = mc.nextTimerCycle; mc.serviceTimer(); }
+    return slice(n);
+  };
   const entry = { reg: Array.from(cpu.reg.slice(0, 8), (v) => v & 0xffff), regHi: Array.from(cpu.reg.slice(0, 8), (v) => (v >>> 16) & 0xffff), seg: Array.from(cpu.seg.slice(0, 6)), eip: cpu.eip, flags: cpu.flags, ftop: cpu.ftop & 7,
     // What the program finds in memory beside its image: the interrupt table, the BIOS data area,
     // its PSP (DOS's, with the top-of-memory word and the command tail), and the word DOS pushed.

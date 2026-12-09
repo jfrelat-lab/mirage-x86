@@ -24,7 +24,7 @@ console.log(`C: ${C.size} block heads between ${from} and ${to}`);
 
 const { mirageMachine, delivery } = await import('./oracle.mjs');
 const m = await mirageMachine(prep.path);
-const { mc, cpu, dos } = m, heads = new Set(tr.blockIps), irq = tr.irq;
+const { mc, cpu, dos } = m, heads = new Set(tr.blockIps), irq = tr.irq && tr.irq.cs !== undefined ? tr.irq : null;   // {} without handlers
 const hex = (v) => (v & 0xffff).toString(16);
 const flags = () => (cpu.flags & 0x8d5).toString(16);
 delivery(m, irq, prep.keys ?? []);

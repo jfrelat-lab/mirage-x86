@@ -48,7 +48,7 @@ static void rc_setmode(int ax) {
   d.x.ax = ax;
   __dpmi_int(0x10, &d);
 }
-#define RC_ENTRY int main(void) { return rc_main(); } void rc_end(void) { printf("END %.0f\n", rc_ic); exit(0); }
+#define RC_ENTRY int main(void) { return rc_main(); } void rc_end(void) { printf("END %.17g\n", rc_ic); exit(0); }
 #define RC_T rc_ic
 #else
 extern unsigned char rc_mem[];
@@ -106,6 +106,8 @@ static int rc_beam(void) {
 static int rc_pitMode = 3, rc_pitAccess = 3, rc_pitReadHi, rc_pitHiNext, rc_pitLo;
 static double rc_pitTicks = 65536, rc_pitLoad;
 static double rc_tnext = 1e300, rc_reload = 65536;
+/* The next tick a HLT waits for (x86c.mjs hlt): MIRAGE's nextTimerCycle, a reload from the start. */
+static double rc_htn = RC_PITBASE;
 static int rc_isr0, rc_isr1, rc_imr;
 static int rc_inisr;          /* a handler runs: nothing is delivered (a function it shares with the program checks) */
 static double rc_from;        /* nothing is delivered before this count (the oracle's `from`) */
@@ -417,6 +419,31 @@ static int rc_dos21(rc_regs *r) {
 
 #ifdef RC_PITBASE
 /* Returns 0, or the interrupt it does not model (the program then stops: never a silent no-op). */
+static void rc_glyph13(int c, int col, int row, int fg) {
+  int x0 = col * 8, y0 = row * 8, gy, gx;
+  if (!RC_GLYPHS) return;                     /* no font: MIRAGE leaves the screen alone (drawGlyph13) */
+  for (gy = 0; gy < 8; gy++) {
+    int y = y0 + gy, bits;
+    if (y >= 200) break;
+    bits = RC_FONT8[(c & 0xff) * 8 + gy];
+    for (gx = 0; gx < 8 && x0 + gx < 320; gx++) MEM[0xa0000 + y * 320 + x0 + gx] = (bits & (0x80 >> gx)) ? fg : 0;
+  }
+}
+/* src/bios.js teletype in mode 13h; DOS's output goes through it too, in the BIOS's attribute (rc_attr:
+   07h, then what INT 10h AH=09h last wrote). */
+static int rc_attr = 0x07;
+static void rc_tty13(int c, int fg) {
+  int row = MEM[0x451], col = MEM[0x450];
+  if (c == 0x0d) col = 0;
+  else if (c == 0x0a) row++;
+  else if (c == 0x08) { if (col > 0) col--; }
+  else if (c == 0x07) { }
+  else if (c == 0x09) col = (col + 8) & ~7;
+  else { rc_glyph13(c, col, row, fg); col++; }
+  if (col >= 40) { col = 0; row++; }
+  if (row >= 25) { memmove(MEM + 0xa0000, MEM + 0xa0000 + 8 * 320, 192 * 320); memset(MEM + 0xa0000 + 192 * 320, 0, 8 * 320); row = 24; }
+  MEM[0x450] = col; MEM[0x451] = row;
+}
 static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
 #ifdef RC_GAME
@@ -434,6 +461,15 @@ static int rc_bios(int n, rc_regs *r) {
       MEM[0x449] = al & 0x7f;
       return 0;
     }
+    if (ah == 0x11 && al >= 0x22 && al <= 0x24) {   /* a ROM graphics font (src/bios.js): INT 43h at it, the BDA's rows and height */
+      int bl = r->bx & 0xff, rows = bl == 1 ? 14 : bl == 2 ? 25 : bl == 3 ? 43 : (r->dx & 0xff);
+      int pts = al == 0x22 ? 14 : al == 0x23 ? 8 : 16, off = al == 0x22 ? RC_FONT14_OFF : al == 0x23 ? RC_FONT8_OFF : RC_FONT16_OFF;
+      if (off < 0) return 0x1000 | r->ax;
+      memcpy(MEM + 0xf0000 + off, al == 0x22 ? RC_FONT14 : al == 0x23 ? RC_FONT8 : RC_FONT16, 256 * pts);
+      RW(0x43 * 4) = off; RW(0x43 * 4 + 2) = 0xf000;
+      MEM[0x484] = (rows - 1) & 0xff; RW(0x485) = pts;
+      return 0;
+    }
     if (ah == 0x11 && al == 0x30) {          /* font information: ES:BP the font BH names (src/bios.js), CX and DL the screen's */
       int bh = (r->bx >> 8) & 0xff, pts = 8, half = 0, off = RC_FONT8_OFF; const unsigned char *src = RC_FONT8;
       if (bh == 2 || bh == 5) { pts = 14; src = RC_FONT14; off = RC_FONT14_OFF; }
@@ -443,6 +479,18 @@ static int rc_bios(int n, rc_regs *r) {
       memcpy(MEM + 0xf0000 + off, src, 256 * pts);
       r->es = 0xf000; r->bp = (off + half) & 0xffff;
       r->cx = RW(0x485) ? RW(0x485) : pts; r->dx = (r->dx & 0xff00) | (MEM[0x484] ? MEM[0x484] : 24);
+      return 0;
+    }
+    /* Text in mode 13h, as src/bios.js draws it: the cursor in the BIOS data area (0450h column,
+       0451h row), 8x8 glyphs from the ROM font (RC_FONT8, MIRAGE's font8x8) in colour BL over 0, 40
+       columns and 25 rows, the teletype's controls, wrap and one-row scroll (drawGlyph13, teletype,
+       scrollGfx13). */
+    if (ah == 0x02) { MEM[0x450] = r->dx & 0xff; MEM[0x451] = (r->dx >> 8) & 0xff; return 0; }
+    if (MEM[0x449] == 0x13 && (ah == 0x0e || ah == 0x09 || ah == 0x0a)) {
+      int row = MEM[0x451], col = MEM[0x450], fg = r->bx & 0xff;
+      if (RC_FONT8_OFF < 0) return 0x1000 | r->ax;
+      if (ah != 0x0e) { int n = r->cx & 0xffff; for (i = 0; i < n && col + i < 40; i++) rc_glyph13(al, col + i, row, fg); if (ah == 0x09) rc_attr = fg; return 0; }
+      rc_tty13(al, fg);
       return 0;
     }
     if (ah == 0x10 && al == 0x10) {          /* set one DAC register: BX, DH red, CH green, CL blue */
@@ -493,7 +541,8 @@ static int rc_bios(int n, rc_regs *r) {
   if (n == 0x21 && ah == 0x0c && al == 0) return 0;   /* flush the keyboard buffer, call nothing */
   if (n == 0x21 && ah == 0x09) {           /* print a $-terminated string at DS:DX, on the platform's console */
     int a = r->ds * 16 + r->dx, k;
-    for (k = 0; k < 4096 && MEM[a + k] != '$'; k++) putchar(MEM[a + k]);
+    for (k = 0; k < 4096 && MEM[a + k] != '$'; k++) { if (MEM[0x449] == 0x13 && RC_FONT8_OFF >= 0) rc_tty13(MEM[a + k], rc_attr); else putchar(MEM[a + k]); }
+    r->ax = (r->ax & 0xff00) | 0x24;          /* AL = '$', as src/dos.js leaves it */
     return 0;
   }
   if (n == 0x21 && ah == 0x25) { RW(al * 4) = r->dx; RW(al * 4 + 2) = r->ds; return 0; }   /* set a vector: DS:DX */

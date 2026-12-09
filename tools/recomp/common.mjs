@@ -3,6 +3,7 @@
 // failure revealed), and the comparison with MIRAGE at the instruction counts the C reports.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { execFileSync } from 'child_process';
 import { dirname, join } from 'path';
 import { translateCom, Refused } from './x86c.mjs';
 import { mirageMachine, beamOf, oracleSnapshot, oracleValues } from './oracle.mjs';
@@ -11,9 +12,16 @@ export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(HERE, '..', '..');
 export const OUT = join(HERE, 'out');
 
-/** intros/<name>.com, or demos/<NAME>.COM (MIRAGE's own, in the repository). */
+/** intros/<name>.com, demos/<NAME>.COM (MIRAGE's own, in the repository), or a committed test program,
+ *  tools/recomp/<name>.asm, assembled into out/. */
 export function introPath(name) {
   for (const p of [join(ROOT, 'intros', `${name}.com`), join(ROOT, 'intros', `${name.toUpperCase()}.COM`), join(ROOT, 'demos', `${name.toUpperCase()}.COM`)]) if (existsSync(p)) return p;
+  if (existsSync(join(HERE, `${name}.asm`))) {
+    mkdirSync(OUT, { recursive: true });
+    const out = join(OUT, `${name}.com`);
+    execFileSync(process.env.NASM ?? 'nasm', ['-f', 'bin', '-o', out, join(HERE, `${name}.asm`)]);
+    return out;
+  }
   throw new Error(`no intro ${name}`);
 }
 
@@ -34,6 +42,9 @@ export async function prepare(name) {
   const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)) };
   // The ROM fonts INT 10h AX=1130h hands out, where MIRAGE's BIOS stages them (src/bios.js stageFont):
   // the C copies the same bytes to the same F000 offsets when a program asks (rc.h rc_bios).
+  // Without a font loaded MIRAGE's BIOS draws no text in the graphics modes, and leaves the screen as
+  // it was (src/bios.js drawGlyph13): the oracle's machine has none unless it is a game's.
+  platform.glyphs = !!(p.mc.font8x8 || p.mc.font);
   platform.fonts = {};
   for (const [bh, pts] of [[3, 8], [2, 14], [6, 16]]) {
     p.cpu.ax = 0x1130; p.cpu.bx = bh << 8;
@@ -97,14 +108,14 @@ export function volatileValues(name, path, addrs) {
 }
 
 /** Translate and write the C (and rc.h) to tools/recomp/out (git-ignored: it embeds the intro). */
-export function translate(name, prep, { count = true, structured = true, volatile = loadVolatile(name), tag = '' } = {}) {
+export function translate(name, prep, { count = true, structured = true, volatile = loadVolatile(name), tag = '', allCalls = false } = {}) {
   const t0 = performance.now();
   let tr;
   // From the program's entry; or, when that is refused (a packed or self-relocating intro), from a
   // snapshot of MIRAGE's machine just before the first frame point (oracle.mjs oracleSnapshot).
   if (!prep.snapshot && existsSync(snapFlag(name))) { prep.entryRefused = readFileSync(snapFlag(name), 'utf8'); prep.snapshot = oracleSnapshot(prep.path, { settle: settleOf(name) }); }
   if (!prep.snapshot) {
-    try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform }); } catch (e) {
+    try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform, allCalls }); } catch (e) {
       if (!(e instanceof Refused) || process.env.RC_NOSNAP) throw e;
       prep.entryRefused = e.message;
       prep.snapshot = oracleSnapshot(prep.path);
@@ -130,17 +141,19 @@ export function translate(name, prep, { count = true, structured = true, volatil
       const now = vec(v, sn.mem), was = vec(v, prep.entry.ivt);
       if (now.off === was.off && now.seg === was.seg) continue;
       if (v !== 0x1c && now.seg === sn.seg[1]) { irq ??= { tick: null, key: null }; irq[v === 8 ? 'tick' : 'key'] = now.off; continue; }
-      throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v !== 0x1c ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ''}): not delivered to recompiled code`);
+      // The BIOS's hook, called from its INT 8 (x86c.mjs via1c): the tick's unit, while INT 8 is the BIOS's.
+      if (v === 0x1c && now.seg === sn.seg[1] && irq?.tick == null && vec(8, sn.mem).seg === 0xf000) { irq ??= { tick: null, key: null }; irq.tick = now.off; irq.via1c = true; continue; }
+      throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v !== 0x1c ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ' with its own INT 8, or outside its code segment'}): not delivered to recompiled code`);
     }
     if (sn.mode !== 0x13 || sn.planar) throw new Refused(`snapshot in video mode ${sn.mode.toString(16)}h${sn.planar ? ' (planar)' : ''}: only mode 13h is modelled`);
     let volValues = existsSync(valFile(name)) ? JSON.parse(readFileSync(valFile(name), 'utf8')) : null;
     for (;;) {
-      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, snapshot: sn, irq, kbd: irq?.key != null, keys: prep.keys ?? [], volValues }); break; } catch (e) {
+      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, allCalls, snapshot: sn, irq, kbd: irq?.key != null, keys: prep.keys ?? [], volValues }); break; } catch (e) {
         // Irreducible from the snapshot (taken inside a routine a loop's body calls): a settled one instead.
         if (e instanceof Refused && /irreducible control flow/.test(e.message) && !settleOf(name)) {
           writeFileSync(settleFile(name), '3000000');
           prep.snapshot = oracleSnapshot(prep.path, { settle: 3e6 });
-          return translate(name, prep, { count, structured, volatile, tag });
+          return translate(name, prep, { count, structured, volatile, tag, allCalls });
         }
         const need = e instanceof Refused && /the values of the code at ([0-9a-f]{4})(\+\d)? are needed/.exec(e.message);
         const key = need ? `${parseInt(need[1], 16)}${need[2] ?? ''}` : null;

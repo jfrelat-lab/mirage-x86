@@ -39,7 +39,7 @@ export function buildNative(name, prep, opts = {}, { defines = [], suffix = '' }
 export function runNative(exe, { frames, key, dump = null, extra = [] }) {
   const args = [`--frames=${frames}`, `--key=${key}`, ...(dump ? [`--dump=${dump}`] : []), ...extra];
   const r = spawnSync(exe, args, { encoding: 'utf8', maxBuffer: 1 << 26, timeout: +(process.env.RC_TIMEOUT || 120000) });
-  const rows = r.stdout.trim().split('\n').filter((l) => /^\d+ \d+ [\d.]+$/.test(l)).map((l) => { const [f, ic, ms] = l.split(' ').map(Number); return { frame: f, ic, ms }; });
+  const rows = r.stdout.trim().split('\n').filter((l) => /^\d+ [\d.]+ [\d.]+$/.test(l)).map((l) => { const [f, ic, ms] = l.split(' ').map(Number); return { frame: f, ic, ms }; });
   return { rows, status: r.status, stdout: r.stdout, stderr: r.stderr.trim() };
 }
 
@@ -116,12 +116,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
     console.log(`${r.rows.length} frames (last at instruction ${r.rows.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count${diff}; exit ${r.status}; ${r.stderr}`);
     // The program's own end (rc.h rc_end), held to MIRAGE's: the same count.
-    const end = /END (\d+)$/m.exec(r.stdout);
+    const end = /END ([\d.]+)$/m.exec(r.stdout);
     if (end) {
       const k = oracleHashes(prep.path, [+end[1] + 1], { irq: tr.irq, keys: prep.keys })[0];
       console.log(`the program ended at instruction ${end[1]}; MIRAGE ${k.done ? `ended at ${k.at}` : `ran on to ${k.at}`}${k.done && k.at === +end[1] ? ' (the same)' : ' (DIFFERENT)'}`);
     }
-    const tail = r.stdout.split('\n').filter((l) => l && !/^\d+ \d+ [\d.]+$/.test(l) && !/END \d+$/.test(l));
+    const tail = r.stdout.split('\n').filter((l) => l && !/^\d+ [\d.]+ [\d.]+$/.test(l) && !/END [\d.]+$/.test(l));
     if (tail.length) console.log(tail.slice(0, 10).join('\n'));
     for (const f of readdirSync(dump)) if (f.endsWith('.bin')) rmSync(join(dump, f));
     writeFileSync(join(OUT, `${name}.native.json`), JSON.stringify({ frames: r.rows.length, same, status: r.status, ic: r.rows.map((x) => x.ic) }));

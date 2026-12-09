@@ -10,7 +10,8 @@ import { join } from 'path';
 import { HERE } from './common.mjs';
 
 export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunch', 'above', 'chaosequ', 'dirojed', 'endless', 'intoanew',
-  'intro256', 'mirrors', 'paralaxa', 'rv256', 'upup', 'warp', 'worm', '256bytef', 'qblove', 'animate', 'omniscent'];
+  'intro256', 'mirrors', 'paralaxa', 'rv256', 'upup', 'warp', 'worm', '256bytef', 'qblove', 'animate', 'omniscent', 'mini1c',
+  '256b', 'intro', 'nibble', 'symetrie', 'difze', 'revitro'];
 /** Intros run again with a key script (keys/<name>.json): their own INT 9 handler fed, then ESC -- the
  *  frames identical and the program ending at MIRAGE's count. */
 export const KEYED = ['animate', 'omniscent'];
@@ -30,7 +31,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const row = [keys ? `${name}+keys` : name];
     for (const tool of tools) {
       const r = spawnSync(process.execPath, [join(HERE, tool), name, `--frames=${frames}`, ...(keys ? [`--keys=${keys}`] : [])], { encoding: 'utf8', timeout: 600000, maxBuffer: 1 << 26 });
-      const m = /(\d+) frames \(last at instruction \d+\): (\d+) identical/.exec(r.stdout);
+      const m = /(\d+) frames \(last at instruction [\d.]+\): (\d+) identical/.exec(r.stdout);
       // plasma13 and xormunch count their first frame too; a keyed run ends at its ESC, where MIRAGE does.
       const ok = m && m[1] === m[2] && (keys ? /\(the same\)/.test(r.stdout) : +m[1] >= frames);
       if (!ok) bad++;
@@ -45,7 +46,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const r = spawnSync(process.execPath, [join(HERE, 'game.mjs'), game, `--frames=${n}`], { encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 26 });
     const row = [game];
     for (const label of ['native', 'prism']) {
-      const m = new RegExp(`^${label}: (\\d+) frames \\(last at instruction \\d+\\): (\\d+) identical`, 'm').exec(r.stdout);
+      const m = new RegExp(`^${label}: (\\d+) frames \\(last at instruction [\\d.]+\\): (\\d+) identical`, 'm').exec(r.stdout);
       const ok = m && +m[1] === n && m[1] === m[2];
       if (!ok) bad++;
       row.push(`${label} ${m ? `${m[2]}/${m[1]}` : `failed (${(r.stderr || r.stdout).trim().split('\n').pop()})`}${ok ? '' : ' !'}`);

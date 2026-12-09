@@ -120,7 +120,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(0);
   }
   if (!flag('bench')) {
-    const { program, tr, file, ms } = build(name, prep, { structured: !flag('goto') });
+    const { program, tr, file, ms } = build(name, prep, { structured: !flag('goto'), allCalls: flag('functions') });
     console.log(`${name}: ${tr.nInsns} instructions, ${tr.nBlocks} blocks, ${tr.mode}${tr.structureRefused ? ` (${tr.structureRefused})` : ''} -> ${file}: ${tr.c.length} bytes of C; `
       + `${program.src.length} bytes of JavaScript; translate ${ms.translate.toFixed(1)} ms, PRISM ${ms.prism.toFixed(0)} ms`);
     const got = [];
@@ -131,7 +131,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(`${got.length} frames (last at instruction ${got.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count; exit code ${r.code}`
       + `${first ? `; first difference at frame ${first.i} (instruction ${first.ic})` : ''}`);
     // The program's own end (rc.h rc_end), held to MIRAGE's: the same count.
-    const end = /END (\d+)$/m.exec(r.stdout ?? '');
+    const end = /END ([\d.]+)$/m.exec(r.stdout ?? '');
     if (end) {
       const k = oracleHashes(prep.path, [+end[1] + 1], { irq: tr.irq, keys: prep.keys })[0];
       console.log(`the program ended at instruction ${end[1]}; MIRAGE ${k.done ? `ended at ${k.at}` : `ran on to ${k.at}`}${k.done && k.at === +end[1] ? ' (the same)' : ' (DIFFERENT)'}`);
@@ -140,7 +140,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     writeFileSync(join(OUT, `${name}.prism.json`), JSON.stringify({ frames: got.length, same, code: r.code, ic: got.map((g) => g.ic) }));
   } else {
     const WARM = +opt('warmup', 10), N = FRAMES;
-    const { program, ms } = build(name, prep, { count: !flag('no-count'), structured: !flag('goto') });
+    const { program, ms } = build(name, prep, { count: !flag('no-count'), structured: !flag('goto'), allCalls: flag('functions') });
     const pt = [], ics = [];
     let last = performance.now();
     runPrism(program, { frames: (WARM + N) * EVERY, every: EVERY, argv0: name, onFrame: (i, fb, dac, ic) => { const t = performance.now(); pt.push(t - last); ics.push(ic); last = t; } });

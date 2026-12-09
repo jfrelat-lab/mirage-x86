@@ -187,7 +187,7 @@ export function cgaRGB(fb, meta, modes) {
 export function runGameNative(exe, { frames, every = 1, dump, shots = null }) {
   rmSync(dump, { recursive: true, force: true }); mkdirSync(dump, { recursive: true });
   const r = spawnSync(exe, [`--frames=${frames}`, `--key=${IDLE_KEY}`, `--every=${every}`, `--dump=${dump}`], { encoding: 'utf8', maxBuffer: 1 << 28, timeout: +(process.env.RC_TIMEOUT || 600000) });
-  const rows = r.stdout.trim().split('\n').filter((l) => /^\d+ \d+ [\d.]+$/.test(l)).map((l) => {
+  const rows = r.stdout.trim().split('\n').filter((l) => /^\d+ [\d.]+ [\d.]+$/.test(l)).map((l) => {
     const [f, ic, ms] = l.split(' ').map(Number);
     const raw = readFileSync(join(dump, `f${String(f).padStart(4, '0')}.bin`));
     if (shots?.frames.has(f)) writePNG(join(shots.dir, `${shots.name}-${f}.png`), cgaRGB(raw.subarray(0, FB), raw.subarray(FB, FB + META), shots.modes), 320, 200, 1);
@@ -283,7 +283,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       + `profile ${prep.profile.ips.length} instructions over ${prep.profile.limit}; translate ${b.ms.translate.toFixed(0)} ms, clang ${b.ms.clang.toFixed(0)} ms`);
     const shots = opt('shots') && { dir: OUT, name, modes: prep.game.modes, frames: new Set(opt('shots').split(',').map(Number)) };
     const r = runGameNative(b.exe, { frames: FRAMES, every: EVERY, dump: join(OUT, `${name}-frames`), shots });
-    ok = report('native', r.rows, `; exit ${r.status}; ${r.stderr}${r.stdout.split('\n').filter((l) => l && !/^\d+ \d+ [\d.]+$/.test(l)).slice(0, 5).map((l) => `\n  ${l}`).join('')}`) && ok;
+    ok = report('native', r.rows, `; exit ${r.status}; ${r.stderr}${r.stdout.split('\n').filter((l) => l && !/^\d+ [\d.]+ [\d.]+$/.test(l)).slice(0, 5).map((l) => `\n  ${l}`).join('')}`) && ok;
   }
   if (!flag('native-only')) {
     const { program, ms } = await buildGamePrism(prep);

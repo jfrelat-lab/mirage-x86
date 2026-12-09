@@ -112,7 +112,7 @@ int rc_in(int port) {
     if (frame == memFrame) { FILE *f = fopen(memPath, "wb"); if (f) { fwrite(rc_mem, 1, 0x100000, f); fclose(f); } }
     for (i = 0; i < nShots; i++) if (shotList[i] == frame && ppmDir) writeFrame(ppmDir, frame, 1);
     if (window) present();
-    if (!quiet) printf("%d %.0f %.3f\n", frame, rc_ic, ms);
+    if (!quiet) printf("%d %.17g %.3f\n", frame, rc_ic, ms);
     last = SDL_GetPerformanceCounter();   /* the frame's own I/O is not the program's time */
   }
   return frame >= frames ? 1 : key;
@@ -123,7 +123,7 @@ void rc_setmode(int ax) { mode = ax & 0x7f; }
 /* The program ended (rc.h rc_end): its count on stdout, the usual line on stderr. */
 void rc_end(void) {
   if (window) SDL_Quit();
-  printf("END %.0f\n", rc_ic);
+  printf("END %.17g\n", rc_ic);
   fprintf(stderr, "exit 0 after %d frames, mode %02xh\n", frame, mode);
   fflush(stdout);
   exit(0);
