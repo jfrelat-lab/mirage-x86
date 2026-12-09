@@ -23,6 +23,8 @@ export const BIOS_SEG = 0xf000;
 // dummy IRET, so the table looks like a real one: a handful of distinct installed handlers and a
 // large block of identical entries.
 const DUMMY_INT_OFF = 0xff53;
+/** The BIOS tick rate, 1193182 / 65536 Hz: pitBase cycles each. */
+export const PIT_HZ = 1193182 / 65536;
 
 // Result mask by I/O access size in bytes, so the hot path indexes instead of re-deriving the
 // mask with a ternary chain on every IN/OUT. Index 0 and 3 are never used.
@@ -150,7 +152,13 @@ export class Machine {
     // so a guest got 2.79x less work per frame here than in the configuration every dosdiff and
     // dbx-oracle comparison is made against. 182584 reproduces DOSBox's count exactly, digit for
     // digit — one comparable unit, at last. See docs/notes/timing.md §6.
-    this.pitReload = (typeof process !== 'undefined' && process.env && +process.env.MIRAGE_PITRELOAD) || 182584;
+    //
+    // `opts.mips` (or MIRAGE_MIPS) gives the machine another speed: that many million instructions a
+    // guest second, in every mode (long mode's LONG_SCALE then 1, src/cpu64/pclong.js). The default
+    // stays the reference above, which the DOS corpus and every oracle comparison are timed by.
+    const env = typeof process !== 'undefined' && process.env ? process.env : {};
+    this.mips = +opts.mips || +env.MIRAGE_MIPS || 0;
+    this.pitReload = +env.MIRAGE_PITRELOAD || (this.mips ? Math.round(this.mips * 1e6 / PIT_HZ) : 182584);
     this.nextTimerCycle = this.pitReload;           // cpu.cycles threshold for the next INT 8
     this.devDeadline = Infinity;                    // the next device event, in cycles (armDevice)
     this.nextEvent = this.nextTimerCycle;           // the earlier of the two (rearm)

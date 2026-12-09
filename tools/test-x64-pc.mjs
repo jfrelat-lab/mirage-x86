@@ -24,7 +24,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Machine } from '../src/machine.js';
+import { Machine, PIT_HZ } from '../src/machine.js';
 import { installBIOS } from '../src/bios.js';
 import { bootSector, bootCD } from '../src/boot.js';
 import { enterLongMode } from '../src/cpu64/pclong.js';
@@ -96,8 +96,8 @@ async function capture() {
 // ---- MIRAGE ----
 
 /** The x86-64 PC as boot.html builds it, with COM1, headless (the PIT off cpu.cycles). */
-function machine(engine, memMiB = 64) {
-  const mc = new Machine({ memSize: memMiB << 20, cpu: 'x86-64', longMode: (m) => enterLongMode(m, { engine }) });
+function machine(engine, memMiB = 64, mips = 0) {
+  const mc = new Machine({ memSize: memMiB << 20, cpu: 'x86-64', mips, longMode: (m) => enterLongMode(m, { engine }) });
   installBIOS(mc, { ems: false, serial: true });
   loadFonts(mc);
   let out = '';
@@ -142,6 +142,33 @@ async function main() {
     // The screen shows what COM1 got, but for REP OUTSB's line (COM1 only).
     const scr = screenOf(mc.mem.u8), lines = e.filter((l) => l && !l.startsWith('REP OUTSB')).map((l) => l.replace(/\s+$/, ''));
     ok(lines.every((l, i) => scr[i] === l), `longboot (${engine}): the text screen`, scr.slice(0, lines.length).join(' | '));
+  }
+
+  // 1b. The clock: a machine given a speed (src/clock.js's fixed speeds) runs long mode at one
+  // instruction a cycle; the auto clock's re-anchoring (lm.setScale) moves neither cpu.cycles nor the
+  // TSC, and afterwards cycles advance at the new rate while the TSC keeps the old one.
+  {
+    const { mc, serial } = machine('rec', 64, 100);
+    mc.disk.attach(0x00, floppy());
+    bootSector(mc, floppy(), { drive: 0 });
+    run(mc, () => false, 50e6, 60e3);
+    ok(mc.pitBase === Math.round(100e6 / PIT_HZ) && mc.long && mc.long.scale === 1, 'clock: 100 MIPS is pitBase 100 M/18.2 and long mode a cycle an instruction', `${mc.pitBase} ${mc.long && mc.long.scale}`);
+    const e = expected.split('\n'), g = serial().split('\n');
+    ok(mc.stopped === 'debug-exit 0' && e.every((l, i) => g[i] === l), 'clock: longboot at 100 MIPS is QEMU\'s transcript', `${mc.stopped} ${g.slice(-4).join(' | ')}`);
+  }
+  {
+    const { mc } = machine('rec');
+    mc.disk.attach(0x00, floppy());
+    bootSector(mc, floppy(), { drive: 0 });
+    run(mc, () => !!mc.cpu64, 0, 60e3);
+    run(mc, () => false, mc.cpu64.instret + 1e5, 60e3);
+    const lm = mc.long, cpu = mc.cpu64, c0 = mc.cpu.cycles, t0 = cpu.tsc(), i0 = cpu.instret + cpu.idle;
+    lm.setScale(3);
+    const same = mc.cpu.cycles === c0 && cpu.tsc() === t0;
+    cpu.instret += 30000;                                // as if 30,000 instructions had run
+    lm.sync();                                           // cpu.cycles from the count
+    const dc = mc.cpu.cycles - c0, dt = cpu.tsc() - t0;
+    ok(same && dc === 10000 && dt === 300000 && cpu.instret + cpu.idle - i0 === 30000, 'clock: setScale(3) keeps cycles and TSC, then a cycle is 3 instructions', `same=${same} dc=${dc} dt=${dt}`);
   }
 
   // 2. memtest86+.

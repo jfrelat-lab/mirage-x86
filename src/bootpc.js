@@ -16,6 +16,7 @@
 // next tick — but the guest's clock then races (Linux booting reads x100).
 
 import { Machine } from './machine.js';
+import { GuestClock } from './clock.js';
 import { fetchWhole } from './fetch-whole.js';
 import { installBIOS } from './bios.js';
 import { installMouse } from './mouse.js';
@@ -73,7 +74,11 @@ async function boot(name, raw) {
   // x86-64: real and protected mode on the 32-bit core, long mode on cpu64 from the far jump into a
   // 64-bit code segment on (src/cpu64/pclong.js). Loaded only for that profile.
   const longMode = cpuSel.value === 'x86-64' ? (await import('./cpu64/pclong.js')).enterLongMode : null;
-  const mc = new Machine({ memSize, cpu: cpuSel.value, longMode });
+  // The clock: real time (the timer on the wall clock), turbo (guest time = cpu.cycles, unthrottled),
+  // auto (cpu.cycles kept to the wall clock, long mode's speed following the host's: src/clock.js), or
+  // a fixed speed in M instructions a second, held to real time.
+  const clockMode = clockSel.value, mips = /^\d+$/.test(clockMode) ? +clockMode : 0;
+  const mc = new Machine({ memSize, cpu: cpuSel.value, longMode, mips });
   // A bare PC: no EMS (see tools/harness.mjs). PCI = QEMU's -M pc rather than -M isapc; COM1 = a
   // 16550A whose transmit side fills the console under the screen (src/pci.js, src/uart.js).
   installBIOS(mc, { ems: false, pci: pciBox.checked || acpiBox.checked, acpi: acpiBox.checked, apic: noApic ? false : undefined, serial: comBox.checked });
@@ -91,7 +96,8 @@ async function boot(name, raw) {
   }
   installMouse(mc);
   await loadFonts(mc);
-  const turbo = clockSel.value === 'turbo';
+  const turbo = clockMode !== 'realtime';      // guest time is cpu.cycles: turbo, auto, a fixed speed
+  const clock = clockMode === 'auto' ? new GuestClock(mc, 'auto') : mips ? new GuestClock(mc, 'held') : null;
   // Sound only in real time: in turbo the machine's clock is cpu.cycles, far ahead of the listener's.
   installAudio(mc);
   audioOut.machine = mc;
@@ -100,7 +106,7 @@ async function boot(name, raw) {
   if (!turbo) mc.wallClockMs = () => performance.now();   // anchors the 0x3DA retrace to real 70 Hz
   // In real time the CMOS clock is the host's, as on a real PC: Windows 95 otherwise came up on
   // 1 January 1990 (the engine's fixed epoch, kept for reproducible runs — src/rtc.js).
-  if (!turbo && mc.rtc) mc.rtc.useHostClock();
+  if ((!turbo || clock) && mc.rtc) mc.rtc.useHostClock();
   const video = new Video(mc, canvas);
   video.font = mc.font;
   let fault = null;
@@ -112,7 +118,7 @@ async function boot(name, raw) {
   } catch (e) { status.textContent = String(e.message || e); return; }
   const keyboard = new Keyboard(mc);
   keyboard.attach(window, { text: canvas });
-  session = { mc, video, keyboard, raf: 0, paused: false, name, fault: () => fault, host0: performance.now(), turbo, lastTick: performance.now() };
+  session = { mc, video, keyboard, raf: 0, paused: false, name, fault: () => fault, host0: performance.now(), turbo, clock, lastTick: performance.now() };
   window.mirage = session;                  // for the console
   pauseBtn.disabled = false; pauseBtn.textContent = 'Pause';
   canvas.focus();
@@ -148,14 +154,18 @@ tick.port1.onmessage = (e) => {
         if (w - s.lastTick > 250) s.lastTick = w;
         if (w - s.lastTick >= tickMs) { mc.tickTimer(); s.lastTick += tickMs; }
       }
+      if (s.clock && mc.cpu.cycles >= s.clock.limit(w)) break;   // held to the wall clock: wait
       mc.pumpKeyboard();
       mc.runSlice(20000);
       if (!s.turbo && mc.cpu.halted) break;   // HLT waits for the next tick: give the time back
-      w = performance.now();
+      const w1 = performance.now();
+      if (s.clock) s.clock.ran(w1 - w);
+      w = w1;
     }
+    if (s.clock) s.clock.adapt(w);
   }
   if (s.paused || s.fault()) setTimeout(() => tick.port2.postMessage(s.gen), 50);
-  else if (!s.turbo && mc.cpu.halted) setTimeout(() => tick.port2.postMessage(s.gen), 1);
+  else if ((!s.turbo && mc.cpu.halted) || (s.clock && mc.cpu.cycles >= s.clock.limit(performance.now()))) setTimeout(() => tick.port2.postMessage(s.gen), 1);
   else tick.port2.postMessage(s.gen);
 };
 function loop() {
@@ -181,6 +191,7 @@ function showStatus(s) {
   const f = s.fault();
   status.textContent = `${s.name} · ${f ? 'FAULT: ' + String(f.message || f).slice(0, 160) : s.paused ? 'paused' : 'running'} · ` +
     (s.turbo ? `guest ${guest.toFixed(1)} s (x${host > 0 ? (guest / host).toFixed(2) : '–'} real time) · ` : `${host.toFixed(0)} s · `) +
+    (s.clock ? `clock ${s.clock.mips().toFixed(s.clock.mips() < 10 ? 1 : 0)} M instr/guest s · ` : '') +
     `CPU ${s.mips.toFixed(1)} M instr/s · ${mode} ${c64 ? 'RIP ' + BigInt.asUintN(64, BigInt(c64.rip)).toString(16).toUpperCase() : `${h(c.seg[1])}:${h(c.eip, (c.cr0 & 1) ? 8 : 4)}`} · ` +
     `video mode ${h(s.mc.mem.u8[0x449], 2)}h`;          // physically: a paging OS may unmap page 0
 }

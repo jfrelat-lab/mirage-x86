@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-09
+
+- The 64-bit PC's clock can be set to a chosen speed, or to an auto mode that keeps up with real time.
+
 ## 2026-12-08
 
 - 64-bit Alpine Linux boots from its CD to the login prompt.

@@ -30,7 +30,11 @@ import { CpuFault } from './cpu.js';
 import { PageFault } from './memory.js';
 import { ES, CS, SS, DS, FS, GS, IF } from '../cpu.js';
 
-export const LONG_SCALE = 30;               // 64-bit instructions per cpu.cycles tick
+export const LONG_SCALE = 30;               // 64-bit instructions per cpu.cycles tick, by default
+
+/** Long mode's instructions per cpu.cycles tick: LONG_SCALE, or 1 when the machine was given a speed
+ *  (machine.mips: its pitBase is then that many instructions a guest second in every mode). */
+export function longScale(machine) { return machine.mips ? 1 : LONG_SCALE; }
 const SLICE = 20000, SLICE_IO = 64;
 
 /** RAM shared with the 32-bit Memory; the planar VGA window (A0000-AFFFF, when a planar or banked VBE
@@ -86,7 +90,10 @@ export function enterLongMode(machine, opts = {}) {
   cpu.setCpl(c.seg[CS] & 3);
   cpu.io = { in: (p, n) => { lm.io++; return c.ioRead(p & 0xffff, n); }, out: (p, n, v) => { lm.io++; c.ioWrite(p & 0xffff, n, n === 4 ? v >>> 0 : v); } };
   if (typeof process !== 'undefined' && process.env && process.env.MIRAGE_LONG_LOG) cpu.log = (m) => console.error('[long] ' + m);
-  const lm = { cpu, base: c.cycles, io: 0, stats: { irqs: 0, faults: 0, halts: 0, slices: 0 }, stopped: null };
+  // Time anchors: cpu.cycles = base + (instret + idle - i0) / scale. The scale moves only at an anchor
+  // (setScale: the auto clock), so guest time never jumps; the TSC keeps the rate it started with.
+  const scale = longScale(machine);
+  const lm = { cpu, base: c.cycles, i0: 0, scale, tsc0: 0, tscRate: 1, io: 0, stats: { irqs: 0, faults: 0, halts: 0, slices: 0 }, stopped: null };
   machine.cpu64 = cpu;
   machine.long = lm;
   c.halted = false;
@@ -95,10 +102,20 @@ export function enterLongMode(machine, opts = {}) {
 
 function installLongPaths(machine, lm) {
   const c = machine.cpu, cpu = lm.cpu, pic = machine.pic;
+  // The TSC counts guest time at the starting scale's rate: the instruction count while the scale stays.
+  const scale0 = lm.scale;
+  cpu.tsc = () => lm.tsc0 + Math.floor((cpu.instret + cpu.idle - lm.i0) * lm.tscRate);
+  /** Re-anchor at the present moment with `s` instructions per cycle (the auto clock's rate). */
+  lm.setScale = (s) => {
+    sync();
+    const t = cpu.tsc(), i = cpu.instret + cpu.idle;
+    lm.base = c.cycles; lm.i0 = i; lm.tsc0 = t; lm.scale = s; lm.tscRate = scale0 / s;
+  };
   const sync = () => {
-    c.cycles = lm.base + Math.floor((cpu.instret + cpu.idle) / LONG_SCALE);
+    c.cycles = lm.base + Math.floor((cpu.instret + cpu.idle - lm.i0) / lm.scale);
     c.flags = (c.flags & ~IF) | (cpu.flags & IF);
   };
+  lm.sync = sync;
   // Every device line goes to the 8259; what it presents is taken between slices (below).
   const latch = () => {
     machine.hwIrqPending = false;
@@ -148,11 +165,11 @@ function installLongPaths(machine, lm) {
         if (!machine.timerAuto) break;                  // the browser: the wall-clock tick wakes it
         const next = Math.min(machine.nextTimerCycle, machine.devDeadline);
         if (next === Infinity) break;
-        if (next > c.cycles) { cpu.idle += (next - c.cycles) * LONG_SCALE; sync(); }
+        if (next > c.cycles) { cpu.idle += Math.ceil((next - c.cycles) * lm.scale); sync(); }
         continue;
       }
       let n = lm.io ? SLICE_IO : SLICE;
-      if (machine.timerAuto) n = Math.min(n, Math.max(1, (machine.nextTimerCycle - c.cycles) * LONG_SCALE));
+      if (machine.timerAuto) n = Math.min(n, Math.max(1, Math.ceil((machine.nextTimerCycle - c.cycles) * lm.scale)));
       n = Math.max(1, Math.min(n, budget - (cpu.instret + cpu.idle - i0)));
       lm.io = 0; lm.stats.slices++;
       try { cpu.run(NaN, n); } catch (e) {
