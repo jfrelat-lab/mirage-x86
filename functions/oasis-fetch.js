@@ -1,11 +1,12 @@
-// functions/oasis-fetch.js — the OASIS relay on Cloudflare Pages: GET /oasis-fetch?url=<url>.
+// functions/oasis-fetch.js — the OASIS relay on Cloudflare Pages: GET /oasis-fetch?url=<url>, and POST for
+// npm's audit (src/oasis-hosts.js relayPost: those URLs alone, never cached).
 //
 // A page builds an OASIS Linux image itself (src/oasis-layers.js) from archives on Debian's and
 // idgames' servers, which send no CORS headers; this Function fetches them for it, from the hosts
 // src/oasis-hosts.js names and no other, and hands the bytes on unchanged with the header that lets
 // the page read them. Nothing is stored here: Cloudflare's cache keeps a copy a while, the browser
 // its own (Cache Storage). The same rule answers on a computer: tools/oasis.mjs serve.
-import { relayTarget } from '../src/oasis-hosts.js';
+import { relayTarget, relayPost, MAX_POST } from '../src/oasis-hosts.js';
 import { relayDocker } from '../src/oasis-docker.js';
 
 export async function onRequestGet({ request }) {
@@ -30,4 +31,13 @@ export async function onRequestGet({ request }) {
     'Cache-Control': 'public, max-age=604800', 'Cross-Origin-Resource-Policy': 'cross-origin' });
   const len = r.headers.get('Content-Length'); if (len) h.set('Content-Length', len);
   return new Response(r.body, { status: 200, headers: h });
+}
+
+// npm's audit from a page's node (src/linux.js lx.fetch): the page's own origin, so no CORS on the way in.
+export async function onRequestPost({ request }) {
+  const len = +(request.headers.get('Content-Length') || 0);
+  if (len > MAX_POST) return new Response('oasis-fetch: too large', { status: 413 });
+  const body = new Uint8Array(await request.arrayBuffer());
+  const r = await relayPost(new URL(request.url).searchParams.get('url') || '', body, request.headers);
+  return new Response(r.body, { status: r.status, headers: { 'Content-Type': r.type || 'text/plain', 'Cache-Control': 'no-store', 'Cross-Origin-Resource-Policy': 'same-origin' } });
 }

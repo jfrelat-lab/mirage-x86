@@ -17,7 +17,7 @@
 import { installMidi } from './midi.js';
 import { snapHook, snapExternal } from './snapshot.js';
 import { wasiImports, WasiExit, WAIT, isWasm } from './wasi.js';
-import { guestFetchTarget } from './oasis-hosts.js';
+import { guestFetchTarget, guestPostTarget, MAX_POST } from './oasis-hosts.js';
 import { startNode, isHleNode, FETCH as NODE_FETCH, SPAWN as NODE_SPAWN, WAIT as NODE_WAIT, RUN as NODE_RUN, REQ as NODE_REQ, DONE as NODE_DONE, FAIL as NODE_FAIL } from './node/host.js';
 
 const PAGE = 0x1000;
@@ -2424,11 +2424,21 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * a process waits on it nobody's clock moves: the machine awaits the host (machine.pending), as for a
    * module's compilation, so a timeout of the guest's cannot fire because the network is slow.
    */
-  lx.fetch = typeof fetch === 'function' ? (req) => fetch(req.url, { method: 'GET', headers: req.headers.accept ? { accept: req.headers.accept } : {}, redirect: 'follow' }) : null;
+  // A POST (guestPostTarget) from a page goes through its own origin's relay: the registry sends its
+  // answer no CORS header. On the command line (no page) straight to the registry.
+  const pageRelay = typeof location !== 'undefined' && /^https?:$/.test(location.protocol) ? location.origin + '/oasis-fetch?url=' : null;
+  lx.fetch = typeof fetch === 'function' ? (req) => (req.method === 'POST'
+    ? fetch(pageRelay ? pageRelay + encodeURIComponent(req.url) : req.url, { method: 'POST', headers: req.headers, body: req.body })
+    : fetch(req.url, { method: 'GET', headers: req.headers.accept ? { accept: req.headers.accept } : {}, redirect: 'follow' })) : null;
   const fetchFor = (json) => {
     let req; try { req = JSON.parse(json); } catch { return -E.EINVAL; }
-    const url = guestFetchTarget(req.url || '');
-    if (!url || (req.method && req.method !== 'GET')) return -E.EACCES;
+    const post = req.method === 'POST', url = post ? guestPostTarget(req.url || '') : guestFetchTarget(req.url || '');
+    if (!url || (req.method && req.method !== 'GET' && !post)) return -E.EACCES;
+    let body = null;
+    if (post) {                                                           // the body in base64 (N.fetch, src/node/http.js)
+      try { body = Uint8Array.from(atob(req.body || ''), (c) => c.charCodeAt(0)); } catch { return -E.EINVAL; }
+      if (body.length > MAX_POST) return -E.EINVAL;
+    }
     if (!lx.fetch) return -E.ENETUNREACH;
     const hp = { chunks: [], done: false, next: null };
     let wake;
@@ -2437,7 +2447,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const end = () => { hp.done = true; wake(); };
     const line = (o) => new TextEncoder().encode(JSON.stringify(o) + '\n');
     arm();
-    Promise.resolve().then(() => lx.fetch({ url, headers: Object.fromEntries(Object.entries(req.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)])) })).then(async (res) => {
+    const hd = Object.fromEntries(Object.entries(req.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+    // A POST carries what the registry reads of it, no more (no cookie, no authorization).
+    const ph = post ? Object.fromEntries(['content-type', 'content-encoding', 'accept', 'npm-command'].filter((k) => k in hd).map((k) => [k, hd[k]])) : null;
+    Promise.resolve().then(() => lx.fetch(post ? { url, method: 'POST', headers: ph, body } : { url, headers: hd })).then(async (res) => {
       // the body comes decoded (fetch undoes Content-Encoding): its encoding and length are not said again
       const headers = [...res.headers].filter(([k]) => !['content-encoding', 'content-length', 'transfer-encoding'].includes(k.toLowerCase()));
       push(line({ status: res.status, statusText: res.statusText, headers, url: res.url }));

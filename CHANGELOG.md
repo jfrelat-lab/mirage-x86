@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-09
 
 - The 64-bit PC's clock can be set to a chosen speed, or to an auto mode that keeps up with real time.
+- `npm audit` works, on the command line and in OASIS Live.
 
 ## 2026-12-08
 

@@ -8565,6 +8565,16 @@ await (async () => { let got;
       'https://evil.example/0/items/official-jj-2/x.zip'].map((u) => relayTarget(u) !== null).join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis-fetch: an archive.org item\'s storage servers, either datacentre', got, 'true true true false false'); })();
+// What a guest may POST (src/oasis-hosts.js guestPostTarget, the relay's relayPost): npm's two audit URLs and
+// no other -- not the registry's other paths, another host or scheme, a port or credentials.
+await (async () => { let got;
+  try { const { guestPostTarget } = await import('../src/oasis-hosts.js');
+    got = ['https://registry.npmjs.org/-/npm/v1/security/advisories/bulk', 'https://registry.npmjs.org/-/npm/v1/security/audits/quick?x=1',
+      'https://registry.npmjs.org/lodash', 'http://registry.npmjs.org/-/npm/v1/security/advisories/bulk', 'https://registry.npmjs.org:444/-/npm/v1/security/advisories/bulk',
+      'https://u:p@registry.npmjs.org/-/npm/v1/security/advisories/bulk', 'https://evil.example/-/npm/v1/security/advisories/bulk',
+      'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk/../../x'].map((u) => guestPostTarget(u) !== null).join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('oasis-fetch: a guest POSTs to npm\'s audit only', got, 'true true false false false false false false'); })();
 // MIRAGE's own components (src/oasis-components.js): an { oasis } layer stands for the component's layers --
 // linux/oasis-node (its last layer, after BusyBox and Debian's) and linux/oasis-python-3.15 lay what their
 // manifests laid before they were renamed; an

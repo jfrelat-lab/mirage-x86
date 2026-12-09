@@ -122,10 +122,10 @@ export function http(N) {
    */
   const FETCH = 0x10002;
   N.fetch = (url, init, cb) => {
-    const fd = N.scope(() => N.sys(FETCH, N.str(JSON.stringify({ url, method: init.method || 'GET', headers: init.headers || {} }))));
+    const fd = N.scope(() => N.sys(FETCH, N.str(JSON.stringify({ url, method: init.method || 'GET', headers: init.headers || {}, ...(init.body ? { body: Buffer.from(init.body).toString('base64') } : {}) }))));
     if (fd < 0) {
       const host = (() => { try { return new N.global.URL(url).hostname; } catch { return url; } })();
-      N.nextTick(cb, fd === -101 ? notFound(host) : Object.assign(new Error(`connect EACCES ${host}: MIRAGE lets a program reach registry.npmjs.org only`), { errno: fd, code: 'EACCES', syscall: 'connect', hostname: host }));
+      N.nextTick(cb, fd === -101 ? notFound(host) : fd === -13 && (init.method || 'GET') !== 'GET' ? Object.assign(new Error(`connect EACCES ${host}: MIRAGE lets a program POST to npm's audit only`), { errno: fd, code: 'EACCES', syscall: 'connect', hostname: host }) : Object.assign(new Error(`connect EACCES ${host}: MIRAGE lets a program reach registry.npmjs.org only`), { errno: fd, code: 'EACCES', syscall: 'connect', hostname: host }));
       return;
     }
     let head = null, pending = [], onChunk = null, onError = null, stop = null, ended = false;

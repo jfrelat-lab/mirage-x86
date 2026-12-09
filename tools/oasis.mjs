@@ -397,6 +397,15 @@ function serve(img, host, port = 0) {
         } catch (e) { return send(404, String(e.message)); }
         return send(400, 'unknown');
       }
+      if (u.pathname === '/oasis-fetch' && req.method === 'POST') {          // npm's audit, for a page's node (src/oasis-hosts.js relayPost)
+        const { relayPost, MAX_POST } = await import(join(ROOT, 'src', 'oasis-hosts.js'));
+        const parts = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n > MAX_POST) return send(413, 'oasis-fetch: too large'); parts.push(c); }
+        try {
+          const r = await relayPost(u.searchParams.get('url') || '', Buffer.concat(parts), new Headers(Object.entries(req.headers).filter(([, v]) => typeof v === 'string')));
+          return send(r.status, Buffer.from(r.body), r.type || 'text/plain');
+        } catch (e) { return send(502, `oasis-fetch: ${e.message}`); }
+      }
       if (u.pathname === '/oasis-fetch' && u.searchParams.has('docker')) {   // Docker Hub's official images, for a page (src/oasis-docker.js)
         const { relayDocker } = await import(join(ROOT, 'src', 'oasis-docker.js'));
         const r = await relayDocker(u.searchParams);

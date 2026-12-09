@@ -77,3 +77,32 @@ export function guestFetchTarget(raw) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port || u.pathname.includes('/../')) return null;
   return GUEST_HOSTS.some((h) => (u.hostname + u.pathname).startsWith(h)) ? u.href : null;
 }
+
+/*
+ * What a guest may POST (the same FETCH): npm's audit, a package list in, the advisories out --
+ * `npm audit`, and the audit `npm install` runs. The registry answers these with no CORS header, so a
+ * page sends them through its relay (functions/oasis-fetch.js, tools/oasis.mjs serve: POST
+ * /oasis-fetch?url=), which takes these URLs and no other.
+ */
+export const GUEST_POSTS = ['https://registry.npmjs.org/-/npm/v1/security/advisories/bulk', 'https://registry.npmjs.org/-/npm/v1/security/audits/quick'];
+export const MAX_POST = 1 << 20;
+
+/** The URL a guest may POST to, or null: exactly one of GUEST_POSTS (a query string dropped). */
+export function guestPostTarget(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.username || u.password || u.port || u.hash) return null;
+  const at = u.origin + u.pathname;
+  return GUEST_POSTS.includes(at) ? at : null;
+}
+
+/** The relay's POST: the body (at most MAX_POST bytes) to a guestPostTarget URL, its answer as it is. */
+export async function relayPost(raw, body, headers) {
+  const target = guestPostTarget(raw);
+  if (!target) return { status: 403, body: 'oasis-fetch: not a URL a guest may POST to' };
+  if (body.byteLength > MAX_POST) return { status: 413, body: 'oasis-fetch: too large' };
+  const h = {};
+  for (const k of ['content-type', 'content-encoding', 'accept', 'npm-command']) { const v = headers.get(k); if (v) h[k] = v; }
+  const r = await fetch(target, { method: 'POST', headers: h, body, redirect: 'manual' });
+  return { status: r.status, body: new Uint8Array(await r.arrayBuffer()), type: r.headers.get('content-type') || 'application/json' };
+}
