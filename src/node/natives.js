@@ -1,8 +1,10 @@
 // natives.js — packages whose native binary cannot run on MIRAGE, installed as their WebAssembly build.
 // A part of the HLE node (src/node/kernel.js), after http.js (it wraps N.fetch).
 //
-// esbuild's i386 binary needs SSE2, Rollup, SWC, lightningcss, @parcel/watcher and others publish no binary for linux-ia32: on
-// MIRAGE they fail at install (esbuild's postinstall runs its binary) or at the first require. Each has a
+// Rollup, SWC, lightningcss, @parcel/watcher and others publish no binary for linux-ia32: on MIRAGE they fail at
+// install or at the first require. esbuild's i386 binary runs (on the images' pentium4 profile, SSE2; its output
+// the host's byte for byte), but ten times slower than esbuild-wasm in the host's engine (2026-12-09: a 3000-function
+// file minified, 5.2 s a build against 0.5 s), so it is swapped too. Each has a
 // build in WebAssembly with the same JavaScript API, published at the same versions -- so, as WebContainers
 // does, a package manager running on this node gets it in their place: when the registry is asked for one
 // of these packages' document (npm, pnpm and yarn all ask for it before installing), the answer is the
