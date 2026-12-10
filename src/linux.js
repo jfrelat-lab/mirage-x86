@@ -18,7 +18,7 @@ import { installMidi } from './midi.js';
 import { snapHook, snapExternal } from './snapshot.js';
 import { wasiImports, WasiExit, WAIT, isWasm } from './wasi.js';
 import { guestFetchTarget, guestPostTarget, MAX_POST } from './oasis-hosts.js';
-import { startNode, isHleNode, FETCH as NODE_FETCH, SPAWN as NODE_SPAWN, WAIT as NODE_WAIT, RUN as NODE_RUN, REQ as NODE_REQ, DONE as NODE_DONE, FAIL as NODE_FAIL } from './node/host.js';
+import { startNode, hleKind, FETCH as NODE_FETCH, SPAWN as NODE_SPAWN, WAIT as NODE_WAIT, RUN as NODE_RUN, REQ as NODE_REQ, DONE as NODE_DONE, FAIL as NODE_FAIL } from './node/host.js';
 
 const PAGE = 0x1000;
 const PD_BASE = 0x10000, GDT_BASE = 0x11000, FRAMES_BASE = 0x100000;
@@ -536,7 +536,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }, lx.realTime ? Math.max(0, Math.min(10, due * 1000 - lx.mono() * 1000)) : 5); }));
     return Promise.race(waits).finally(() => clearTimeout(timer));
   };
-  const loadNode = (argv, envp) => {
+  // An HLE process: a node (src/node) or a PRISM program (src/prism/worker.js), its file's kind; a PRISM
+  // program's Worker is given its file (a copy), a node's knows its own code.
+  const loadNode = (argv, envp, file) => {
+    const kind = hleKind(file);
     prepareSpace();
     mapRange(WASM_CODE, WASM_CODE + PAGE, false);
     mem.u8.set([0xb8, 0, 0, 0, WASM_TRAP >>> 24, 0xcd, 0x80, 0xeb, 0xf7], phys(WASM_CODE));
@@ -553,7 +556,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     };
     const handler = () => {
       if (!w) {
-        w = startNode({ argv, envp, exe: lx.exe, base: WASM_BUF, size: NODE_BUF_SIZE });
+        w = startNode({ argv, envp, exe: lx.exe, base: WASM_BUF, size: NODE_BUF_SIZE, ...(kind === 'prism' ? { kind, bytes: file.slice() } : {}) });
         if (w.error) { out(2, new TextEncoder().encode(`${argv[0]}: ${w.error}\n`)); w = null; exit(1); return undefined; }
       }
       const c = w.ctrl;
@@ -584,6 +587,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
           if (n === NODE_SPAWN) r = spawnFor(rdStr(a), strings(b), strings(d), c[5] ? rdStr(c[5] >>> 0) : null, Array.from({ length: c[7] >>> 0 }, (_, i) => rd32((c[6] >>> 0) + 4 * i) | 0));
           else if (n === NODE_WAIT) { r = poll(a, b, c[4] | 0); if (r === BLOCK && lx.zombies.size) r = -E.EINTR; }   // a child ended: the loop goes to see
           else if (n === NODE_FETCH) r = fetchFor(rdStr(a));
+          else if (n === 2 || n === 190 || n === 120) r = -E.ENOSYS;       // fork, vfork, clone: a JavaScript process's state is in its frames
           else r = SYS[n] ? SYS[n](a, b, d, c[5] >>> 0, c[6] >>> 0, c[7] >>> 0) : -E.ENOSYS;
         }
         catch (e) { if (typeof e === 'number') r = -e; else throw e; }
@@ -601,13 +605,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     handler.ctrl = () => (w ? w.ctrl : null);
     lx.wasm = handler;
     enterUser(WASM_CODE, STACK_TOP - 16);
-    lx.exe = norm(argv[0] || '/usr/bin/node');
+    lx.exe = norm(argv[0] || (kind === 'prism' ? '/a.out' : '/usr/bin/node'));
   };
 
   lx.load = (elf, argv = ['a.out'], envp = []) => {
     lx.wasm = null;
     if (isWasm(elf)) return loadWasm(elf, argv, envp);
-    if (isHleNode(elf)) return loadNode(argv, envp);
+    if (hleKind(elf)) return loadNode(argv, envp, elf);
     // A script started first, as execve starts one: its #! interpreter, with the script's path among the
     // arguments (a Docker image's entry is often one: node's docker-entrypoint.sh).
     if (elf[0] === 0x23 && elf[1] === 0x21) {
@@ -1040,7 +1044,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const p = node ? path : resolve(path), n = node || (p && getNode(p));
     if (!n) return -E.ENOENT;
     if (n.dir) return -E.EACCES;
-    let bytes = dataOf(n);
+    let bytes = execBytes(n);
     if (bytes[0] === 0x23 && bytes[1] === 0x21) {                         // #!interpreter [arg]
       let line = ''; for (let i = 2; i < bytes.length && bytes[i] !== 10 && i < 256; i++) line += String.fromCharCode(bytes[i]);
       const [interp, ...rest] = line.trim().split(/\s+/);
@@ -1049,7 +1053,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (!ib) return -E.ENOENT;
       bytes = ib;
     }
-    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !isHleNode(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
+    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !hleKind(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
     if (isWasm(bytes)) {                                                 // compiled before anything of the old program goes
       let m; try { m = wasmModule(bytes); } catch { return -E.ENOEXEC; }
       if (m === BLOCK) return BLOCK;
@@ -1082,13 +1086,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const p = resolve(path, dir), n = p && getNode(p);
     if (!n) return -E.ENOENT;
     if (n.dir) return -E.EACCES;
-    let bytes = dataOf(n);
+    let bytes = execBytes(n);
     if (bytes[0] === 0x23 && bytes[1] === 0x21) {
       let line = ''; for (let i = 2; i < bytes.length && bytes[i] !== 10 && i < 256; i++) line += String.fromCharCode(bytes[i]);
       bytes = lx.readFile(line.trim().split(/\s+/)[0]);
       if (!bytes) return -E.ENOENT;
     }
-    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !isHleNode(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
+    if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !hleKind(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
     if (isWasm(bytes)) { let m; try { m = wasmModule(bytes); } catch { return -E.ENOEXEC; } if (m === BLOCK) return BLOCK; }
     for (const m of map) if (m >= 0 && !fds[m]) return -E.EBADF;
     const me = lx.pid, own = map.map((m) => (m >= 0 ? fds[m] : undefined));
@@ -1145,6 +1149,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // A file of the image is read as the image's own bytes (n.image), shared, not copied: grow copies them
   // before the first write, so a program writing to it changes its own file, not the image's tree.
   const dataOf = (n) => { if (n.data === null) { n.data = lx.host.read(n.host); n.size = n.data.length; n.image = true; } return n.data; };
+  // What exec reads: a file's own bytes. One written here has a larger buffer (a PRISM program checks its
+  // length); one that fills its buffer is that buffer itself, the key of the WebAssembly modules compiled.
+  const execBytes = (n) => { const d = dataOf(n); return d.length > n.size ? d.subarray(0, n.size) : d; };
   // A kept moment holds the image's files by their path, not their bytes (src/snapshot.js snapExternal):
   // the image's tree gives them back.
   snapExternal(machine, 'linux-image', {

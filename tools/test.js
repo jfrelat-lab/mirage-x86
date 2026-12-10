@@ -9623,6 +9623,32 @@ await (async () => {
     mc.rec.reset();
   } catch (e) { got = String(e.message || e).slice(0, 120); }
   eq('node: an HLE node spawns an x86 program, which execve\'s another node', got, JSON.stringify(['["THROUGH A PIPE\\n",3,true]\n', 0])); })();
+// A PRISM program as a process (src/prism/worker.js; PRISM's docs/ARCHITECTURE.md "Being a process"): the stamped
+// revision is the vendored PRISM's own, and PRISM's kwc.c, compiled by it, is spawned by an HLE node from a
+// copy the node wrote -- a file written in the guest is exec'd by its own bytes, not its larger buffer.
+await (async () => {
+  let got;
+  try {
+    const { prismHash } = await import('../vendor/prism/src/build-cache.js'), { PRISM_REVISION } = await import('../src/prism/revision.js');
+    got = PRISM_REVISION === prismHash() ? 'same' : `stamped ${PRISM_REVISION.slice(0, 12)}, vendor/prism is ${prismHash().slice(0, 12)}`;
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('prism: src/prism/revision.js names the vendored PRISM', got, 'same');
+  try {
+    const { mkdtempSync, readFileSync: rd, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { spawnSync: sp } = await import('node:child_process'), { join } = await import('node:path'), { fileURLToPath } = await import('node:url');
+    const dir = mkdtempSync(join(tmpdir(), 'kwc-')), exe = join(dir, 'kwc');
+    const b = sp(process.execPath, ['tools/hle.mjs', 'build', 'tests/kernel/kwc.c', '-o', exe], { cwd: fileURLToPath(new URL('../vendor/prism/', import.meta.url)), encoding: 'utf8' });
+    if (b.status !== 0) throw new Error(`kwc not built: ${(b.stderr || '').slice(-100)}`);
+    const { NODE_MAGIC } = await import('../src/node/host.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc), magic = new TextEncoder().encode(NODE_MAGIC);
+    lx.mkdir('/w'); lx.mkdir('/usr'); lx.mkdir('/usr/bin'); lx.addFile('/usr/bin/node', magic); lx.chdir('/w');
+    lx.addFile('/w/kwc', new Uint8Array(rd(exe))); rmSync(dir, { recursive: true, force: true });
+    lx.addFile('/w/f', new TextEncoder().encode('un deux trois\nquatre\n'));
+    lx.load(magic, ['/usr/bin/node', '-e', 'const fs = require("fs"); fs.copyFileSync("kwc", "x"); fs.chmodSync("x", 0o755); const r = require("child_process").spawnSync("./x", ["f"], { encoding: "utf8" }); console.log(JSON.stringify([r.stdout, r.stderr, r.status]))']);
+    for (let i = 0; i < 2000 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+    got = JSON.stringify([new TextDecoder().decode(Uint8Array.from(lx.stdout)), lx.done ? lx.status : -1]);
+    mc.rec.reset();
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  eq('prism: an HLE node spawns a PRISM program from a copy it wrote', got, JSON.stringify(['["[f: 21 bytes, fd 1]\\nun deux trois\\nquatre\\n      2       4      21 f\\n      2       4      21 total\\n","",0]\n', 0])); })();
 // A buffer packed as its non-zero pages: a megabyte with a byte in its 101st page and its odd tail (the
 // last page short) comes back whole, and packs in less than a kilobyte head and all.
 await (async () => {

@@ -1,0 +1,34 @@
+{
+  "oasis": 1,
+  "title": "A C program compiled by PRISM, a process of MIRAGE-LINUX, on BusyBox",
+  "tags": ["PRISM", "C", "HLE"],
+  "year": 2026,
+  "author": "PRISM (tests/kernel/kwc.c, compiled to JavaScript); BusyBox from Docker Hub",
+  "world": "linux",
+  "machine": {
+    "cpu": "pentium4",
+    "mem": 64
+  },
+  "layers": [
+    {
+      "docker": "i386/busybox@sha256:79b6957454b0506796c042e9e2dfedd996c7efc93e701166d2dc9569bc9cc096",
+      "platform": "linux/386"
+    },
+    {
+      "prism": "vendor/prism/tests/kernel/kwc.c",
+      "to": "/usr/bin/kwc"
+    }
+  ],
+  "entry": {
+    "run": "/bin/sh",
+    "cwd": "/",
+    "env": {
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "/root",
+      "TERM": "linux"
+    },
+    "console": "page"
+  },
+  "output": "window",
+  "notes": "kwc counts lines, words and bytes as wc does: C compiled by PRISM into one executable file (\\0hle prism\\n, the emitted JavaScript and its memory image), exec'd by MIRAGE-LINUX like any program and run in a Worker, its system calls served by the kernel as an x86 process's are (src/prism/worker.js). Try `echo a b | kwc` or `kwc /etc/passwd | wc`."
+}

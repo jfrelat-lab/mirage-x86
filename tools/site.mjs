@@ -21,7 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { fetchSources, sums, readme, PACKAGES, UPSTREAM, RELEASE } from './freedos-sources.mjs';
-/** The HLE node's Worker: its own scripts and the guest's code (new Function), nothing else (src/node/worker.js). */
+/** The HLE node's Worker and a PRISM program's: their own scripts and the guest's code (new Function), nothing else (src/node/worker.js, src/prism/worker.js). */
 const NODE_WORKER_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -90,6 +90,8 @@ async function build() {
   /src/*
     Cache-Control: public, max-age=0, must-revalidate
   /src/node/worker.js
+    Content-Security-Policy: ${NODE_WORKER_CSP}
+  /src/prism/worker.js
     Content-Security-Policy: ${NODE_WORKER_CSP}
   `));
   // What a search engine is given: the pages (404.html excepted), addressed under --origin.

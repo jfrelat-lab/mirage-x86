@@ -36,6 +36,7 @@ import { createServer } from 'http';
 import { fileURLToPath } from 'url';
 import { withComponents, RENAMED } from '../src/oasis-components.js';
 import { xzDecompress } from '../src/xz.js';
+import { PRISM_REVISION } from '../src/prism/revision.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** The user's name inside a Linux image: --user=<name>, else $OASIS_USER, else this computer's login. */
@@ -312,9 +313,26 @@ async function linuxRoot(img) {
       const out = join(cacheDir(l), l.hle);
       if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `\0hle ${l.hle}\n`); chmodSync(out, 0o755); }
       files.set(l.to, out);
-    }
+    } else if (l.prism) files.set(l.to, prismBuild(l));
   }
   return { dirs, files, links, mkdirs };
+}
+
+/**
+ * { "prism": "<C source, from the repository's root>", "to": "/usr/bin/x" }: a program compiled by the vendored
+ * PRISM (vendor/prism, its tools/hle.mjs build) into its executable (`\0hle prism\n`, src/prism/worker.js runs
+ * it), once, cached under its revision -- a bundle runs only on the PRISM that emitted it, so the submodule
+ * moving builds it again.
+ */
+function prismBuild(l) {
+  const out = join(cacheDir({ ...l, revision: PRISM_REVISION }), basename(l.to));
+  if (existsSync(out)) return out;
+  mkdirSync(dirname(out), { recursive: true });
+  process.stderr.write(`oasis: PRISM compiles ${l.prism}\n`);
+  const r = spawnSync(process.execPath, ['tools/hle.mjs', 'build', local(l.prism), '-o', out + '.tmp'], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
+  if (r.status !== 0 || !existsSync(out + '.tmp')) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
+  renameSync(out + '.tmp', out); chmodSync(out, 0o755);
+  return out;
 }
 
 /** lx.host over a linuxRoot: lstat, read, list — in Node directly, and for the browser page. */
@@ -384,7 +402,7 @@ function serve(img, host, port = 0) {
     const srv = createServer(async (req, res) => {
       const u = new URL(req.url, 'http://x');
       // Cross-origin isolated as the site is (tools/site.mjs _headers): an HLE node needs SharedArrayBuffer.
-      const send = (code, body, type = 'application/octet-stream') => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', ...(u.pathname === '/src/node/worker.js' ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self' 'unsafe-eval'" } : {}) }); res.end(body); };
+      const send = (code, body, type = 'application/octet-stream') => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', ...(u.pathname === '/src/node/worker.js' || u.pathname === '/src/prism/worker.js' ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self' 'unsafe-eval'" } : {}) }); res.end(body); };
       if (STATIC_ONLY && (u.pathname.startsWith('/oasis-fs/') || u.pathname === '/oasis-image.json' || u.pathname === '/oasis-images.json')) return send(404, 'a static host');
       if (u.pathname.startsWith('/oasis-fs/')) {
         const p = u.searchParams.get('p') || '/', op = u.pathname.slice(10), want = u.searchParams.get('img');

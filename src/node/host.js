@@ -20,6 +20,12 @@ export const SPAWN = 0x10000, WAIT = 0x10001, FETCH = 0x10002;
 
 /** Is it the HLE node's executable? A file beginning "\0hle node\n" (oasis's `hle` layer writes one). */
 export const isHleNode = (b) => b && b.length >= 10 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 10)) === 'hle node\n';
+/** Is it a PRISM program? A file beginning "\0hle prism\n" (vendor/prism/src/hle.js): C compiled by PRISM, run
+ *  by src/prism/worker.js over the same calls as a node (its interface: PRISM's docs/ARCHITECTURE.md, "Being
+ *  a process"). */
+export const isHlePrism = (b) => b && b.length >= 11 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 11)) === 'hle prism\n';
+/** Any executable the kernel runs as a JavaScript process: its kind ('node', 'prism'), or null. */
+export const hleKind = (b) => (isHleNode(b) ? 'node' : isHlePrism(b) ? 'prism' : null);
 
 // The threads' ports, by token: given by a parent before its child starts (or the child waiting for it).
 const threads = new Map();
@@ -36,15 +42,17 @@ const take = (token, f) => {
 /**
  * Start a node: { argv, envp, exe, base, size } -> { ctrl, buf, failed (a promise), end() } or
  * { error } where it cannot run (a page that is not cross-origin isolated has no SharedArrayBuffer).
+ * A PRISM program the same way, with { kind: 'prism', bytes } (its file, a copy): src/prism/worker.js.
  */
 export function startNode(init) {
-  if (typeof SharedArrayBuffer === 'undefined' || (typeof crossOriginIsolated !== 'undefined' && !crossOriginIsolated)) return { error: 'this page is not cross-origin isolated, and node needs SharedArrayBuffer' };
+  const prism = init.kind === 'prism';
+  if (typeof SharedArrayBuffer === 'undefined' || (typeof crossOriginIsolated !== 'undefined' && !crossOriginIsolated)) return { error: `this page is not cross-origin isolated, and ${prism ? 'a PRISM program' : 'node'} needs SharedArrayBuffer` };
   const sab = new SharedArrayBuffer(64 + init.size), ctrl = new Int32Array(sab, 0, 16), buf = new Uint8Array(sab, 64, init.size);
-  const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe };
-  const url = new URL('./worker.js', import.meta.url);
+  const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe, ...(prism ? { bytes: init.bytes } : {}) };
+  const url = prism ? new URL('../prism/worker.js', import.meta.url) : new URL('./worker.js', import.meta.url);
   let worker = null, failed;
   const failure = new Promise((res) => { failed = res; });
-  const onError = (e) => { if (Atomics.load(ctrl, 0) === RUN || Atomics.load(ctrl, 0) === REQ) { const msg = new TextEncoder().encode(`node: MIRAGE's node failed: ${e && (e.message || e)}\n`); buf.set(msg.subarray(0, init.size)); ctrl[9] = msg.length; Atomics.store(ctrl, 0, FAIL); } failed(); };
+  const onError = (e) => { if (Atomics.load(ctrl, 0) === RUN || Atomics.load(ctrl, 0) === REQ) { const msg = new TextEncoder().encode(prism ? `${init.exe}: PRISM's runtime failed: ${e && (e.message || e)}\n` : `node: MIRAGE's node failed: ${e && (e.message || e)}\n`); buf.set(msg.subarray(0, init.size)); ctrl[9] = msg.length; Atomics.store(ctrl, 0, FAIL); } failed(); };
   // A worker thread (src/node/threads.js) is another node process of the machine's, its JavaScript joined
   // to its parent's by a MessagePort: the parent's node hands the port here (a message to its host, with
   // the thread's setup) under a token that the child's environment names; the child starts with it.
@@ -54,7 +62,7 @@ export function startNode(init) {
     if (ended) return;
     const d = thread ? { ...data, thread } : data, transfer = thread ? [thread.port] : [];
     if (typeof Worker === 'function' && typeof window !== 'undefined') {
-      worker = new Worker(url, { type: 'module', name: 'mirage-node' });
+      worker = new Worker(url, { type: 'module', name: prism ? 'mirage-prism' : 'mirage-node' });
       worker.onerror = (e) => { e.preventDefault(); onError(e); };
       worker.onmessage = (e) => offer(e.data);
       worker.postMessage(d, transfer);

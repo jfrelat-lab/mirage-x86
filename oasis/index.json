@@ -313,6 +313,19 @@
     ]
   },
   {
+    "name": "linux/prism-kwc",
+    "title": "A C program compiled by PRISM, a process of MIRAGE-LINUX, on BusyBox",
+    "world": "linux",
+    "year": 2026,
+    "author": "PRISM (tests/kernel/kwc.c, compiled to JavaScript); BusyBox from Docker Hub",
+    "output": "window",
+    "tags": [
+      "PRISM",
+      "C",
+      "HLE"
+    ]
+  },
+  {
     "name": "linux/quake-1997",
     "title": "Linux Quake 1.1 for SVGAlib (id Software, August 1997)",
     "world": "linux",

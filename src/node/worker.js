@@ -8,6 +8,7 @@
 // guest runs, what would reach outside the machine is taken away: the network, storage, other workers,
 // messages to the page (the Worker's CSP, site/_headers, refuses connections whatever is left).
 const HostFunction = Function;
+import { confine } from './confine.js';
 import { kernel } from './kernel.js';
 import { path } from './path.js';
 import { events } from './events.js';
@@ -105,12 +106,7 @@ if (inNode) {
     let onRejection = null;
     self.addEventListener('unhandledrejection', (e) => { e.preventDefault(); if (onRejection) onRejection(e.reason); });
     const post = tickPort.port2.postMessage.bind(tickPort.port2), Channel = MessageChannel, toHost = self.postMessage.bind(self);
-    // What reaches outside the machine, taken away before the guest runs.
-    for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'EventSource', 'WebTransport', 'importScripts', 'indexedDB', 'caches', 'Worker', 'SharedWorker',
-      'BroadcastChannel', 'postMessage', 'close', 'onmessage', 'onmessageerror', 'navigator', 'location', 'FileReaderSync', 'cookieStore', 'storageBuckets', 'RTCPeerConnection', 'RTCDataChannel', 'MessageChannel', 'MessagePort']) {
-      try { delete G[k]; } catch { /* not configurable */ }
-      try { if (k in G) Object.defineProperty(G, k, { value: undefined, configurable: true, writable: true }); } catch { /* left as it is */ }   // the guest may put its own there (navigator: src/node/modules.js)
-    }
+    confine(G);                                                          // what reaches outside the machine, taken away before the guest runs
     start(ev.data, {
       tick: (cb) => { queue.push(cb); post(0); }, subtle: G.crypto && G.crypto.subtle,
       compile: (src, filename, params) => new HostFunction(...params, `${src}\n//# sourceURL=${filename}`),   // the realm's own (src/node/esm.js wraps the guest's)
