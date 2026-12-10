@@ -1,0 +1,29 @@
+// layer.js — an OASIS `prism` layer ({ "prism": "<C source>", "to": "/usr/bin/x" }), the same in Node
+// (tools/oasis.mjs) and in a page (src/oasis-layers.js), as Docker's build and pull share a layer's key:
+//   prismKey(l, source)     the layer's key, from what it is built of: the vendored PRISM's revision, the
+//                           source's bytes, its path and where it goes. Its built bundle is cached under
+//                           it, and published under it at deploy (oasis/layers/<key>, tools/site.mjs);
+//   prismCompile(l, source) the bundle compiled where no one published it -- in a page, by the PRISM
+//                           shipped with it: the bytes tools/hle.mjs build writes, since PRISM's output
+//                           depends on its revision and the source alone.
+// A target (.json) is compiled in Node only: its sources are many files PRISM's src/target.js reads from disk.
+import { PRISM_REVISION, PRISM_COMMIT } from './revision.js';
+
+const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+export const prismName = (l) => l.to.split('/').pop();
+
+export async function prismKey(l, source) {
+  const what = JSON.stringify({ prism: l.prism, to: l.to, revision: PRISM_REVISION, source: await hex(source) });
+  return 'prism-' + (await hex(new TextEncoder().encode(what))).slice(0, 32);
+}
+
+export async function prismCompile(l, source) {
+  if (!/\.c$/.test(l.prism)) throw new Error(`oasis: ${l.prism} is a PRISM target, compiled in Node (tools/oasis.mjs) and published at deploy; this site has no build of it`);
+  const [C, E, H] = await Promise.all([import('../../vendor/prism/src/compile.js'), import('../../vendor/prism/src/env/registry.js'), import('../../vendor/prism/src/hle.js')]);
+  const env = ['kernel'];
+  const program = C.compileProgram([{ file: l.prism.split('/').pop(), source: new TextDecoder().decode(source) }],
+    { resolve: C.builtinHeaderResolver(E.envHeaders(env)), memory: 16 << 20, extraBuiltins: E.envBuiltins(env), defines: {} });
+  if (program.undefined.length) throw new Error(`oasis: ${l.prism}: unresolved ${program.undefined.map((u) => u.name).join(' ')}`);
+  return H.writeHle(C.snapshotProgram(program), { name: prismName(l), env, prism: PRISM_REVISION, commit: PRISM_COMMIT });
+}

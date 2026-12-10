@@ -9649,6 +9649,27 @@ await (async () => {
     mc.rec.reset();
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: an HLE node spawns a PRISM program from a copy it wrote', got, JSON.stringify(['["[f: 21 bytes, fd 1]\\nun deux trois\\nquatre\\n      2       4      21 f\\n      2       4      21 total\\n","",0]\n', 0])); })();
+// A `prism` layer in a page (src/prism/layer.js), pulled before it is built, as Docker's: compiled by the PRISM
+// the site ships into the bytes tools/hle.mjs build writes (the commit stamped beside the revision), and,
+// when a bundle is published under the layer's key (oasis/layers/<key>, tools/site.mjs), that one taken.
+await (async () => {
+  let got;
+  try {
+    const { mkdtempSync, readFileSync: rd, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { spawnSync: sp } = await import('node:child_process'), { join } = await import('node:path'), { fileURLToPath } = await import('node:url');
+    const { buildTree } = await import('../src/oasis-layers.js'), { prismKey } = await import('../src/prism/layer.js'), { PRISM_COMMIT } = await import('../src/prism/revision.js');
+    const head = sp('git', ['-C', fileURLToPath(new URL('../vendor/prism/', import.meta.url)), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const dir = mkdtempSync(join(tmpdir(), 'kwc-')), exe = join(dir, 'kwc');
+    const b = sp(process.execPath, ['tools/hle.mjs', 'build', 'tests/kernel/kwc.c', '-o', exe], { cwd: fileURLToPath(new URL('../vendor/prism/', import.meta.url)), encoding: 'utf8' });
+    if (b.status !== 0) throw new Error(`kwc not built: ${(b.stderr || '').slice(-100)}`);
+    const node = new Uint8Array(rd(exe)); rmSync(dir, { recursive: true, force: true });
+    const l = { prism: 'vendor/prism/tests/kernel/kwc.c', to: '/usr/bin/kwc' }, repo = (s) => new Uint8Array(rd(fileURLToPath(new URL('../' + s, import.meta.url))));
+    const key = await prismKey(l, repo(l.prism)), published = new TextEncoder().encode('\0hle prism\npublished');
+    const tree = async (pub) => (await buildTree({ layers: [l] }, { fetchBytes: async (s) => { if (s.startsWith('oasis/layers/')) { if (pub && s === `oasis/layers/${key}`) return published; throw new Error('HTTP 404'); } return repo(s); } })).host();
+    const h = await tree(false), mine = h.read('/usr/bin/kwc'), same = mine && mine.length === node.length && mine.every((v, i) => v === node[i]);
+    got = [PRISM_COMMIT === head ? 'commit' : `commit ${PRISM_COMMIT.slice(0, 8)} vs ${head.slice(0, 8)}`, same ? 'same bytes' : `differ (${mine && mine.length} vs ${node.length})`,
+      (h.lstat('/usr/bin/kwc').mode & 0o777).toString(8), new TextDecoder().decode((await tree(true)).read('/usr/bin/kwc').subarray(11))].join(' ');
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  eq('prism: a layer in a page, compiled as in Node or taken where published', got, 'commit same bytes 755 published'); })();
 // A buffer packed as its non-zero pages: a megabyte with a byte in its 101st page and its odd tail (the
 // last page short) comes back whole, and packs in less than a kilobyte head and all.
 await (async () => {

@@ -267,6 +267,22 @@ async function debEntries(l, get, io) {
 const RUN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';   // Docker's default PATH for a RUN
 
 /**
+ * A `prism` layer's executable (src/prism/layer.js), as Docker pulls a layer before building it: the
+ * cache's, else the one published under its key (oasis/layers/<key>, tools/site.mjs), else compiled here
+ * by the PRISM the site ships.
+ */
+async function prismLayer(l, io, say) {
+  const { prismKey, prismCompile, prismName } = await import('./prism/layer.js');
+  const source = await io.fetchBytes(l.prism), key = await prismKey(l, source);
+  let b = io.cache ? await io.cache.get(key) : null;
+  if (b) return b;
+  try { b = await io.fetchBytes(`oasis/layers/${key}`); } catch { b = null; }   // not published: built here
+  if (!b) { say(`PRISM compiles ${prismName(l)}`); b = await prismCompile(l, source); }
+  if (io.cache) await io.cache.put(key, b);
+  return b;
+}
+
+/**
  * Build an image's tree. `io` is the host's:
  *   fetchBytes(src) -> Promise<Uint8Array>   a URL (through the relay in a page) or a repository path
  *   cache: { get(key) -> Promise<Uint8Array|null>, put(key, bytes) }   for run layers' results (optional)
@@ -322,7 +338,7 @@ export async function buildTree(img, io) {
       for (const a of r.out.split('\n').map((x) => x.trim()).filter((x) => x && x !== 'busybox' && !x.includes('/'))) if (!tree.nodes.has(bin + '/' + a)) tree.symlink(bin + '/' + a, 'busybox');
     } else if (l.links) for (const [p, t] of Object.entries(l.links)) tree.symlink(p, t);
     else if (l.hle) tree.file(norm(l.to), new TextEncoder().encode(`\0hle ${l.hle}\n`), 0o755);   // a command MIRAGE makes in JavaScript (src/node: node)
-    else if (l.prism) throw new Error(`oasis: ${l.prism} is compiled by PRISM in Node (tools/oasis.mjs); not yet in a page`);
+    else if (l.prism) tree.file(norm(l.to), await prismLayer(l, io, say), 0o755);
     else if (l.mkdir) for (const p of [].concat(l.mkdir)) tree.mkdir(p);
     else if (l.run) {
       const key = 'run-' + chain.slice(0, 16);

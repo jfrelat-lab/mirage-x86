@@ -39,9 +39,10 @@ export const SHIPPED = (p) => /^[^/]+\.(html|css)$/.test(p) || p === 'LICENSE' |
  * modules gl.js, glu.js and d3d9.js import, followed through their static imports, PRISM's licence (MIT) and
  * its THIRD-PARTY.md (glu.js carries SGI Free Software License B code). A
  * submodule's files are not the repository's own (git ls-files lists the submodule, not them), so they
- * are named here; a module PRISM adds to that closure is shipped without a change here.
+ * are named here; a module PRISM adds to that closure is shipped without a change here. src/hle.js is a PRISM
+ * process's runtime (src/prism/worker.js), compile.js and registry.js its compiler (src/prism/layer.js).
  */
-const PRISM = 'vendor/prism', PRISM_ENTRIES = ['src/env/gl.js', 'src/env/glu.js', 'src/env/d3d9.js', 'src/env/sdl2.js', 'src/env/sdl2-surface.js', 'src/env/sdl2-image.js', 'src/env/sdlmixer.js'];
+const PRISM = 'vendor/prism', PRISM_ENTRIES = ['src/hle.js', 'src/compile.js', 'src/env/registry.js', 'src/env/gl.js', 'src/env/glu.js', 'src/env/d3d9.js', 'src/env/sdl2.js', 'src/env/sdl2-surface.js', 'src/env/sdl2-image.js', 'src/env/sdlmixer.js'];
 export function prismShipped(root = ROOT) {
   const out = new Set(['LICENSE', 'THIRD-PARTY.md']), todo = [...PRISM_ENTRIES];
   while (todo.length) {
@@ -70,6 +71,19 @@ async function build() {
     for (let i = 0; i < parts; i++) write(`${f}.part${i}`, data.subarray(i * PART, (i + 1) * PART));
     write(`${f}.parts.json`, Buffer.from(JSON.stringify({ parts, size: data.length }) + '\n'));
     split++;
+  }
+  // OASIS's `prism` layers, built and published under their keys as a registry holds Docker's layers
+  // (src/prism/layer.js): a page takes the bundle instead of compiling it, and its source goes beside it
+  // (the key is computed from it; a page compiles it where the bundle is gone).
+  const { prismBuild } = await import('./oasis.mjs'), { prismKey } = await import('../src/prism/layer.js');
+  for (const img of files.filter((f) => /^oasis\/images\/.+\.json$/.test(f))) {
+    for (const l of JSON.parse(readFileSync(join(ROOT, img), 'utf8')).layers || []) {
+      if (!l.prism) continue;
+      const source = readFileSync(join(ROOT, l.prism)), bundle = readFileSync(await prismBuild(l));
+      if (bundle.length > MAX) throw new Error(`site: ${l.prism}'s bundle is ${bundle.length} bytes, over ${MAX}`);
+      write(`oasis/layers/${await prismKey(l, source)}`, bundle);
+      if (!files.includes(l.prism)) write(l.prism, source);
+    }
   }
   // The FreeDOS disk's source, beside it: its packages whole, as the FreeDOS project publishes them
   // (tools/freedos-sources.mjs). Not the repository's, so fetched, and checked against their SHA-256.

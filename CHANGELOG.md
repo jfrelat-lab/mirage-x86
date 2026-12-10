@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-10
 
 - A C program compiled by PRISM runs as a Linux process in OASIS (`linux/prism-kwc`).
+- In a page, an OASIS image takes its PRISM programs already built, or compiles them itself.
 - Go programs such as esbuild's native binary start faster the second time.
 
 ## 2026-12-09

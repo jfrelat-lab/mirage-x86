@@ -36,7 +36,7 @@ import { createServer } from 'http';
 import { fileURLToPath } from 'url';
 import { withComponents, RENAMED } from '../src/oasis-components.js';
 import { xzDecompress } from '../src/xz.js';
-import { PRISM_REVISION } from '../src/prism/revision.js';
+import { prismKey, prismName } from '../src/prism/layer.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** The user's name inside a Linux image: --user=<name>, else $OASIS_USER, else this computer's login. */
@@ -313,26 +313,28 @@ async function linuxRoot(img) {
       const out = join(cacheDir(l), l.hle);
       if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `\0hle ${l.hle}\n`); chmodSync(out, 0o755); }
       files.set(l.to, out);
-    } else if (l.prism) files.set(l.to, prismBuild(l));
+    } else if (l.prism) files.set(l.to, await prismBuild(l));
   }
   return { dirs, files, links, mkdirs };
 }
 
 /**
- * { "prism": "<C source, from the repository's root>", "to": "/usr/bin/x" }: a program compiled by the vendored
- * PRISM (vendor/prism, its tools/hle.mjs build) into its executable (`\0hle prism\n`, src/prism/worker.js runs
- * it), once, cached under its revision and its source's bytes -- a bundle runs only on the PRISM that
- * emitted it, so the submodule moving builds it again, and so does an edit of the source.
+ * { "prism": "<C source or PRISM target, from the repository's root>", "to": "/usr/bin/x" }: a program compiled by
+ * the vendored PRISM (vendor/prism, its tools/hle.mjs build) into its executable (`\0hle prism\n`,
+ * src/prism/worker.js runs it), once, cached under its key (src/prism/layer.js: PRISM's revision and the
+ * source's bytes) -- a bundle runs only on the PRISM that emitted it, so the submodule moving builds it
+ * again, and so does an edit of the source. tools/site.mjs publishes it under the same key.
  */
-function prismBuild(l) {
-  const source = createHash('sha256').update(readFileSync(local(l.prism))).digest('hex');
-  const out = join(cacheDir({ ...l, revision: PRISM_REVISION, source }), basename(l.to));
+export async function prismBuild(l) {
+  const key = await prismKey(l, readFileSync(local(l.prism)));
+  const out = join(CACHE, 'layers', key, prismName(l)), tmp = join(CACHE, 'layers', key, 'tmp', prismName(l));
   if (existsSync(out)) return out;
-  mkdirSync(dirname(out), { recursive: true });
+  mkdirSync(dirname(tmp), { recursive: true });
   process.stderr.write(`oasis: PRISM compiles ${l.prism}\n`);
-  const r = spawnSync(process.execPath, ['tools/hle.mjs', 'build', local(l.prism), '-o', out + '.tmp'], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
-  if (r.status !== 0 || !existsSync(out + '.tmp')) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
-  renameSync(out + '.tmp', out); chmodSync(out, 0o755);
+  // Large targets recurse deeper than Node's default stack (PRISM's own tools run with this one).
+  const r = spawnSync(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'build', local(l.prism), '-o', tmp], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
+  if (r.status !== 0 || !existsSync(tmp)) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
+  renameSync(tmp, out); chmodSync(out, 0o755);
   return out;
 }
 
