@@ -522,19 +522,28 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // end) never let the worker's write through.
   const nodes = () => [lx.wasm, ...lx.procs.map((p) => p.wasm)].filter((h) => h && h.ctrl);   // a node not started yet too: it is to run
   const nodeCtrls = () => nodes().map((h) => h.ctrl()).filter(Boolean);
+  // A node that asked a call its turn has not served yet, or ended and is not reaped: not waiting,
+  // whatever it answered on its last turn (BLOCK, its JavaScript running then). Counted as waiting,
+  // FreeCiv's client compiled by PRISM had its call left while the clock went to the server's next
+  // deadline, every second, to the run's end; and a parent in waitpid saw its child's end 10 s late.
+  lx.nodeAsks = () => nodes().some((h) => { const c = h.ctrl(), s = c && Atomics.load(c, 0); return s === NODE_DONE || s === NODE_FAIL || (s === NODE_REQ && !h.waits); });
   lx.nodesBusy = () => {
     const busy = nodeCtrls().filter((c) => Atomics.load(c, 0) === NODE_RUN);
     if (!busy.length) return null;
     let timer = null;
     const waits = busy.map((c) => { const r = Atomics.waitAsync(c, 0, NODE_RUN); return r.async ? r.value : Promise.resolve(); });
-    // ...or the first deadline: in real time when it comes (10 ms at most: input may come), on the
-    // guest's clock after a moment of the host's, the clock taken to it then.
-    const due = firstWake();
-    waits.push(new Promise((res) => { timer = setTimeout(() => {
-      if (!lx.realTime && due !== Infinity) { const at = Math.ceil(due * (machine.cyclesPerSecond || 1e8)); if (cpu.cycles < at) cpu.cycles = at; }
-      res();
-    }, lx.realTime ? Math.max(0, Math.min(10, due * 1000 - lx.mono() * 1000)) : 5); }));
-    return Promise.race(waits).finally(() => clearTimeout(timer));
+    // ...or the first deadline: in real time when it comes (10 ms at most: input may come); on the
+    // guest's clock, the host's time the busy processes spent computing taken as the guest's, up to
+    // that deadline -- they are the ones running. Taken to the deadline at once, a shell's `sleep 25`
+    // ended in milliseconds while FreeCiv's client, compiled by PRISM, had not reached its first call.
+    const due = firstWake(), t0 = performance.now();
+    const charge = () => {
+      if (lx.realTime) return;
+      const cps = machine.cyclesPerSecond || 1e8, at = Math.min(due === Infinity ? Infinity : Math.ceil(due * cps), cpu.cycles + Math.ceil((performance.now() - t0) / 1000 * cps));
+      if (cpu.cycles < at) cpu.cycles = at;
+    };
+    waits.push(new Promise((res) => { timer = setTimeout(res, lx.realTime ? Math.max(0, Math.min(10, due * 1000 - lx.mono() * 1000)) : 5); }));
+    return Promise.race(waits).finally(() => { clearTimeout(timer); charge(); });
   };
   // An HLE process: a node (src/node) or a PRISM program (src/prism/worker.js), its file's kind; a PRISM
   // program's Worker is given its file (a copy), a node's knows its own code.
@@ -591,13 +600,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
           else r = SYS[n] ? SYS[n](a, b, d, c[5] >>> 0, c[6] >>> 0, c[7] >>> 0) : -E.ENOSYS;
         }
         catch (e) { if (typeof e === 'number') r = -e; else throw e; }
-        if (r === BLOCK) return BLOCK;
+        if (r === BLOCK) { handler.waits = true; return BLOCK; }       // in the kernel: its REQ stays, tried at each turn
         lx.wake = null;
         if (n === NODE_SPAWN) sw = lx.switches;                           // it ran the child's execve, and came back
         if (lx.sigPend.size && !lx.done && lx.switches === sw) takeSignals();   // a signal's default (its own kill): no handler of node's is x86 code
         if (lx.switches !== sw || lx.done) return undefined;               // it ended this process (kill, exit)
         if (top) w.buf.set(rdBytes(WASM_BUF, top));
-        c[9] = r === undefined ? 0 : r; Atomics.store(c, 0, NODE_RUN); Atomics.notify(c, 0);
+        c[9] = r === undefined ? 0 : r; handler.waits = false; Atomics.store(c, 0, NODE_RUN); Atomics.notify(c, 0);
         served = true;
       }
     };
@@ -3167,6 +3176,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (lx.hostWait) { machine.pending = lx.hostWait; lx.hostWait = null; lx.blockRun = 0; cpu.tbudget = 0; return; }   // the host's fetch: awaited, the clock still
       if (lx.procs.length && ++lx.blockRun <= lx.procs.length) { yieldTo(); return; }
       lx.blockRun = 0;                                                   // every process waits
+      if (lx.nodeAsks()) { if (lx.procs.length) yieldTo(); return; }     // ...but a node's call is to be served
       const busy = lx.nodesBusy();
       if (busy) { machine.pending = busy; cpu.tbudget = 0; return; }       // ...but a node runs its JavaScript
       const w = firstWake();

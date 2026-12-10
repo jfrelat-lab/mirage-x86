@@ -9649,6 +9649,30 @@ await (async () => {
     mc.rec.reset();
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: an HLE node spawns a PRISM program from a copy it wrote', got, JSON.stringify(['["[f: 21 bytes, fd 1]\\nun deux trois\\nquatre\\n      2       4      21 f\\n      2       4      21 total\\n","",0]\n', 0])); })();
+// HLE processes and the guest's clock, while every other process waits: (1) one computing has the host's
+// time it spends taken as the guest's, up to the first deadline -- not the clock taken to that deadline at
+// once (a parent's 3 s timer fired before its child's 1e8 additions were done); (2) one that asked a call
+// its turn has not served is not waiting -- counted so, the clock went to another node's 10 s deadline
+// before the call was served (FreeCiv's client and server, compiled by PRISM: the client never connected).
+await (async () => {
+  const run = async (script) => {
+    const { NODE_MAGIC } = await import('../src/node/host.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc), magic = new TextEncoder().encode(NODE_MAGIC);
+    lx.mkdir('/usr'); lx.mkdir('/usr/bin'); lx.addFile('/usr/bin/node', magic);
+    lx.load(magic, ['/usr/bin/node', '-e', script]);
+    for (let i = 0; i < 4000 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+    const out = new TextDecoder().decode(Uint8Array.from(lx.stdout)); mc.rec.reset(); return out + (lx.done ? (lx.status ? `(status ${lx.status}: ${new TextDecoder().decode(Uint8Array.from(lx.stderr || [])).slice(0, 200)})` : "") : "(not done)");
+  };
+  let got;
+  try {
+    got = await run('setTimeout(() => console.log("timer"), 3000); require("child_process").spawn("/usr/bin/node", ["-e", "let x = 0; for (let i = 0; i < 1e8; i++) x += i; console.log(`computed`)"], { stdio: "inherit" })');
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('node: an HLE process computing is charged the host\'s time, not the next deadline', got, 'computed\ntimer\n');
+  try {
+    got = await run('const cp = require("child_process"), ms = () => Number(process.hrtime.bigint() / 1000000n); const a = cp.spawn("/usr/bin/node", ["-e", "setInterval(() => {}, 10000)"]); const t0 = ms(); '
+      + 'const r = cp.spawnSync("/usr/bin/node", ["-e", "let x = 0; for (let i = 0; i < 3e7; i++) x += i; console.log(x > 0)"], { encoding: "utf8" }); const dt = ms() - t0; a.kill(); console.log(r.stdout.trim(), dt < 5000 ? "before the deadline" : dt)');
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('node: an HLE process\'s call is served before the clock goes to another\'s deadline', got, 'true before the deadline\n'); })();
 // A `prism` layer in a page (src/prism/layer.js), pulled before it is built, as Docker's: compiled by the PRISM
 // the site ships into the bytes tools/hle.mjs build writes (the commit stamped beside the revision), and,
 // when a bundle is published under the layer's key (oasis/layers/<key>, tools/site.mjs), that one taken.
