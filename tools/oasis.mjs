@@ -321,11 +321,12 @@ async function linuxRoot(img) {
 /**
  * { "prism": "<C source, from the repository's root>", "to": "/usr/bin/x" }: a program compiled by the vendored
  * PRISM (vendor/prism, its tools/hle.mjs build) into its executable (`\0hle prism\n`, src/prism/worker.js runs
- * it), once, cached under its revision -- a bundle runs only on the PRISM that emitted it, so the submodule
- * moving builds it again.
+ * it), once, cached under its revision and its source's bytes -- a bundle runs only on the PRISM that
+ * emitted it, so the submodule moving builds it again, and so does an edit of the source.
  */
 function prismBuild(l) {
-  const out = join(cacheDir({ ...l, revision: PRISM_REVISION }), basename(l.to));
+  const source = createHash('sha256').update(readFileSync(local(l.prism))).digest('hex');
+  const out = join(cacheDir({ ...l, revision: PRISM_REVISION, source }), basename(l.to));
   if (existsSync(out)) return out;
   mkdirSync(dirname(out), { recursive: true });
   process.stderr.write(`oasis: PRISM compiles ${l.prism}\n`);
