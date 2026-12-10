@@ -180,7 +180,9 @@ const NOMEMO = typeof process !== 'undefined' && !!(process.env && process.env.M
 // function, which V8 charges at about eight times the source. Bounded by count (200 000 blocks), it
 // held 1.3 GB once paged blocks grew (followed jumps and calls, 2e0bb67): Linux 3.x, TinyCore and
 // Windows ME then spent 99 % of their time in the garbage collector and guest time stood still.
-const MEMO_BYTES = 32 << 20;
+// 64 MiB: a Go program's code does not fit in 32 (esbuild 0.25 holds 53 MiB of it): its next run
+// found its first blocks evicted and translated them all again, 2 s a run of its 5 s.
+const MEMO_BYTES = 64 << 20;
 const EMPTY_LINES = [];   // shared placeholder for a block whose source is not retained
 const T2_HOT = 64;         // promote a block to a region after this many executions
 // The block directory: one slot per 4 KiB page of the 4 GiB linear space, dense from the start. Grown
