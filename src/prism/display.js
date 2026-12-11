@@ -10,11 +10,12 @@ import { scancodeForEvent, extendedForEvent } from '../../vendor/prism/src/env/s
 export function prismDisplay(d) {
   const views = controlViews(d.control), ctrl = views.ctrl, guest = new Uint8Array(d.memory);
   const keyboard = makeKeyboard(views), mouse = makeMouse(views);
-  let image = null, buttons = 0, audioCtx = null, audioNode = null, closed = false;
+  let image = null, lut = null, palGen = -1, buttons = 0, audioCtx = null, audioNode = null, closed = false;
   Atomics.store(ctrl, SLOT.FOCUS, typeof document === 'undefined' || document.hasFocus() ? 1 : 0);
   mouse.present(true);
   const focus = () => Atomics.store(ctrl, SLOT.FOCUS, 1), blur = () => { Atomics.store(ctrl, SLOT.FOCUS, 0); buttons = 0; mouse.buttons(0); };
-  addEventListener('focus', focus); addEventListener('blur', blur);
+  const page = typeof addEventListener === 'function';                   // a page's window (not in a test's Node)
+  if (page) { addEventListener('focus', focus); addEventListener('blur', blur); }
   const asciiOf = (e) => (e.key === 'Enter' ? 13 : e.key === 'Backspace' ? 8 : e.key === 'Tab' ? 9 : e.key === 'Escape' ? 27 : e.key && e.key.length === 1 ? e.key.charCodeAt(0) : 0);
   // Sound: the device the program opened (AUDIO_RATE), played by PRISM's worklet off the ring in the control
   // block -- started once the program has opened one; a page that has had no gesture yet resumes on the next.
@@ -36,15 +37,26 @@ export function prismDisplay(d) {
     ended: () => { const s = Atomics.load(ctrl, SLOT.STATE); return s === STATE.EXITED || s === STATE.ERROR; },
     /** Which pointer the program wants: 1 visible (its position), 2 captured (its motion). */
     pointer: () => mouse.wanted(),
-    /** The frame into the canvas, sized to it: B, G, R, A in memory (PIXFMT 32), a canvas wants R first. */
+    /** The frame into the canvas, sized to it: B, G, R, A in memory (PIXFMT 32; a canvas wants R first), or a
+     *  byte a pixel (PIXFMT 0, an X client's PseudoColor XImage) through the palette: the control block's copy,
+     *  read again when PALGEN moves, or one the program keeps in its memory (PAL_ADDR), as PRISM's page reads it. */
     paint(canvas) {
-      const w = Atomics.load(ctrl, SLOT.WIDTH), h = Atomics.load(ctrl, SLOT.HEIGHT), p0 = Atomics.load(ctrl, SLOT.PIXELS);
-      if (Atomics.load(ctrl, SLOT.PIXFMT) !== 32 || p0 + w * h * 4 > guest.length) return;
+      const w = Atomics.load(ctrl, SLOT.WIDTH), h = Atomics.load(ctrl, SLOT.HEIGHT), p0 = Atomics.load(ctrl, SLOT.PIXELS), fmt = Atomics.load(ctrl, SLOT.PIXFMT);
+      if ((fmt !== 32 && fmt !== 0) || p0 + w * h * (fmt === 32 ? 4 : 1) > guest.length) return;
       if (audioCtx === null && Atomics.load(ctrl, SLOT.AUDIO_RATE) > 0) startAudio();
       const cx = canvas.getContext('2d');
       if (!image || image.width !== w || image.height !== h || canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; image = cx.createImageData(w, h); }
       const dst = new Uint32Array(image.data.buffer);
-      for (let i = 0, n = w * h, p = p0; i < n; i++, p += 4) dst[i] = 0xff000000 | (guest[p] << 16) | (guest[p + 1] << 8) | guest[p + 2];
+      if (fmt === 32) for (let i = 0, n = w * h, p = p0; i < n; i++, p += 4) dst[i] = 0xff000000 | (guest[p] << 16) | (guest[p + 1] << 8) | guest[p + 2];
+      else {
+        const addr = Atomics.load(ctrl, SLOT.PAL_ADDR), gen = Atomics.load(ctrl, SLOT.PALGEN);
+        let src = null;
+        if (addr) { const at = Atomics.load(ctrl, SLOT.PAL_INDIRECT) ? new DataView(guest.buffer).getInt32(addr, true) : addr; if (at > 0 && at + 768 <= guest.length) src = guest.subarray(at, at + 768); }
+        else if (gen !== palGen || !lut) { src = views.pal; palGen = gen; }
+        if (src) { lut = lut || new Uint32Array(256); for (let i = 0; i < 256; i++) lut[i] = 0xff000000 | (src[i * 3 + 2] << 16) | (src[i * 3 + 1] << 8) | src[i * 3]; }
+        if (!lut) return;
+        for (let i = 0, n = w * h; i < n; i++) dst[i] = lut[guest[p0 + i]];
+      }
       cx.putImageData(image, 0, 0);
     },
     /** A key of the page's (keydown, keyup): its PC scan code and the character it typed; true when taken. */
@@ -73,7 +85,7 @@ export function prismDisplay(d) {
       if (closed) return;
       closed = true;
       if (stop) { Atomics.store(ctrl, SLOT.STOP, 1); wake(ctrl); }
-      removeEventListener('focus', focus); removeEventListener('blur', blur);
+      if (page) { removeEventListener('focus', focus); removeEventListener('blur', blur); }
       if (audioNode) audioNode.disconnect();
       if (audioCtx) audioCtx.close();
     },

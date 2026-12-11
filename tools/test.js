@@ -9704,6 +9704,38 @@ await (async () => {
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: a program with a display hands its frame to the kernel\'s screen, and runs headless without one', got,
     'frames 3 color ff000000 | shared 64x48 fmt 32 first 255,0,0,255 next 0,0,0,255 || frames 3 color ff000000 | no display'); })();
+// An X client's display (PRISM's x11 env, DOOM's way: an 8-bit PseudoColor XImage, XStoreColors): PRISM's
+// kx11.c in "image" mode draws a 32x16 frame a byte a pixel, src/prism/display.js paints it through the
+// palette (index 1 blue, 2 yellow) into a canvas, and a key the page sends reaches XNextEvent. The page's
+// side runs on a timer, as a page's frames do: the kernel waits on the program meanwhile.
+await (async () => {
+  let got, timer;
+  try {
+    const { prismCompile } = await import('../src/prism/layer.js'), { prismDisplay } = await import('../src/prism/display.js'), { readFileSync: rd } = await import('node:fs');
+    const l = { prism: 'vendor/prism/tests/kernel/kx11.c', to: '/usr/bin/kx11', env: ['x11'] };
+    const exe = await prismCompile(l, new Uint8Array(rd(new URL('../' + l.prism, import.meta.url))));
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+    let pd = null, frame = 'no frame';
+    const canvas = { width: 0, height: 0, put: null, getContext: () => ({ createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: (im) => { canvas.put = im; } }) };
+    const q = { code: 'KeyQ', key: 'q', preventDefault() {} };
+    let ticks = 0, sent = false;
+    timer = setInterval(() => {                                        // q once the frame is painted (or after 5 s: the program ends)
+      if (sent || !pd || !pd.shown()) return;
+      pd.paint(canvas);
+      if (canvas.put) { const d = canvas.put.data; frame = `${canvas.width}x${canvas.height} ${[...d.subarray(0, 4)].join(',')} ${[...d.subarray(4, 8)].join(',')}`; }
+      else if (++ticks < 500) return;
+      sent = true; pd.key(q, true); setTimeout(() => pd.key(q, false), 20);
+    }, 10);
+    lx.onDisplay = (d) => { pd = prismDisplay(d); };
+    lx.mkdir('/w'); lx.chdir('/w');
+    lx.load(exe, ['kx11', 'image']);
+    for (let i = 0; i < 6000 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+    got = `${frame} | ${new TextDecoder().decode(Uint8Array.from(lx.stdout)).trim()}`;
+    if (pd) pd.close(false);
+    mc.rec.reset();
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  clearInterval(timer);
+  eq('prism: an X client\'s 8-bit frame painted through its palette, and a key reaching XNextEvent', got, '32x16 0,0,255,255 255,255,0,255 | key q'); })();
 // A `prism` layer in a page (src/prism/layer.js), pulled before it is built, as Docker's: compiled by the PRISM
 // the site ships into the bytes tools/hle.mjs build writes (the commit stamped beside the revision), and,
 // when a bundle is published under the layer's key (oasis/layers/<key>, tools/site.mjs), that one taken.
