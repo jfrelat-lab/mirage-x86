@@ -24,12 +24,11 @@ export const isHleNode = (b) => b && b.length >= 10 && b[0] === 0 && String.from
  *  by src/prism/worker.js over the same calls as a node (its interface: PRISM's docs/ARCHITECTURE.md, "Being
  *  a process"). */
 export const isHlePrism = (b) => b && b.length >= 11 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 11)) === 'hle prism\n';
-/** Does a PRISM program draw? Its header names its environments (vendor/prism/src/hle.js): one that presents
- *  frames gets a display where the kernel has a screen; the others keep a private memory (a shared one is
- *  refused by crypto.getRandomValues, and a server needs no screen). */
-const DISPLAY_ENVS = ['sdl2'];
+/** Does a PRISM program draw? Its header says so (`display`, vendor/prism/src/hle.js): one that presents frames
+ *  gets a display where the kernel has a screen; the others keep a private memory (a shared one is refused by
+ *  crypto.getRandomValues in a page, and a server needs no screen). */
 export const prismDraws = (b) => {
-  try { const nl = b.indexOf(10, 11); return JSON.parse(new TextDecoder().decode(b.subarray(11, nl))).env.some((e) => DISPLAY_ENVS.includes(e)); } catch { return false; }
+  try { const nl = b.indexOf(10, 11); return JSON.parse(new TextDecoder().decode(b.subarray(11, nl))).display === true; } catch { return false; }
 };
 /** Any executable the kernel runs as a JavaScript process: its kind ('node', 'prism'), or null. */
 export const hleKind = (b) => (isHleNode(b) ? 'node' : isHlePrism(b) ? 'prism' : null);
