@@ -164,6 +164,11 @@ export class Tree {
     this.nodes.set(p, node); this._link(p);
   }
   file(p, data, mode = 0o644, mtime = 0) { this.put(p, { type: 'file', data, mode, mtime }); }
+  /** A file whose bytes are made when first read (a ZIP's entry, inflated then): its size known before. */
+  lazyFile(p, size, load, mode = 0o644, mtime = 0) {
+    let data = null;
+    this.put(p, { type: 'file', size, get data() { return data || (data = load()); }, mode, mtime });
+  }
   symlink(p, target, mtime = 0) { this.put(p, { type: 'link', target, mtime }); }
   remove(p) {
     p = norm(p);
@@ -195,7 +200,7 @@ export class Tree {
         if (!n) return null;
         if (n.type === 'dir') return { type: 'dir', mode: S_IFDIR | n.mode, mtime: n.mtime, nlink: 2 };
         if (n.type === 'link') return { type: 'link', target: n.target, mode: S_IFLNK | 0o777, mtime: n.mtime, nlink: 1 };
-        return { type: 'file', size: n.data.length, mode: S_IFREG | n.mode, mtime: n.mtime, nlink: 1 };
+        return { type: 'file', size: n.size ?? n.data.length, mode: S_IFREG | n.mode, mtime: n.mtime, nlink: 1 };
       },
       list: (p) => [...(this.kids.get(norm(p)) || [])],
       read: (p) => { const n = this.nodes.get(norm(p)); return n && n.type === 'file' ? n.data : null; },
@@ -271,9 +276,9 @@ const RUN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
  * cache's, else the one published under its key (oasis/layers/<key>, tools/site.mjs), else compiled here
  * by the PRISM the site ships.
  */
-async function prismLayer(l, io, say) {
+async function prismLayer(l, io, say, below) {
   const { prismKey, prismCompile, prismName } = await import('./prism/layer.js');
-  const source = await io.fetchBytes(l.prism), key = await prismKey(l, source);
+  const source = await io.fetchBytes(l.prism), key = await prismKey(l, source, below);
   let b = io.cache ? await io.cache.get(key) : null;
   if (b) return b;
   try { b = await io.fetchBytes(`oasis/layers/${key}`); } catch { b = null; }   // not published: built here
@@ -295,7 +300,8 @@ export async function buildTree(img, io) {
   const tree = new Tree(), say = io.onProgress || (() => {});
   const get = async (src, what) => { const b = await io.fetchBytes(src); say(`unpacking ${what || src.split('/').pop()}`); return b; };   // fetched, then unpacked
   let chain = '';
-  for (const l of withComponents(img.layers)) {
+  const layers = withComponents(img.layers);
+  for (const [i, l] of layers.entries()) {
     chain = await sha256(chain + JSON.stringify(l));
     if (l.docker) await dockerLayers(tree, l, io, say);
     else if (l.deb) tree.addEntries(await debEntries(l, get, io), l.into || '');
@@ -323,10 +329,14 @@ export async function buildTree(img, io) {
     } else if (l.zip) {                                // a whole ZIP, under `into` (Abuse's release: its files at the top)
       // `strip`: that many leading folders taken off each path, as tar --strip-components (OpenTyrian's
       // release and Tyrian's data each in a folder of their own, the game wanting them in one).
-      for (const f of await unzip(await get(l.zip), { dirs: true })) {
-        const rel = f.path.split('/').slice(l.strip || 0).join('/'); if (!rel) continue;
+      // `skip`: paths or folders (ending in '/') of the archive, after `strip`, left out -- and not inflated.
+      const relOf = (path) => path.split('/').slice(l.strip || 0).join('/');
+      const want = l.skip && l.skip.length ? (path) => !l.skip.some((s) => (s.endsWith('/') ? (relOf(path) + '/').startsWith(s) : relOf(path) === s)) : null;
+      // Its files inflated when the program first reads them (unzip's `lazy`).
+      for (const f of await unzip(await get(l.zip), { dirs: true, want, lazy: true })) {
+        const rel = relOf(f.path); if (!rel) continue;
         const p = norm((l.into ? l.into.replace(/\/$/, '') + '/' : '') + rel);
-        if (f.dir) tree.mkdir(p); else tree.file(p, f.bytes, f.mode);
+        if (f.dir) tree.mkdir(p); else if (f.load) tree.lazyFile(p, f.size, f.load, f.mode); else tree.file(p, f.bytes, f.mode);
       }
     } else if (l.gz) tree.file(l.to, await gunzip(await get(l.gz)));
     else if (l.file) tree.file(l.to, await io.fetchBytes(l.file));
@@ -338,7 +348,7 @@ export async function buildTree(img, io) {
       for (const a of r.out.split('\n').map((x) => x.trim()).filter((x) => x && x !== 'busybox' && !x.includes('/'))) if (!tree.nodes.has(bin + '/' + a)) tree.symlink(bin + '/' + a, 'busybox');
     } else if (l.links) for (const [p, t] of Object.entries(l.links)) tree.symlink(p, t);
     else if (l.hle) tree.file(norm(l.to), new TextEncoder().encode(`\0hle ${l.hle}\n`), 0o755);   // a command MIRAGE makes in JavaScript (src/node: node)
-    else if (l.prism) tree.file(norm(l.to), await prismLayer(l, io, say), 0o755);
+    else if (l.prism) tree.file(norm(l.to), await prismLayer(l, io, say, layers.slice(0, i)), 0o755);
     else if (l.mkdir) for (const p of [].concat(l.mkdir)) tree.mkdir(p);
     else if (l.run) {
       const key = 'run-' + chain.slice(0, 16);

@@ -8605,6 +8605,65 @@ await (async () => { let got;
   eq('oasis: an image\'s binary and source forms, the one asked for or preferred; a prism layer\'s variant in its key', got,
     'binary:/usr/local/bin/node,/b:false | source:/usr/local/bin/node,/s:false | binary:/usr/local/bin/node,/b:false | oasis: no form "other" (binary, source) | undefined:1 | oasis: t/y has no source form (it has binary) | 3 | oasis: x.c: a variant is a PRISM target\'s (.json)');
 })();
+// A `prism` layer with `src` compiles a target from the sources the image's layers below it laid (the tree's
+// directory, in place of the target's `dir`), as a Dockerfile's RUN would: the bundle runs, its key covers the
+// layers below, and a directory the tree lacks is said so.
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), { spawnSync } = await import('child_process');
+    const o = await import('./oasis.mjs'), { prismKey } = await import('../src/prism/layer.js');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-src-')), tree = path.join(tmp, 'tree');
+    fsm.mkdirSync(path.join(tree, 'usr/src/hi'), { recursive: true });
+    fsm.writeFileSync(path.join(tree, 'usr/src/hi/hi.c'), `#include <stdio.h>\nint main(void) { puts("hi from the tree ${process.pid}"); return 0; }\n`);
+    fsm.writeFileSync(path.join(tmp, 't.json'), JSON.stringify({ name: 'hi', dir: 'corpus/none', units: { glob: '*.c' }, env: ['stdio'] }));
+    const man = (src) => { const f = path.join(tmp, `m-${src.length}.json`); fsm.writeFileSync(f, JSON.stringify({ oasis: 1, world: 'linux', layers: [{ dir: tree }], source: [{ prism: path.join(tmp, 't.json'), src, to: '/usr/bin/hi' }] })); return f; };
+    const exe = (await o.linuxRoot(o.findImage(man('/usr/src/hi'), 'source'))).files.get('/usr/bin/hi');
+    const r = spawnSync(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'run', exe], { cwd: path.join(path.dirname((await import('url')).fileURLToPath(import.meta.url)), '..', 'vendor', 'prism'), encoding: 'utf8' });
+    const l = { prism: 't.json', src: '/s', to: '/x' }, b = new TextEncoder().encode('{}');
+    const keys = new Set([await prismKey(l, b, [{ dir: 'a' }]), await prismKey(l, b, [{ dir: 'b' }]), await prismKey({ ...l, src: undefined }, b, [{ dir: 'a' }]), await prismKey({ ...l, src: undefined }, b, [{ dir: 'b' }])]).size;
+    let none = ''; try { await o.linuxRoot(o.findImage(man('/usr/src/none'), 'source')); } catch (e) { none = e.message; }
+    fsm.rmSync(tmp, { recursive: true, force: true });
+    got = [r.stdout.trim() === `hi from the tree ${process.pid}` ? 'ran' : (r.stdout + r.stderr).slice(0, 120), keys, none].join(' | ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('oasis: a prism layer\'s src -- a target compiled from the sources the layers below laid, keyed by them', got,
+    'ran | 3 | oasis: /usr/src/none is not in the image\'s tree (the layers below the prism layer)');
+})();
+// A whole `zip` layer's `skip` (FreeCiv's translations, 104 MB of its release): the paths named, after
+// `strip`, are left out -- and not inflated (unzip's `want`); a `tar` layer is gunzipped by its bytes, not its
+// name (ferzkopp.net sends SDL2_gfx's .tar.gz with Content-Encoding: gzip, which fetch decodes on the way).
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), zlib = await import('zlib'), { spawnSync } = await import('child_process');
+    const o = await import('./oasis.mjs'), { tarWrite } = await import('../src/oasis-layers.js'), { unzip } = await import('../src/zip.js');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-skip-')), z = path.join(tmp, 'r.zip');
+    spawnSync('python3', ['-c', `import zipfile; f = zipfile.ZipFile(${JSON.stringify(z)}, 'w', zipfile.ZIP_DEFLATED)\nfor n in ['fc/data/a.txt', 'fc/translations/fr.po', 'fc/translations/de.po', 'fc/README']: f.writestr(n, n * 50)\nf.close()`]);
+    const tar = Buffer.from(tarWrite([{ path: 'lib/x.h', bytes: new TextEncoder().encode('x') }]));
+    fsm.writeFileSync(path.join(tmp, 'plain.tar.gz'), tar); fsm.writeFileSync(path.join(tmp, 'real.tar'), zlib.gzipSync(tar));
+    const man = path.join(tmp, 'm.json');
+    fsm.writeFileSync(man, JSON.stringify({ oasis: 1, world: 'linux', layers: [{ zip: z, into: 'usr/src', skip: ['fc/translations/', 'fc/README'] },
+      { tar: path.join(tmp, 'plain.tar.gz'), into: 'a' }, { tar: path.join(tmp, 'real.tar'), into: 'b' }] }));
+    const root = await o.linuxRoot(o.findImage(man)), has = (p) => root.dirs.some((d) => fsm.existsSync(path.join(d, p)));
+    const kept = (await unzip(new Uint8Array(fsm.readFileSync(z)), { want: (n) => !n.includes('/translations/') })).map((f) => f.path).join();
+    fsm.rmSync(tmp, { recursive: true, force: true });
+    got = [['usr/src/fc/data/a.txt', 'usr/src/fc/translations/fr.po', 'usr/src/fc/README', 'a/lib/x.h', 'b/lib/x.h'].map(has).join(), kept].join(' | ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('oasis: a zip layer\'s skip, its entries not inflated; a tar layer gunzipped by its bytes', got, 'true,false,false,true,true | fc/data/a.txt,fc/README');
+})();
+// A page's whole `zip` layer inflates each file when it is first read (unzip's `lazy`, src/wise.js's inflater,
+// synchronous as MIRAGE-LINUX's reads are): the same bytes, a size known without inflating, nothing inflated
+// before the read -- Freeciv's release held as its 92 MB, not 250 MB unpacked.
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), { spawnSync } = await import('child_process');
+    const { unzip } = await import('../src/zip.js'), { Tree } = await import('../src/oasis-layers.js');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-lazy-')), z = path.join(tmp, 'r.zip');
+    spawnSync('python3', ['-c', `import zipfile; f = zipfile.ZipFile(${JSON.stringify(z)}, 'w', zipfile.ZIP_DEFLATED)\nf.writestr('a.txt', 'abc' * 3000)\nf.writestr('s.bin', bytes(range(256)) * 40, compress_type=zipfile.ZIP_STORED)\nf.close()`]);
+    const bytes = new Uint8Array(fsm.readFileSync(z)); fsm.rmSync(tmp, { recursive: true, force: true });
+    const eager = await unzip(bytes), lazy = await unzip(bytes, { lazy: true });
+    const same = eager.every((e, i) => lazy[i].size === e.bytes.length && Buffer.compare(Buffer.from(lazy[i].load()), Buffer.from(e.bytes)) === 0);
+    let loads = 0; const t = new Tree(); t.lazyFile('/a.txt', 9000, () => { loads++; return new TextEncoder().encode('abc'.repeat(3000)); });
+    const h = t.host(), size = h.lstat('/a.txt').size, before = loads, text = new TextDecoder().decode(h.read('/a.txt').subarray(0, 6)); h.read('/a.txt');
+    got = [same, size, before, text, loads].join(' | ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('oasis: a zip layer\'s files inflated when first read, the same bytes, their size known before', got, 'true | 9000 | 0 | abcabc | 1');
+})();
 // A `tar` layer's `strip` (tar --strip-components: an npm package's package/) and `integrity` (SRI, as
 // npm's registry gives it): the entries less their first directory, a hard link's target too; the
 // bytes that match, and those that do not refused.

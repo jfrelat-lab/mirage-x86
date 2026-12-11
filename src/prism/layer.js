@@ -14,12 +14,16 @@ const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 
 export const prismName = (l) => l.to.split('/').pop();
 
-export async function prismKey(l, source) {
-  const what = JSON.stringify({ prism: l.prism, to: l.to, revision: PRISM_REVISION, source: await hex(source), ...(l.env ? { env: l.env } : {}), ...(l.variant ? { variant: l.variant } : {}) });
+// A layer with `src` compiles sources the image's layers below it laid (its tree's directory `src`, the target's
+// `dir`): its key covers those layers, as a run layer's covers the layers under it.
+export async function prismKey(l, source, below = []) {
+  const what = JSON.stringify({ prism: l.prism, to: l.to, revision: PRISM_REVISION, source: await hex(source), ...(l.env ? { env: l.env } : {}), ...(l.variant ? { variant: l.variant } : {}),
+    ...(l.src ? { src: l.src, below: await hex(new TextEncoder().encode(JSON.stringify(below))) } : {}) });
   return 'prism-' + (await hex(new TextEncoder().encode(what))).slice(0, 32);
 }
 
 export async function prismCompile(l, source) {
+  if (l.src) throw new Error(`oasis: ${prismName(l)} is compiled from the image's own sources, in Node (tools/oasis.mjs), and published at deploy; this site has no build of it`);
   if (l.variant && /\.c$/.test(l.prism)) throw new Error(`oasis: ${l.prism}: a variant is a PRISM target's (.json)`);
   if (!/\.c$/.test(l.prism)) throw new Error(`oasis: ${l.prism} is a PRISM target, compiled in Node (tools/oasis.mjs) and published at deploy; this site has no build of it`);
   const [C, E, H] = await Promise.all([import('../../vendor/prism/src/compile.js'), import('../../vendor/prism/src/env/registry.js'), import('../../vendor/prism/src/hle.js')]);

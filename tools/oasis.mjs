@@ -26,7 +26,7 @@
 // <image> is a name under oasis/images/ (dos/c-dogs) or a path to a manifest. The cache is
 // $OASIS_CACHE or ~/.cache/oasis: one directory per layer, named by the hash of its source.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, lstatSync, readlinkSync,
-  symlinkSync, rmSync, mkdtempSync, copyFileSync, renameSync, chmodSync } from 'fs';
+  symlinkSync, rmSync, mkdtempSync, copyFileSync, renameSync, chmodSync, cpSync } from 'fs';
 import { createHash } from 'crypto';
 import { gunzipSync, inflateRawSync } from 'zlib';
 import { join, dirname, resolve, relative, basename, extname } from 'path';
@@ -34,7 +34,7 @@ import { homedir, tmpdir, platform, userInfo } from 'os';
 import { spawn, spawnSync } from 'child_process';
 import { createServer } from 'http';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { imageFrom, RENAMED } from '../src/oasis-components.js';
+import { imageFrom, FORMS, RENAMED } from '../src/oasis-components.js';
 import { xzDecompress } from '../src/xz.js';
 import { prismKey, prismName } from '../src/prism/layer.js';
 
@@ -76,6 +76,9 @@ function listImages(dir = IMAGES, pre = '') {
 const isUrl = (s) => /^https?:\/\//.test(s);
 // A manifest's path: the hub's (oasis/files/...), else this repository's (vendor/prism/..., examples/...).
 const local = (s) => { const p = resolve(HUB, s); return existsSync(p) || s.startsWith('/') ? p : resolve(ROOT, s); };
+// gzip by its bytes, not its name, as src/oasis-layers.js decides: a server that sends a .tar.gz with
+// Content-Encoding: gzip (ferzkopp.net's SDL2_gfx) has it decoded by fetch on the way, a plain tar.
+const gzipped = (b) => b.length > 2 && b[0] === 0x1f && b[1] === 0x8b;
 const layerKey = (l) => createHash('sha256').update(JSON.stringify(l)).digest('hex').slice(0, 16);
 const cacheDir = (l) => join(CACHE, 'layers', layerKey(l));
 const needsPull = (l) => (l.tar || l.deb || l.docker || l.dockerLocal || l.lha || l.wise || l.didi || l.busybox || l.member || ((l.zip || l.file || l.gz) && isUrl(l.zip || l.file || l.gz)));
@@ -185,7 +188,7 @@ async function pullLayer(l) {
       for (const p of manifest[0].Layers) await dockerLayer(Buffer.from(entries.get(p).data), dir);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   } else if (l.deb) { const b = await fetchBytes(l.deb); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.deb); undeb(b, l.into ? join(dir, l.into) : dir, l.skip); }
-  else if (l.tar) { const b = await fetchBytes(l.tar); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.tar); untar(/\.(tgz|gz)$/.test(l.tar) ? gunzipSync(b) : b, l.into ? join(dir, l.into) : dir, { strip: l.strip || 0 }); }
+  else if (l.tar) { const b = await fetchBytes(l.tar); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.tar); untar(gzipped(b) ? gunzipSync(b) : b, l.into ? join(dir, l.into) : dir, { strip: l.strip || 0 }); }
   else if (l.busybox) {                // a static busybox, and a link per applet as `busybox --install -s` makes
     const bin = join(dir, l.into || 'bin'); mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'busybox'), isUrl(l.busybox) ? await fetchBytes(l.busybox) : readFileSync(local(l.busybox))); chmodSync(join(bin, 'busybox'), 0o755);
@@ -209,8 +212,10 @@ async function pullLayer(l) {
   else if (l.zip && l.unzip) {           // a whole ZIP under `into`, in a Linux tree (CPython's WASI build in /usr/local)
     const { unzip } = await import(join(ROOT, 'src', 'zip.js'));
     const zb = isUrl(l.zip) ? await fetchBytes(l.zip) : readFileSync(local(l.zip));
-    for (const f of await unzip(new Uint8Array(zb), { dirs: true })) {
-      const rel = f.path.split('/').slice(l.strip || 0).join('/'); if (!rel) continue;   // `strip`, as src/oasis-layers.js
+    const relOf = (path) => path.split('/').slice(l.strip || 0).join('/');   // `strip` and `skip`, as src/oasis-layers.js
+    const want = l.skip && l.skip.length ? (path) => !l.skip.some((s) => (s.endsWith('/') ? (relOf(path) + '/').startsWith(s) : relOf(path) === s)) : null;
+    for (const f of await unzip(new Uint8Array(zb), { dirs: true, want })) {
+      const rel = relOf(f.path); if (!rel) continue;
       const to = join(dir, l.into, rel);
       if (f.dir) { mkdirSync(to, { recursive: true }); continue; }
       mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, f.bytes, f.mode ? { mode: f.mode } : {});
@@ -221,7 +226,7 @@ async function pullLayer(l) {
     const zb = isUrl(l.zip) ? await fetchBytes(l.zip) : readFileSync(local(l.zip));
     const inner = (await unzip(new Uint8Array(zb))).find((f) => f.path.toLowerCase() === l.member.toLowerCase());
     if (!inner) throw new Error(`oasis: ${l.member} is not in ${l.zip}`);
-    untar(/\.(tgz|gz)$/i.test(l.member) ? gunzipSync(inner.bytes) : Buffer.from(inner.bytes), l.into ? join(dir, l.into) : dir);
+    untar(gzipped(inner.bytes) ? gunzipSync(inner.bytes) : Buffer.from(inner.bytes), l.into ? join(dir, l.into) : dir);
   }
   else if (l.lha) {                     // an LHA archive inside a ZIP (Quake's resource.1): the files `files` names, renamed
     const { unzip } = await import(join(ROOT, 'src', 'zip.js')), { unlha } = await import(join(ROOT, 'src', 'lha.js'));
@@ -299,7 +304,7 @@ async function runLayer(l, root, dir) {
 async function linuxRoot(img) {
   const dirs = [], files = new Map(), links = new Map(), mkdirs = new Set();
   let chain = '';
-  for (const l of img.layers || []) {
+  for (const [i, l] of (img.layers || []).entries()) {
     chain = chainStep(chain, l);
     if (l.run) dirs.push(await runLayer(l, { dirs: [...dirs], files, links, mkdirs }, runDir(chain)));
     else if (l.dir) dirs.push(local(l.dir));
@@ -320,17 +325,49 @@ async function linuxRoot(img) {
       const out = join(cacheDir(l), l.hle);
       if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `\0hle ${l.hle}\n`); chmodSync(out, 0o755); }
       files.set(l.to, out);
-    } else if (l.prism) files.set(l.to, await prismBuild(l));
+    } else if (l.prism) files.set(l.to, await prismBuild(l, { dirs, files, links, mkdirs }, img.layers.slice(0, i)));
   }
   return { dirs, files, links, mkdirs };
 }
 
+/**
+ * An image's prism layers as the site publishes them, in each form it has: [{ l, key, out }], `out` the built
+ * bundle, `key` what a page looks for (src/prism/layer.js). A layer with `src` is built with the image's tree.
+ */
+export async function prismLayers(name) {
+  const raw = JSON.parse(readFileSync(findImage(name, null).path, 'utf8')), seen = new Map();
+  for (const form of FORMS.filter((k) => Array.isArray(raw[k])).concat(FORMS.some((k) => Array.isArray(raw[k])) ? [] : [null])) {
+    const img = findImage(name, form);
+    let root = null;
+    for (const [i, l] of img.layers.entries()) {
+      if (!l.prism) continue;
+      const below = img.layers.slice(0, i), key = await prismKey(l, readFileSync(local(l.prism)), below);
+      if (seen.has(key)) continue;
+      if (l.src && !root) root = await linuxRoot(img);
+      seen.set(key, { l, key, out: l.src ? root.files.get(l.to) : await prismBuild(l, null, below) });
+    }
+  }
+  return [...seen.values()];
+}
+
+/** A directory of an image's tree (linuxRoot's layers so far) copied out to `dest`, later layers over earlier ones. */
+function treeCopy(root, src, dest) {
+  const rel = src.replace(/^\/+|\/+$/g, '');
+  rmSync(dest, { recursive: true, force: true }); mkdirSync(dest, { recursive: true });
+  for (const d of root.dirs) if (existsSync(join(d, rel))) cpSync(join(d, rel), dest, { recursive: true, force: true, verbatimSymlinks: true });
+  for (const [p, host] of root.files) if (p.replace(/^\/+/, '').startsWith(rel + '/')) { const f = join(dest, p.replace(/^\/+/, '').slice(rel.length + 1)); mkdirSync(dirname(f), { recursive: true }); cpSync(host, f); }
+  if (!readdirSync(dest).length) throw new Error(`oasis: ${src} is not in the image's tree (the layers below the prism layer)`);
+  return dest;
+}
+
 // A target built by PRISM's own code (tools/hle.mjs's buildHleTarget), its variant folded in (src/target.js's
 // loadTarget), and the files it read listed with their hashes beside it: its units and the headers it opened.
-const TARGET_BUILD = `const [file, variant, out] = process.argv.slice(1);
+const TARGET_BUILD = `const [file, variant, out, src] = process.argv.slice(1);
   const fs = await import('node:fs'), { createHash } = await import('node:crypto'), { resolve } = await import('node:path');
   const { loadTarget, targetUnits } = await import('./src/target.js'), { buildHleTarget } = await import('./tools/hle.mjs');
-  const target = loadTarget(file, variant || null), bytes = await buildHleTarget(target);
+  const target = loadTarget(file, variant || null);
+  if (src) target.dir = src;   // the sources the image's layers laid
+  const bytes = await buildHleTarget(target);
   fs.writeFileSync(out, bytes);
   const sha = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
   const head = JSON.parse(new TextDecoder().decode(bytes.subarray(11, bytes.indexOf(10, 11))));
@@ -345,8 +382,9 @@ const TARGET_BUILD = `const [file, variant, out] = process.argv.slice(1);
  * source's bytes) -- a bundle runs only on the PRISM that emitted it, so the submodule moving builds it
  * again, and so does an edit of the source. tools/site.mjs publishes it under the same key.
  */
-export async function prismBuild(l) {
-  const key = await prismKey(l, readFileSync(local(l.prism)));
+export async function prismBuild(l, root = null, below = []) {
+  if (l.src && !root) throw new Error(`oasis: ${l.prism}: \`src\` is a directory of the image's tree, built with it`);
+  const key = await prismKey(l, readFileSync(local(l.prism)), below);
   const out = join(CACHE, 'layers', key, prismName(l)), tmp = join(CACHE, 'layers', key, 'tmp', prismName(l));
   // A target's key is its .json's: the files it reads are named by the build, which wrote each one's hash
   // beside the bundle (out.reads: its units, and the headers PRISM opened). One that changed builds it again.
@@ -354,14 +392,18 @@ export async function prismBuild(l) {
   if (existsSync(out) && fresh()) return out;
   if (existsSync(out)) process.stderr.write(`oasis: ${l.prism}: a file it is built from changed\n`);
   mkdirSync(dirname(tmp), { recursive: true });
-  process.stderr.write(`oasis: PRISM compiles ${l.prism}\n`);
+  // The directory holding `src` is copied out, its siblings with it: a target's include paths may reach them
+  // (../zlib-1.1.3 beside freeciv-2.6.11). Kept: out.reads names its files.
+  const srcDir = l.src ? join(treeCopy(root, dirname(l.src), join(CACHE, 'layers', key, 'tree', dirname(l.src))), basename(l.src)) : '';
+  if (l.src && !existsSync(srcDir)) throw new Error(`oasis: ${l.src} is not in the image's tree (the layers below the prism layer)`);
+  process.stderr.write(`oasis: PRISM compiles ${l.prism}${l.src ? ` from ${l.src}` : ''}\n`);
   // Large programs recurse deeper than Node's default stack (PRISM's own tools run with this one). A C file is
   // compiled by src/prism/layer.js, the code a page runs; a target by PRISM's tools/hle.mjs (its sources on disk).
   const one = `const [src, out] = process.argv.slice(1); const { prismCompile } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'prism', 'layer.js')).href)});
     (await import('node:fs')).writeFileSync(out, await prismCompile(${JSON.stringify(l)}, (await import('node:fs')).readFileSync(src)));`;
   const r = /\.c$/.test(l.prism)
     ? spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', one, '--', local(l.prism), tmp], { stdio: ['ignore', 'ignore', 'inherit'] })
-    : spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', TARGET_BUILD, '--', local(l.prism), l.variant || '', tmp], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
+    : spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', TARGET_BUILD, '--', local(l.prism), l.variant || '', tmp, srcDir], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0 || !existsSync(tmp)) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
   if (existsSync(tmp + '.reads')) renameSync(tmp + '.reads', out + '.reads');
   renameSync(tmp, out); chmodSync(out, 0o755);
@@ -475,6 +517,12 @@ function serve(img, host, port = 0) {
       if (u.pathname === '/oasis-image.json') {
         const want = u.searchParams.get('img');
         try { return send(200, JSON.stringify({ ...(want ? { ...findImage(want, u.searchParams.get('from'), 'source'), name: want } : img), hostUser: hostUser() }), 'application/json'); } catch (e) { return send(404, e.message); }
+      }
+      // A prism layer's bundle from the cache, under the key a page looks for, as the site publishes it.
+      const layer = /^\/oasis\/layers\/(prism-[0-9a-f]{32})$/.exec(u.pathname);
+      if (layer && existsSync(join(CACHE, 'layers', layer[1]))) {
+        const f = readdirSync(join(CACHE, 'layers', layer[1])).find((n) => !n.endsWith('.reads') && n !== 'tree' && n !== 'src' && n !== 'tmp');
+        if (f) return send(200, readFileSync(join(CACHE, 'layers', layer[1], f)));
       }
       if (u.pathname === '/oasis-images.json') return send(200, JSON.stringify(imageIndex()), 'application/json');
       const path = OVERLAY && (u.pathname === '/' || u.pathname === '/index.html') ? '/oasis.html' : u.pathname;   // OASIS's home is its catalogue

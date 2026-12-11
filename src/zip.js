@@ -7,6 +7,8 @@
 // "deflated" (method 8), the latter through the platform's DecompressionStream('deflate-raw').
 // Anything else — encryption, ZIP64, old methods like implode — is reported, not guessed at.
 
+import { inflateAt } from './wise.js';
+
 const SIG_EOCD = 0x06054b50, SIG_CEN = 0x02014b50, SIG_LOC = 0x04034b50;
 
 async function inflateRaw(bytes) {
@@ -22,7 +24,10 @@ async function inflateRaw(bytes) {
  * @returns {Promise<{path: string, bytes?: Uint8Array, mode?: number, dir?: true}[]>} the files (and
  *   directories); `mode` when the archive was made on Unix
  */
-export async function unzip(zip, { dirs = false } = {}) {
+// `want(path)`: the entries to unpack (the others are not inflated: FreeCiv's translations, 104 MB it has no use for).
+// `lazy`: each file's bytes inflated when first asked for, synchronously (src/wise.js's inflater), from the archive's
+// own -- { path, size, load() } -- so a page holds the 92 MB of Freeciv's release, not its 250 MB unpacked.
+export async function unzip(zip, { dirs = false, want = null, lazy = false } = {}) {
   const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   // The end-of-central-directory record is in the last 64 KiB + 22 bytes (a comment may follow it).
   let eocd = -1;
@@ -46,11 +51,21 @@ export async function unzip(zip, { dirs = false } = {}) {
     // Names of the period are CP437/ASCII; Latin-1 decoding keeps every byte as one character.
     const name = Array.from(zip.subarray(p + 46, p + 46 + nameLen), (b) => String.fromCharCode(b)).join('');
     p += 46 + nameLen + extraLen + commentLen;
+    if (want && !want(name.replace(/\\/g, '/'))) continue;
     if (name.endsWith('/') || name.endsWith('\\')) { if (dirs) files.push({ path: name.replace(/\\/g, '/'), dir: true }); continue; }   // a directory entry
     if (flags & 1) throw new Error(`${name}: encrypted ZIP entries are not supported`);
     if (dv.getUint32(local, true) !== SIG_LOC) throw new Error(`${name}: local header not found`);
     const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
     const data = zip.subarray(start, start + csize);
+    if (lazy && (method === 0 || method === 8)) {
+      const load = () => {
+        const bytes = method === 0 ? data.slice() : inflateAt(data, 0, size).bytes;
+        if (bytes.length !== size) throw new Error(`${name}: ${bytes.length} bytes unpacked, the directory says ${size}`);
+        return bytes;
+      };
+      files.push({ path: name.replace(/\\/g, '/'), size, load, ...(mode ? { mode } : {}) });
+      continue;
+    }
     let bytes;
     if (method === 0) bytes = data.slice();
     else if (method === 8) bytes = await inflateRaw(data);

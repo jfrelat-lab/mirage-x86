@@ -27,7 +27,11 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   // Debian's packages from its own CDN's pool, each pinned by its integrity (a point release that replaces one
   // means a new URL; snapshot.debian.org cuts a large download short): bash, git and GNU coreutils of Debian 13,
   // i386 (linux/oasis-node, linux/oasis-npm-11.20).
-  'deb.debian.org/debian/pool/'];
+  'deb.debian.org/debian/pool/',
+  // Freeciv 2.6.11 (GPL), the project's release, and the libraries its SDL2 client builds against, each from
+  // its authors' own release directory (linux/freeciv).
+  'files.freeciv.org/stable/', 'zlib.net/fossils/', 'www.libsdl.org/projects/SDL_ttf/release/',
+  'download.savannah.gnu.org/releases/freetype/', 'www.ferzkopp.net/Software/SDL2_gfx/'];
 
 /** Where a host above redirects to, for those files only: GitHub serves a release's file from its
  *  storage, under the repository's number (Xenoveritas/abuse: 21053782, brettcannon/cpython-wasi-build: 618564477). */
