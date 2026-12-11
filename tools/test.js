@@ -8588,6 +8588,23 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: components -- oasis/node and oasis/python lay their own layers; an unknown one said so; the old names redirected', got,
     '[{"hle":"node","to":"/usr/local/bin/node"}] | [{"zip":"https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip","into":"/usr/local"},{"links":{"/usr/local/bin/python3":"/usr/local/python.wasm","/usr/local/bin/python":"python3"}}] | [{"hle":"node","to":"/bin/node"}] | oasis: no component "perl" (oasis/node, oasis/python:3.15) | linux/oasis-node | linux/oasis-python-3.15 | linux/oasis-python-3.15'); })();
+// An image's two forms over its shared layers (src/oasis-components.js's imageFrom): `binary` and `source`,
+// the one asked for (--from=, ?from=), else the one preferred where the image has it, else the one it has;
+// a form it lacks refused. A `prism` layer's `variant` is part of its key, and only a target's.
+await (async () => { let got;
+  try { const { imageFrom } = await import('../src/oasis-components.js'), { prismKey, prismCompile } = await import('../src/prism/layer.js');
+    const img = { name: 't/x', layers: [{ oasis: 'oasis/node' }], binary: [{ file: 'b', to: '/b' }], source: [{ prism: 's.json', to: '/s' }] };
+    const one = (from, prefer) => { try { const r = imageFrom(img, from, prefer); return `${r.from}:${r.layers.map((l) => l.to).join(',')}:${'binary' in r || 'source' in r}`; } catch (e) { return e.message; } };
+    const plain = imageFrom({ layers: [{ file: 'a', to: '/a' }] });
+    let lacks = ''; try { imageFrom({ name: 't/y', binary: [] }, 'source'); } catch (e) { lacks = e.message; }
+    const src = new TextEncoder().encode('{}'), k = (v) => prismKey({ prism: 't.json', to: '/t', ...(v ? { variant: v } : {}) }, src);
+    const keys = new Set([await k(), await k('a'), await k('b')]).size;
+    let cv = ''; try { await prismCompile({ prism: 'x.c', to: '/x', variant: 'a' }, src); } catch (e) { cv = e.message; }
+    got = [one(), one(null, 'source'), one('binary', 'source'), one('other'), `${plain.from}:${plain.layers.length}`, lacks, keys, cv].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('oasis: an image\'s binary and source forms, the one asked for or preferred; a prism layer\'s variant in its key', got,
+    'binary:/usr/local/bin/node,/b:false | source:/usr/local/bin/node,/s:false | binary:/usr/local/bin/node,/b:false | oasis: no form "other" (binary, source) | undefined:1 | oasis: t/y has no source form (it has binary) | 3 | oasis: x.c: a variant is a PRISM target\'s (.json)');
+})();
 // A `tar` layer's `strip` (tar --strip-components: an npm package's package/) and `integrity` (SRI, as
 // npm's registry gives it): the entries less their first directory, a hard link's target too; the
 // bytes that match, and those that do not refused.

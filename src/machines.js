@@ -380,6 +380,9 @@ async function linux(world = 'linux') {
   stage.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('dropping'); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) runFile(f); });
   // Another program from the shelf replaces the running one in place: the page and the shelf's
   // scroll stay, the log starts afresh; the address names the new one, so a reload starts it again.
+  // ?from=binary|source: the form of the image the link names (src/oasis-components.js's imageFrom); another one
+  // chosen on the shelf is shown in its own default, the source where it has one.
+  const fromFor = (m) => (params.get('run') === m.name ? params.get('from') : null);
   const replace = (q) => {
     clearInterval(homeSaver); homeSaver = 0;                             // the home being kept was the previous program's
     if (window.mirage && window.mirage.stop) window.mirage.stop();
@@ -601,10 +604,11 @@ async function linux(world = 'linux') {
       for (const el of $('shelf').querySelectorAll('.card')) el.setAttribute('aria-selected', String(!!m && items[+el.dataset.i].id === m.name));
     };
     const runHere = async (m) => {
-      replace({ m: world, run: m.name });
+      replace({ m: world, run: m.name, ...(fromFor(m) ? { from: fromFor(m) } : {}) });
       for (const el of $('shelf').querySelectorAll('.card')) el.setAttribute('aria-selected', String(items[+el.dataset.i].id === m.name));
       let img;
       try { img = { ...(await (await fetch(`oasis/images/${m.name}.json`)).json()), name: m.name }; } catch { return needs(m, 'Its manifest could not be read.'); }
+      try { img = (await import('./oasis-components.js')).imageFrom(img, fromFor(m), 'source'); } catch (e) { return needs(m, e.message); }   // ?from=binary|source
       await runImage(m, img, () => runHere(m), (why) => needs(m, why));
     };
     const items = sections([...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runHere(m) })), ...introItems], 'Games', { games: isLinux });
@@ -616,11 +620,11 @@ async function linux(world = 'linux') {
     return;
   }
   const run = async (m) => {
-    replace({ m: world, run: m.name });
+    replace({ m: world, run: m.name, ...(fromFor(m) ? { from: fromFor(m) } : {}) });
     for (const el of $('shelf').querySelectorAll('.card')) el.setAttribute('aria-selected', String(el.dataset.id === m.name));
     over.hidden = true;
     status.textContent = `starting ${m.title}… (the first run fetches the image's layers)`;
-    const img = await (await fetch(`/oasis-image.json?img=${encodeURIComponent(m.name)}`)).json();
+    const img = await (await fetch(`/oasis-image.json?img=${encodeURIComponent(m.name)}${fromFor(m) ? '&from=' + encodeURIComponent(fromFor(m)) : ''}`)).json();
     await start(m, img, oasisHost(m.name), () => run(m));
   };
   const items = sections([...images.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => run(m) })), ...introItems], 'Games', { games: isLinux });

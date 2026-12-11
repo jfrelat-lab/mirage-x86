@@ -2,7 +2,7 @@
 // (tools/oasis.mjs) and in a page (src/oasis-layers.js), as Docker's build and pull share a layer's key:
 //   prismKey(l, source)     the layer's key, from what it is built of: the vendored PRISM's revision, the
 //                           source's bytes, its path, where it goes and the environments it is given
-//                           (`env`, PRISM's beside the kernel: "sdl2" for a program with a display). Its built bundle is cached under
+//                           (`env`, PRISM's beside the kernel: "sdl2" for a program with a display; a target's `variant`, one of its .json's). Its built bundle is cached under
 //                           it, and published under it at deploy (oasis/layers/<key>, tools/site.mjs);
 //   prismCompile(l, source) the bundle compiled where no one published it -- in a page, by the PRISM
 //                           shipped with it: the bytes tools/hle.mjs build writes, since PRISM's output
@@ -15,11 +15,12 @@ const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 export const prismName = (l) => l.to.split('/').pop();
 
 export async function prismKey(l, source) {
-  const what = JSON.stringify({ prism: l.prism, to: l.to, revision: PRISM_REVISION, source: await hex(source), ...(l.env ? { env: l.env } : {}) });
+  const what = JSON.stringify({ prism: l.prism, to: l.to, revision: PRISM_REVISION, source: await hex(source), ...(l.env ? { env: l.env } : {}), ...(l.variant ? { variant: l.variant } : {}) });
   return 'prism-' + (await hex(new TextEncoder().encode(what))).slice(0, 32);
 }
 
 export async function prismCompile(l, source) {
+  if (l.variant && /\.c$/.test(l.prism)) throw new Error(`oasis: ${l.prism}: a variant is a PRISM target's (.json)`);
   if (!/\.c$/.test(l.prism)) throw new Error(`oasis: ${l.prism} is a PRISM target, compiled in Node (tools/oasis.mjs) and published at deploy; this site has no build of it`);
   const [C, E, H] = await Promise.all([import('../../vendor/prism/src/compile.js'), import('../../vendor/prism/src/env/registry.js'), import('../../vendor/prism/src/hle.js')]);
   const env = ['kernel', ...(l.env || []).filter((n) => n !== 'kernel')];

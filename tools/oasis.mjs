@@ -34,7 +34,7 @@ import { homedir, tmpdir, platform, userInfo } from 'os';
 import { spawn, spawnSync } from 'child_process';
 import { createServer } from 'http';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { withComponents, RENAMED } from '../src/oasis-components.js';
+import { imageFrom, RENAMED } from '../src/oasis-components.js';
 import { xzDecompress } from '../src/xz.js';
 import { prismKey, prismName } from '../src/prism/layer.js';
 
@@ -50,13 +50,15 @@ const CACHE = process.env.OASIS_CACHE || join(homedir(), '.cache', 'oasis');
 let SERVE_ONLY = false, STATIC_ONLY = false;
 
 // ---- images ---------------------------------------------------------------------------------------
-function findImage(name) {
+let FROM = null;   // the form the command line asked for (--from=), else each image's binary
+function findImage(name, from = FROM, prefer = 'binary') {
   if (RENAMED[name]) { console.error(`oasis: ${name} is now ${RENAMED[name]}`); name = RENAMED[name]; }
   const p = existsSync(name) && name.endsWith('.json') ? resolve(name) : join(IMAGES, name + '.json');
   if (!existsSync(p)) throw new Error(`oasis: no image "${name}" (looked for ${relative(process.cwd(), p)})`);
   const m = JSON.parse(readFileSync(p, 'utf8'));
   if (m.oasis !== 1) throw new Error(`oasis: ${p} is not an OASIS v1 manifest`);
-  return { ...m, layers: withComponents(m.layers), name: m.name || name, path: p };   // { oasis } layers: the component's own (src/oasis-components.js)
+  // { oasis } layers: the component's own; `binary` or `source`: the form wanted (src/oasis-components.js)
+  return { ...imageFrom({ ...m, name: m.name || name }, from, prefer), path: p };
 }
 function listImages(dir = IMAGES, pre = '') {
   const out = [];
@@ -323,6 +325,19 @@ async function linuxRoot(img) {
   return { dirs, files, links, mkdirs };
 }
 
+// A target built by PRISM's own code (tools/hle.mjs's buildHleTarget), its variant folded in (src/target.js's
+// loadTarget), and the files it read listed with their hashes beside it: its units and the headers it opened.
+const TARGET_BUILD = `const [file, variant, out] = process.argv.slice(1);
+  const fs = await import('node:fs'), { createHash } = await import('node:crypto'), { resolve } = await import('node:path');
+  const { loadTarget, targetUnits } = await import('./src/target.js'), { buildHleTarget } = await import('./tools/hle.mjs');
+  const target = loadTarget(file, variant || null), bytes = await buildHleTarget(target);
+  fs.writeFileSync(out, bytes);
+  const sha = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const head = JSON.parse(new TextDecoder().decode(bytes.subarray(11, bytes.indexOf(10, 11))));
+  const units = targetUnits(target, process.cwd()).units.filter((u) => u.file && fs.existsSync(u.file)).map((u) => [u.file, sha(u.file)]);
+  const headers = (head.headers || []).map(([f, h]) => [resolve(f), h]);
+  fs.writeFileSync(out + '.reads', JSON.stringify([...units, ...headers]));`;
+
 /**
  * { "prism": "<C source or PRISM target, from the repository's root>", "to": "/usr/bin/x" }: a program compiled by
  * the vendored PRISM (vendor/prism, its tools/hle.mjs build) into its executable (`\0hle prism\n`,
@@ -333,7 +348,11 @@ async function linuxRoot(img) {
 export async function prismBuild(l) {
   const key = await prismKey(l, readFileSync(local(l.prism)));
   const out = join(CACHE, 'layers', key, prismName(l)), tmp = join(CACHE, 'layers', key, 'tmp', prismName(l));
-  if (existsSync(out)) return out;
+  // A target's key is its .json's: the files it reads are named by the build, which wrote each one's hash
+  // beside the bundle (out.reads: its units, and the headers PRISM opened). One that changed builds it again.
+  const fresh = () => { try { return JSON.parse(readFileSync(out + '.reads', 'utf8')).every(([f, h]) => existsSync(f) && createHash('sha256').update(readFileSync(f)).digest('hex') === h); } catch { return true; } };
+  if (existsSync(out) && fresh()) return out;
+  if (existsSync(out)) process.stderr.write(`oasis: ${l.prism}: a file it is built from changed\n`);
   mkdirSync(dirname(tmp), { recursive: true });
   process.stderr.write(`oasis: PRISM compiles ${l.prism}\n`);
   // Large programs recurse deeper than Node's default stack (PRISM's own tools run with this one). A C file is
@@ -342,8 +361,9 @@ export async function prismBuild(l) {
     (await import('node:fs')).writeFileSync(out, await prismCompile(${JSON.stringify(l)}, (await import('node:fs')).readFileSync(src)));`;
   const r = /\.c$/.test(l.prism)
     ? spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', one, '--', local(l.prism), tmp], { stdio: ['ignore', 'ignore', 'inherit'] })
-    : spawnSync(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'build', local(l.prism), '-o', tmp], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
+    : spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', TARGET_BUILD, '--', local(l.prism), l.variant || '', tmp], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0 || !existsSync(tmp)) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
+  if (existsSync(tmp + '.reads')) renameSync(tmp + '.reads', out + '.reads');
   renameSync(tmp, out); chmodSync(out, 0o755);
   return out;
 }
@@ -454,7 +474,7 @@ function serve(img, host, port = 0) {
       }
       if (u.pathname === '/oasis-image.json') {
         const want = u.searchParams.get('img');
-        try { return send(200, JSON.stringify({ ...(want ? { ...findImage(want), name: want } : img), hostUser: hostUser() }), 'application/json'); } catch (e) { return send(404, e.message); }
+        try { return send(200, JSON.stringify({ ...(want ? { ...findImage(want, u.searchParams.get('from'), 'source'), name: want } : img), hostUser: hostUser() }), 'application/json'); } catch (e) { return send(404, e.message); }
       }
       if (u.pathname === '/oasis-images.json') return send(200, JSON.stringify(imageIndex()), 'application/json');
       const path = OVERLAY && (u.pathname === '/' || u.pathname === '/index.html') ? '/oasis.html' : u.pathname;   // OASIS's home is its catalogue
@@ -555,7 +575,8 @@ function ready(img) {
 export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, isLocal, dosDir, dockerLayer, ready };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, name, ...rest] = process.argv.slice(2);
-  const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));
+  FROM = (rest.find((a) => a.startsWith('--from=')) || '').slice(7) || null;   // run|pull|inspect --from=binary|source
+  const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user=') && !a.startsWith('--from='));
   try {
     if (cmd === 'list') for (const n of listImages()) { const m = findImage(n); console.log(`${n.padEnd(28)} ${m.world.padEnd(6)} ${m.title || ''}`); }
     else if (cmd === 'inspect') {

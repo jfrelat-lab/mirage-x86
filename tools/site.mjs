@@ -84,7 +84,7 @@ async function build() {
   // (the key is computed from it; a page compiles it where the bundle is gone).
   const { prismBuild } = await import('./oasis.mjs'), { prismKey } = await import('../src/prism/layer.js');
   for (const img of files.filter((f) => /^oasis\/images\/.+\.json$/.test(f))) {
-    for (const l of JSON.parse(readFileSync(at(img), 'utf8')).layers || []) {
+    for (const l of (({ layers = [], binary = [], source = [] }) => [...layers, ...binary, ...source])(JSON.parse(readFileSync(at(img), 'utf8')))) {   // both forms' layers
       if (!l.prism) continue;
       const source = readFileSync(existsSync(join(HUB, l.prism)) ? join(HUB, l.prism) : join(ROOT, l.prism)), bundle = readFileSync(await prismBuild(l));
       if (bundle.length > MAX) throw new Error(`site: ${l.prism}'s bundle is ${bundle.length} bytes, over ${MAX}`);

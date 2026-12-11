@@ -31,5 +31,22 @@ export function withComponents(layers) {
   });
 }
 
+/**
+ * An image in one of its forms. An image may carry its program twice, over the same `layers`: `binary`, the
+ * layers of the program as it was released (a period build, a package), and `source`, the layers that make it
+ * from its source (a `prism` layer: PRISM compiles it). `from` names the form wanted; without one, `prefer`
+ * is taken where the image has it (a page prefers the source, the command line the binary), else the form
+ * it has. The image comes back with its layers in one list, `from` the form taken and `forms` those it has.
+ */
+export const FORMS = ['binary', 'source'];
+export function imageFrom(img, from = null, prefer = 'binary') {
+  const forms = FORMS.filter((k) => Array.isArray(img[k]));
+  if (from && !FORMS.includes(from)) throw new Error(`oasis: no form "${from}" (${FORMS.join(', ')})`);
+  if (from && !forms.includes(from)) throw new Error(`oasis: ${img.name || 'this image'} has no ${from} form${forms.length ? ` (it has ${forms.join(', ')})` : ''}`);
+  const pick = from || (forms.includes(prefer) ? prefer : forms[0]) || null;
+  const { binary, source, ...rest } = img;
+  return { ...rest, layers: withComponents([...(img.layers || []), ...(pick ? img[pick] : [])]), ...(pick ? { from: pick, forms } : {}) };
+}
+
 /** Images renamed: the old name -> the new, so a link or a command made before still finds it. */
 export const RENAMED = { 'linux/node-hle': 'linux/oasis-node', 'linux/python-wasi': 'linux/oasis-python-3.15', 'linux/oasis-python': 'linux/oasis-python-3.15' };
