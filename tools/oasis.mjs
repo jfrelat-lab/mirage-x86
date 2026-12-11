@@ -622,6 +622,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       writeFileSync(p, JSON.stringify(img, null, 2) + '\n');
       console.error(`oasis: wrote ${relative(HUB, p)}; run it with node tools/oasis.mjs run ${as}`);
     }
+    else if (cmd === 'index' && [name, ...rest].includes('--check')) {   // the hub's index is the public one of its manifests (OASIS's CI); nothing written
+      if (readFileSync(join(HUB, 'oasis', 'index.json'), 'utf8') !== indexText(true)) { console.error('oasis: oasis/index.json is not the public index of the manifests: node tools/oasis.mjs index --public'); process.exitCode = 1; }
+      else console.error('oasis: oasis/index.json is up to date');
+    }
     else if (cmd === 'index') { const pub = [name, ...rest].includes('--public'); writeFileSync(join(HUB, 'oasis', 'index.json'), indexText(pub)); console.error(`oasis: wrote oasis/index.json${pub ? ', local titles left out' : ''}`); }
     else if (cmd === 'serve') {
       const port = Number(process.env.OASIS_PORT) || 0;
