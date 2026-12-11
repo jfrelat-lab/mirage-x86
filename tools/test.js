@@ -8647,6 +8647,24 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 120); }
   eq('oasis: a zip layer\'s skip, its entries not inflated; a tar layer gunzipped by its bytes', got, 'true,false,false,true,true | fc/data/a.txt,fc/README');
 })();
+// A `tar` layer published as .tar.xz or .tar.bz2 (GNU's and SourceForge's releases): told by its bytes, as gzip
+// is, in Node's tree and in a page's (src/oasis-layers.js's unpackTar; src/bzip2.js, src/xz.js).
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), { spawnSync } = await import('child_process');
+    const o = await import('./oasis.mjs'), { tarWrite, buildTree } = await import('../src/oasis-layers.js');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-xzbz-')), t = path.join(tmp, 'r.tar');
+    fsm.writeFileSync(t, tarWrite([{ type: 'file', path: 'lib/x.h', data: new TextEncoder().encode('x'.repeat(5000) + 'end'), mode: 0o644 }]));
+    spawnSync('python3', ['-c', `import bz2, lzma; d = open(${JSON.stringify(t)}, 'rb').read()\nopen(${JSON.stringify(t + '.bz2')}, 'wb').write(bz2.compress(d))\nopen(${JSON.stringify(t + '.xz')}, 'wb').write(lzma.compress(d))`]);
+    const layers = [{ tar: t + '.bz2', into: 'a' }, { tar: t + '.xz', into: 'b' }], man = path.join(tmp, 'm.json');
+    fsm.writeFileSync(man, JSON.stringify({ oasis: 1, world: 'linux', layers }));
+    const root = await o.linuxRoot(o.findImage(man)), node = ['a/lib/x.h', 'b/lib/x.h'].map((p) => { const d = root.dirs.find((d) => fsm.existsSync(path.join(d, p))); return d ? fsm.readFileSync(path.join(d, p)).length : 0; });
+    const tree = await buildTree({ oasis: 1, world: 'linux', layers }, { fetchBytes: async (s) => new Uint8Array(fsm.readFileSync(s)) }), host = tree.host();
+    const page = ['/a/lib/x.h', '/b/lib/x.h'].map((p) => (host.read(p) || []).length);
+    fsm.rmSync(tmp, { recursive: true, force: true });
+    got = [node.join(), page.join()].join(' | ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('oasis: a tar layer in bzip2 or xz, told by its bytes', got, '5003,5003 | 5003,5003');
+})();
 // A page's whole `zip` layer inflates each file when it is first read (unzip's `lazy`, src/wise.js's inflater,
 // synchronous as MIRAGE-LINUX's reads are): the same bytes, a size known without inflating, nothing inflated
 // before the read -- Freeciv's release held as its 92 MB, not 250 MB unpacked.

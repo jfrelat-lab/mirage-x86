@@ -188,7 +188,7 @@ async function pullLayer(l) {
       for (const p of manifest[0].Layers) await dockerLayer(Buffer.from(entries.get(p).data), dir);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   } else if (l.deb) { const b = await fetchBytes(l.deb); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.deb); undeb(b, l.into ? join(dir, l.into) : dir, l.skip); }
-  else if (l.tar) { const b = await fetchBytes(l.tar); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.tar); untar(gzipped(b) ? gunzipSync(b) : b, l.into ? join(dir, l.into) : dir, { strip: l.strip || 0 }); }
+  else if (l.tar) { const b = await fetchBytes(l.tar); if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(b, l, l.tar); untar(Buffer.from(await (await import(join(ROOT, 'src', 'oasis-layers.js'))).unpackTar(b)), l.into ? join(dir, l.into) : dir, { strip: l.strip || 0 }); }
   else if (l.busybox) {                // a static busybox, and a link per applet as `busybox --install -s` makes
     const bin = join(dir, l.into || 'bin'); mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'busybox'), isUrl(l.busybox) ? await fetchBytes(l.busybox) : readFileSync(local(l.busybox))); chmodSync(join(bin, 'busybox'), 0o755);

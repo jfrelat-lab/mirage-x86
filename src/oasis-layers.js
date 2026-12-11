@@ -32,6 +32,15 @@ export async function gunzip(u8) {
   return new Uint8Array(await new Response(s).arrayBuffer());
 }
 const isGzip = (u8) => u8.length > 2 && u8[0] === 0x1f && u8[1] === 0x8b;
+const isXz = (u8) => u8.length > 6 && u8[0] === 0xfd && u8[1] === 0x37 && u8[2] === 0x7a && u8[3] === 0x58 && u8[4] === 0x5a && u8[5] === 0;
+const isBzip2 = (u8) => u8.length > 4 && u8[0] === 0x42 && u8[1] === 0x5a && u8[2] === 0x68 && u8[3] >= 0x31 && u8[3] <= 0x39;
+/** A `tar` layer's archive as a tar: gzip, xz or bzip2 told by its bytes, not its name; a plain tar as it is. */
+export async function unpackTar(u8) {
+  if (isGzip(u8)) return gunzip(u8);
+  if (isXz(u8)) return (await import('./xz.js')).xzDecompress(u8);
+  if (isBzip2(u8)) return (await import('./bzip2.js')).bunzip2(u8);
+  return u8;
+}
 
 /** sha256 of a string or bytes, in hex (WebCrypto: a browser, Node 19+). */
 export async function sha256(x) {
@@ -305,7 +314,7 @@ export async function buildTree(img, io) {
     chain = await sha256(chain + JSON.stringify(l));
     if (l.docker) await dockerLayers(tree, l, io, say);
     else if (l.deb) tree.addEntries(await debEntries(l, get, io), l.into || '');
-    else if (l.tar) { let b = await get(l.tar); await checkIntegrity(b, l, l.tar); if (isGzip(b)) b = await gunzip(b); tree.addEntries(stripEntries(tarEntries(b), l.strip || 0), l.into || ''); }
+    else if (l.tar) { let b = await get(l.tar); await checkIntegrity(b, l, l.tar); tree.addEntries(stripEntries(tarEntries(await unpackTar(b)), l.strip || 0), l.into || ''); }
     else if (l.zip && l.files && !l.lha) {        // files of a ZIP, each put where `files` says
       const entries = await unzip(await get(l.zip));
       for (const [from, to] of Object.entries(l.files)) {
