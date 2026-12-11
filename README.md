@@ -84,6 +84,7 @@ python3 tools/serve.py 8761      # with the oasis-fetch relay OASIS images are f
 
 ```bash
 git clone --recursive https://github.com/jfrelat-lab/mirage-x86   # PRISM is a submodule
+git clone https://github.com/jfrelat-lab/oasis-images            # OASIS's images, beside it: the tests run some
 node tools/test.js                # the unit suite
 npm run test:all                  # every suite that needs nothing outside the repository
 ```

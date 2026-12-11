@@ -63,9 +63,10 @@ async function build() {
   const tracked = spawnSync('git', ['-C', ROOT, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
   if (!existsSync(join(ROOT, PRISM, PRISM_ENTRIES[0]))) throw new Error(`site: ${PRISM} is empty -- git submodule update --init`);
   // OASIS's images are the hub's (tools/oasis-hub.mjs): its tracked oasis/ files, in place of any of ours.
-  const hubFiles = HUB === ROOT ? [] : spawnSync('git', ['-C', HUB, 'ls-files', '-z', 'oasis/'], { encoding: 'utf8' }).stdout.split('\0').filter((f) => f && SHIPPED(f));
+  if (!existsSync(join(HUB, 'oasis', 'images'))) throw new Error(`site: no OASIS hub at ${HUB} -- git clone https://github.com/jfrelat-lab/oasis-images, or set OASIS_IMAGES`);
+  const hubFiles = spawnSync('git', ['-C', HUB, 'ls-files', '-z', 'oasis/'], { encoding: 'utf8' }).stdout.split('\0').filter((f) => f && SHIPPED(f));
   const fromHub = new Set(hubFiles);
-  const files = [...tracked.filter((f) => SHIPPED(f) && !(hubFiles.length && f.startsWith('oasis/'))), ...hubFiles, ...prismShipped()];
+  const files = [...tracked.filter((f) => SHIPPED(f) && !f.startsWith('oasis/')), ...hubFiles, ...prismShipped()];
   const at = (f) => join(fromHub.has(f) ? HUB : ROOT, f);
   rmSync(OUT, { recursive: true, force: true });
   let bytes = 0, split = 0;

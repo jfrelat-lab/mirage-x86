@@ -8710,17 +8710,8 @@ await (async () => { let got; const fsm = await import('fs'), osm = await import
   fsm.rmSync(tmp, { recursive: true, force: true });
   eq('oasis: a DOS image\'s zip layer becomes the C: directory, names upper-cased', got, 'hi'); })();
 
-// The machines page reads the images from oasis/index.json, which a static host can serve: the hub's
-// (tools/oasis-hub.mjs) says what its published images are. `node tools/oasis.mjs index --public` writes it.
-await (async () => { const { indexText } = await import('./oasis.mjs'); const fsm = await import('fs');
-  let got; try { got = fsm.readFileSync((await import('./oasis-hub.mjs')).hubPath('oasis', 'index.json'), 'utf8') === indexText(true); } catch (e) { got = e.message.slice(0, 60); }
-  eq('oasis: the hub\'s oasis/index.json lists its published images (node tools/oasis.mjs index --public)', got, true); })();
-// The committed index is the public one (node tools/oasis.mjs index --public): a clean checkout passes the
-// check above, and no local title (local-*.json) reaches the site through it.
-await (async () => { const { isLocal } = await import('./oasis.mjs'); const { execFileSync } = await import('child_process');
-  let got; try { const txt = execFileSync('git', ['show', 'HEAD:oasis/index.json'], { cwd: new URL('..', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    got = JSON.parse(txt).filter((m) => isLocal(m.name)).map((m) => m.name).join(' ') || 'none'; } catch { got = 'none'; }   // not a git checkout: nothing committed to check
-  eq('oasis: the committed oasis/index.json lists no local title', got, 'none'); })();
+// The hub's index (its public images, no local title) is checked by OASIS's own CI (jfrelat-lab/oasis,
+// tools/test.mjs: oasis index --check), where the hub is.
 
 // The layers (docs/ARCHITECTURE.md, "Layers"): the engine -- the 32-bit CPU, its memory, the recompiler and
 // the machine -- and cpu64 import nothing of the worlds built on them (DOS, MIRAGE-LINUX, -WIN32, -WIN64,

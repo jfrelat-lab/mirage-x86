@@ -7,6 +7,7 @@ send no CORS headers): src/oasis-hosts.js's rule, its list read from that file,
 as tools/oasis.mjs serve and functions/oasis-fetch.js apply it."""
 import http.server
 import socketserver
+import subprocess
 import os
 import re
 import sys
@@ -15,6 +16,23 @@ import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 os.chdir(ROOT)
+
+
+def oasis_hub():
+    """The OASIS hub, as tools/oasis-hub.mjs finds it: $OASIS_IMAGES, else oasis-images beside this checkout."""
+    if os.environ.get('OASIS_IMAGES'):
+        return os.path.abspath(os.environ['OASIS_IMAGES'])
+    try:
+        common = subprocess.run(['git', '-C', ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        common = ''
+    for d in [os.path.join(ROOT, '..', 'oasis-images')] + ([os.path.join(os.path.dirname(common), '..', 'oasis-images')] if common else []):
+        if os.path.isdir(os.path.join(d, 'oasis', 'images')):
+            return os.path.abspath(d)
+    return None
+
+
+HUB = oasis_hub()
 
 
 def oasis_hosts():
@@ -36,6 +54,13 @@ def relay_target(raw, hosts):
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        # oasis/ is the hub's (jfrelat-lab/oasis-images), as on the site
+        clean = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+        if HUB and clean.startswith('/oasis/') and '..' not in clean:
+            return os.path.join(HUB, clean.lstrip('/'))
+        return super().translate_path(path)
+
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
         '.js': 'text/javascript',
