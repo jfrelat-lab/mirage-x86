@@ -8546,7 +8546,7 @@ await (async () => { let got;
 await (async () => { let got;
   try { const { relayTarget, OASIS_HOSTS } = await import('../src/oasis-hosts.js'); const fsm = await import('fs'), pm = await import('path');
     const used = new Set(); const walk = (dir) => { for (const f of fsm.readdirSync(dir)) { const q = pm.join(dir, f); if (fsm.statSync(q).isDirectory()) walk(q); else if (f.endsWith('.json')) for (const m of fsm.readFileSync(q, 'utf8').matchAll(/"(https?:\/\/[^"]+)"/g)) used.add(m[1]); } };
-    walk(new URL('../oasis/images', import.meta.url).pathname);
+    walk((await import('./oasis-hub.mjs')).hubPath('oasis', 'images'));
     const { withComponents, COMPONENTS } = await import('../src/oasis-components.js');   // and the components' own layers
     for (const l of withComponents(Object.keys(COMPONENTS).map((oasis) => ({ oasis })))) for (const m of JSON.stringify(l).matchAll(/"(https?:\/\/[^"]+)"/g)) used.add(m[1]);
     const urls = JSON.parse(fsm.readFileSync(new URL('../examples/manifest.json', import.meta.url), 'utf8')).filter((e) => e.url).map((e) => e.url);   // examples fetched at their source
@@ -8581,7 +8581,7 @@ await (async () => { let got;
 // unknown component is said so; the old names lead to the new.
 await (async () => { let got;
   try { const { withComponents, RENAMED } = await import('../src/oasis-components.js'); const fsm = await import('fs');
-    const img = (n) => JSON.parse(fsm.readFileSync(new URL(`../oasis/images/${n}.json`, import.meta.url), 'utf8'));
+    const { hubPath } = await import('./oasis-hub.mjs'), img = (n) => JSON.parse(fsm.readFileSync(hubPath('oasis', 'images', `${n}.json`), 'utf8'));
     let unknown = ''; try { withComponents([{ oasis: 'perl' }]); } catch (e) { unknown = e.message; }
     got = [JSON.stringify(withComponents(img('linux/oasis-node').layers).slice(-1)),JSON.stringify(withComponents(img('linux/oasis-python-3.15').layers).slice(1)),
       JSON.stringify(withComponents([{ oasis: 'oasis/node', to: '/bin/node' }])), unknown, RENAMED['linux/node-hle'], RENAMED['linux/python-wasi'], RENAMED['linux/oasis-python']].join(' | ');
@@ -8710,11 +8710,11 @@ await (async () => { let got; const fsm = await import('fs'), osm = await import
   fsm.rmSync(tmp, { recursive: true, force: true });
   eq('oasis: a DOS image\'s zip layer becomes the C: directory, names upper-cased', got, 'hi'); })();
 
-// oasis.html and the machines page read the images from oasis/index.json, which a static host can serve:
-// it must say what oasis/images/ holds. `node tools/oasis.mjs index` writes it again.
+// The machines page reads the images from oasis/index.json, which a static host can serve: the hub's
+// (tools/oasis-hub.mjs) says what its published images are. `node tools/oasis.mjs index --public` writes it.
 await (async () => { const { indexText } = await import('./oasis.mjs'); const fsm = await import('fs');
-  let got; try { got = fsm.readFileSync(new URL('../oasis/index.json', import.meta.url), 'utf8') === indexText(); } catch (e) { got = e.message.slice(0, 60); }
-  eq('oasis: oasis/index.json lists oasis/images/ (node tools/oasis.mjs index)', got, true); })();
+  let got; try { got = fsm.readFileSync((await import('./oasis-hub.mjs')).hubPath('oasis', 'index.json'), 'utf8') === indexText(true); } catch (e) { got = e.message.slice(0, 60); }
+  eq('oasis: the hub\'s oasis/index.json lists its published images (node tools/oasis.mjs index --public)', got, true); })();
 // The committed index is the public one (node tools/oasis.mjs index --public): a clean checkout passes the
 // check above, and no local title (local-*.json) reaches the site through it.
 await (async () => { const { isLocal } = await import('./oasis.mjs'); const { execFileSync } = await import('child_process');

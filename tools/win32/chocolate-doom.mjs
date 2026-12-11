@@ -27,6 +27,7 @@
 // are skipped: the comparison starts at the first frame both have, and from there must be the same sequence
 // but for the two frames KNOWN names (below).
 import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync } from 'fs';
+import { hubPath } from '../oasis-hub.mjs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -51,7 +52,7 @@ const hash6 = (n, px) => { let h = 0x811c9dc5; for (let i = 0; i < n; i++) for (
  * Chocolate Doom with `args`, until it ends (or `frames` frames): { out (its stdout), frames (hashes),
  * rgb (the frames of AT, 6-bit RGB), sound (the mean absolute sample of what DirectSound played), cycles }.
  */
-export async function runChocolate(args, { frames = Infinity, cfg = '', ext = readFileSync(join(ROOT, 'oasis/files/chocolate-doom.cfg'), 'utf8') } = {}) {
+export async function runChocolate(args, { frames = Infinity, cfg = '', ext = readFileSync(hubPath('oasis/files/chocolate-doom.cfg'), 'utf8') } = {}) {
   const { Machine } = await import('../../src/machine.js'), { installLinux } = await import('../../src/linux.js');
   const { installBIOS } = await import('../../src/bios.js'), { loadPE, win32Memory } = await import('../../src/win32/index.js');
   const { win32Apis } = await import('../../src/win32/api.js'), { traceBackend } = await import('../../src/hle/trace.js');

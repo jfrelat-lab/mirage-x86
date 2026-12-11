@@ -39,9 +39,13 @@ import { xzDecompress } from '../src/xz.js';
 import { prismKey, prismName } from '../src/prism/layer.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+import { HUB } from './oasis-hub.mjs';
+// A page's files: those of a checkout laid over MIRAGE's ($OASIS_OVERLAY: OASIS's pages), the hub's, then MIRAGE's.
+const OVERLAY = process.env.OASIS_OVERLAY ? resolve(process.env.OASIS_OVERLAY) : null;
+const overlay = (rel) => { for (const b of [OVERLAY, HUB, ROOT]) { if (!b) continue; const p = join(b, rel); if ((p === b || p.startsWith(b + '/')) && existsSync(p)) return p; } return null; };
 /** The user's name inside a Linux image: --user=<name>, else $OASIS_USER, else this computer's login. */
 const hostUser = () => { const a = process.argv.find((x) => x.startsWith('--user=')); if (a) return a.slice(7); if (process.env.OASIS_USER) return process.env.OASIS_USER; try { return userInfo().username; } catch { return 'player'; } };
-const IMAGES = join(ROOT, 'oasis', 'images');
+const IMAGES = join(HUB, 'oasis', 'images');
 const CACHE = process.env.OASIS_CACHE || join(homedir(), '.cache', 'oasis');
 let SERVE_ONLY = false, STATIC_ONLY = false;
 
@@ -68,7 +72,8 @@ function listImages(dir = IMAGES, pre = '') {
 // A layer is a source of files. Local ones (repository paths) are used where they are; remote ones
 // (URLs, Debian packages, Docker images) are fetched once and unpacked into the cache.
 const isUrl = (s) => /^https?:\/\//.test(s);
-const local = (s) => resolve(ROOT, s);
+// A manifest's path: the hub's (oasis/files/...), else this repository's (vendor/prism/..., examples/...).
+const local = (s) => { const p = resolve(HUB, s); return existsSync(p) || s.startsWith('/') ? p : resolve(ROOT, s); };
 const layerKey = (l) => createHash('sha256').update(JSON.stringify(l)).digest('hex').slice(0, 16);
 const cacheDir = (l) => join(CACHE, 'layers', layerKey(l));
 const needsPull = (l) => (l.tar || l.deb || l.docker || l.dockerLocal || l.lha || l.wise || l.didi || l.busybox || l.member || ((l.zip || l.file || l.gz) && isUrl(l.zip || l.file || l.gz)));
@@ -452,9 +457,10 @@ function serve(img, host, port = 0) {
         try { return send(200, JSON.stringify({ ...(want ? { ...findImage(want), name: want } : img), hostUser: hostUser() }), 'application/json'); } catch (e) { return send(404, e.message); }
       }
       if (u.pathname === '/oasis-images.json') return send(200, JSON.stringify(imageIndex()), 'application/json');
-      let p = join(ROOT, decodeURIComponent(u.pathname));
-      if (p.startsWith(ROOT) && existsSync(p) && statSync(p).isDirectory()) p = join(p, 'index.html');   // the logo's "./", as a static host does
-      if (!p.startsWith(ROOT) || !existsSync(p) || statSync(p).isDirectory()) return send(404, 'not found');
+      const path = OVERLAY && (u.pathname === '/' || u.pathname === '/index.html') ? '/oasis.html' : u.pathname;   // OASIS's home is its catalogue
+      let p = overlay(decodeURIComponent(path).replace(/^\/+/, ''));                // $OASIS_OVERLAY, the hub, then MIRAGE
+      if (p && statSync(p).isDirectory()) p = overlay(join(decodeURIComponent(path), 'index.html').replace(/^\/+/, ''));   // the logo's "./", as a static host does
+      if (!p || statSync(p).isDirectory()) return send(404, 'not found');
       send(200, readFileSync(p), MIME[extname(p)] || 'application/octet-stream');
     });
     srv.listen(port, '127.0.0.1', () => ok({ srv, port: srv.address().port }));
@@ -577,7 +583,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         notes: `Imported by node tools/oasis.mjs import docker://${repo}:${ref}: the image's layers pulled from Docker Hub's registry (pinned by ${digest}) and laid over one another, its whiteouts applied; no Docker.` };
       const p = join(IMAGES, as + '.json');
       mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(img, null, 2) + '\n');
-      console.error(`oasis: wrote ${relative(ROOT, p)}`);
+      console.error(`oasis: wrote ${relative(HUB, p)}`);
       await pull(findImage(as));
       // A command named without its path is found as Docker finds it: on the image's PATH, in its layers.
       if (!img.entry.run.startsWith('/')) {
@@ -614,9 +620,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         img.entry.run = hit;
       }
       writeFileSync(p, JSON.stringify(img, null, 2) + '\n');
-      console.error(`oasis: wrote ${relative(ROOT, p)}; run it with node tools/oasis.mjs run ${as}`);
+      console.error(`oasis: wrote ${relative(HUB, p)}; run it with node tools/oasis.mjs run ${as}`);
     }
-    else if (cmd === 'index') { const pub = [name, ...rest].includes('--public'); writeFileSync(join(ROOT, 'oasis', 'index.json'), indexText(pub)); console.error(`oasis: wrote oasis/index.json${pub ? ', local titles left out' : ''}`); }
+    else if (cmd === 'index') { const pub = [name, ...rest].includes('--public'); writeFileSync(join(HUB, 'oasis', 'index.json'), indexText(pub)); console.error(`oasis: wrote oasis/index.json${pub ? ', local titles left out' : ''}`); }
     else if (cmd === 'serve') {
       const port = Number(process.env.OASIS_PORT) || 0;
       STATIC_ONLY = [name, ...rest].includes('--static');

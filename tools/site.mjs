@@ -20,6 +20,7 @@ import { mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { HUB } from './oasis-hub.mjs';
 import { fetchSources, sums, readme, PACKAGES, UPSTREAM, RELEASE } from './freedos-sources.mjs';
 /** The HLE node's Worker and a PRISM program's: their own scripts and the guest's code (new Function), nothing else (src/node/worker.js, src/prism/worker.js). */
 const NODE_WORKER_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'";
@@ -61,12 +62,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await
 async function build() {
   const tracked = spawnSync('git', ['-C', ROOT, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
   if (!existsSync(join(ROOT, PRISM, PRISM_ENTRIES[0]))) throw new Error(`site: ${PRISM} is empty -- git submodule update --init`);
-  const files = [...tracked.filter(SHIPPED), ...prismShipped()];
+  // OASIS's images are the hub's (tools/oasis-hub.mjs): its tracked oasis/ files, in place of any of ours.
+  const hubFiles = HUB === ROOT ? [] : spawnSync('git', ['-C', HUB, 'ls-files', '-z', 'oasis/'], { encoding: 'utf8' }).stdout.split('\0').filter((f) => f && SHIPPED(f));
+  const fromHub = new Set(hubFiles);
+  const files = [...tracked.filter((f) => SHIPPED(f) && !(hubFiles.length && f.startsWith('oasis/'))), ...hubFiles, ...prismShipped()];
+  const at = (f) => join(fromHub.has(f) ? HUB : ROOT, f);
   rmSync(OUT, { recursive: true, force: true });
   let bytes = 0, split = 0;
   const write = (rel, data) => { const to = join(OUT, rel); mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, data); bytes += data.length; };
   for (const f of files) {
-    const data = readFileSync(join(ROOT, f));
+    const data = readFileSync(at(f));
     if (data.length <= MAX) { write(f, data); continue; }
     const parts = Math.ceil(data.length / PART);
     for (let i = 0; i < parts; i++) write(`${f}.part${i}`, data.subarray(i * PART, (i + 1) * PART));
@@ -78,9 +83,9 @@ async function build() {
   // (the key is computed from it; a page compiles it where the bundle is gone).
   const { prismBuild } = await import('./oasis.mjs'), { prismKey } = await import('../src/prism/layer.js');
   for (const img of files.filter((f) => /^oasis\/images\/.+\.json$/.test(f))) {
-    for (const l of JSON.parse(readFileSync(join(ROOT, img), 'utf8')).layers || []) {
+    for (const l of JSON.parse(readFileSync(at(img), 'utf8')).layers || []) {
       if (!l.prism) continue;
-      const source = readFileSync(join(ROOT, l.prism)), bundle = readFileSync(await prismBuild(l));
+      const source = readFileSync(existsSync(join(HUB, l.prism)) ? join(HUB, l.prism) : join(ROOT, l.prism)), bundle = readFileSync(await prismBuild(l));
       if (bundle.length > MAX) throw new Error(`site: ${l.prism}'s bundle is ${bundle.length} bytes, over ${MAX}`);
       write(`oasis/layers/${await prismKey(l, source)}`, bundle);
       if (!files.includes(l.prism)) write(l.prism, source);
