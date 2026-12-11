@@ -172,7 +172,15 @@ export function dockerEntry(config) {
   if (!argv.length) argv.push('/bin/sh');
   const env = Object.fromEntries((c.Env || []).map((kv) => { const i = kv.indexOf('='); return [kv.slice(0, i), kv.slice(i + 1)]; }));
   if (!env.HOME && !c.User) env.HOME = '/root';                       // as docker run sets it for root (a User's comes from /etc/passwd)
-  return { run: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), cwd: c.WorkingDir || '/', env, ...(c.User ? { user: c.User } : {}) };
+  // cmd: how many of the last words are the Cmd, which a command given to `run` replaces (docker run <image> php -v).
+  const cmd = c.Entrypoint && c.Entrypoint.length && c.Cmd && c.Cmd.length ? { cmd: c.Cmd.length } : {};
+  return { run: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), ...cmd, cwd: c.WorkingDir || '/', env, ...(c.User ? { user: c.User } : {}) };
+}
+
+/** The words an entry runs with `args` given: they replace its Docker Cmd (`cmd`), else follow its own. */
+export function entryWords(e, args = []) {
+  const words = [e.run, ...(e.args || [])];
+  return [...(args.length && e.cmd ? words.slice(0, words.length - e.cmd) : words), ...args];
 }
 
 /**

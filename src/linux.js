@@ -778,7 +778,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     pid: lx.pid, ppid: lx.ppid, vm: lx.vm, pages: lx.pages, brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps, wake: lx.wake,
     fds: shareFds(), cloexec: lx.cloexec, cwd: lx.cwd, exe: lx.exe, sig: lx.sigHandlers.slice(), zombies: lx.zombies,
     sigInfo: lx.sigInfo.slice(), sigBlocked: lx.sigBlocked.slice(), sigPend: new Set(lx.sigPend), sigSaved: lx.sigSaved,
-    alarmAt: lx.alarmAt, alarmEvery: lx.alarmEvery, fpuFrames: lx.fpuFrames, pgid: lx.pgid, sid: lx.sid, ctty: lx.ctty,
+    alarmAt: lx.alarmAt, alarmEvery: lx.alarmEvery, ptimers: lx.ptimers, fpuFrames: lx.fpuFrames, pgid: lx.pgid, sid: lx.sid, ctty: lx.ctty,
     cred: { ...lx.cred, groups: lx.cred.groups.slice() },               // its identities: a fork's child starts with a copy
     tgid: lx.tgid, clearTid: lx.clearTid, fwait: lx.fwait,              // a thread's group, its CLONE_CHILD_CLEARTID word, the futex it waits on
     reg: cpu.reg.slice(), eip: cpu.eip, flags: cpu.flags, seg: Array.from(cpu.seg),
@@ -797,7 +797,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     Object.assign(lx, { pid: s.pid, ppid: s.ppid, pages: s.pages, brkStart: shared ? lx.brkStart : s.brkStart, brk: shared ? lx.brk : s.brk,
       mmapNext: shared ? lx.mmapNext : s.mmapNext, lazy: shared ? lx.lazy : s.lazy || [], elfMaps: shared ? lx.elfMaps : s.elfMaps || [], wake: s.wake ?? null, vm: s.vm,
       cwd: s.cwd, exe: s.exe, sigHandlers: s.sig, zombies: s.zombies,
-      sigInfo: s.sigInfo, sigBlocked: s.sigBlocked, sigPend: s.sigPend, sigSaved: s.sigSaved, alarmAt: s.alarmAt, alarmEvery: s.alarmEvery, fpuFrames: s.fpuFrames, pgid: s.pgid ?? s.pid, sid: s.sid ?? 1, ctty: s.ctty, cred: s.cred || rootCred(), tgid: s.tgid, clearTid: s.clearTid || 0, fwait: s.fwait || null });
+      sigInfo: s.sigInfo, sigBlocked: s.sigBlocked, sigPend: s.sigPend, sigSaved: s.sigSaved, alarmAt: s.alarmAt, alarmEvery: s.alarmEvery, ptimers: s.ptimers || new Map(), fpuFrames: s.fpuFrames, pgid: s.pgid ?? s.pid, sid: s.sid ?? 1, ctty: s.ctty, cred: s.cred || rootCred(), tgid: s.tgid, clearTid: s.clearTid || 0, fwait: s.fwait || null });
     fds.length = 0; s.fds.forEach((f, i) => { fds[i] = f; }); lx.fdt = s.fds; lx.cloexec = s.cloexec || new Set();
     // Another thread of the same address space: the page tables, the TLB and the translated code are
     // its own already -- remapping a Crinkler intro's 51,000 pages at each switch was 3% of its time.
@@ -847,7 +847,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // than its quantum — the kernel takes it back on a timer tick. Between slices the CPU is between
   // two instructions. (Without it, `timeout 2 sh -c 'while :; do :; done'` never ended: the watcher
   // that kills the loop never ran.)
-  machine.preempt = () => { if (lx.procs.length && !lx.done && cpu.cycles - lx.sliceStart > QUANTUM()) { lx.blockRun = 0; yieldTo(); } };
+  machine.preempt = () => {
+    // The alarm and POSIX timers reach a process that computes without system calls (PHP's max_execution_time
+    // loop): taken here, between blocks; one stopped at its int 80h takes them in the call, which knows how it waits.
+    if (!lx.done && (lx.alarmAt !== null || lx.ptimers.size)) {
+      checkAlarm(); checkTimers();
+      if (lx.sigPend.size && deliverable() && !(rd8(cpu.eip) === 0xcd && rd8(cpu.eip + 1) === 0x80)) takeSignals();
+    }
+    if (lx.procs.length && !lx.done && cpu.cycles - lx.sliceStart > QUANTUM()) { lx.blockRun = 0; yieldTo(); }
+  };
   lx.alive = (pid) => pid === lx.pid || lx.procs.some((q) => q.pid === pid);
   /**
    * A thread of the running process (src/win32's CreateThread, SDL's threads): it shares the address space (lx.vm),
@@ -915,7 +923,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.ppid = lx.pid; lx.pid = pid; lx.zombies = new Map(); lx.wake = null;
     lx.fdt = null; lx.cloexec = new Set(lx.cloexec); lx.tgid = pid; lx.clearTid = 0; lx.fwait = null;   // its own fds, as fork's child
     lx.sigInfo = lx.sigInfo.slice(); lx.sigHandlers = lx.sigHandlers.slice(); lx.sigBlocked = lx.sigBlocked.slice();
-    lx.sigPend = new Set(); lx.sigSaved = null; lx.alarmAt = null; lx.alarmEvery = 0; lx.fpuFrames = new Map();
+    lx.sigPend = new Set(); lx.sigSaved = null; lx.alarmAt = null; lx.alarmEvery = 0; lx.ptimers = new Map(); lx.fpuFrames = new Map();
     if (cpu.mm) cpu.mm.u8.fill(0);                                     // its own MMX and SSE state, fresh
     if (cpu.xmm) { cpu.xmm.u8.fill(0); cpu.xmm.mxcsr = 0x1f80; }
     lx.switches++; lx.sliceStart = cpu.cycles;
@@ -946,7 +954,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.ppid = lx.tgid ?? lx.pid; lx.pid = pid; lx.tgid = pid; lx.zombies = new Map();
     lx.fdt = null; lx.cloexec = new Set(lx.cloexec); lx.clearTid = 0; lx.fwait = null;   // its own table of fds; no thread's words
     lx.sigInfo = lx.sigInfo.slice(); lx.sigHandlers = lx.sigHandlers.slice(); lx.sigBlocked = lx.sigBlocked.slice();
-    lx.sigPend = new Set(); lx.sigSaved = null; lx.alarmAt = null; lx.alarmEvery = 0; lx.fpuFrames = new Map();
+    lx.sigPend = new Set(); lx.sigSaved = null; lx.alarmAt = null; lx.alarmEvery = 0; lx.ptimers = new Map(); lx.fpuFrames = new Map();
     if ((flags & 0x01000000) && ctid) wr32(ctid, pid);                   // CLONE_CHILD_SETTID
     return 0;
   };
@@ -1070,6 +1078,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }
     releasePages(lx.pages);
     lx.pages = new Map(); lx.sigHandlers = lx.sigHandlers.map((h) => (h === 1 ? 1 : 0)); lx.sigInfo = []; lx.fpuFrames = new Map();
+    lx.ptimers = new Map();                                               // POSIX timers end at exec; the alarm does not
     for (const fd of lx.cloexec) delete fds[fd];                          // close-on-exec
     lx.cloexec.clear();
     const io = mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1);   // ioperm survives execve
@@ -1674,7 +1683,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // (SIGINT), the alarm, and faults with a handler. A process takes its signals at its system calls:
   // one that computes without any is reached at its next call.
   lx.sigHandlers = []; lx.sigInfo = []; lx.sigBlocked = [0, 0]; lx.sigPend = new Set(); lx.sigSaved = null;
-  lx.alarmAt = null; lx.alarmEvery = 0; lx.fpuFrames = new Map();
+  lx.alarmAt = null; lx.alarmEvery = 0; lx.ptimers = new Map(); lx.fpuFrames = new Map();
   lx.pgid = 1; lx.sid = 1;                                                // process group and session (fork keeps them, setsid and setpgid change them)
   lx.ctty = null;                                                         // the controlling terminal: null the console, a pty pair, undefined none (after setsid)
   const DEFAULT_IGNORE = new Set([17, 18, 19, 20, 21, 22, 23, 28]);         // CHLD CONT, the stops (no job control), URG WINCH
@@ -1727,6 +1736,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       wr32(f, info.flags & SA_RESTORER ? info.restorer : f + 260); wr32(f + 4, sig); wr32(f + 8, f + 16); wr32(f + 12, f + 144);
       for (let i = 0; i < 128; i += 4) wr32(f + 16 + i, 0);
       wr32(f + 16, sig);                                                  // siginfo: signo, errno, code (SI_USER)
+      // A POSIX timer's: SI_TIMER, its id, overrun and sigev_value (PHP's max_execution_time handler checks the value)
+      for (const [id, t] of lx.ptimers) if (t.due && t.signo === sig) { t.due = false; wr32(f + 24, -2); wr32(f + 28, id); wr32(f + 32, t.overrun); wr32(f + 36, t.value); break; }
       for (let i = 0; i < 20; i += 4) wr32(f + 144 + i, 0); wr32(f + 152, 2);   // ucontext: flags, link, stack (SS_DISABLE)
       sc(f + 164); wr32(f + 252, old[0]); wr32(f + 256, old[1]);
       [0xb8, 0xad, 0, 0, 0, 0xcd, 0x80, 0].forEach((b, i) => wr8(f + 260 + i, b));   // mov $173,%eax; int $0x80
@@ -1770,6 +1781,16 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (lx.alarmAt === null || lx.mono() < lx.alarmAt) return;
     lx.alarmAt = lx.alarmEvery ? lx.alarmAt + lx.alarmEvery : null;
     post(lx, 14);
+  };
+  /** POSIX timers (timer_create): each one due posts its signal, SIGEV_SIGNAL or SIGEV_THREAD_ID alike; SIGEV_NONE posts nothing. */
+  const checkTimers = () => {
+    if (!lx.ptimers || !lx.ptimers.size) return;
+    const now = lx.mono();
+    for (const t of lx.ptimers.values()) {
+      if (!t.next || now < t.next) continue;
+      if (t.interval) { const k = Math.floor((now - t.next) / t.interval); t.overrun = k; t.next += (k + 1) * t.interval; } else t.next = 0;
+      if (t.notify !== 1) { t.due = true; post(lx, t.signo); }
+    }
   };
   const sigreturn = (sc, maskLo, maskHi, frame) => {
     const r = cpu.reg, v = (i) => rd32(sc + i * 4) >>> 0;
@@ -2609,6 +2630,32 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     },
     256: (epfd, evs, max, timeout) => epWait(epfd, evs, max | 0, timeout | 0),             // epoll_wait
     319: (epfd, evs, max, timeout) => epWait(epfd, evs, max | 0, timeout | 0),             // epoll_pwait (its signal mask left)
+    259: (clock, sev, idp) => {                                             // timer_create: a timer of this process's
+      if (clock !== 0 && clock !== 1 && clock !== 7 && clock !== 2 && clock !== 3) return -E.EINVAL;
+      let id = 0; while (lx.ptimers.has(id)) id++;
+      // struct sigevent: sigev_value, sigev_signo, sigev_notify (SIGEV_SIGNAL 0, NONE 1, THREAD 2, THREAD_ID 4); none: SIGALRM
+      const signo = sev ? rd32(sev + 4) : 14, notify = sev ? rd32(sev + 8) : 0, value = sev ? rd32(sev) : null;
+      if (notify === 2) return -E.EINVAL;                                  // SIGEV_THREAD is the C library's, never the kernel's
+      if (notify !== 1 && (signo < 1 || signo > 64)) return -E.EINVAL;
+      lx.ptimers.set(id, { clock, signo, notify, next: 0, interval: 0, overrun: 0, value: value ?? id, due: false });
+      wr32(idp, id); return 0;
+    },
+    260: (id, flags, nv, ov) => {                                           // timer_settime
+      const t = lx.ptimers.get(id); if (!t) return -E.EINVAL;
+      const now = lx.mono();
+      if (ov) putItimerspec(ov, t.interval, t.next ? Math.max(0, t.next - now) : 0);
+      const v = itimerspec(nv);
+      t.interval = v.interval; t.overrun = 0;
+      // TIMER_ABSTIME: the time is the clock's own, the realtime clock's from the epoch
+      t.next = !v.value ? 0 : !(flags & 1) ? now + v.value : t.clock === 0 ? now + (v.value - lx.now()) : v.value;
+      return 0;
+    },
+    261: (id, cur) => {                                                     // timer_gettime
+      const t = lx.ptimers.get(id); if (!t) return -E.EINVAL;
+      putItimerspec(cur, t.interval, t.next ? Math.max(0, t.next - lx.mono()) : 0); return 0;
+    },
+    262: (id) => { const t = lx.ptimers.get(id); return t ? t.overrun : -E.EINVAL; },   // timer_getoverrun
+    263: (id) => (lx.ptimers.delete(id) ? 0 : -E.EINVAL),                  // timer_delete
     322: (clock, flags) => {                                                // timerfd_create (CLOCK_REALTIME 0, MONOTONIC 1, BOOTTIME 7)
       if (clock !== 0 && clock !== 1 && clock !== 7) return -E.EINVAL;
       return newFd({ tfd: { clock, next: 0, interval: 0 }, node: { dev: 'timerfd' }, flags: flags & 0x800, pos: 0 }, 0, !!(flags & 0x80000));
@@ -3082,6 +3129,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const firstWake = () => {                                              // the first deadline: a wait's or an alarm's
     let w = Math.min(lx.wake === null ? Infinity : lx.wake, lx.alarmAt === null ? Infinity : lx.alarmAt);
     for (const q of lx.procs) for (const t of [q.wake, q.alarmAt]) if (t !== null && t !== undefined && t < w) w = t;
+    for (const m of [lx.ptimers, ...lx.procs.map((q) => q.ptimers)]) if (m) for (const t of m.values()) if (t.next && t.next < w) w = t.next;   // POSIX timers
     return w;
   };
   lx.firstWake = firstWake;                                            // the page: when to run the machine again
@@ -3152,7 +3200,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   lx.syscall = () => {
     const r = cpu.reg, n = r[0] >>> 0, sw = lx.switches;
-    checkAlarm();
+    checkAlarm(); checkTimers();
     // Numbers from 48000000h are no system call: a library made in JavaScript (src/hle) traps here with
     // its function's id, its arguments on the caller's stack. lx.hle answers as a system call does —
     // a value for EAX, BLOCK to wait.

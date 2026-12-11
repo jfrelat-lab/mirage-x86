@@ -35,6 +35,7 @@ import { spawn, spawnSync } from 'child_process';
 import { createServer } from 'http';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { imageFrom, FORMS, RENAMED } from '../src/oasis-components.js';
+import { entryWords } from '../src/oasis-docker.js';
 import { xzDecompress } from '../src/xz.js';
 import { prismKey, prismName } from '../src/prism/layer.js';
 
@@ -559,7 +560,7 @@ function openWindow(url, title) {
 // ---- run ----------------------------------------------------------------------------------------
 async function run(img, args, out) {
   await pull(img);
-  const e = img.entry || {}, world = img.world, argv = [...(e.args || []), ...args];
+  const e0 = img.entry || {}, world = img.world, [run0, ...argv] = entryWords(e0, args), e = { ...e0, run: run0 };
   out = out || img.output || 'terminal';
   if (world === 'dos') {
     if (out === 'window') {

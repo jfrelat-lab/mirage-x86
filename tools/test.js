@@ -4365,6 +4365,26 @@ await (async () => { let got;
     got = new TextDecoder().decode(Uint8Array.from(lx.stdout)) || (lx.done ? `status ${lx.status}` : 'still running');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: timerfd and pwrite64', got, 'tfd: YYY\n'); })();
+// tools/linux/ptimer.asm: a POSIX timer (timer_create/settime/delete) whose signal reaches a loop that makes no
+// system call, its siginfo SI_TIMER with the sigevent's value -- PHP 8's max_execution_time (Docker's php
+// images, ZTS) arms one at startup, and checks the value. Docker i386/debian: "tmr: YYYYY"; MIRAGE had none (ENOSYS).
+await (async () => { let got;
+  try { const hex = (                                   // nasm -f bin tools/linux/ptimer.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '00000000010000000000000000800408008004089a0100009f0100000700000000100000b8ae000000bb22000000b92b' +
+    '81040831d2be08000000cd80b803010000bb01000000b93f810408ba9a810408cd80b8040100008b1d9a81040831c9ba' +
+    '7f81040831f6cd80b90084d717803d9e8104080075054975f4eb07c6059481040859b8070100008b1d9a810408cd8085' +
+    'c07507c6059781040859b8070100008b1d9a810408cd8083f8ea7507c6059881040859b804000000bb01000000b98f81' +
+    '0408ba0b000000cd80b80100000031dbcd808b442408837808fe7507c6059581040859817814cdab34127507c6059681' +
+    '040859c6059e81040801c30281040804000000000000000000000000000000cdab341222000000000000000000000000' +
+    '000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000' +
+    '000000000000000000000080f0fa02746d723a204e4e4e4e4e0a0000000000');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/w/PTIMER']);
+    for (let i = 0; i < 400 && !lx.done; i++) mc.runSlice(20000);
+    got = new TextDecoder().decode(Uint8Array.from(lx.stdout)) || (lx.done ? `status ${lx.status}` : 'still running');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: a POSIX timer\'s signal reaches a loop without system calls', got, 'tmr: YYYYY\n'); })();
 // An ELF header with EI_CLASS and EI_DATA left 0, as sizecoded intros lay their header over them
 // (xorchitecture): the kernel checks the magic, e_type, EM_386 and the program header's size, not those
 // (fs/binfmt_elf.c) — hello.asm with bytes 4 and 5 cleared runs. MIRAGE refused it: "not ELF32".
@@ -4478,6 +4498,14 @@ await (async () => { let got;
   } catch (err) { got = err.message.slice(0, 80); }
   eq('identities: runAs resolves a Docker User in /etc/passwd and /etc/group; an imported entry keeps it', got,
     'app:1001:1002:/home/app:1001/1002/1002+29 app:1001:50:/home/app:1001/50/50+29 app:1001:50:/home/app:1001/50/50+29 4242:4242:0:/:4242/0/0 refused app true'); })();
+// `oasis.mjs run <image> php -v`: the words given replace a Docker image's Cmd and keep its Entrypoint, as
+// docker run does (php's image: docker-php-entrypoint php -a); a manifest written by hand keeps its args.
+await (async () => { let got;
+  try { const { dockerEntry, entryWords } = await import('../src/oasis-docker.js');
+    const php = dockerEntry({ config: { Entrypoint: ['docker-php-entrypoint'], Cmd: ['php', '-a'] } }), sh = dockerEntry({ config: { Cmd: ['/bin/sh'] } });
+    got = [entryWords(php, ['php', '-v']), entryWords(php), entryWords(sh, ['-c', 'ls']), entryWords({ run: '/bin/x', args: ['-q'] }, ['y'])].map((w) => w.join(' ')).join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('oasis: run\'s words replace a Docker image\'s Cmd, not follow it', got, 'docker-php-entrypoint php -v | docker-php-entrypoint php -a | /bin/sh -c ls | /bin/x -q y'); })();
 // tools/linux/utime.asm: a file's modification time as Linux sets it -- utimensat with a time, with UTIME_OMIT,
 // utimes, utimensat on a missing file (ENOENT) -- as Docker i386 prints it. They were not answered (ENOSYS),
 // and musl's touch, calling utimensat first, stopped without making the file.
