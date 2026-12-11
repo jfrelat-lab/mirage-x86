@@ -85,6 +85,10 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const lx = installLinux(mc, { realTime: true, onOutput: (fd, b) => onOutput(new TextDecoder().decode(b)) });
   lx.wasmAsync = true;                         // a large WebAssembly module compiled in the background (src/linux.js)
   lx.wasmWait = true;                          // ...and its reads wait (JSPI): the loop below awaits it (machine.pending)
+  // A PRISM process's display (src/prism/display.js, PRISM's format 2): the canvas, the keys and the pointer
+  // are its own while it presents frames; when it ends, the console has them back.
+  let pd = null;
+  lx.onDisplay = (d) => { import('./prism/display.js').then(({ prismDisplay }) => { if (stopped) return; if (pd) pd.close(false); pd = prismDisplay(d); }); };
   // Sound: /dev/dsp (src/linux.js) plays on the program's clock, which is the wall clock here; the
   // mixer takes the same one. The output starts with the first click or key, as a browser requires.
   mc.wallOffset = 0; mc.wallClockMs = () => performance.now() + mc.wallOffset;   // a kept moment goes on from its own time (src/snapshot.js)
@@ -182,7 +186,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const typed = {
     length: 0, shift() {},
     push({ scan, ascii }) {
-      if (lx.tty.kbMode !== 1) return;
+      if (lx.tty.kbMode !== 1 || (pd && pd.shown())) return;
       const bytes = ascii ? [ascii === 8 ? 0x7f : ascii] : [...(SEQ[scan] || '')].map((c) => c.charCodeAt(0));
       if (!bytes.length) return;
       lx.ttyInput(bytes);
@@ -208,6 +212,10 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const xMouse = xIn && !x64 && hle.backend.xmouse;
   const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn ? { length: 0, shift() {}, push() {} } : typed,
     pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
+  // A PRISM program's keys, before the console's (capture): its scan codes and characters, as PRISM's page sends them.
+  const pdKey = (down) => (e) => { if (pd && pd.shown() && pd.key(e, down)) { e.preventDefault(); e.stopImmediatePropagation(); } };
+  const pdDown = pdKey(true), pdUp = pdKey(false);
+  window.addEventListener('keydown', pdDown, true); window.addEventListener('keyup', pdUp, true);
   if (!term) keyboard.attach(window, { text: canvas });              // and text that comes without keys (pasted, composed); a page terminal takes its own
   // The mouse: a click on the screen captures it (pointer lock, Esc releases it), and its moves and
   // buttons go to /dev/mouse as a Microsoft serial mouse's packets — SVGAlib's mouse, Quake's aim.
@@ -228,7 +236,14 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // it (XGrabPointer, DGA's mouse: Quake's aim): then a click locks it and its moves go as deltas.
   const xButtons = (ev, down) => { const b = btn(ev.button) || (ev.button === 1 ? 4 : 0); xMouse.buttons = down ? xMouse.buttons | b : xMouse.buttons & ~b; mc.blocked = false; };
   const xAt = (ev) => { const [X, Y] = screenPoint(ev); xMouse.x = X; xMouse.y = Y; mc.blocked = false; };
+  // A PRISM program's pointer: where it is over the frame, or captured (pointer lock) as motion when it asks (MOUSE_MODE 2).
+  const pdShown = () => pd && pd.shown();
   const onDown = (ev) => {
+    if (pdShown()) {
+      if (pd.pointer() === 2 && !locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
+      if (pd.pointer() !== 2) pd.at(...screenPoint(ev));
+      pd.button(ev.button, true); ev.preventDefault(); return;
+    }
     if (xMouse) {
       if (hle.backend.xgrabbed() && !locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
       if (!locked()) xAt(ev);
@@ -243,6 +258,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons |= btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), true); else lx.mouseInput(0, 0, buttons); ev.preventDefault();
   };
   const onUp = (ev) => {
+    if (pdShown()) { if (pd.pointer() !== 2) pd.at(...screenPoint(ev)); pd.button(ev.button, false); return; }
     if (xMouse) { if (!locked()) xAt(ev); xButtons(ev, false); return; }
     if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mouseup', button: sdlButton(ev), x: X, y: Y }); return; }
     if (w32in && !locked()) { w32in.mouseAt(...screenPoint(ev)); w32in.mouseButton(wbtn(ev), false); return; }
@@ -250,6 +266,10 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons &= ~btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), false); else lx.mouseInput(0, 0, buttons);
   };
   const onMove = (ev) => {
+    if (pdShown()) {
+      if (pd.pointer() === 2) { if (locked()) pd.move(ev.movementX, ev.movementY); } else if (ev.target === canvas) pd.at(...screenPoint(ev));
+      return;
+    }
     if (xMouse) {
       if (locked()) { xMouse.dx += ev.movementX; xMouse.dy += ev.movementY; mc.blocked = false; }
       else if (ev.target === canvas || xMouse.buttons) xAt(ev);
@@ -323,10 +343,14 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const draw = () => {
     if (stopped) return;
     const d0 = performance.now();
+    if (pd && pd.ended()) { pd.close(false); pd = null; video.imgW = -1; }   // the PRISM program ended: the console again, its canvas size back
     const glFrame = hle && hle.frame(), cr = glFrame && w32wm && w32wm.clientRect();
     if (w32in && locked() && !w32in.captures()) document.exitPointerLock();   // the program let the mouse go
     if (xMouse && locked() && !hle.backend.xgrabbed()) document.exitPointerLock();
-    if (cr) {                                                            // a framed Windows window: the screen, WebGL's picture in its client area
+    if (pdShown()) {                                                     // a PRISM program's frame, read out of its memory
+      if (locked() && pd.pointer() !== 2) document.exitPointerLock();
+      pd.paint(canvas);
+    } else if (cr) {                                                     // a framed Windows window: the screen, WebGL's picture in its client area
       // The desktop converted again only when the window manager changed it (or the canvas is not its size).
       const v = w32wm.version ? w32wm.version() : -1;
       if (v < 0 || v !== deskVersion || canvas.width !== cr.screen.w || canvas.height !== cr.screen.h) { video.render(); deskVersion = v; }
@@ -370,7 +394,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     /** Run now rather than at the next timer: a hidden tab's timers wait up to a second (src/preview.js). */
     wake() { if (!stopped) tick.port2.postMessage(0); },
     stop() {
-      stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; if (!term) keyboard.detach(window); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
+      stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; if (!term) keyboard.detach(window);
+      if (pd) { pd.close(); pd = null; } window.removeEventListener('keydown', pdDown, true); window.removeEventListener('keyup', pdUp, true); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
       window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
       mc.rec.reset();                                                    // its compiled blocks go now: alive, they slowed the next machine's
     },

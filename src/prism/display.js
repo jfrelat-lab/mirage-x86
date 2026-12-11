@@ -1,0 +1,81 @@
+// display.js — a PRISM process's screen, keyboard, mouse and sound in the page (PRISM's docs/ARCHITECTURE.md,
+// "A display"): its worker (src/prism/worker.js) hands over src/env/webhost.js's control block and the
+// program's memory, both shared, once before main; the page reads the frame out of that memory and writes
+// keys and the pointer into the control block, as PRISM's own page (web/app.js) does. Nothing is copied
+// between them but the frame the canvas is given.
+import { controlViews, makeKeyboard, makeMouse, wake, SLOT, STATE, KBD_EXTENDED, KEY_HOLD_FRAMES, AUDIO_RING } from '../../vendor/prism/src/env/webhost.js';
+import { scancodeForEvent, extendedForEvent } from '../../vendor/prism/src/env/scancodes.js';
+
+/** `d`: { control, memory } from the worker. Returns the page's handle on that program's display. */
+export function prismDisplay(d) {
+  const views = controlViews(d.control), ctrl = views.ctrl, guest = new Uint8Array(d.memory);
+  const keyboard = makeKeyboard(views), mouse = makeMouse(views);
+  let image = null, buttons = 0, audioCtx = null, audioNode = null, closed = false;
+  Atomics.store(ctrl, SLOT.FOCUS, typeof document === 'undefined' || document.hasFocus() ? 1 : 0);
+  mouse.present(true);
+  const focus = () => Atomics.store(ctrl, SLOT.FOCUS, 1), blur = () => { Atomics.store(ctrl, SLOT.FOCUS, 0); buttons = 0; mouse.buttons(0); };
+  addEventListener('focus', focus); addEventListener('blur', blur);
+  const asciiOf = (e) => (e.key === 'Enter' ? 13 : e.key === 'Backspace' ? 8 : e.key === 'Tab' ? 9 : e.key === 'Escape' ? 27 : e.key && e.key.length === 1 ? e.key.charCodeAt(0) : 0);
+  // Sound: the device the program opened (AUDIO_RATE), played by PRISM's worklet off the ring in the control
+  // block -- started once the program has opened one; a page that has had no gesture yet resumes on the next.
+  const startAudio = async () => {
+    if (audioCtx || typeof AudioContext === 'undefined') return;
+    try {
+      audioCtx = new AudioContext();
+      await audioCtx.audioWorklet.addModule(new URL('../../vendor/prism/web/audio-worklet.js', import.meta.url));
+      if (closed) return;
+      audioNode = new AudioWorkletNode(audioCtx, 'guest-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { control: d.control, ringSamples: AUDIO_RING } });
+      audioNode.connect(audioCtx.destination);
+      if (audioCtx.state !== 'running') { const go = () => { if (audioCtx) audioCtx.resume(); removeEventListener('pointerdown', go); removeEventListener('keydown', go); }; addEventListener('pointerdown', go); addEventListener('keydown', go); }
+      await audioCtx.resume();
+    } catch (e) { console.warn(`PRISM display: no sound (${e.message || e})`); }
+  };
+  return {
+    /** The program presents a frame: the page shows it rather than the console. */
+    shown: () => !closed && Atomics.load(ctrl, SLOT.TEXTMODE) === 0 && Atomics.load(ctrl, SLOT.WIDTH) > 0 && Atomics.load(ctrl, SLOT.PIXELS) > 0,
+    ended: () => { const s = Atomics.load(ctrl, SLOT.STATE); return s === STATE.EXITED || s === STATE.ERROR; },
+    /** Which pointer the program wants: 1 visible (its position), 2 captured (its motion). */
+    pointer: () => mouse.wanted(),
+    /** The frame into the canvas, sized to it: B, G, R, A in memory (PIXFMT 32), a canvas wants R first. */
+    paint(canvas) {
+      const w = Atomics.load(ctrl, SLOT.WIDTH), h = Atomics.load(ctrl, SLOT.HEIGHT), p0 = Atomics.load(ctrl, SLOT.PIXELS);
+      if (Atomics.load(ctrl, SLOT.PIXFMT) !== 32 || p0 + w * h * 4 > guest.length) return;
+      if (audioCtx === null && Atomics.load(ctrl, SLOT.AUDIO_RATE) > 0) startAudio();
+      const cx = canvas.getContext('2d');
+      if (!image || image.width !== w || image.height !== h || canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; image = cx.createImageData(w, h); }
+      const dst = new Uint32Array(image.data.buffer);
+      for (let i = 0, n = w * h, p = p0; i < n; i++, p += 4) dst[i] = 0xff000000 | (guest[p] << 16) | (guest[p + 1] << 8) | guest[p + 2];
+      cx.putImageData(image, 0, 0);
+    },
+    /** A key of the page's (keydown, keyup): its PC scan code and the character it typed; true when taken. */
+    key(e, down) {
+      const sc = scancodeForEvent(e);
+      if (!sc) return false;
+      const ext = extendedForEvent(e) ? KBD_EXTENDED : 0;
+      views.keys[sc] = down ? 1 : 0;
+      if (down) views.latch[sc] = KEY_HOLD_FRAMES;                         // a tap lasts until it is sampled
+      keyboard.push(down ? sc : sc | 0x80, down ? asciiOf(e) : 0, ext);
+      wake(ctrl);
+      return true;
+    },
+    /** The pointer: at (x, y) of the frame (visible), or moved by (dx, dy) (captured); buttons bit 0 left, 1 right, 2 middle. */
+    at(x, y) { mouse.at(x, y); },
+    move(dx, dy) { mouse.move(dx, dy); },
+    button(b, down) {
+      const bit = b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : 0;
+      buttons = down ? buttons | bit : buttons & ~bit;
+      // A release shown a moment later (PRISM's page does the same): a click within one of the program's
+      // frames would otherwise be seen by neither its press nor its release.
+      if (down) mouse.buttons(buttons); else { const now = buttons; setTimeout(() => { if (!closed) mouse.buttons(now); }, 60); }
+    },
+    /** The page stops it: the program's own way first (STOP), the worker is ended by the kernel after. */
+    close(stop = true) {
+      if (closed) return;
+      closed = true;
+      if (stop) { Atomics.store(ctrl, SLOT.STOP, 1); wake(ctrl); }
+      removeEventListener('focus', focus); removeEventListener('blur', blur);
+      if (audioNode) audioNode.disconnect();
+      if (audioCtx) audioCtx.close();
+    },
+  };
+}

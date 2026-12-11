@@ -9673,6 +9673,37 @@ await (async () => {
       + 'const r = cp.spawnSync("/usr/bin/node", ["-e", "let x = 0; for (let i = 0; i < 3e7; i++) x += i; console.log(x > 0)"], { encoding: "utf8" }); const dt = ms() - t0; a.kill(); console.log(r.stdout.trim(), dt < 5000 ? "before the deadline" : dt)');
   } catch (e) { got = String(e.message || e).slice(0, 120); }
   eq('node: an HLE process\'s call is served before the clock goes to another\'s deadline', got, 'true before the deadline\n'); })();
+// A PRISM program's display (PRISM's format 2, src/prism/display.js in a page): where the kernel has a
+// screen (lx.onDisplay) its worker hands over the control block and the program's memory, both shared, and
+// the frame PRISM's kdisplay.c presents (64x48, B,G,R,A, its blue pixel first) is read out of that memory;
+// headless (no lx.onDisplay) the same file runs with none.
+await (async () => {
+  let got;
+  try {
+    const { prismCompile } = await import('../src/prism/layer.js'), { controlViews, SLOT } = await import('../vendor/prism/src/env/webhost.js'), { readFileSync: rd } = await import('node:fs');
+    const l = { prism: 'vendor/prism/tests/kernel/kdisplay.c', to: '/usr/bin/kdisplay', env: ['sdl2'] };
+    const exe = await prismCompile(l, new Uint8Array(rd(new URL('../' + l.prism, import.meta.url))));
+    const run = async (screen) => {
+      const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+      let shown = null;
+      if (screen) lx.onDisplay = (d) => { shown = d; };
+      lx.mkdir('/w'); lx.chdir('/w');
+      lx.load(exe, ['kdisplay']);
+      for (let i = 0; i < 4000 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+      await new Promise((r) => setTimeout(r, 50));                     // the worker's message, if it is behind
+      const out = new TextDecoder().decode(Uint8Array.from(lx.stdout)).split('\n')[0];
+      let frame = 'no display';
+      if (shown) {
+        const v = controlViews(shown.control), c = v.ctrl, mem = new Uint8Array(shown.memory), at = Atomics.load(c, SLOT.PIXELS);
+        frame = `${shown.memory instanceof SharedArrayBuffer ? 'shared' : 'private'} ${Atomics.load(c, SLOT.WIDTH)}x${Atomics.load(c, SLOT.HEIGHT)} fmt ${Atomics.load(c, SLOT.PIXFMT)} first ${[...mem.subarray(at, at + 4)].join(',')} next ${[...mem.subarray(at + 4, at + 8)].join(',')}`;
+      }
+      mc.rec.reset();
+      return `${out} | ${frame}`;
+    };
+    got = [await run(true), await run(false)].join(' || ');
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  eq('prism: a program with a display hands its frame to the kernel\'s screen, and runs headless without one', got,
+    'frames 3 color ff000000 | shared 64x48 fmt 32 first 255,0,0,255 next 0,0,0,255 || frames 3 color ff000000 | no display'); })();
 // A `prism` layer in a page (src/prism/layer.js), pulled before it is built, as Docker's: compiled by the PRISM
 // the site ships into the bytes tools/hle.mjs build writes (the commit stamped beside the revision), and,
 // when a bundle is published under the layer's key (oasis/layers/<key>, tools/site.mjs), that one taken.

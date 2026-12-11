@@ -40,9 +40,10 @@ export const SHIPPED = (p) => /^[^/]+\.(html|css)$/.test(p) || p === 'LICENSE' |
  * its THIRD-PARTY.md (glu.js carries SGI Free Software License B code). A
  * submodule's files are not the repository's own (git ls-files lists the submodule, not them), so they
  * are named here; a module PRISM adds to that closure is shipped without a change here. src/hle.js is a PRISM
- * process's runtime (src/prism/worker.js), compile.js and registry.js its compiler (src/prism/layer.js).
+ * process's runtime (src/prism/worker.js), compile.js and registry.js its compiler (src/prism/layer.js), webhost.js,
+ * scancodes.js and web/audio-worklet.js its display in the page (src/prism/display.js).
  */
-const PRISM = 'vendor/prism', PRISM_ENTRIES = ['src/hle.js', 'src/compile.js', 'src/env/registry.js', 'src/env/gl.js', 'src/env/glu.js', 'src/env/d3d9.js', 'src/env/sdl2.js', 'src/env/sdl2-surface.js', 'src/env/sdl2-image.js', 'src/env/sdlmixer.js'];
+const PRISM = 'vendor/prism', PRISM_ENTRIES = ['src/hle.js', 'src/compile.js', 'src/env/registry.js', 'src/env/webhost.js', 'src/env/scancodes.js', 'web/audio-worklet.js', 'src/env/gl.js', 'src/env/glu.js', 'src/env/d3d9.js', 'src/env/sdl2.js', 'src/env/sdl2-surface.js', 'src/env/sdl2-image.js', 'src/env/sdlmixer.js'];
 export function prismShipped(root = ROOT) {
   const out = new Set(['LICENSE', 'THIRD-PARTY.md']), todo = [...PRISM_ENTRIES];
   while (todo.length) {

@@ -28,16 +28,25 @@ function start(init) {
       for (;;) wait(ctrl, ST, DONE);                                       // the machine ends the thread
     },
   };
-  try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION }); }
+  // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
+  // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.
+  const display = init.display ? { onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }) } : undefined;
+  try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
   catch (e) {
     const msg = new TextEncoder().encode(`${init.exe}: PRISM's runtime failed: ${e && (e.message || e)}\n`).subarray(0, init.size);
     buf.set(msg); ctrl[9] = msg.length; store(ctrl, ST, FAIL); notify(ctrl, ST);
   }
 }
 
+// The one message to the page, its display: postMessage kept here before confine() takes it from the
+// Worker's global, where the program's code could reach it.
+let post = null;
 if (inNode) {
-  const { workerData } = await import('node:worker_threads');
+  const { workerData, parentPort } = await import('node:worker_threads');
+  post = (m) => parentPort.postMessage(m);
   start(workerData);
 } else {
+  const send = self.postMessage.bind(self);
+  post = (m) => send(m);
   self.onmessage = (ev) => { self.onmessage = null; confine(self); start(ev.data); };   // nothing outside the machine (src/node/confine.js)
 }

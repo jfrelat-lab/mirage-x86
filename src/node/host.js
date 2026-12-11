@@ -24,6 +24,13 @@ export const isHleNode = (b) => b && b.length >= 10 && b[0] === 0 && String.from
  *  by src/prism/worker.js over the same calls as a node (its interface: PRISM's docs/ARCHITECTURE.md, "Being
  *  a process"). */
 export const isHlePrism = (b) => b && b.length >= 11 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 11)) === 'hle prism\n';
+/** Does a PRISM program draw? Its header names its environments (vendor/prism/src/hle.js): one that presents
+ *  frames gets a display where the kernel has a screen; the others keep a private memory (a shared one is
+ *  refused by crypto.getRandomValues, and a server needs no screen). */
+const DISPLAY_ENVS = ['sdl2'];
+export const prismDraws = (b) => {
+  try { const nl = b.indexOf(10, 11); return JSON.parse(new TextDecoder().decode(b.subarray(11, nl))).env.some((e) => DISPLAY_ENVS.includes(e)); } catch { return false; }
+};
 /** Any executable the kernel runs as a JavaScript process: its kind ('node', 'prism'), or null. */
 export const hleKind = (b) => (isHleNode(b) ? 'node' : isHlePrism(b) ? 'prism' : null);
 
@@ -48,7 +55,9 @@ export function startNode(init) {
   const prism = init.kind === 'prism';
   if (typeof SharedArrayBuffer === 'undefined' || (typeof crossOriginIsolated !== 'undefined' && !crossOriginIsolated)) return { error: `this page is not cross-origin isolated, and ${prism ? 'a PRISM program' : 'node'} needs SharedArrayBuffer` };
   const sab = new SharedArrayBuffer(64 + init.size), ctrl = new Int32Array(sab, 0, 16), buf = new Uint8Array(sab, 64, init.size);
-  const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe, ...(prism ? { bytes: init.bytes } : {}) };
+  const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe, ...(prism ? { bytes: init.bytes, display: !!init.onDisplay } : {}) };
+  // A PRISM program's display, sent once by its worker: to the kernel's screen (lx.onDisplay).
+  const message = (m) => { if (m && m.mirageDisplay && init.onDisplay) init.onDisplay(m.mirageDisplay); else offer(m); };
   const url = prism ? new URL('../prism/worker.js', import.meta.url) : new URL('./worker.js', import.meta.url);
   let worker = null, failed;
   const failure = new Promise((res) => { failed = res; });
@@ -64,14 +73,14 @@ export function startNode(init) {
     if (typeof Worker === 'function' && typeof window !== 'undefined') {
       worker = new Worker(url, { type: 'module', name: prism ? 'mirage-prism' : 'mirage-node' });
       worker.onerror = (e) => { e.preventDefault(); onError(e); };
-      worker.onmessage = (e) => offer(e.data);
+      worker.onmessage = (e) => message(e.data);
       worker.postMessage(d, transfer);
     } else {
       const { Worker: NodeWorker } = globalThis.process.getBuiltinModule('node:worker_threads');
       worker = new NodeWorker(url, { workerData: d, transferList: transfer, stdout: false, stderr: false });
       worker.on('error', onError);
       worker.on('exit', () => failed());
-      worker.on('message', offer);
+      worker.on('message', message);
       // not unref()d: the machine's loop may be awaiting it (Atomics.waitAsync holds nothing alive); end() ends it
     }
   };

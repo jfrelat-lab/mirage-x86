@@ -33,7 +33,7 @@ import { join, dirname, resolve, relative, basename, extname } from 'path';
 import { homedir, tmpdir, platform, userInfo } from 'os';
 import { spawn, spawnSync } from 'child_process';
 import { createServer } from 'http';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { withComponents, RENAMED } from '../src/oasis-components.js';
 import { xzDecompress } from '../src/xz.js';
 import { prismKey, prismName } from '../src/prism/layer.js';
@@ -331,8 +331,13 @@ export async function prismBuild(l) {
   if (existsSync(out)) return out;
   mkdirSync(dirname(tmp), { recursive: true });
   process.stderr.write(`oasis: PRISM compiles ${l.prism}\n`);
-  // Large targets recurse deeper than Node's default stack (PRISM's own tools run with this one).
-  const r = spawnSync(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'build', local(l.prism), '-o', tmp], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
+  // Large programs recurse deeper than Node's default stack (PRISM's own tools run with this one). A C file is
+  // compiled by src/prism/layer.js, the code a page runs; a target by PRISM's tools/hle.mjs (its sources on disk).
+  const one = `const [src, out] = process.argv.slice(1); const { prismCompile } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'prism', 'layer.js')).href)});
+    (await import('node:fs')).writeFileSync(out, await prismCompile(${JSON.stringify(l)}, (await import('node:fs')).readFileSync(src)));`;
+  const r = /\.c$/.test(l.prism)
+    ? spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', one, '--', local(l.prism), tmp], { stdio: ['ignore', 'ignore', 'inherit'] })
+    : spawnSync(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'build', local(l.prism), '-o', tmp], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0 || !existsSync(tmp)) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
   renameSync(tmp, out); chmodSync(out, 0o755);
   return out;

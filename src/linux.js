@@ -18,7 +18,7 @@ import { installMidi } from './midi.js';
 import { snapHook, snapExternal } from './snapshot.js';
 import { wasiImports, WasiExit, WAIT, isWasm } from './wasi.js';
 import { guestFetchTarget, guestPostTarget, MAX_POST } from './oasis-hosts.js';
-import { startNode, hleKind, FETCH as NODE_FETCH, SPAWN as NODE_SPAWN, WAIT as NODE_WAIT, RUN as NODE_RUN, REQ as NODE_REQ, DONE as NODE_DONE, FAIL as NODE_FAIL } from './node/host.js';
+import { startNode, hleKind, prismDraws, FETCH as NODE_FETCH, SPAWN as NODE_SPAWN, WAIT as NODE_WAIT, RUN as NODE_RUN, REQ as NODE_REQ, DONE as NODE_DONE, FAIL as NODE_FAIL } from './node/host.js';
 
 const PAGE = 0x1000;
 const PD_BASE = 0x10000, GDT_BASE = 0x11000, FRAMES_BASE = 0x100000;
@@ -565,7 +565,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     };
     const handler = () => {
       if (!w) {
-        w = startNode({ argv, envp, exe: lx.exe, base: WASM_BUF, size: NODE_BUF_SIZE, ...(kind === 'prism' ? { kind, bytes: file.slice() } : {}) });
+        // A PRISM program that draws gets a display where the kernel has a screen (lx.onDisplay: the page's); headless, none.
+        w = startNode({ argv, envp, exe: lx.exe, base: WASM_BUF, size: NODE_BUF_SIZE, ...(kind === 'prism' ? { kind, bytes: file.slice(), ...(lx.onDisplay && prismDraws(file) ? { onDisplay: (d) => lx.onDisplay && lx.onDisplay(d) } : {}) } : {}) });
         if (w.error) { out(2, new TextEncoder().encode(`${argv[0]}: ${w.error}\n`)); w = null; exit(1); return undefined; }
       }
       const c = w.ctrl;
