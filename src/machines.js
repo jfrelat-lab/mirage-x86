@@ -463,7 +463,7 @@ async function linux(world = 'linux') {
       // i386's keep their names (docker/alpine:3.20); amd64's are told apart (docker/alpine:3.20-amd64): a kept moment is the machine's own
       img = { oasis: 1, name: `docker/${repo.split('/')[1]}:${tag}${amd64 ? '-amd64' : ''}`, title: `${shown}:${tag}${amd64 ? ' (x86-64)' : ''}`, world: 'linux', machine: { cpu: 'pentium4', mem: 256 },
         layers: [{ docker: `${repo}@${digest}`, platform }], entry, output: 'window' };
-    } catch (e) { setState('failed', 'err'); log(String(e.message || e)); return fail(String(e.message || e)); }
+    } catch (e) { setState('failed', 'err'); log(String(e.message || e)); status.textContent = 'not started: see why above'; return fail(String(e.message || e)); }
     await runImage({ name: img.name, title: img.title }, img, () => runDocker(ref, fail), fail);
   };
   let images = [];
