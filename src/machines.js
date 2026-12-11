@@ -596,8 +596,8 @@ async function linux(world = 'linux') {
         this page fetches its layers once, keeps them in your browser, and starts it.</p>` : `<p>The Windows machine answers the Win32 API in JavaScript — there is no Windows and no Microsoft DLL — and
         takes its programs from OASIS images, which bring their files from where their authors published them: id's FTP, scene.org,
         GitHub releases. Choose an image: this page fetches it once, keeps it in your browser, and starts it.</p>`}
-        <p class="dim">An official image from Docker Hub (amd64, or i386/), here with no Docker: <a href="oasis.html#docker">the OASIS page</a> looks one up and starts it. On a computer, every image: <code>node tools/oasis.mjs serve --open</code></p>
-        <p><a href="oasis.html${m ? '#' + esc(m.name) : ''}">See ${m ? 'this image\'s' : 'each image\'s'} recipe →</a></p></div>`;
+        <p class="dim">An official image from Docker Hub (amd64, or i386/), here with no Docker: <a href="https://oasis-images.pages.dev/#docker">the OASIS page</a> looks one up and starts it. On a computer, every image: <code>node tools/oasis.mjs serve --open</code></p>
+        <p><a href="https://oasis-images.pages.dev/${m ? '#' + esc(m.name) : ''}">See ${m ? 'this image\'s' : 'each image\'s'} recipe →</a></p></div>`;
       for (const el of $('shelf').querySelectorAll('.card')) el.setAttribute('aria-selected', String(!!m && items[+el.dataset.i].id === m.name));
     };
     const runHere = async (m) => {

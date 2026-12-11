@@ -1,6 +1,6 @@
 // npm-corpus.mjs — well-known npm packages, each with a small example (tools/npm-corpus/cases.mjs), installed
 // and run in OASIS Live (headless Chrome: npm and node in MIRAGE, as a visitor runs them) and compared with
-// what the host's Node and npm print. Needs the OASIS server (node tools/oasis.mjs serve, port 8763) and
+// what the host's Node and npm print. Needs OASIS's server (jfrelat-lab/oasis: node tools/oasis.mjs serve, OASIS_PORT=8763) and
 // npm's registry; the browser's cache keeps the tarballs between runs.
 //
 //   node tools/npm-corpus.mjs --record [names]    the host's answers -> tools/npm-corpus/expected.json

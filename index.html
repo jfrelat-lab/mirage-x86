@@ -94,7 +94,7 @@
 <body>
 <header class="site">
   <span class="logo">▚ MIRAGE<small>x86 → JavaScript</small></span>
-  <nav class="site" aria-label="Site"><a href="machines.html">Machines</a><a href="oasis.html">OASIS</a><a href="dos.html">DOS player</a><a href="boot.html">Bare PC</a><a href="changes.html">What's new</a><a href="https://github.com/jfrelat-lab/mirage-x86/tree/main/docs">Docs</a><a href="https://github.com/jfrelat-lab/mirage-x86">Source</a><a class="star" href="https://github.com/jfrelat-lab/mirage-x86" title="MIRAGE on GitHub: a star helps others find it">★ Star on GitHub</a></nav>
+  <nav class="site" aria-label="Site"><a href="machines.html">Machines</a><a href="https://oasis-images.pages.dev/">OASIS</a><a href="dos.html">DOS player</a><a href="boot.html">Bare PC</a><a href="changes.html">What's new</a><a href="https://github.com/jfrelat-lab/mirage-x86/tree/main/docs">Docs</a><a href="https://github.com/jfrelat-lab/mirage-x86">Source</a><a class="star" href="https://github.com/jfrelat-lab/mirage-x86" title="MIRAGE on GitHub: a star helps others find it">★ Star on GitHub</a></nav>
 </header>
 
 <main>
@@ -130,13 +130,13 @@
       <a class="mach" href="machines.html?m=pc"><b>Bare PC</b><span>BIOS, VGA, disks and CD: boots unmodified operating
         systems from an image — Windows 95 to ME, NT 3.51 and 2000, BeOS, Linux, the BSDs, FreeDOS.</span></a>
     </div>
-    <p>Programs come as <a href="oasis.html"><b>OASIS images</b></a>: recipes that fetch a program's files from where
+    <p>Programs come as <a href="https://oasis-images.pages.dev/"><b>OASIS images</b></a>: recipes that fetch a program's files from where
       their authors published them, and say which machine it needs — like a Docker image, for the PC of 1990.</p>
     <div class="cta small">
       <a class="btn" href="#windows">Windows intros</a>
       <a class="btn" href="#linux">Linux programs</a>
       <a class="btn" href="#dos">DOS games and demos</a>
-      <a class="btn" href="oasis.html">OASIS images</a>
+      <a class="btn" href="https://oasis-images.pages.dev/">OASIS images</a>
       <a class="btn" href="boot.html">Boot your own disk image</a>
     </div>
     <div class="stats">
@@ -162,7 +162,7 @@
     <p class="lead">Linux programs as they shipped — id's games on SVGAlib, XFree86 3.3 and Mesa of 1997 — and the
       demoscene's Linux intros, from 1K to 256 bytes. Linux's system calls are answered in JavaScript. OASIS images
       fetch their files from Debian's, idgames' and scene.org's own archives, through a small relay of this site;
-      nothing of theirs is copied here. <a href="oasis.html">Every image's recipe →</a></p>
+      nothing of theirs is copied here. <a href="https://oasis-images.pages.dev/">Every image's recipe →</a></p>
     <div class="grid" id="linuxgrid"></div>
   </section>
 
@@ -279,7 +279,7 @@
           <h3>${esc(title)}</h3>
           <div class="meta">${esc(sub || m.author || '')}${m.year ? ', ' + esc(m.year) : ''}</div>
           ${chips(m)}
-          <div class="actions"><a class="run" href="${href}">Run</a><span class="meta"><a href="oasis.html?lic=${encodeURIComponent(m.name)}">${m.caution ? '⚠️ ' : ''}source &amp; licence</a></span></div>
+          <div class="actions"><a class="run" href="${href}">Run</a><span class="meta"><a href="https://oasis-images.pages.dev/?lic=${encodeURIComponent(m.name)}">${m.caution ? '⚠️ ' : ''}source &amp; licence</a></span></div>
         </div></article>`;
   };
   const sub = (t) => `<h3 class="sub">${esc(t)}</h3>`;
