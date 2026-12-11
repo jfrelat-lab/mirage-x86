@@ -423,6 +423,8 @@ async function linux(world = 'linux') {
     log(`the tree is built (${tree.nodes.size} paths, ${((performance.now() - t0) / 1000).toFixed(1)} s); starting ${img.entry && img.entry.run}`);
     status.textContent = `starting ${m.title}…`;
     await start(m, img, tree.host(), again);
+    const mc = window.mirage && window.mirage.mc;                      // the line names the image's own machine size
+    if (mc) $('vmSpec').textContent = $('vmSpec').textContent.replace(/\d+ MB/, `${mc.mem.size >> 20} MB`);
     if (!keep) return;
     const s = window.mirage;
     let last = kept ? kept.length + ':' + H.homeSum(kept) : '';
