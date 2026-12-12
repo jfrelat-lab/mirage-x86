@@ -373,7 +373,7 @@ const TARGET_BUILD = `const [file, variant, out, src] = process.argv.slice(1);
   const sha = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
   const head = JSON.parse(new TextDecoder().decode(bytes.subarray(11, bytes.indexOf(10, 11))));
   const units = targetUnits(target, process.cwd()).units.filter((u) => u.file && fs.existsSync(u.file)).map((u) => [u.file, sha(u.file)]);
-  const headers = (head.headers || []).map(([f, h]) => [resolve(f), h]);
+  const headers = (head.headers || []).map(([f, h]) => [resolve(target.dir, f), h]);
   fs.writeFileSync(out + '.reads', JSON.stringify([...units, ...headers]));`;
 
 /**
