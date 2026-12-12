@@ -54,7 +54,7 @@ export function startNode(init) {
   const prism = init.kind === 'prism';
   if (typeof SharedArrayBuffer === 'undefined' || (typeof crossOriginIsolated !== 'undefined' && !crossOriginIsolated)) return { error: `this page is not cross-origin isolated, and ${prism ? 'a PRISM program' : 'node'} needs SharedArrayBuffer` };
   const sab = new SharedArrayBuffer(64 + init.size), ctrl = new Int32Array(sab, 0, 16), buf = new Uint8Array(sab, 64, init.size);
-  const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe, ...(prism ? { bytes: init.bytes, display: !!init.onDisplay } : {}) };
+  const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe, ...(prism ? { bytes: init.bytes, display: !!init.onDisplay, font: init.font || null } : {}) };
   // A PRISM program's display, sent once by its worker: to the kernel's screen (lx.onDisplay).
   const message = (m) => { if (m && m.mirageDisplay && init.onDisplay) init.onDisplay(m.mirageDisplay); else offer(m); };
   const url = prism ? new URL('../prism/worker.js', import.meta.url) : new URL('./worker.js', import.meta.url);

@@ -30,7 +30,7 @@ function start(init) {
   };
   // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
   // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.
-  const display = init.display ? { onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }) } : undefined;
+  const display = init.display ? { font: init.font || null, onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }) } : undefined;
   try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
   catch (e) {
     const msg = new TextEncoder().encode(`${init.exe}: PRISM's runtime failed: ${e && (e.message || e)}\n`).subarray(0, init.size);

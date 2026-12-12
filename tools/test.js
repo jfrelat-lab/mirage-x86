@@ -9849,6 +9849,26 @@ await (async () => {
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   clearInterval(timer);
   eq('prism: an X client\'s 8-bit frame painted through its palette, and a key reaching XNextEvent', got, '32x16 0,0,255,255 255,255,0,255 | key q'); })();
+// A PRISM program's X core font: the machine's VGA ROM glyphs (machine.font) go to its display, as PRISM's own
+// page gives them; without them an Xlib client's XLoadQueryFont("9x15") fails (Abuse: "cannot open 9x15").
+await (async () => {
+  let got;
+  try {
+    const { prismCompile } = await import('../src/prism/layer.js'), { prismDisplay } = await import('../src/prism/display.js'), { readFileSync: rd } = await import('node:fs');
+    const l = { prism: 'tools/linux/xfont.c', to: '/usr/bin/xfont', env: ['x11'] };
+    const exe = await prismCompile(l, new Uint8Array(rd(new URL('../' + l.prism, import.meta.url))));
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+    mc.font = new Uint8Array(rd(new URL('../assets/vga-rom-8x16.bin', import.meta.url)));
+    let pd = null;
+    lx.onDisplay = (d) => { pd = prismDisplay(d); };
+    lx.mkdir('/w'); lx.chdir('/w');
+    lx.load(exe, ['xfont']);
+    for (let i = 0; i < 3000 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+    got = new TextDecoder().decode(Uint8Array.from(lx.stdout)).trim();
+    if (pd) pd.close(false);
+    mc.rec.reset();
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  eq('prism: an X client opens a core font, from the machine\'s VGA ROM glyphs', got.startsWith('9x15 ascent') ? 'opened' : got, 'opened'); })();
 // A `prism` layer in a page (src/prism/layer.js), pulled before it is built, as Docker's: compiled by the PRISM
 // the site ships into the bytes tools/hle.mjs build writes (the commit stamped beside the revision), and,
 // when a bundle is published under the layer's key (oasis/layers/<key>, tools/site.mjs), that one taken.

@@ -566,7 +566,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const handler = () => {
       if (!w) {
         // A PRISM program that draws gets a display where the kernel has a screen (lx.onDisplay: the page's); headless, none.
-        w = startNode({ argv, envp, exe: lx.exe, base: WASM_BUF, size: NODE_BUF_SIZE, ...(kind === 'prism' ? { kind, bytes: file.slice(), ...(lx.onDisplay && prismDraws(file) ? { onDisplay: (d) => lx.onDisplay && lx.onDisplay(d) } : {}) } : {}) });
+        w = startNode({ argv, envp, exe: lx.exe, base: WASM_BUF, size: NODE_BUF_SIZE, ...(kind === 'prism' ? { kind, bytes: file.slice(), ...(lx.onDisplay && prismDraws(file) ? { onDisplay: (d) => lx.onDisplay && lx.onDisplay(d), font: machine.font || null } : {}) } : {}) });
         if (w.error) { out(2, new TextEncoder().encode(`${argv[0]}: ${w.error}\n`)); w = null; exit(1); return undefined; }
       }
       const c = w.ctrl;
