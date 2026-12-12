@@ -10,7 +10,6 @@
 //  - glXGetProcAddressARB as an address the program can call: PRISM's binds into its own module table,
 //    which MIRAGE's M has not; here it is a stub (`mov eax, HLE_BASE+id ; int 80h ; ret`) for any GL
 //    entry point libGL exports, NULL otherwise. GLEW (linked into Blender) asks it for every extension.
-//  - glXGetClientString.
 import { HLE_BASE } from './elfso.js';
 
 const SIG = 'u'.repeat(12);
@@ -49,7 +48,7 @@ const GLU_NOOP = `gluNewTess gluDeleteTess gluTessBeginContour gluTessBeginPolyg
 
 /**
  * Add to `libs` (installHLE's, as prism-gl.js or a tool assembles them) the entry points above that the
- * library of that soname does not export, and glXGetProcAddressARB/glXGetClientString to libGL.so.1.
+ * library of that soname does not export, and glXGetProcAddressARB to libGL.so.1.
  * `M`: PRISM's M (an entry point gl.js does have is called there). `warn(name)`: the first call of a
  * stand-in, for a log. Returns `libs`.
  */
@@ -99,9 +98,6 @@ export function moreX11(libs, M, { warn = null } = {}) {
       if (!/^gl/.test(name) || id === undefined || !GL.fns[name]) return 0;
       return keep(x, name, Uint8Array.of(0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3));
     }];
-    // GLX_VENDOR 1, GLX_VERSION 2, GLX_EXTENSIONS 3: the client's, as glXQueryVersion's 1.2.
-    const CLIENT = { 1: 'MIRAGE (PRISM GLX)', 2: '1.2', 3: '' };
-    add(GL, 'glXGetClientString', (x, d, name) => (CLIENT[name] === undefined ? 0 : keep(x, `\0client${name}`, new TextEncoder().encode(CLIENT[name] + '\0'))));
   }
   return libs;
 }

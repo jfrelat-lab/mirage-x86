@@ -102,6 +102,8 @@ export function pagedGuest(lx, mem) {
 
   const g = {
     layout: 'i386', flat: null,
+    // The running address space: the process's page map, new at fork and execve (what a module keeps for it: PRISM's perSpace).
+    space: () => lx.pages,
     get8: m.r8, get16: m.r16, get32: m.r32,
     gets8: (p) => (m.r8(p) << 24) >> 24, gets16: (p) => (m.r16(p) << 16) >> 16, gets32: (p) => m.r32(p) | 0,
     getf32: m.f32, getf64: m.f64,

@@ -5380,7 +5380,8 @@ await (async () => { let got;
 // page whose next frame is elsewhere (view() is null there, the bytes where the frames follow), a write to a page
 // of translated code telling the recompiler, freed memory given again zeroed; and callThen -- XIfEvent's
 // predicate, i386 code making a system call of its own, shown each queued event until it accepts one; with none
-// accepted the call waits and is made again when a key comes. Its stack is the caller's when it returns.
+// accepted the call waits and is made again when a key comes. Its stack is the caller's when it returns. What a
+// module keeps for a process (PRISM's perSpace) is another's after a fork or an execve, and found again after.
 await (async () => { let got;
   try { const { xlib } = await import('../src/hle/x11.js'), { prismM } = await import('../src/hle/prism-gl.js'), { installHLE } = await import('../src/hle/index.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), cpu = mc.cpu;
@@ -5407,10 +5408,12 @@ await (async () => { let got;
     put(30); put(20); put(10); go(20); const taken = said();                       // 10 and 20 shown, 20 taken
     go(38); const waits = `${mc.blocked} ${G.get32(n + 12)} ${M.rt.XQLength(d)}`;   // keycode 38 (a): not yet
     keys.push({ down: true, scan: 0x1e }); mc.blocked = false; for (let i = 0; i < 20 && !G.get32(n + 12); i++) mc.runSlice(2000);
-    got = [mem, told, heap, taken, waits, said()].join(' | ');
+    const { perSpace } = await import('../vendor/prism/src/runtime/guest.js'), kept = perSpace(G, () => ({})), mine = kept(), pages = lx.pages, shown = said();
+    lx.pages = new Map(pages); const other = kept() !== mine; lx.pages = pages;
+    got = [mem, told, heap, taken, waits, shown, `${other} ${kept() === mine}`].join(' | ');
   } catch (e) { got = (e.stack || e.message).slice(0, 300); }
   eq('hle: the guest interface over a process\'s pages, and XIfEvent calling the program\'s predicate', got,
-    'true true 68 22334444 4444332211 -2.5 | 2 | true 0 | 1 2 0 20 2 | true 0 2 | 1 5 0 38 2'); })();
+    'true true 68 22334444 4444332211 -2.5 | 2 | true 0 | 1 2 0 20 2 | true 0 2 | 1 5 0 38 2 | true true'); })();
 // ...and its input as XFree86's server sends it (xev's and xmodmap's output on it, tools/linux/x11-hle.mjs): keycodes
 // the scan code plus 8, Up (E0 48h) 98; the modifiers held before a key in its state, so XLookupString gives "A"
 // for Shift+a; a ButtonPress's state the buttons before it; XNextEvent waiting (lx.BLOCK) when nothing has come,
@@ -5483,7 +5486,7 @@ await (async () => { let got;
       call('glXGetProcAddressARB', sym('glMadeUpEXT')), call('glXGetProcAddressARB', sym('XOpenDisplay')), x.r32(out + 20),
       lib('libGL.so.1').glPixelTransferf[0], lib('libGLU.so.1').gluProject[0], lib('libGLU.so.1').gluPickMatrix[0], lib('libGLU.so.1').gluQuadricOrientation[0], x.str(call('glXGetClientString', 0, 2))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq("hle: Blender's X and GL calls beyond DOOM's: stand-ins ld.so binds, no XInput, glXGetProcAddressARB's stubs, GL_RED_BITS", got, 'true 0 0 0 0 true 0 0 8 uf dddpppppp ddddp pu 1.2'); })();
+  eq("hle: Blender's X and GL calls beyond DOOM's: stand-ins ld.so binds, no XInput, glXGetProcAddressARB's stubs, GL_RED_BITS", got, 'true 0 0 0 0 true 0 0 8 uf dddpppppp ddddp pu 1.1'); })();
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to
