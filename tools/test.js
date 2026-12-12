@@ -4385,6 +4385,25 @@ await (async () => { let got;
     got = new TextDecoder().decode(Uint8Array.from(lx.stdout)) || (lx.done ? `status ${lx.status}` : 'still running');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: a POSIX timer\'s signal reaches a loop without system calls', got, 'tmr: YYYYY\n'); })();
+// tools/linux/vfork.asm: clone(CLONE_VM | CLONE_VFORK | SIGCHLD, stack), musl's posix_spawn (popen, system, PHP's
+// exec and proc_open) -- a process on its parent's pages, the parent waiting until its execve or end. MIRAGE took
+// every CLONE_VM for a thread, and the child's exit_group (or execve) ended the parent: PHP's exec() exited 1.
+await (async () => { let got;
+  try { const hex = (                                   // nasm -f bin tools/linux/vfork.asm (its zeroed tail left out)
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '000000000100000000000000008004080080040817010000300200000700000000100000b878000000bb11410000b930' +
+    '82040831d231f631ffcd8085c00f84810000007c60a317810408c6051281040859803d23810408017507c60513810408' +
+    '59813d1f810408308204087507c6051481040859b8720000008b1d17810408b91b81040831d231f6cd803b0517810408' +
+    '7513813d1b810408000700007507c6051581040859b804000000bb01000000b90d810408ba0a000000cd80b801000000' +
+    '31dbcd8089251f810408c6052381040801b8fc000000bb07000000cd8076666b3a204e4e4e4e0a000000000000000000' +
+    '0000000090909090909090909090909');
+    const img = new Uint8Array(0x230); img.set(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)));
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(img, ['/w/VFORK']);
+    for (let i = 0; i < 400 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+    got = new TextDecoder().decode(Uint8Array.from(lx.stdout)) || (lx.done ? `status ${lx.status}` : 'still running');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: clone(CLONE_VM | CLONE_VFORK) is a process its parent waits for, as posix_spawn makes it', got, 'vfk: YYYY\n'); })();
 // An ELF header with EI_CLASS and EI_DATA left 0, as sizecoded intros lay their header over them
 // (xorchitecture): the kernel checks the magic, e_type, EM_386 and the program header's size, not those
 // (fs/binfmt_elf.c) — hello.asm with bytes 4 and 5 cleared runs. MIRAGE refused it: "not ELF32".

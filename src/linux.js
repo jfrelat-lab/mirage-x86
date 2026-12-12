@@ -959,6 +959,32 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return 0;
   };
   /*
+   * clone as a process: no CLONE_VM, or CLONE_VM | CLONE_VFORK without CLONE_THREAD (musl's posix_spawn, so
+   * popen, system and PHP's exec and proc_open; glibc's too). fork above, the child on the stack the call
+   * names if it names one: musl's __clone calls its function from there. With CLONE_VFORK the parent is put
+   * back on its int 80h with VFORK_WAIT in EAX, which answers the child's id once the child has execve'd or
+   * ended -- until then the child runs on the parent's pages (posix_spawn's parent frees the child's stack
+   * as soon as clone returns, and reads the error word the child writes there if its execve fails). As
+   * src/cpu64/linux64.js's cloneProcess for x86-64.
+   */
+  const VFORK_WAIT = 0x7f00, vforkOf = new Map(), vforkDone = new Set();   // no system call: a CLONE_VFORK parent's wait; parent -> child; children that have execve'd
+  const cloneProcess = (flags, sp, ctid) => {
+    const r = fork(flags, ctid);
+    if (r !== 0) return r;
+    if (sp) cpu.reg[4] = sp >>> 0;
+    const parent = (flags & 0x4000) && lx.procs.find((q) => q.pid === lx.ppid);
+    if (parent) { vforkOf.set(parent.pid, lx.pid); parent.eip -= 2; parent.reg[0] = VFORK_WAIT; }
+    return 0;
+  };
+  const vforkWait = () => {
+    const child = vforkOf.get(lx.pid);
+    if (child === undefined) return -E.ENOSYS;
+    if (!vforkDone.has(child) && lx.procs.some((q) => q.pid === child)) return BLOCK;
+    vforkOf.delete(lx.pid); vforkDone.delete(child);
+    return child;
+  };
+  const execed = (r) => { if (typeof r !== 'number' || r >= 0) vforkDone.add(lx.pid); return r; };   // a CLONE_VFORK parent may go on
+  /*
    * clone with CLONE_VM: a thread (pthread_create: musl's, glibc's). It shares the address space, the fds,
    * the identities; it starts where the caller returns, with 0 in EAX and its own stack (`sp`), and, with
    * CLONE_SETTLS (80000h), its own TLS descriptor -- `tls` a struct user_desc, as set_thread_area takes
@@ -3019,16 +3045,17 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     331: (ptr, flags) => pipe(ptr, flags),                                 // pipe2
     2: () => fork(),                                                       // fork
     190: () => fork(),                                                     // vfork: a fork here
-    120: (flags, sp, ptid, tls, ctid) => (flags & 0x100 ? cloneThread(flags, sp, ptid, tls, ctid) : fork(flags, ctid)),   // clone: a thread, or a process
+    120: (flags, sp, ptid, tls, ctid) => ((flags & 0x10100) === 0x100 && !(flags & 0x4000)) || (flags & 0x10000) ? cloneThread(flags, sp, ptid, tls, ctid) : cloneProcess(flags, sp, ctid),   // clone: a thread, or a process
+    [VFORK_WAIT]: () => vforkWait(),
     240: (uaddr, op, val, timeout, uaddr2, val3) => futex(uaddr, op, val, timeout, uaddr2, val3),   // futex
     422: (uaddr, op, val, timeout, uaddr2, val3) => futex(uaddr, op, val, timeout, uaddr2, val3),   // futex_time64 (the same: the seconds' low word)
-    11: (path, argv, envp) => execve(rdStr(path), strings(argv), strings(envp)),   // execve
+    11: (path, argv, envp) => execed(execve(rdStr(path), strings(argv), strings(envp))),   // execve
     // execveat: a path from dirfd, or (AT_EMPTY_PATH, 1000h) the file dirfd is -- vondehi, the 4k intros' packer,
     // runs what it decompressed into a memfd so.
     358: (dirfd, path, argv, envp, flags) => {
       const s = rdStr(path);
-      if (s === '' && (flags & 0x1000)) { const f = fdOf(dirfd); return f.node && !f.node.dir ? execve(f.path, strings(argv), strings(envp), f.node) : -E.EACCES; }
-      return execve(s.startsWith('/') ? s : atBase(dirfd) + '/' + s, strings(argv), strings(envp));
+      if (s === '' && (flags & 0x1000)) { const f = fdOf(dirfd); return f.node && !f.node.dir ? execed(execve(f.path, strings(argv), strings(envp), f.node)) : -E.EACCES; }
+      return execed(execve(s.startsWith('/') ? s : atBase(dirfd) + '/' + s, strings(argv), strings(envp)));
     },
     // memfd_create: a file in no directory, read and written by its descriptor (MFD_CLOEXEC 1).
     356: (name, flags) => newFd({ node: { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: 0o777 }, path: `/memfd:${rdStr(name)} (deleted)`, pos: 0, flags: 2 }, 0, (flags & 1) !== 0),
