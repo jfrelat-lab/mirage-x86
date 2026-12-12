@@ -1,0 +1,107 @@
+{
+ "brick-math": {
+  "status": 0,
+  "out": "1606938044258990275541962092341162602522202993782792835301376\n52 25\n0.3 3.33333333333333333333 9/18 1.414213562373095048801688724209",
+  "versions": "brick/math@0.12.3"
+ },
+ "carbon": {
+  "status": 0,
+  "out": "2024-01-31 12:00:00 | 2024-02-29 | 3 days ago | leap\n-328.5 | Monday 29th January | 2 hours 15 minutes | mercredi 31 janvier 2024",
+  "versions": "nesbot/carbon@3.15.2"
+ },
+ "doctrine-inflector": {
+  "status": 0,
+  "out": "person->people child->children category->categories analysis->analyses octopus->octopuses news->news\nmouse model_name ModelName modelName hello-world-ca-va",
+  "versions": "doctrine/inflector@2.1.1"
+ },
+ "expression-language": {
+  "status": 0,
+  "out": "7 true 2x\n(($a->b * 2) + $c[0])",
+  "versions": "symfony/expression-language@7.4.26"
+ },
+ "guzzle-psr7": {
+  "status": 0,
+  "out": "POST /v1/items?q=a+b&n=2 HTTP/1.1\r\nHost: api.example.org:8443\r\nContent-Type: application/json\r\nX-Trace: abc\r\n\r\n{\"x\":1}\n---\nhttp://example.org/d?y=2 {\"a\":\"1\",\"b[]\":[\"2\",\"3\"]}\nHTTP/1.1 404 Not Found\r\nX-A: b\r\n\r\nnot here",
+  "versions": "guzzlehttp/psr7@2.13.7"
+ },
+ "laravel-collections": {
+  "status": 0,
+  "out": "{\"eng\":270,\"ops\":90} Grace, Ada, Linus 120\n[{\"0\":1,\"2\":9},{\"4\":25,\"6\":49},{\"8\":81}] ab {\"a.b.c\":1}\n6,12,18,24",
+  "versions": "illuminate/collections@12.77.0"
+ },
+ "league-commonmark": {
+  "status": 0,
+  "out": "<h1>Title</h1>\n<p>Some <em>emphasis</em>, <strong>strong</strong> and <code>code</code>.</p>\n<ul>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> done</li>\n<li><input disabled=\"\" type=\"checkbox\"> todo</li>\n</ul>\n<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<p><a href=\"https://example.org\">https://example.org</a> <del>old</del></p>",
+  "versions": "league/commonmark@2.10.12"
+ },
+ "league-csv": {
+  "status": 0,
+  "out": "\nDeprecated: Method League\\Csv\\AbstractCsv::createFromString() is deprecated since league/csv:9.27.0, use League\\Csv\\AbstractCsv::fromString() instead in /app/main.php on line 4\n\nDeprecated: Method League\\Csv\\Statement::create() is deprecated since league/csv:9.22.0, use League\\Csv\\Statement::__construct() instead in /app/main.php on line 5\nGrace, Rear Admiral (85) Linus (54)\n\nDeprecated: Method League\\Csv\\AbstractCsv::createFromString() is deprecated since league/csv:9.27.0, use League\\Csv\\AbstractCsv::fromString() instead in /app/main.php on line 6\na,\"b \"\"quoted\"\"\",\"multi\nline\"\n1,2.5,1\n,,x",
+  "versions": "league/csv@9.31.1"
+ },
+ "monolog": {
+  "status": 0,
+  "out": "app.INFO: User ada logged in {\"user\":\"ada\"}\napp.WARNING: Disk at 91% {\"pct\":91}\napp.ERROR: Failed {\"code\":500}",
+  "versions": "monolog/monolog@3.13.0"
+ },
+ "mustache": {
+  "status": 0,
+  "out": "Hello World!\n- a (hot)\n- b\n<b> &lt;i&gt;",
+  "versions": "mustache/mustache@2.14.2"
+ },
+ "parsedown": {
+  "status": 0,
+  "out": "<p>Hello <em>Parsedown</em>!</p>\n<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n<blockquote>\n<p>quote</p>\n</blockquote>\n<pre><code>code block</code></pre>\n<p><a href=\"https://example.org\">link</a></p>",
+  "versions": "erusev/parsedown@1.8.0"
+ },
+ "php-markdown": {
+  "status": 0,
+  "out": "<dl>\n<dt>Term</dt>\n<dd>Definition</dd>\n</dl>\n\n<p>A footnote<sup id=\"fnref:1\"><a href=\"#fn:1\" class=\"footnote-ref\" role=\"doc-noteref\">1</a></sup>.</p>\n\n<pre><code>code\n</code></pre>\n\n<table>\n<thead>\n<tr>\n  <th>x</th>\n  <th>y</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n  <td>1</td>\n  <td>2</td>\n</tr>\n</tbody>\n</table>\n\n<div class=\"footnotes\" role=\"doc-endnotes\">\n<hr />\n<ol>\n\n<li id=\"fn:1\" role=\"doc-endnote\">\n<p>The note.&#160;<a href=\"#fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">&#8617;&#xFE0E;</a></p>\n</li>\n\n</ol>\n</div>",
+  "versions": "michelf/php-markdown@2.0.0"
+ },
+ "php-parser": {
+  "status": 0,
+  "out": "<?php\n\nfunction add(int $a, int $b): int\n{\n    return $a + $b;\n}\necho add(10, 20);\n2 params\nStmt_Echo(\n    exprs: array(\n        0: Expr_FuncCall(\n            name: Name(\n                name: add\n            )",
+  "versions": "nikic/php-parser@5.10.0"
+ },
+ "phpdotenv": {
+  "status": 0,
+  "out": "{\"APP_NAME\":\"My App\",\"DEBUG\":\"true\",\"URL\":\"https:\\/\\/${HOST}:8080\",\"HOST\":\"example.org\",\"EMPTY\":\"\",\"QUOTED\":\"a b c\"}\nOne or more environment variables failed assertions: MISSING is missing.",
+  "versions": "vlucas/phpdotenv@5.8.1"
+ },
+ "ramsey-uuid": {
+  "status": 0,
+  "out": "7216be34-813f-500b-8e6f-fa9e7bf7b865 04738bdf-b25a-3829-a801-b21a1d25095b\nv4 ok n 1\n7 16",
+  "versions": "ramsey/uuid@4.10.0"
+ },
+ "slim": {
+  "status": 0,
+  "out": "GET /hello/Slim -> 200  Hello, Slim\nPOST /sum -> 200 application/json {\"sum\":42}\nGET /nope -> 404 text/html <!doctype html><html lang=\"en\">    <head>        <meta chars",
+  "versions": "slim/psr7@1.8.2 slim/slim@4.16.1"
+ },
+ "symfony-console": {
+  "status": 0,
+  "out": "Hello PHP\nHello PHP\n+---+--------+\n| n | square |\n+---+--------+\n| 1 | 1      |\n| 2 | 4      |\n| 3 | 9      |\n+---+--------+\nexit 0",
+  "versions": "symfony/console@7.4.26"
+ },
+ "symfony-string": {
+  "status": 0,
+  "out": "helloWonderfulWorld hello_world Trim Me Ca va tres bien abc…\na|b;c STRASSE 7",
+  "versions": "symfony/string@7.4.26"
+ },
+ "symfony-var-dumper": {
+  "status": 0,
+  "out": "[\n  \"a\" => 1\n  \"b\" => [\n    true\n    null\n    1.5\n  ]\n  \"c\" => \"text\"\n  \"o\" => ArrayObject {#8\n    storage: [\n      1\n      2\n    ]\n    flag::STD_PROP_LIST: false\n    flag::ARRAY_AS_PROPS: false\n    iteratorClass: \"ArrayIterator\"\n  }\n]",
+  "versions": "symfony/var-dumper@7.4.26"
+ },
+ "symfony-yaml": {
+  "status": 0,
+  "out": "true 1.2 a,b\napp:\n  debug: false\n  servers:\n    - a.example\n    - b.example\n  ratio: 0.25",
+  "versions": "symfony/yaml@7.4.26"
+ },
+ "twig": {
+  "status": 0,
+  "out": "<h1>SHOP</h1><ul><li>1. Tea &lt;green&gt; 3.50</li><li>2. Cake 12.00</li></ul>2 items, total 15.5",
+  "versions": "twig/twig@3.31.1"
+ }
+}

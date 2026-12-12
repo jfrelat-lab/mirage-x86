@@ -3,6 +3,14 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-12
+
+- PHP 8.6 runs in OASIS (`linux/php-8.6`), its built-in web server shown in the page; 21 well-known Composer packages give the same output as in Docker.
+- Linux programs start other programs as musl's `posix_spawn` does: PHP's `exec`, `system` and `proc_open` work.
+- POSIX timers reach Linux programs, even in a loop without system calls (PHP's `max_execution_time`).
+- An OASIS image can come in tags over a shared base: `linux/doom:gcc-1997` and `linux/doom:prism`.
+- Programs compiled by PRISM open X's core fonts (Abuse).
+
 ## 2026-12-10
 
 - A C program compiled by PRISM runs as a Linux process in OASIS (`linux/prism-kwc`).
