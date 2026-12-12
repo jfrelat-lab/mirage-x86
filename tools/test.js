@@ -6373,6 +6373,28 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = mc.dsp.drain().samples.join(',');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: two sound sources are mixed at 44.1 kHz', got, '1500,1500,1500,1500');
+  // DirectSound's buffers are heard together (PRISM's mixer), each at its volume, pan and frequency, from the moment
+  // it plays to the one it stops: a looping 16-bit stereo one at 8000, an 8-bit mono one at 16384, 20 dB down, then
+  // on the right only; the first stopped half-way. A one-shot buffer ends; a buffer made without a control refuses it.
+  try { const { fn, lx, mc, x } = await w32(), ds = (n) => fn('dsound.dll', n), b8 = (n) => ds(`IDirectSoundBuffer8::${n}`), out = x.win.heapAlloc(8);
+    ds('DirectSoundCreate8')(0, out, 0); const dev = x.r32(out);
+    const buf = (flags, ch, bits, rate, bytes) => { const f = x.win.heapAlloc(18), d = x.win.heapAlloc(40);
+      x.w16(f, 1); x.w16(f + 2, ch); x.w32(f + 4, rate); x.w32(f + 8, rate * ch * bits / 8); x.w16(f + 12, ch * bits / 8); x.w16(f + 14, bits); x.w16(f + 16, 0);
+      x.write(d, new Uint8Array(40)); x.w32(d, 36); x.w32(d + 4, flags); x.w32(d + 8, bytes.length); x.w32(d + 16, f);
+      const r = ds('IDirectSound8::CreateSoundBuffer')(dev, d, out, 0); if (r) return r;
+      const b = x.r32(out), n = x.win.heapAlloc(4); b8('Lock')(b, 0, bytes.length, out, n, 0, 0, 0); x.write(x.r32(out), bytes); return b; };
+    const go = (secs) => { const t = lx.mono(); mc.cpu.cycles += 1e6; const per = lx.mono() - t; mc.cpu.cycles += 1e6 * (secs / per - 1); };
+    const level = () => { const s2 = mc.dsp.drain().samples, n = s2.length; return `${s2[n - 2]}/${s2[n - 1]}`; };
+    const a = buf(0xe0, 2, 16, 22050, Uint8Array.from({ length: 4096 }, (_, i) => [0x40, 0x1f][i & 1])), b = buf(0xe0, 1, 8, 11025, new Uint8Array(3000).fill(192));
+    const r = [b8('Play')(a, 0, 0, 1)]; level(); go(0.1); r.push(level());
+    b8('SetVolume')(b, -2000); b8('SetFrequency')(b, 44100); b8('Play')(b, 0, 0, 1); go(0.05); r.push(level());
+    b8('SetPan')(b, 10000); go(0.05); b8('Stop')(a); go(0.05); r.push(level());
+    b8('GetCurrentPosition')(b, out, 0); r.push(Math.abs(x.r32(out) - 44100 * 0.15 % 3000) < 4);
+    const c = buf(0, 1, 8, 11025, new Uint8Array(1000).fill(128)); b8('Play')(c, 0, 0, 0); b8('GetStatus')(c, out); r.push(x.r32(out)); go(0.1); b8('GetStatus')(c, out); r.push(x.r32(out));
+    r.push((b8('SetVolume')(c, -5) >>> 0).toString(16), (b8('SetVolume')(b, 5) >>> 0).toString(16), (buf(0x10, 2, 16, 22050, new Uint8Array(64)) >>> 0).toString(16));
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('win32: DirectSound mixes its buffers, with their volume, pan and frequency', got, '0 8000/8000 9638/9638 0/1638 true 1 0 8878001e 80070057 80070057');
   // A wait on an event nobody sets ends with WAIT_TIMEOUT once its time is up: GameMaker 8 paces its frames so,
   // and froze when the machine ran slower than its frame. Before then the wait goes on (the call made again).
   try { const { fn, lx, mc } = await w32(), k = (n) => fn('kernel32.dll', n), ev = k('CreateEventA')(0, 0, 0, 0);

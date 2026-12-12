@@ -1,14 +1,18 @@
 // dsound.js — DirectSound 8 for MIRAGE-WIN32: dsound.dll, its COM objects made here as d3d9.js makes
 // Direct3D's (a pointer to a vtable of stubs that trap into the functions below, `this` first).
 //
-// A program creates the device, a primary buffer (its format) and secondary buffers it writes PCM into,
-// usually one looping buffer it keeps refilling behind the play cursor (.kkrieger, 2004). The play
-// cursor runs on the guest's clock from Play, at the buffer's rate, wrapping when the buffer loops; the
-// buffer that plays is read from guest memory as the cursor reaches it, through the same sound source
-// waveOut uses (lx.setSoundSource), so it is heard. Only 8- and 16-bit PCM, one buffer heard at a time:
-// the last one played. Layouts: dsound.h (Wine's include/ as the oracle).
+// A program creates the device, a primary buffer (its format) and secondary buffers it writes PCM into:
+// one looping buffer it keeps refilling behind the play cursor (.kkrieger, 2004), or a buffer a sound.
+// The play cursor runs on the guest's clock, at the buffer's frequency, wrapping when the buffer loops.
+// Every buffer that plays is heard, at its volume and pan, through PRISM's mixer (its env/dsound-mix.js,
+// held to Wine's dsound): it reads the bytes from guest memory as the clock covers them, and its 44.1 kHz
+// stereo is a sound source of the machine (lx.setSoundSource). Only 8- and 16-bit PCM; the 3D interfaces
+// are not here. Layouts: dsound.h (Wine's include/ as the oracle, and its dsound for the errors).
+import { createMixer, makeVoice, seekVoice } from '../../vendor/prism/src/env/dsound-mix.js';
 
-const S_OK = 0, E_NOINTERFACE = 0x80004002, DSERR_INVALIDPARAM = 0x80070057;
+const S_OK = 0, E_NOINTERFACE = 0x80004002, DSERR_INVALIDPARAM = 0x80070057, DSERR_CONTROLUNAVAIL = 0x8878001e, DSERR_INVALIDCALL = 0x88780032;
+const PRIMARY = 1, CTRL3D = 0x10, CTRLFREQUENCY = 0x20, CTRLPAN = 0x40, CTRLVOLUME = 0x80;   // DSBCAPS_
+const RATE = 44100;
 
 const UNK = 'QueryInterface:2 AddRef:0 Release:0';
 // A GUID as the registry writes it; the interfaces an object here is: IUnknown, IDirectSound(8), IDirectSoundBuffer(8).
@@ -27,7 +31,6 @@ const METHODS = Object.fromEntries(Object.entries(VTABLES).map(([i, s]) => [i, s
 
 export function dsoundApis() {
   const objs = new Map(), vtables = new Map();
-  let heard = null;                                     // the buffer the sound source reads
   const make = (x, iface, props) => {
     if (!vtables.has(iface)) {
       const mod = x.win.load('dsound.dll'), ms = METHODS[iface], k = x.abi.slot, v = x.win.heapAlloc(ms.length * k);   // 8-byte entries on x64
@@ -42,31 +45,58 @@ export function dsoundApis() {
   const o = (p) => objs.get(p >>> 0);
   // WAVEFORMATEX: tag, channels, rate, bytes a second, block align, bits.
   const format = (x, p) => (p ? { tag: x.r16(p), ch: x.r16(p + 2), rate: x.r32(p + 4), align: x.r16(p + 12) || 4, bits: x.r16(p + 14) } : null);
-  // Where the play cursor is, in bytes, at guest time `now`.
+  // The source frames the clock has played of `b` since `b.t0`, from frame `b.at` (a fraction kept).
+  const played = (b, now) => b.at + (now - b.t0) * b.freq;
+  // Where the play cursor is, in bytes, at guest time `now`; a buffer that does not loop stops at its end.
   const cursor = (b, now) => {
     if (!b.playing) return b.pos;
-    const n = Math.floor((now - b.t0) * b.fmt.rate) * b.fmt.align + b.pos0;
-    if (b.loop) return n % b.size;
-    if (n >= b.size) { b.playing = false; b.pos = 0; return 0; }
+    const n = Math.floor(played(b, now) + 1e-6) * b.fmt.align, end = b.size - b.size % b.fmt.align;
+    if (b.loop) return n % end;
+    if (n >= end) { b.playing = false; b.pos = 0; return 0; }
     return n;
   };
-  // The sound source: what the playing buffer holds between the last read and the cursor.
-  const drain = () => {
-    const b = heard;
-    if (!b || !b.playing || !b.x) return { rate: 44100, samples: [] };
-    const x = b.x, now = x.lx.mono(), f = b.fmt, step = f.align;
-    const total = Math.floor((now - b.t0) * f.rate) * step + b.pos0;
-    let from = Math.max(b.read, total - f.rate * step);         // a second at most, should nobody listen
-    const samples = [];
-    for (; from + step <= total; from += step) {
-      if (!b.loop && from >= b.size) break;
-      const at = b.mem + (from % b.size), v = x.bytes(at, step);
-      const s = (c) => (f.bits === 16 ? (v[c * 2] | (v[c * 2 + 1] << 8)) << 16 >> 16 : (v[c] - 128) << 8);
-      const l = s(0); samples.push(l, f.ch > 1 ? s(1) : l);
+  // The sound mixed up to `now`, before anything about a buffer changes: so a play, a stop or a volume is heard
+  // where it happened. Nobody has listened for a second: nothing is mixed, the buffers go on from their cursors.
+  const mixer = createMixer({ rate: RATE }), voices = new Set();
+  let lx = null, start = 0, frames = 0, listened = -Infinity, parts = [];
+  const advance = (now) => {
+    const n = Math.floor((now - start) * RATE + 1e-6) - frames;
+    if (n <= 0) return;
+    if (now - listened > 1) {
+      for (const b of voices) { if (b.playing) seekVoice(b.voice, cursor(b, now)); if (!b.playing) voices.delete(b); }
+      start = now; frames = 0; parts = [];
+      return;
     }
-    b.read = total;
-    return { rate: f.rate, samples };
+    frames += n;
+    if (!voices.size) { parts.push(new Int16Array(2 * n)); return; }
+    parts.push(mixer.mix([...voices].map((b) => b.voice), n));
+    for (const b of voices) if (b.voice.done) voices.delete(b);
   };
+  const drain = () => {
+    const now = lx.mono();
+    advance(now); listened = now;
+    const samples = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0; for (const p of parts) { samples.set(p, at); at += p.length; }
+    parts = [];
+    return { rate: RATE, samples };
+  };
+  // Before a change to `b`: what was played is mixed, and its cursor is fixed at now.
+  const fix = (x, b) => {
+    const now = x.lx.mono();
+    advance(now);
+    cursor(b, now);                                      // it may have come to its end
+    if (b.playing) { const end = Math.floor(b.size / b.fmt.align); b.at = played(b, now); if (b.loop) b.at %= end; }
+    b.t0 = now;
+    return now;
+  };
+  const level = (b) => { if (b.voice) Object.assign(b.voice, { freq: b.freq, volume: b.vol, pan: b.pan, loop: b.loop }); };
+  const begin = (x, b) => {
+    if (!lx) { lx = x.lx; start = lx.mono(); lx.setSoundSource(drain, 'dsound'); }
+    b.at = b.pos / b.fmt.align;
+    b.voice = makeVoice({ read: (at, n) => x.bytes(b.mem + at, n), size: b.size, channels: b.fmt.ch, bits: b.fmt.bits, freq: b.freq, volume: b.vol, pan: b.pan, loop: b.loop, pos: b.pos });
+    voices.add(b); b.playing = true;
+  };
+  const halt = (b) => { b.playing = false; voices.delete(b); };
   const unknown = {
     // IUnknown, IDirectSoundBuffer and IDirectSoundBuffer8 from a buffer: itself; the rest (IDirectSoundNotify,
     // IDirectSound3DBuffer, IKsPropertySet: Half-Life's engine asks) E_NOINTERFACE, so the program goes
@@ -77,30 +107,31 @@ export function dsoundApis() {
       if (pp) x.abi.wr(pp, self); o(self).ref++; return S_OK;
     },
     AddRef: (x, self) => ++o(self).ref,
-    Release: (x, self) => { const ob = o(self); if (!ob) return 0; if (--ob.ref > 0) return ob.ref; if (heard === ob) heard = null; objs.delete(self >>> 0); return 0; },
+    Release: (x, self) => { const ob = o(self); if (!ob) return 0; if (--ob.ref > 0) return ob.ref; if (ob.voice) { fix(x, ob); halt(ob); } objs.delete(self >>> 0); return 0; },
   };
   const IMPL = {
     IDirectSound8: {
       // DSBUFFERDESC: size, flags, bytes, reserved, lpwfxFormat. DSBCAPS_PRIMARYBUFFER (1): the format holder.
       CreateSoundBuffer: (x, self, desc, pp) => {
-        const flags = x.r32(desc + 4), primary = !!(flags & 1), bytes = x.r32(desc + 8), fmt = format(x, x.r32(desc + 16));
+        const flags = x.r32(desc + 4), primary = !!(flags & PRIMARY), bytes = x.r32(desc + 8), fmt = format(x, x.r32(desc + 16));
+        if (!primary && (flags & CTRL3D) && fmt && fmt.ch !== 1) return DSERR_INVALIDPARAM;
         if (!primary && (!fmt || fmt.tag !== 1 || (fmt.bits !== 8 && fmt.bits !== 16) || !bytes)) return DSERR_INVALIDPARAM;
         const mem = primary ? 0 : x.win.heapAlloc(bytes);
         if (mem) x.write(mem, new Uint8Array(bytes));
-        x.abi.wr(pp, make(x, 'IDirectSoundBuffer8', { primary, size: bytes, mem, fmt: fmt || { tag: 1, ch: 2, rate: 44100, align: 4, bits: 16 }, playing: false, pos: 0, pos0: 0, t0: 0, read: 0, loop: false, vol: 0, pan: 0 }));
+        x.abi.wr(pp, make(x, 'IDirectSoundBuffer8', { primary, flags, size: bytes, mem, fmt: fmt || { tag: 1, ch: 2, rate: 44100, align: 4, bits: 16 }, freq: fmt ? fmt.rate : 44100, playing: false, pos: 0, at: 0, t0: 0, loop: false, vol: 0, pan: 0, voice: null }));
         return S_OK;
       },
       GetCaps: (x, self, p) => { const n = x.r32(p); x.write(p + 4, new Uint8Array(Math.max(0, n - 4))); x.w32(p + 4, 0x0f00); return S_OK; },
-      DuplicateSoundBuffer: (x, self, src, pp) => { x.abi.wr(pp, make(x, 'IDirectSoundBuffer8', { ...o(src), ref: 1, playing: false })); return S_OK; },
+      DuplicateSoundBuffer: (x, self, src, pp) => { if (o(src).primary) return DSERR_INVALIDCALL; x.abi.wr(pp, make(x, 'IDirectSoundBuffer8', { ...o(src), ref: 1, playing: false, pos: 0, voice: null })); return S_OK; },
       SetCooperativeLevel: () => S_OK, Compact: () => S_OK, GetSpeakerConfig: (x, self, p) => { x.w32(p, 5); return S_OK; },   // DSSPEAKER_STEREO
       SetSpeakerConfig: () => S_OK, Initialize: () => S_OK, VerifyCertification: (x, self, p) => { x.w32(p, 0); return S_OK; },
     },
     IDirectSoundBuffer8: {
-      GetCaps: (x, self, p) => { const b = o(self); x.w32(p + 4, b.primary ? 1 : 0x8); x.w32(p + 8, b.size); return S_OK; },
+      GetCaps: (x, self, p) => { const b = o(self); x.w32(p + 4, b.flags); x.w32(p + 8, b.size); return S_OK; },
       GetCurrentPosition: (x, self, pPlay, pWrite) => {
         const b = o(self), c = b.primary ? 0 : cursor(b, x.lx.mono());
         if (pPlay) x.w32(pPlay, c);
-        if (pWrite) x.w32(pWrite, b.size ? (c + Math.min(b.size, b.fmt.rate * b.fmt.align / 100)) % b.size : 0);   // 10 ms ahead
+        if (pWrite) x.w32(pWrite, b.size ? (c + (b.playing ? Math.floor(b.freq / 100) * b.fmt.align : 0)) % b.size : 0);   // 10 ms ahead
         return S_OK;
       },
       GetFormat: (x, self, p, size, pWritten) => {
@@ -110,7 +141,7 @@ export function dsoundApis() {
         return S_OK;
       },
       GetVolume: (x, self, p) => { x.w32(p, o(self).vol); return S_OK; }, GetPan: (x, self, p) => { x.w32(p, o(self).pan); return S_OK; },
-      GetFrequency: (x, self, p) => { x.w32(p, o(self).fmt.rate); return S_OK; },
+      GetFrequency: (x, self, p) => { x.w32(p, o(self).freq); return S_OK; },
       GetStatus: (x, self, p) => { const b = o(self); if (b.playing) cursor(b, x.lx.mono()); x.w32(p, b.playing ? (b.loop ? 5 : 1) : 0); return S_OK; },   // PLAYING | LOOPING
       Initialize: () => S_OK,
       // Lock(offset, bytes, ppv1, pn1, ppv2, pn2, flags): the buffer's own memory, in two parts where it wraps.
@@ -129,15 +160,33 @@ export function dsoundApis() {
       Play: (x, self, r1, prio, flags) => {
         const b = o(self);
         if (b.primary) return S_OK;
-        b.x = x; b.loop = !!(flags & 1); b.t0 = x.lx.mono(); b.pos0 = b.pos; b.read = b.pos; b.playing = true;
-        heard = b; x.lx.setSoundSource(drain);
+        fix(x, b);
+        b.loop = !!(flags & 1);
+        if (b.playing) level(b); else begin(x, b);             // one that plays goes on from where it is
         return S_OK;
       },
-      SetCurrentPosition: (x, self, pos) => { const b = o(self); b.pos = pos % (b.size || 1); if (b.playing) { b.t0 = x.lx.mono(); b.pos0 = b.pos; b.read = b.pos; } return S_OK; },
-      SetFormat: (x, self, p) => { const f = format(x, p); if (f) o(self).fmt = f; return S_OK; },
-      SetVolume: (x, self, v) => { o(self).vol = v | 0; return S_OK; }, SetPan: (x, self, v) => { o(self).pan = v | 0; return S_OK; },
-      SetFrequency: (x, self, hz) => { const b = o(self); if (hz) b.fmt = { ...b.fmt, rate: hz }; return S_OK; },
-      Stop: (x, self) => { const b = o(self); b.pos = cursor(b, x.lx.mono()); b.playing = false; return S_OK; },
+      SetCurrentPosition: (x, self, pos) => {
+        const b = o(self); if (b.primary) return DSERR_INVALIDCALL;
+        fix(x, b);
+        b.pos = pos % b.size; b.pos -= b.pos % b.fmt.align; b.at = b.pos / b.fmt.align;
+        if (b.playing) seekVoice(b.voice, b.pos);
+        return S_OK;
+      },
+      SetFormat: (x, self, p) => { const b = o(self), f = format(x, p); if (!b.primary) return DSERR_INVALIDCALL; if (f) { b.fmt = f; b.freq = f.rate; } return S_OK; },
+      // DSBVOLUME_MIN (-10000) to 0, DSBPAN_LEFT (-10000) to DSBPAN_RIGHT, 100 to 200000 Hz; 0 the format's own rate.
+      SetVolume: (x, self, v) => { const b = o(self); v |= 0;
+        if (!(b.flags & CTRLVOLUME)) return DSERR_CONTROLUNAVAIL;
+        if (v > 0 || v < -10000) return DSERR_INVALIDPARAM;
+        if (v !== b.vol) { fix(x, b); b.vol = v; level(b); } return S_OK; },
+      SetPan: (x, self, v) => { const b = o(self); v |= 0;
+        if (!(b.flags & CTRLPAN)) return DSERR_CONTROLUNAVAIL;
+        if (v > 10000 || v < -10000) return DSERR_INVALIDPARAM;
+        if (v !== b.pan) { fix(x, b); b.pan = v; level(b); } return S_OK; },
+      SetFrequency: (x, self, hz) => { const b = o(self); hz = hz >>> 0 || b.fmt.rate;
+        if (!(b.flags & CTRLFREQUENCY)) return DSERR_CONTROLUNAVAIL;
+        if (hz < 100 || hz > 200000) return DSERR_INVALIDPARAM;
+        if (hz !== b.freq) { fix(x, b); b.freq = hz; level(b); } return S_OK; },
+      Stop: (x, self) => { const b = o(self), now = fix(x, b); b.pos = cursor(b, now); halt(b); return S_OK; },
       Unlock: () => S_OK, Restore: () => S_OK,
       SetFX: () => E_NOINTERFACE, AcquireResources: () => S_OK, GetObjectInPath: () => E_NOINTERFACE,
     },
