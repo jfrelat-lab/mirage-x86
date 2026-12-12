@@ -8664,6 +8664,24 @@ await (async () => { let got;
     'linux/doom/prism.json | linux/doom-1994.json | linux/doom:prism | linux/doom-1994 | /a,/usr/local/bin/node,/b:false:false | /a,/usr/local/bin/node:true:true | oasis: t/l:b is from t/l:a, which is from it | oasis: t/r:x is from t/r:mid, and nothing here loads it'
     + ' | /a,/usr/local/bin/node,/b | oasis: t/r is a repository of tags: t/r:base, t/r:mid, t/r:x | t/r:base,t/r:mid,t/r:x | /a,/usr/local/bin/node,/b | t/r:mid,t/r:x | 3 | oasis: x.c: a variant is a PRISM target\'s (.json)');
 })();
+// tools/privacy.mjs, which tools/deploy.mjs (and OASIS's) runs before uploading: the builder's home and user
+// name found in any file, as written or as a build mangles them (Abuse's bundle named its C++ static
+// constructors __prism_cxx_init__Users_<user>__cache_...); a clean directory passes.
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), { privateHits, privateWords } = await import('./privacy.mjs');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'privacy-')), user = os.userInfo().username;
+    const put = (f, s) => { fsm.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true }); fsm.writeFileSync(path.join(tmp, f), s); };
+    put('clean/a.js', 'export const x = "/usr/src/abuse";'); put('clean/LICENSE', 'Copyright 2026 the authors');
+    const clean = privateHits(path.join(tmp, 'clean')).length;
+    const sym = '__prism_cxx_init_' + os.homedir().replace(/[/.]/g, '_') + '__cache_oasis_layers_x';
+    put('dirty/bin/layer', Buffer.concat([Buffer.from([0, 1, 2, 0xff]), Buffer.from(sym), Buffer.from([0])]));
+    put('dirty/page.html', `<p>built in ${os.homedir()}/Projects</p>`); put('dirty/up.txt', user.toUpperCase());
+    const dirty = privateHits(path.join(tmp, 'dirty')).map((h) => h.file).sort().join(',');
+    fsm.rmSync(tmp, { recursive: true, force: true });
+    got = `${privateWords().length >= 2} | ${clean} | ${dirty}`;
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('privacy: a deployed directory naming the builder\'s home or user name, mangled or not, is caught', got, `true | 0 | ${['bin/layer', 'page.html', 'up.txt'].join(',')}`);
+})();
 // A `prism` layer with `src` compiles a target from the sources the image's layers below it laid (the tree's
 // directory, in place of the target's `dir`), as a Dockerfile's RUN would: the bundle runs, its key covers the
 // layers below, and a directory the tree lacks is said so.

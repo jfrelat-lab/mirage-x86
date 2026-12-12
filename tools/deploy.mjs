@@ -38,6 +38,7 @@ if (production && dirty) die('production is deployed from a clean tree: commit f
 
 if (!flag('skip-build')) run('node', ['tools/site.mjs']);
 run('node', ['tools/site-check.mjs', SITE]);
+run('node', ['tools/privacy.mjs', SITE]);                      // nothing of this machine (its home, its user name) is sent
 
 const sha = git('rev-parse', 'HEAD'), subject = git('log', '-1', '--format=%s');
 run('npx', ['--yes', WRANGLER, 'pages', 'deploy', SITE, `--project-name=${PROJECT}`, `--branch=${branch}`,
