@@ -1,10 +1,11 @@
 // prism-gl.js — MIRAGE-LINUX's libGL and libGLU answered by PRISM's own gl.js and glu.js (the
 // vendor/prism submodule: one OpenGL for both projects, ROADMAP O9), drawn by gl.js's WebGL2
 // rasteriser, on MIRAGE's paged guest memory. PRISM's environment modules read a flat memory (M.u8[p],
-// M.mod.dv); until they read it through an interface, this hands them an M whose u8 is a Proxy over
-// the page map and whose dv is a DataView-like object over the same. libSDL and libasound are MIRAGE's
+// M.mod.dv), those not yet written on the guest interface: they get an M whose u8 is a Proxy over the page
+// map and whose dv is a DataView-like object over the same. The others (x11.js) take M.guest (guest.js). libSDL and libasound are MIRAGE's
 // (sdl12.js, asound.js): the window is gl.js's framebuffer, the sound the emulated card.
 import { guestMemory } from './memory.js';
+import { pagedGuest } from './guest.js';
 import { gl as glTable, glu as gluTable, glut as glutTable } from './gl.js';
 import { asound } from './asound.js';
 import { sdl12 } from './sdl12.js';
@@ -38,8 +39,9 @@ export function prismM(lx, mem) {
   };
   const cstr = (p) => m.str(p);
   const intern = (bytes) => { const p = lx.alloc(bytes.length); m.write(p, Uint8Array.from(bytes)); return p; };
-  const rt = { calloc: (n, size) => lx.alloc(n * size), free: () => {}, malloc: (n) => lx.alloc(n) };
-  return { u8, cstr, rt, mod: { dv, cstr, intern } };
+  const guest = pagedGuest(lx, mem);
+  const rt = { calloc: guest.calloc, free: guest.free, malloc: guest.malloc };
+  return { u8, cstr, rt, mod: { dv, cstr, intern }, guest };
 }
 
 /**

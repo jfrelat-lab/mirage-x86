@@ -16,12 +16,11 @@
 //  - the few calls PRISM has not (XGetAtomName, XParseGeometry, the window manager's hints).
 import { HLE_BASE } from './elfso.js';
 import { guestMemory } from './memory.js';
+import { WAIT, answer } from './guest.js';
 
 const SIG = 'u'.repeat(12);                 // Xlib's calls take 32-bit integers and pointers, at most 12 (XGetWindowProperty)
 // libXext's names; everything else is libX11's.
 const XEXT = /^(XShm|Xext|XMissingExtension)/;
-// What PRISM's wait() answers, for a call that waits to return: it is made again (lx.BLOCK) once input comes.
-const WAIT = -0x424c4b;
 
 // The font directories of XFree86 3.3 a program finds by XLFD, as its server's default font path has them.
 const FONT_DIRS = ['/usr/X11R6/lib/X11/fonts/misc', '/usr/X11R6/lib/X11/fonts/75dpi'];
@@ -99,7 +98,6 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
     }
     return a.stubs.get(name);
   };
-  const BLOCK = lx.BLOCK;
 
   const own = {
     // The Display's name: $DISPLAY's when the program passes none.
@@ -133,8 +131,7 @@ export async function xlib(lx, mem, M, { keyboard = null, mouse = null, onFrame 
   const names = [...new Set([...Object.keys(prism), ...Object.keys(own)])].filter((n) => /^_?X/.test(n));
   const call = (name) => [SIG, (x, ...a) => {
     ctx = x;
-    const r = M.rt[name](...a);
-    return r === WAIT ? BLOCK : typeof r === 'number' ? r >>> 0 : undefined;
+    return answer(lx, M.rt[name](...a));
   }];
   const lib = (soname, links, pick) => ({ soname, links, dir: '/usr/X11R6/lib', fns: Object.fromEntries(names.filter(pick).map((n) => [n, call(n)])) });
   return {

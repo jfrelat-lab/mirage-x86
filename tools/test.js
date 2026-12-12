@@ -5376,6 +5376,41 @@ await (async () => { let got;
       call('XShmQueryExtension', d), pending, x.r32(ev) === call('XShmGetEventBase', d), X.libs.map((l) => `${l.dir}/${l.soname}`).join(',')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: Xlib in JavaScript as XFree86 3.3 lays it out: Display, Screen, Visual, the XImage functions, MIT-SHM', got, '0 true 3 1 true 320 true 1 1 true /usr/X11R6/lib/libX11.so.6,/usr/X11R6/lib/libXext.so.6'); })();
+// src/hle/guest.js, the guest interface of PRISM's modules over a process's pages: values and copies across a
+// page whose next frame is elsewhere (view() is null there, the bytes where the frames follow), a write to a page
+// of translated code telling the recompiler, freed memory given again zeroed; and callThen -- XIfEvent's
+// predicate, i386 code making a system call of its own, shown each queued event until it accepts one; with none
+// accepted the call waits and is made again when a key comes. Its stack is the caller's when it returns.
+await (async () => { let got;
+  try { const { xlib } = await import('../src/hle/x11.js'), { prismM } = await import('../src/hle/prism-gl.js'), { installHLE } = await import('../src/hle/index.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), cpu = mc.cpu;
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const M = prismM(lx, mc.mem), G = M.guest, keys = [], X = await xlib(lx, mc.mem, M, { keyboard: { pending: () => keys.length, next: () => keys.shift() || null } });
+    installHLE(lx, mc.mem, cpu, X.libs, {});
+    lx.alloc(1);                                              // the page table's frame, taken first
+    const p = lx.alloc(0x3000), a = lx.pages.get(p >>> 12), b = lx.pages.get((p >>> 12) + 1);
+    const follows = !!G.view(p, 0x1800); [a.frame, b.frame] = [b.frame, a.frame];
+    const edge = p + 0xffe; G.set32(edge, 0x11223344); G.setf64(edge + 8, -2.5); G.move(edge + 1, edge, 4);
+    const mem = [follows, G.view(p, 0x1800) === null, G.view(p, 0x1000)[0xffe], G.get32(edge).toString(16), [...G.copyIn(edge, 5)].map((v) => v.toString(16)).join(''), G.getf64(edge + 8)].join(' ');
+    let told = 0; const was = mc.mem.onCodeWrite; mc.mem.onCodeWrite = () => { told++; }; mc.mem.codePage[(p >>> 12) + 2] = 1;
+    G.set8(p + 0x2000, 1); G.copyOut(p + 0x1ff0, new Uint8Array(32)); G.fill(p, 16, 0); mc.mem.codePage[(p >>> 12) + 2] = 0; mc.mem.onCodeWrite = was;
+    const q = G.malloc(40); G.set32(q, 7); G.free(q); const heap = `${G.malloc(40) === q} ${G.get32(q)}`;
+    // The predicate: calls++ ; getpid ; return event->xkey.keycode == *(int *)arg.
+    const code = lx.alloc(0x1000), n = lx.alloc(64), ev = lx.alloc(96), d = M.rt.XOpenDisplay(0), le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+    G.copyOut(code, Uint8Array.from([0xff, 0x05, ...le(n), 0xb8, 20, 0, 0, 0, 0xcd, 0x80, 0x8b, 0x44, 0x24, 8, 0x8b, 0x4c, 0x24, 12, 0x8b, 0x40, 52, 0x3b, 0x01, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3]));
+    // XIfEvent(d, ev, pred, &want) through a stub the guest makes (entry), then [n+8] = ESP's change, [n+12] = 1, and a loop.
+    const stub = G.entry('XIfEvent', (...a) => M.rt.XIfEvent(...a)), main = code + 0x200;
+    G.copyOut(main, Uint8Array.from([0x89, 0xe6, 0x68, ...le(n + 4), 0x68, ...le(code), 0x68, ...le(ev), 0x68, ...le(d), 0xe8, ...le(stub - (main + 27)), 0x83, 0xc4, 16, 0x29, 0xe6, 0x89, 0x35, ...le(n + 8), 0xff, 0x05, ...le(n + 12), 0xeb, 0xfe]));
+    const put = (code) => { G.fill(ev, 96, 0); G.set32(ev, 2); G.set32(ev + 52, code); M.rt.XPutBackEvent(d, ev); };
+    const go = (want) => { G.set32(n, 0); G.set32(n + 4, want); G.set32(n + 8, 99); G.set32(n + 12, 0); cpu.eip = main; mc.blocked = false; for (let i = 0; i < 20 && !G.get32(n + 12) && !mc.blocked; i++) mc.runSlice(2000); };
+    const said = () => `${G.get32(n + 12)} ${G.get32(n)} ${G.get32(n + 8)} ${G.get32(ev + 52)} ${M.rt.XQLength(d)}`;
+    put(30); put(20); put(10); go(20); const taken = said();                       // 10 and 20 shown, 20 taken
+    go(38); const waits = `${mc.blocked} ${G.get32(n + 12)} ${M.rt.XQLength(d)}`;   // keycode 38 (a): not yet
+    keys.push({ down: true, scan: 0x1e }); mc.blocked = false; for (let i = 0; i < 20 && !G.get32(n + 12); i++) mc.runSlice(2000);
+    got = [mem, told, heap, taken, waits, said()].join(' | ');
+  } catch (e) { got = (e.stack || e.message).slice(0, 300); }
+  eq('hle: the guest interface over a process\'s pages, and XIfEvent calling the program\'s predicate', got,
+    'true true 68 22334444 4444332211 -2.5 | 2 | true 0 | 1 2 0 20 2 | true 0 2 | 1 5 0 38 2'); })();
 // ...and its input as XFree86's server sends it (xev's and xmodmap's output on it, tools/linux/x11-hle.mjs): keycodes
 // the scan code plus 8, Up (E0 48h) 98; the modifiers held before a key in its state, so XLookupString gives "A"
 // for Shift+a; a ButtonPress's state the buttons before it; XNextEvent waiting (lx.BLOCK) when nothing has come,
