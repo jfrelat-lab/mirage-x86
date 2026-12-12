@@ -34,7 +34,7 @@ import { homedir, tmpdir, platform, userInfo } from 'os';
 import { spawn, spawnSync } from 'child_process';
 import { createServer } from 'http';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { imageFrom, FORMS, RENAMED } from '../src/oasis-components.js';
+import { imageFrom, imagePath, imageName, RENAMED } from '../src/oasis-components.js';
 import { entryWords } from '../src/oasis-docker.js';
 import { xzDecompress } from '../src/xz.js';
 import { prismKey, prismName } from '../src/prism/layer.js';
@@ -51,22 +51,29 @@ const CACHE = process.env.OASIS_CACHE || join(homedir(), '.cache', 'oasis');
 let SERVE_ONLY = false, STATIC_ONLY = false;
 
 // ---- images ---------------------------------------------------------------------------------------
-let FROM = null;   // the form the command line asked for (--from=), else each image's binary
-function findImage(name, from = FROM, prefer = 'binary') {
+// An image by its name (linux/doom:prism, src/oasis-components.js's imagePath) or a manifest's path, its
+// `from` base's layers under its own and its { oasis } components laid (imageFrom).
+function readImage(name) {
   if (RENAMED[name]) { console.error(`oasis: ${name} is now ${RENAMED[name]}`); name = RENAMED[name]; }
-  const p = existsSync(name) && name.endsWith('.json') ? resolve(name) : join(IMAGES, name + '.json');
-  if (!existsSync(p)) throw new Error(`oasis: no image "${name}" (looked for ${relative(process.cwd(), p)})`);
+  const p = existsSync(name) && name.endsWith('.json') ? resolve(name) : join(IMAGES, imagePath(name));
+  if (!existsSync(p)) {
+    const dir = join(IMAGES, name.split(':')[0]), tags = existsSync(dir) && statSync(dir).isDirectory() ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort() : [];
+    throw new Error(tags.length && !name.includes(':') ? `oasis: ${name} is a repository of tags: ${tags.map((t) => `${name}:${t}`).join(', ')}` : `oasis: no image "${name}" (looked for ${relative(process.cwd(), p)})`);
+  }
   const m = JSON.parse(readFileSync(p, 'utf8'));
   if (m.oasis !== 1) throw new Error(`oasis: ${p} is not an OASIS v1 manifest`);
-  // { oasis } layers: the component's own; `binary` or `source`: the form wanted (src/oasis-components.js)
-  return { ...imageFrom({ ...m, name: m.name || name }, from, prefer), path: p };
+  return { m: { ...m, name: m.name || name }, p };
+}
+function findImage(name) {
+  const { m, p } = readImage(name);
+  return { ...imageFrom(m, (n) => readImage(n).m), path: p };
 }
 function listImages(dir = IMAGES, pre = '') {
   const out = [];
   for (const f of readdirSync(dir).sort()) {
     const p = join(dir, f);
     if (statSync(p).isDirectory()) out.push(...listImages(p, pre + f + '/'));
-    else if (f.endsWith('.json')) out.push(pre + f.slice(0, -5));
+    else if (f.endsWith('.json')) out.push(imageName(pre + f));
   }
   return out;
 }
@@ -332,21 +339,18 @@ async function linuxRoot(img) {
 }
 
 /**
- * An image's prism layers as the site publishes them, in each form it has: [{ l, key, out }], `out` the built
+ * An image's prism layers as the site publishes them: [{ l, key, out }], `out` the built
  * bundle, `key` what a page looks for (src/prism/layer.js). A layer with `src` is built with the image's tree.
  */
 export async function prismLayers(name) {
-  const raw = JSON.parse(readFileSync(findImage(name, null).path, 'utf8')), seen = new Map();
-  for (const form of FORMS.filter((k) => Array.isArray(raw[k])).concat(FORMS.some((k) => Array.isArray(raw[k])) ? [] : [null])) {
-    const img = findImage(name, form);
-    let root = null;
-    for (const [i, l] of img.layers.entries()) {
-      if (!l.prism) continue;
-      const below = img.layers.slice(0, i), key = await prismKey(l, readFileSync(local(l.prism)), below);
-      if (seen.has(key)) continue;
-      if (l.src && !root) root = await linuxRoot(img);
-      seen.set(key, { l, key, out: l.src ? root.files.get(l.to) : await prismBuild(l, null, below) });
-    }
+  const img = findImage(name), seen = new Map();
+  let root = null;
+  for (const [i, l] of img.layers.entries()) {
+    if (!l.prism) continue;
+    const below = img.layers.slice(0, i), key = await prismKey(l, readFileSync(local(l.prism)), below);
+    if (seen.has(key)) continue;
+    if (l.src && !root) root = await linuxRoot(img);
+    seen.set(key, { l, key, out: l.src ? root.files.get(l.to) : await prismBuild(l, null, below) });
   }
   return [...seen.values()];
 }
@@ -517,7 +521,7 @@ function serve(img, host, port = 0) {
       }
       if (u.pathname === '/oasis-image.json') {
         const want = u.searchParams.get('img');
-        try { return send(200, JSON.stringify({ ...(want ? { ...findImage(want, u.searchParams.get('from'), 'source'), name: want } : img), hostUser: hostUser() }), 'application/json'); } catch (e) { return send(404, e.message); }
+        try { return send(200, JSON.stringify({ ...(want ? { ...findImage(want), name: want } : img), hostUser: hostUser() }), 'application/json'); } catch (e) { return send(404, e.message); }
       }
       // A prism layer's bundle from the cache, under the key a page looks for, as the site publishes it.
       const layer = /^\/oasis\/layers\/(prism-[0-9a-f]{32})$/.exec(u.pathname);
@@ -603,11 +607,12 @@ async function window(img, page, host) {
 /** What a listing of the images needs, without their layers: the server's /oasis-images.json, and
  *  oasis/index.json for a static host, which cannot list a directory. */
 function imageIndex() {
-  return listImages().map((n) => { const m = findImage(n); return { name: n, title: m.title, world: m.world, year: m.year, author: m.author, thumb: m.thumb, output: m.output, caution: m.caution ? true : undefined, tags: m.tags, sound: m.sound, shelf: m.shelf }; });
+  // A repository's base ("listed": false) is no image of its own: its tags are, laid over it.
+  return listImages().map((n) => findImage(n)).filter((m) => m.listed !== false).map((m) => { const n = m.name; return { name: n, title: m.title, world: m.world, year: m.year, author: m.author, thumb: m.thumb, output: m.output, caution: m.caution ? true : undefined, tags: m.tags, sound: m.sound, shelf: m.shelf }; });
 }
 // A local title (oasis/images/<world>/local-*.json: commercial, kept off the site) is listed only in the
 // working copy's index; the committed one is written with --public, without them.
-const isLocal = (n) => /(^|\/)local-/.test(n);
+const isLocal = (n) => /(^|\/|:)local-/.test(n);
 const indexText = (pub = false) => JSON.stringify(imageIndex().filter((m) => !pub || !isLocal(m.name)), null, 2) + '\n';
 
 /** Whether every layer of `img` is in the cache and every `run` layer built: a test runs it without fetching or building. */
@@ -624,8 +629,7 @@ function ready(img) {
 export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, isLocal, dosDir, dockerLayer, ready };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, name, ...rest] = process.argv.slice(2);
-  FROM = (rest.find((a) => a.startsWith('--from=')) || '').slice(7) || null;   // run|pull|inspect --from=binary|source
-  const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user=') && !a.startsWith('--from='));
+  const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));
   try {
     if (cmd === 'list') for (const n of listImages()) { const m = findImage(n); console.log(`${n.padEnd(28)} ${m.world.padEnd(6)} ${m.title || ''}`); }
     else if (cmd === 'inspect') {

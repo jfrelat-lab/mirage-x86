@@ -8616,22 +8616,34 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: components -- oasis/node and oasis/python lay their own layers; an unknown one said so; the old names redirected', got,
     '[{"hle":"node","to":"/usr/local/bin/node"}] | [{"zip":"https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip","into":"/usr/local"},{"links":{"/usr/local/bin/python3":"/usr/local/python.wasm","/usr/local/bin/python":"python3"}}] | [{"hle":"node","to":"/bin/node"}] | oasis: no component "perl" (oasis/node, oasis/python:3.15) | linux/oasis-node | linux/oasis-python-3.15 | linux/oasis-python-3.15'); })();
-// An image's two forms over its shared layers (src/oasis-components.js's imageFrom): `binary` and `source`,
-// the one asked for (--from=, ?from=), else the one preferred where the image has it, else the one it has;
-// a form it lacks refused. A `prism` layer's `variant` is part of its key, and only a target's.
+// An image's tags (src/oasis-components.js): linux/doom:prism is oasis/images/linux/doom/prism.json; `from`
+// lays a base's layers -- its own base's first -- under the image's, and takes nothing else from it; a loop
+// is refused, and a page's loader (a promise) gives the same. The command line names a repository's tags
+// and leaves its base ("listed": false) out of the index. A `prism` layer's `variant` is part of its key.
 await (async () => { let got;
-  try { const { imageFrom } = await import('../src/oasis-components.js'), { prismKey, prismCompile } = await import('../src/prism/layer.js');
-    const img = { name: 't/x', layers: [{ oasis: 'oasis/node' }], binary: [{ file: 'b', to: '/b' }], source: [{ prism: 's.json', to: '/s' }] };
-    const one = (from, prefer) => { try { const r = imageFrom(img, from, prefer); return `${r.from}:${r.layers.map((l) => l.to).join(',')}:${'binary' in r || 'source' in r}`; } catch (e) { return e.message; } };
-    const plain = imageFrom({ layers: [{ file: 'a', to: '/a' }] });
-    let lacks = ''; try { imageFrom({ name: 't/y', binary: [] }, 'source'); } catch (e) { lacks = e.message; }
+  try { const { imageFrom, imagePath, imageName } = await import('../src/oasis-components.js'), { prismKey, prismCompile } = await import('../src/prism/layer.js');
+    const M = { 't/r:base': { oasis: 1, listed: false, layers: [{ file: 'a', to: '/a' }] }, 't/r:mid': { oasis: 1, from: 't/r:base', layers: [{ oasis: 'oasis/node' }], entry: { run: '/m' }, machine: { mem: 9 } },
+      't/r:x': { oasis: 1, from: 't/r:mid', layers: [{ file: 'b', to: '/b' }] }, 't/l:a': { oasis: 1, from: 't/l:b' }, 't/l:b': { oasis: 1, from: 't/l:a' } };
+    const load = (n) => M[n], one = (n, f = load) => { try { const r = imageFrom({ ...M[n], name: n }, f); return `${r.layers.map((l) => l.to).join(',')}:${!!r.entry}:${!!r.machine}`; } catch (e) { return e.message; } };
+    const page = await imageFrom({ ...M['t/r:x'], name: 't/r:x' }, async (n) => M[n]);
+    const fsm = await import('fs'), os = await import('os'), path = await import('path'), { spawnSync } = await import('child_process');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-tags-')), dir = path.join(tmp, 'oasis/images/t');
+    fsm.mkdirSync(path.join(dir, 'r'), { recursive: true });
+    for (const n of ['t/r:base', 't/r:mid', 't/r:x']) fsm.writeFileSync(path.join(tmp, 'oasis/images', imagePath(n)), JSON.stringify({ ...M[n], title: n, world: 't' }));
+    const root = path.join(path.dirname((await import('url')).fileURLToPath(import.meta.url)), '..');
+    const cli = (...a) => { const r = spawnSync(process.execPath, ['tools/oasis.mjs', ...a], { cwd: root, env: { ...process.env, OASIS_IMAGES: tmp }, encoding: 'utf8' }); return (r.stdout + r.stderr).trim(); };
+    const repo = cli('inspect', 't/r').split('\n').pop(), list = cli('list').split('\n').map((l) => l.split(/\s+/)[0]).join(','), x = JSON.parse(cli('inspect', 't/r:x').split('\n}')[0] + '}');
+    cli('index'); const index = JSON.parse(fsm.readFileSync(path.join(tmp, 'oasis/index.json'), 'utf8')).map((m) => m.name).join(',');
+    fsm.rmSync(tmp, { recursive: true, force: true });
     const src = new TextEncoder().encode('{}'), k = (v) => prismKey({ prism: 't.json', to: '/t', ...(v ? { variant: v } : {}) }, src);
     const keys = new Set([await k(), await k('a'), await k('b')]).size;
     let cv = ''; try { await prismCompile({ prism: 'x.c', to: '/x', variant: 'a' }, src); } catch (e) { cv = e.message; }
-    got = [one(), one(null, 'source'), one('binary', 'source'), one('other'), `${plain.from}:${plain.layers.length}`, lacks, keys, cv].join(' | ');
-  } catch (e) { got = e.message.slice(0, 80); }
-  eq('oasis: an image\'s binary and source forms, the one asked for or preferred; a prism layer\'s variant in its key', got,
-    'binary:/usr/local/bin/node,/b:false | source:/usr/local/bin/node,/s:false | binary:/usr/local/bin/node,/b:false | oasis: no form "other" (binary, source) | undefined:1 | oasis: t/y has no source form (it has binary) | 3 | oasis: x.c: a variant is a PRISM target\'s (.json)');
+    got = [imagePath('linux/doom:prism'), imagePath('linux/doom-1994'), imageName('linux/doom/prism.json'), imageName('linux/doom-1994'), one('t/r:x'), one('t/r:mid'), one('t/l:a'), one('t/r:x', null),
+      page.layers.map((l) => l.to).join(','), repo, list, x.layers.map((l) => l.to).join(','), index, keys, cv].join(' | ');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('oasis: an image\'s tags, laid over their base\'s layers and nothing else of it; a prism layer\'s variant in its key', got,
+    'linux/doom/prism.json | linux/doom-1994.json | linux/doom:prism | linux/doom-1994 | /a,/usr/local/bin/node,/b:false:false | /a,/usr/local/bin/node:true:true | oasis: t/l:b is from t/l:a, which is from it | oasis: t/r:x is from t/r:mid, and nothing here loads it'
+    + ' | /a,/usr/local/bin/node,/b | oasis: t/r is a repository of tags: t/r:base, t/r:mid, t/r:x | t/r:base,t/r:mid,t/r:x | /a,/usr/local/bin/node,/b | t/r:mid,t/r:x | 3 | oasis: x.c: a variant is a PRISM target\'s (.json)');
 })();
 // A `prism` layer with `src` compiles a target from the sources the image's layers below it laid (the tree's
 // directory, in place of the target's `dir`), as a Dockerfile's RUN would: the bundle runs, its key covers the
@@ -8643,12 +8655,12 @@ await (async () => { let got;
     fsm.mkdirSync(path.join(tree, 'usr/src/hi'), { recursive: true });
     fsm.writeFileSync(path.join(tree, 'usr/src/hi/hi.c'), `#include <stdio.h>\nint main(void) { puts("hi from the tree ${process.pid}"); return 0; }\n`);
     fsm.writeFileSync(path.join(tmp, 't.json'), JSON.stringify({ name: 'hi', dir: 'corpus/none', units: { glob: '*.c' }, env: ['stdio'] }));
-    const man = (src) => { const f = path.join(tmp, `m-${src.length}.json`); fsm.writeFileSync(f, JSON.stringify({ oasis: 1, world: 'linux', layers: [{ dir: tree }], source: [{ prism: path.join(tmp, 't.json'), src, to: '/usr/bin/hi' }] })); return f; };
-    const exe = (await o.linuxRoot(o.findImage(man('/usr/src/hi'), 'source'))).files.get('/usr/bin/hi');
+    const man = (src) => { const f = path.join(tmp, `m-${src.length}.json`); fsm.writeFileSync(f, JSON.stringify({ oasis: 1, world: 'linux', layers: [{ dir: tree }, { prism: path.join(tmp, 't.json'), src, to: '/usr/bin/hi' }] })); return f; };
+    const exe = (await o.linuxRoot(o.findImage(man('/usr/src/hi')))).files.get('/usr/bin/hi');
     const r = spawnSync(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'run', exe], { cwd: path.join(path.dirname((await import('url')).fileURLToPath(import.meta.url)), '..', 'vendor', 'prism'), encoding: 'utf8' });
     const l = { prism: 't.json', src: '/s', to: '/x' }, b = new TextEncoder().encode('{}');
     const keys = new Set([await prismKey(l, b, [{ dir: 'a' }]), await prismKey(l, b, [{ dir: 'b' }]), await prismKey({ ...l, src: undefined }, b, [{ dir: 'a' }]), await prismKey({ ...l, src: undefined }, b, [{ dir: 'b' }])]).size;
-    let none = ''; try { await o.linuxRoot(o.findImage(man('/usr/src/none'), 'source')); } catch (e) { none = e.message; }
+    let none = ''; try { await o.linuxRoot(o.findImage(man('/usr/src/none'))); } catch (e) { none = e.message; }
     fsm.rmSync(tmp, { recursive: true, force: true });
     got = [r.stdout.trim() === `hi from the tree ${process.pid}` ? 'ran' : (r.stdout + r.stderr).slice(0, 120), keys, none].join(' | ');
   } catch (e) { got = e.message.slice(0, 120); }

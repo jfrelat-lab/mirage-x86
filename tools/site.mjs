@@ -82,9 +82,9 @@ async function build() {
   // OASIS's `prism` layers, built and published under their keys as a registry holds Docker's layers
   // (src/prism/layer.js): a page takes the bundle instead of compiling it, and its source goes beside it
   // (the key is computed from it; a page compiles it where the bundle is gone).
-  const { prismLayers } = await import('./oasis.mjs');
+  const { prismLayers } = await import('./oasis.mjs'), { imageName } = await import('../src/oasis-components.js');
   for (const img of files.filter((f) => /^oasis\/images\/.+\.json$/.test(f))) {
-    for (const { l, key, out } of await prismLayers(img.slice('oasis/images/'.length, -'.json'.length))) {   // each form's
+    for (const { l, key, out } of await prismLayers(imageName(img.slice('oasis/images/'.length)))) {
       const source = readFileSync(existsSync(join(HUB, l.prism)) ? join(HUB, l.prism) : join(ROOT, l.prism)), bundle = readFileSync(out);
       if (bundle.length > MAX) throw new Error(`site: ${l.prism}'s bundle is ${bundle.length} bytes, over ${MAX}`);
       write(`oasis/layers/${key}`, bundle);

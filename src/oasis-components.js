@@ -32,21 +32,36 @@ export function withComponents(layers) {
 }
 
 /**
- * An image in one of its forms. An image may carry its program twice, over the same `layers`: `binary`, the
- * layers of the program as it was released (a period build, a package), and `source`, the layers that make it
- * from its source (a `prism` layer: PRISM compiles it). `from` names the form wanted; without one, `prefer`
- * is taken where the image has it (a page prefers the source, the command line the binary), else the form
- * it has. The image comes back with its layers in one list, `from` the form taken and `forms` those it has.
+ * An image's name and its manifest: `world/name` is oasis/images/world/name.json; a repository of tags is a
+ * directory, `world/repo:tag` its oasis/images/world/repo/tag.json (linux/doom:prism, linux/doom:gcc-1997),
+ * as Docker names an image's variants. imageName is the other way, from the path under oasis/images.
  */
-export const FORMS = ['binary', 'source'];
-export function imageFrom(img, from = null, prefer = 'binary') {
-  const forms = FORMS.filter((k) => Array.isArray(img[k]));
-  if (from && !FORMS.includes(from)) throw new Error(`oasis: no form "${from}" (${FORMS.join(', ')})`);
-  if (from && !forms.includes(from)) throw new Error(`oasis: ${img.name || 'this image'} has no ${from} form${forms.length ? ` (it has ${forms.join(', ')})` : ''}`);
-  const pick = from || (forms.includes(prefer) ? prefer : forms[0]) || null;
-  const { binary, source, ...rest } = img;
-  return { ...rest, layers: withComponents([...(img.layers || []), ...(pick ? img[pick] : [])]), ...(pick ? { from: pick, forms } : {}) };
+export const imagePath = (name) => { const [n, tag] = String(name).split(':'); return tag ? `${n}/${tag}.json` : `${n}.json`; };
+export function imageName(rel) {
+  const p = String(rel).replace(/\.json$/, '').split('/');
+  return p.length === 3 ? `${p[0]}/${p[1]}:${p[2]}` : p.join('/');
+}
+
+/**
+ * An image with its base's layers under its own: `from` names another image (a repository's base, "listed":
+ * false, no entry: the layers its tags share), whose layers -- its own `from`'s first -- are laid first.
+ * Nothing else is taken from the base: the image says its own entry, machine and title. `load(name)` gives a
+ * manifest, or a promise of one (a page fetches it); the image comes back the same way, its components laid.
+ */
+export function imageFrom(img, load = null, seen = []) {
+  const done = (base) => ({ ...img, layers: withComponents([...(base ? base.layers : []), ...(img.layers || [])]) });
+  if (!img.from) return done(null);
+  const name = img.name || 'this image';
+  if (!load) throw new Error(`oasis: ${name} is from ${img.from}, and nothing here loads it`);
+  if ([img.name, ...seen].includes(img.from)) throw new Error(`oasis: ${name} is from ${img.from}, which is from it`);
+  const go = (m) => {
+    if (!m || m.oasis !== 1) throw new Error(`oasis: ${name} is from ${img.from}, not an OASIS v1 manifest`);
+    const r = imageFrom({ ...m, name: img.from }, load, [...seen, img.name]);
+    return r instanceof Promise ? r.then(done) : done(r);
+  };
+  const b = load(img.from);
+  return b instanceof Promise ? b.then(go) : go(b);
 }
 
 /** Images renamed: the old name -> the new, so a link or a command made before still finds it. */
-export const RENAMED = { 'linux/node-hle': 'linux/oasis-node', 'linux/python-wasi': 'linux/oasis-python-3.15', 'linux/oasis-python': 'linux/oasis-python-3.15' };
+export const RENAMED = { 'linux/node-hle': 'linux/oasis-node', 'linux/python-wasi': 'linux/oasis-python-3.15', 'linux/oasis-python': 'linux/oasis-python-3.15', 'linux/doom-twin': 'linux/doom:prism', 'linux/freeciv': 'linux/freeciv:prism' };
