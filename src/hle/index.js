@@ -113,7 +113,7 @@ function hleContext(lx, mem, cpu, table, backend, m) {
     },
     // The entry point of a function by name, where the program can call it: glXGetProcAddress.
     entry: (name) => (byName.has(name) && x.entries ? x.entries(byName.get(name)) : 0),
-    // A function's id, for code made here that traps into it (sdl12.js's audio and thread loops).
+    // A function's id, for code made here that traps into it (sdl-common.js's audio and thread loops).
     idOf: (name) => byName.get(name),
   };
   ctx = { until: new Map() };

@@ -5487,12 +5487,15 @@ await (async () => { let got;
       lib('libGL.so.1').glPixelTransferf[0], lib('libGLU.so.1').gluProject[0], lib('libGLU.so.1').gluPickMatrix[0], lib('libGLU.so.1').gluQuadricOrientation[0], x.str(call('glXGetClientString', 0, 2))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq("hle: Blender's X and GL calls beyond DOOM's: stand-ins ld.so binds, no XInput, glXGetProcAddressARB's stubs, GL_RED_BITS", got, 'true 0 0 0 0 true 0 0 8 uf dddpppppp ddddp pu 1.1'); })();
+// MIRAGE's libSDL-1.2 (src/hle/sdl12.js, PRISM's SDL on the machine's memory) for a test's machine: its functions,
+// an OpenGL window's framebuffer a stand-in.
+const sdlOf = async (lx, mc, opts) => { const { sdl12 } = await import('../src/hle/sdl12.js'), { prismM } = await import('../src/hle/prism-gl.js'); const M = prismM(lx, mc.mem); M.gl = { resize() {} }; return sdl12(lx, mc.mem, M, opts); };
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to
 // "", not a string (it returned the JavaScript string itself).
 await (async () => { let got;
-  try { const { asound } = await import('../src/hle/asound.js'), { sdl12 } = await import('../src/hle/sdl12.js'), { guestMemory } = await import('../src/hle/memory.js');
+  try { const { asound } = await import('../src/hle/asound.js'), { guestMemory } = await import('../src/hle/memory.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
     lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
     const x = { ...guestMemory(lx, mc.mem), lx }, f = asound().fns, pp = lx.alloc(4), buf = lx.alloc(32);
@@ -5503,7 +5506,7 @@ await (async () => { let got;
     f.snd_pcm_set_params[1](x, h, 14, 3, 1, 8000, 1, 500000);
     const fv = new DataView(new ArrayBuffer(8)); fv.setFloat32(0, 0.5, true); fv.setFloat32(4, -2, true); x.write(buf, new Uint8Array(fv.buffer));
     const nf = f.snd_pcm_writei[1](x, h, buf, 2), sf = mc.dsp.drain().samples.join(',');
-    const e = sdl12().fns.SDL_GetError[1](x);
+    const e = (await sdlOf(lx, mc)).fns.SDL_GetError[1](x);
     got = [open, h !== 0, set, card, n16, s16, nf, sf, typeof e, x.r8(e)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: libasound plays S16 and float frames on the /dev/dsp card; SDL_GetError is a pointer to ""', got, '0 true 0 22050/16/2 2 1000,-1000,32767,-32768 2 16384,16384,-32767,-32767 number 0'); })();
@@ -5511,14 +5514,14 @@ await (async () => { let got;
 // E0, Return; the unicode only once SDL_EnableUNICODE(1), as SDL fills it -- SuperTuxKart's key map includes it), mouse moves and buttons as SDL events and in SDL_GetMouseState, no joystick, a semaphore's count;
 // and libGLU's gluBuild2DMipmaps goes to the backend with the program's pointer as it is.
 await (async () => { let got;
-  try { const { sdl12 } = await import('../src/hle/sdl12.js'), { glu } = await import('../src/hle/gl.js'), { guestMemory } = await import('../src/hle/memory.js');
+  try { const { glu } = await import('../src/hle/gl.js'), { guestMemory } = await import('../src/hle/memory.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
     lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
     const events = [{ type: 'keydown', scancode: 0x1e }, { type: 'keydown', scancode: 0x48, e0: true }, { type: 'keyup', scancode: 0x1c },
       { type: 'mousemove', x: 100, y: 50 }, { type: 'mousedown', button: 1, x: 110, y: 60 }], gls = [];
     const x = { ...guestMemory(lx, mc.mem), lx, backend: { nextEvent: () => events.shift() || null, gl: (n, a) => { gls.push([n, a]); return 0; } } };
-    const f = sdl12().fns, ev = lx.alloc(24), out = [];
-    for (let i = 0; i < 5; i++) { f.SDL_PollEvent[1](x, ev); out.push([x.r8(ev), x.r8(ev) <= 3 ? x.r32(ev + 8) : x.r8(ev) === 4 ? `${x.r16(ev + 4)},${x.r16(ev + 6)},${x.r16(ev + 8)}` : `${x.r8(ev + 2)},${x.r16(ev + 4)}`].join(':')); if (i === 0) out.push(`u${x.r16(ev + 16)}`); }
+    const f = (await sdlOf(lx, mc)).fns, ev = lx.alloc(24), out = [];
+    for (let i = 0; i < 6; i++) { f.SDL_PollEvent[1](x, ev); out.push([x.r8(ev), x.r8(ev) <= 3 ? x.r32(ev + 8) : x.r8(ev) === 4 ? `${x.r16(ev + 4)},${x.r16(ev + 6)},${x.r16(ev + 8)}` : `${x.r8(ev + 2)},${x.r16(ev + 4)}`].join(':')); if (i === 0) out.push(`u${x.r16(ev + 16)}`); }
     events.push({ type: 'keydown', scancode: 0x1e }); f.SDL_EnableUNICODE[1](x, 1); f.SDL_PollEvent[1](x, ev); out.push(`U${x.r16(ev + 16)}`);
     const px = lx.alloc(8), buttons = f.SDL_GetMouseState[1](x, px, px + 4), sem = f.SDL_CreateSemaphore[1](x, 1);
     f.SDL_SemWait[1](x, sem); f.SDL_SemPost[1](x, sem); f.SDL_SemPost[1](x, sem);
@@ -5526,37 +5529,61 @@ await (async () => { let got;
     got = [...out, buttons, x.r32(px), x.r32(px + 4), f.SDL_NumJoysticks[1](x), f.SDL_SemValue[1](x, sem), gls[0][0], gls[0][1].join(',')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: libSDL for a game -- keys as SDLK, mouse events and state, no joystick, semaphores; gluBuild2DMipmaps', got,
-    '2:97 u0 2:273 3:13 4:100,50,100 5:1,110 U97 1 110 60 0 2 gluBuild2DMipmaps 3553,3,64,32,6407,5121,4660'); })();
+    '2:97 u0 2:273 3:13 4:100,50,100 4:110,60,10 5:1,110 U97 1 110 60 0 2 gluBuild2DMipmaps 3553,3,64,32,6407,5121,4660'); })();
 // ...and for SuperTuxKart 0.6: a WAV file read through SDL_RWFromFile and SDL_LoadWAV_RW (its spec: 22050 Hz,
 // AUDIO_S16LSB, mono, its data), an event it pushes itself coming back first, a key's name, a timer's wait (due
 // after its interval, ended by a callback's 0), and libglut's solid cube as six quads with their normals.
 await (async () => { let got;
-  try { const { sdl12 } = await import('../src/hle/sdl12.js'), { glut } = await import('../src/hle/gl.js'), { guestMemory } = await import('../src/hle/memory.js');
+  try { const { glut } = await import('../src/hle/gl.js'), { guestMemory } = await import('../src/hle/memory.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
     lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
     const wav = new Uint8Array(48), dv = new DataView(wav.buffer), tag = (o, t) => [...t].forEach((c, i) => { wav[o + i] = c.charCodeAt(0); });
     tag(0, 'RIFF'); dv.setUint32(4, 40, true); tag(8, 'WAVE'); tag(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
     dv.setUint32(24, 22050, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); tag(36, 'data'); dv.setUint32(40, 4, true); dv.setUint16(44, 0x1234, true); dv.setUint16(46, 0xfedc, true);
     lx.addFile('/root/beep.wav', wav); lx.cwd = '/root';
-    const gls = [], x = { ...guestMemory(lx, mc.mem), lx, backend: { nextEvent: () => ({ type: 'keydown', scancode: 0x1c }), gl: (n, a) => { gls.push(n === 'glNormal3f' ? `N${a.join(',')}` : n); return 0; } } };
-    const f = sdl12().fns, str = (t) => { const b = new TextEncoder().encode(t + '\0'), p = lx.alloc(b.length); x.write(p, b); return p; };
+    const gls = [], x = { idOf: () => 0, waitUntil: (t) => Math.round((t - lx.mono()) * 1000), ...guestMemory(lx, mc.mem), lx, backend: { nextEvent: () => ({ type: 'keydown', scancode: 0x1c }), gl: (n, a) => { gls.push(n === 'glNormal3f' ? `N${a.join(',')}` : n); return 0; } } };
+    const f = (await sdlOf(lx, mc)).fns, str = (t) => { const b = new TextEncoder().encode(t + '\0'), p = lx.alloc(b.length); x.write(p, b); return p; };
     const rw = f.SDL_RWFromFile[1](x, str('beep.wav'), str('rb')), spec = lx.alloc(24), pb = lx.alloc(4), pl = lx.alloc(4);
     const r = f.SDL_LoadWAV_RW[1](x, rw, 1, spec, pb, pl);
     const wavInfo = [r === spec, x.r32(spec), x.r16(spec + 4).toString(16), x.r8(spec + 6), x.r32(pl), x.r16(x.r32(pb)).toString(16), f.SDL_RWFromFile[1](x, str('none.wav'), str('rb'))].join('/');
     const ev = lx.alloc(24); x.write(ev, new Uint8Array(24)); x.w8(ev, 24); x.w32(ev + 4, 77); f.SDL_PushEvent[1](x, ev);
     const back = lx.alloc(24); f.SDL_PollEvent[1](x, back); const pushed = `${x.r8(back)}:${x.r32(back + 4)}`; f.SDL_PollEvent[1](x, back);
     const name = x.str(f.SDL_GetKeyName[1](x, 273)), after = x.r8(back);
-    const timer = lx.alloc(8); x.w32(timer, 50);
-    const st = sdl12(); const g = st.fns; g.SDL_AddTimer && 0;
-    const fns2 = st.fns; st.state.timers.set(timer, { due: lx.mono() + 0.05, removed: false });
-    let w1 = fns2.SDL_mirage_timer[1]({ ...x, waitUntil: (t) => `wait${Math.round((t - lx.mono()) * 1000)}` }, timer);
-    x.w32(timer, 0); const w2 = fns2.SDL_mirage_timer[1](x, timer);
+    const timer = f.SDL_AddTimer[1](x, 50, 0x1000, 0), w1 = `wait${f.SDL_mirage_timer[1](x, timer)}`;
+    x.w32(timer, 0); const w2 = f.SDL_mirage_timer[1](x, timer);
     glut().fns.glutSolidCube[1](x, 2);
     const cube = [gls.filter((n) => n === 'glBegin').length, gls.filter((n) => n === 'glVertex3f').length, gls[1]].join('/');
     got = [wavInfo, pushed, after, name, w1, w2, cube].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: SDL for SuperTuxKart -- a WAV through RWops, a pushed event first, key names, a timer; libglut\'s cube', got,
     'true/22050/8010/1/4/1234/0 24:77 2 up wait50 1 6/24/N0,0,-1'); })();
+// A program that draws its own pixels (src/hle/sdl12.js onFrame): an 8-bit surface through its palette, shown at
+// SDL_Flip and again when the palette changes; a 32-bit one as an X server's, red in bits 16-23, and SDL_MapRGB's
+// values so; a 16-bit one 5-6-5. A mutex another thread holds is waited for, its owner may take it twice; a
+// semaphore's wait with a time ends with it; SDL_SetError writes as printf does, from the caller's stack.
+await (async () => { let got;
+  try { const { guestMemory } = await import('../src/hle/memory.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const modes = [], shown = [], x = { ...guestMemory(lx, mc.mem), lx, cpu: mc.cpu, waitUntil: () => -7, backend: { setVideoMode: (...a) => modes.push(a.join('/')) } };
+    const f = (await sdlOf(lx, mc, { onFrame: (p) => shown.push(p) })).fns, call = (n, ...a) => f[n][1](x, ...a), at = (p, i) => [...p.rgba.subarray(4 * i, 4 * i + 4)].join(',');
+    const s8 = call('SDL_SetVideoMode', 320, 200, 8, 0), px = x.r32(s8 + 20), colors = lx.alloc(16);
+    x.write(colors, Uint8Array.of(10, 20, 30, 0)); call('SDL_SetColors', s8, colors, 7, 1);
+    x.w8(px + 321, 7); call('SDL_Flip', s8); const a = at(shown.at(-1), 321);
+    x.write(colors, Uint8Array.of(1, 2, 3, 0)); call('SDL_SetColors', s8, colors, 7, 1); const b = at(shown.at(-1), 321);
+    const s32 = call('SDL_SetVideoMode', 64, 48, 32, 0), rgb = call('SDL_MapRGB', x.r32(s32 + 4), 0x11, 0x22, 0x33);
+    call('SDL_FillRect', s32, 0, rgb); call('SDL_UpdateRect', s32, 0, 0, 0, 0); const c = at(shown.at(-1), 5);
+    const s16 = call('SDL_SetVideoMode', 64, 48, 16, 0); call('SDL_FillRect', s16, 0, 0xf800); call('SDL_UpdateRects', s16, 0, 0); const d = at(shown.at(-1), 5);
+    const m = call('SDL_CreateMutex'), me = lx.pid, locks = [call('SDL_mutexP', m), call('SDL_mutexP', m)];
+    lx.pid = 999; locks.push(call('SDL_mutexP', m) | 0); lx.pid = me; call('SDL_mutexV', m); call('SDL_mutexV', m); lx.pid = 999; locks.push(call('SDL_mutexP', m)); lx.pid = me;
+    const sem = call('SDL_CreateSemaphore', 0), waits = [call('SDL_SemTryWait', sem), call('SDL_SemWaitTimeout', sem, 20) | 0]; mc.cpu.cycles += 1e8; waits.push(call('SDL_SemWaitTimeout', sem, 20) | 0);
+    const str = (t) => { const z = new TextEncoder().encode(t + '\0'), p = lx.alloc(z.length); x.write(p, z); return p; }, sp = mc.cpu.reg[4], fmt = str('%s: %d, %.2f');
+    mc.cpu.reg[4] = lx.alloc(64); const st = mc.cpu.reg[4]; x.w32(st + 4, fmt); x.w32(st + 8, str('file')); x.w32(st + 12, -3); const fl = new DataView(new ArrayBuffer(8)); fl.setFloat64(0, 1.5, true); x.write(st + 16, new Uint8Array(fl.buffer));
+    call('SDL_SetError', fmt); mc.cpu.reg[4] = sp;
+    got = [modes[0], a, b, rgb.toString(16), c, d, locks.join(), waits.join(), x.str(call('SDL_GetError'))].join(' | ');
+  } catch (e) { got = e.stack.slice(0, 200); }
+  eq('hle: libSDL for a program that draws its own pixels; mutexes between threads, a timed wait, SDL_SetError', got,
+    '320/200/false | 30,20,10,255 | 3,2,1,255 | 112233 | 51,34,17,255 | 0,0,255,255 | 0,0,-7,0 | 1,-7,-1 | file: -3, 1.50'); })();
 // MIRAGE-WIN32 (src/win32): tools/win32/pebwalk.asm finds ExitProcess as Crinkler's header finds what it
 // imports -- fs:[30h] to the PEB, its loader data, the load-order list (exe, ntdll, kernel32), kernel32's
 // export directory -- and calls it with 42; the loader has bound its import of lz32.dll's ordinal 4.
@@ -8190,10 +8217,10 @@ await (async () => { let got;
     const freed = wm.waveOutUnprepareHeader[1](x, x.r32(ph), hdr, 32);
     const wave = [x.r32(mmt + 4), w.samples.length, w.samples.every((v) => v === 1000), busy, freed].join(' ');
     // SDL: a callback of x86 (mov edi,[esp+8]; mov ecx,[esp+12]; shr ecx,1; mov ax,1234h; rep stosw; ret)
-    const { sdl12 } = await import('../src/hle/sdl12.js'), { hleDispatch } = await import('../src/hle/index.js');
+    const { hleDispatch } = await import('../src/hle/index.js');
     const mc2 = new Machine({ memSize: 16 << 20, cpu: '686' }), lx2 = installLinux(mc2);
     lx2.load(Uint8Array.from('7f454c4601010100000000000000000002000300010000005480040834000000000000000000000034002000010000000000000001000000000000000080040800800408790000007d1000000700000000100000a17980040885c074f789c3b801000000cd80c705798004082a000000b80100000031dbcd80'.match(/../g), (v) => parseInt(v, 16)), ['/THREAD']);
-    const lib = sdl12(), x2 = hleDispatch(lx2, mc2.mem, mc2.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+    const lib = await sdlOf(lx2, mc2), x2 = hleDispatch(lx2, mc2.mem, mc2.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
     const cb = x2.alloc(32), spec = x2.alloc(24);
     x2.write(cb, Uint8Array.of(0x8b, 0x7c, 0x24, 0x08, 0x8b, 0x4c, 0x24, 0x0c, 0xd1, 0xe9, 0x66, 0xb8, 0x34, 0x12, 0xf3, 0x66, 0xab, 0xc3));
     x2.w32(spec, 22050); x2.w16(spec + 4, 0x8010); x2.w8(spec + 6, 1); x2.w16(spec + 8, 256); x2.w32(spec + 16, cb);

@@ -73,14 +73,15 @@ if (process.env.MIRAGE_LXHLE) {
   const { gl, glu, glut } = await import('../../src/hle/gl.js');
   const { asound } = await import('../../src/hle/asound.js');
   const { fxmesa, glide } = await import('../../src/hle/fxmesa.js');
-  const pick = { sdl12, gl, glu, glut, asound, fxmesa: () => fxmesa(gl()), glide };
+  const { prismM } = await import('../../src/hle/prism-gl.js');
+  const M = prismM(lx, mc.mem); M.gl = { resize() {} };                    // an OpenGL window of SDL's, on the recorder
+  const pick = { sdl12: () => sdl12(lx, mc.mem, M, { onFrame: (f) => { lx.xframe = f; hleTrace.swap(); } }), gl, glu, glut, asound, fxmesa: () => fxmesa(gl()), glide };
   hleTrace = traceBackend();
-  const libs = process.env.MIRAGE_LXHLE.split(',').map((n) => pick[n] && pick[n]()).filter(Boolean);
+  const libs = (await Promise.all(process.env.MIRAGE_LXHLE.split(',').map((n) => pick[n] && pick[n]()))).filter(Boolean);
   // x11: libX11.so.6 and libXext.so.6 on PRISM's Xlib (src/hle/x11.js), not recorded: the program's own X
   // window with no server; the last frame it put is MIRAGE_LXSHOT's picture.
   if (process.env.MIRAGE_LXHLE.split(',').includes('x11')) {
     const { xlib } = await import('../../src/hle/x11.js');
-    const { prismM } = await import('../../src/hle/prism-gl.js');
     const X = await xlib(lx, mc.mem, prismM(lx, mc.mem), { onFrame: (f) => { lx.xframe = f; } });
     libs.push(...X.libs);
   }

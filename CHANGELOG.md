@@ -10,6 +10,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - POSIX timers reach Linux programs, even in a loop without system calls (PHP's `max_execution_time`).
 - An OASIS image can come in tags over a shared base: `linux/doom:gcc-1997` and `linux/doom:prism`.
 - Programs compiled by PRISM open X's core fonts (Abuse).
+- OASIS's libSDL 1.2 runs Linux programs that draw their own pixels, not only OpenGL ones.
 
 ## 2026-12-10
 

@@ -2,8 +2,8 @@
 // vendor/prism submodule: one OpenGL for both projects, ROADMAP O9), drawn by gl.js's WebGL2
 // rasteriser, on MIRAGE's paged guest memory. PRISM's environment modules read a flat memory (M.u8[p],
 // M.mod.dv), those not yet written on the guest interface: they get an M whose u8 is a Proxy over the page
-// map and whose dv is a DataView-like object over the same. The others (x11.js) take M.guest (guest.js). libSDL and libasound are MIRAGE's
-// (sdl12.js, asound.js): the window is gl.js's framebuffer, the sound the emulated card.
+// map and whose dv is a DataView-like object over the same. The others (x11.js, sdl12.js) take M.guest (guest.js).
+// libasound is MIRAGE's (asound.js), the sound the emulated card.
 import { guestMemory } from './memory.js';
 import { pagedGuest } from './guest.js';
 import { gl as glTable, glu as gluTable, glut as glutTable } from './gl.js';
@@ -75,8 +75,8 @@ export function prismEntries(M, table) {
 /**
  * The libraries an image's `machine.hle` names (sdl12, gl, glu, asound) for linuxrun.js: libGL.so.1 and
  * libGLU.so.1 whose entry points hand their raw arguments (pointers as guest addresses) to PRISM's
- * gl.js and glu.js, libSDL-1.2.so.0 whose OpenGL window is gl.js's framebuffer, libasound.so.2.
- * `frame()` gives the last picture SDL_GL_SwapBuffers presented (an ImageBitmap), or null, and lets the next swap go.
+ * gl.js and glu.js, libSDL-1.2.so.0 (sdl12.js) whose OpenGL window is gl.js's framebuffer, libasound.so.2.
+ * `frame()` gives the last picture SDL_GL_SwapBuffers or SDL_Flip presented (an ImageBitmap), or null, and lets the next swap go.
  * `extensions`: those of PRISM's optional ones glGetString(GL_EXTENSIONS) names besides its own.
  * "x11": libX11.so.6 and libXext.so.6 (src/hle/x11.js), an X program's window with no X server; its frames
  * are `frame()`'s too, its keys `backend.xkeys` (PC scan codes). "glx" (after "x11"): libGL.so.1 with GLX, its
@@ -86,14 +86,14 @@ export function prismEntries(M, table) {
  */
 export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'asound'], { extensions = [] } = {}) {
   const M = prismM(lx, mem);
-  // Xlib alone (machine.hle ["x11"]: an X program with no X server) needs no WebGL.
-  const onlyX = names.every((n) => n === 'x11' || n === 'x11-64');
+  // Xlib or SDL alone (machine.hle ["x11"], ["sdl12"]: a program that draws its own pixels) needs no WebGL.
+  const noGL = names.every((n) => ['x11', 'x11-64', 'sdl12', 'asound'].includes(n));
   if (names.includes('glx') && !names.includes('x11')) throw new Error('machine.hle: glx needs x11 (its window is an X one)');
   if (names.includes('glx-64') && !names.includes('x11-64')) throw new Error('machine.hle: glx-64 needs x11-64 (its window is an X one)');
   if (names.includes('x11') && names.includes('x11-64')) throw new Error('machine.hle: x11 and x11-64 are one X server each: one of them');
-  const { createD3D9 } = onlyX ? {} : await import('../../vendor/prism/src/env/d3d9.js');
-  const gl = onlyX ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions });
-  if (!onlyX) (await import('../../vendor/prism/src/env/glu.js')).installGlu(M);
+  const { createD3D9 } = noGL ? {} : await import('../../vendor/prism/src/env/d3d9.js');
+  const gl = noGL ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions });
+  if (!noGL) (await import('../../vendor/prism/src/env/glu.js')).installGlu(M);
   // `shown`: the page has taken the last frame. A swap chain with one frame in flight: the program's
   // next swap waits for it, so a frame the GPU takes longer to draw than the guest to issue (Absolute
   // Territory, 2017: one rectangle, 38 ms of fragment shader on an M1) does not queue without end and
@@ -104,7 +104,8 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   let d3d = null, d3dCanvas = null;
   const backend = {
     setVideoMode(w, h) {
-      gl.resize(w, h); M.rt.glViewport(0, 0, w, h); size = { w, h };
+      if (gl) { gl.resize(w, h); M.rt.glViewport(0, 0, w, h); }
+      size = { w, h };
       if (d3dCanvas) { d3dCanvas.width = w; d3dCanvas.height = h; }
     },
     swap() {
@@ -119,6 +120,8 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
     events: [],
     nextEvent() { return backend.events.shift() || null; },
     windowed: () => !!size,
+    // Frames not drawn by libGL: an X window's, an SDL surface's.
+    xframes: 0,
     gl() { return 0; },
     d3d9() {
       if (!d3d) {
@@ -131,36 +134,42 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
     },
   };
   const viaPrism = (table) => prismEntries(M, table);
-  if (!onlyX) shimGL(M);
+  if (!noGL) shimGL(M);
+  const m = guestMemory(lx, mem);
+  // A frame the program drew itself (x11.js's, sdl12.js's onFrame) as the picture: BGRA pixels, or palette indices
+  // in its memory, through the palette.
+  let canvas = null, image = null;
+  const picture = (f) => {
+    if (typeof OffscreenCanvas === 'undefined') return;
+    if (!canvas || canvas.width !== f.width || canvas.height !== f.height) { canvas = new OffscreenCanvas(f.width, f.height); image = new ImageData(f.width, f.height); }
+    const px = image.data, pal = f.palette, bgra = f.rgba;
+    if (bgra) for (let i = 0; i < px.length; i += 4) { px[i] = bgra[i + 2]; px[i + 1] = bgra[i + 1]; px[i + 2] = bgra[i]; px[i + 3] = 255; }
+    else for (let y = 0; y < f.height; y++) {
+      const row = m.bytes(f.data + y * f.bpl, f.width);
+      for (let i = 0, o = y * f.width * 4; i < f.width; i++, o += 4) { const c = row[i] * 3; px[o] = pal[c]; px[o + 1] = pal[c + 1]; px[o + 2] = pal[c + 2]; px[o + 3] = 255; }
+    }
+    canvas.getContext('2d').putImageData(image, 0, 0);
+    if (frame && frame.close) frame.close();
+    frame = canvas.transferToImageBitmap(); shown = false;
+  };
+  // libSDL (src/hle/sdl12.js): a surface shown is converted when the page asks, not at each SDL_UpdateRect.
+  let surface = null;
+  const SDL = names.includes('sdl12') ? await sdl12(lx, mem, M, { onFrame: (f) => { surface = f; backend.xframes++; } }) : null;
   // libX11 and libXext (src/hle/x11.js): an 8-bit frame XPutImage put, through its palette, as the picture.
   let X = null;
   if (names.includes('x11')) {
     const { xlib } = await import('./x11.js');
-    const m = guestMemory(lx, mem), keys = [];
+    const keys = [];
     // The page's pointer (src/linuxrun.js): where it is over the window, and how far it moved while locked.
     const mouse = { x: 0, y: 0, dx: 0, dy: 0, buttons: 0 };
-    let canvas = null, image = null;
     X = await xlib(lx, mem, M, {
       keyboard: { pending: () => keys.length, next: () => keys.shift() || null },
       mouse: { state: () => mouse.buttons, take: () => { const d = { dx: mouse.dx, dy: mouse.dy }; mouse.dx = mouse.dy = 0; return d; }, position: () => ({ x: mouse.x, y: mouse.y }) },
-      onFrame: (f) => {
-        if (typeof OffscreenCanvas === 'undefined') return;
-        if (!canvas || canvas.width !== f.width || canvas.height !== f.height) { canvas = new OffscreenCanvas(f.width, f.height); image = new ImageData(f.width, f.height); }
-        const px = image.data, pal = f.palette;
-        // The window's pixels (a program that draws with requests) are BGRA; an XImage's, palette indices.
-        if (f.rgba) for (let i = 0; i < px.length; i += 4) { px[i] = f.rgba[i + 2]; px[i + 1] = f.rgba[i + 1]; px[i + 2] = f.rgba[i]; px[i + 3] = 255; }
-        else for (let y = 0; y < f.height; y++) {
-          const row = m.bytes(f.data + y * f.bpl, f.width);
-          for (let i = 0, o = y * f.width * 4; i < f.width; i++, o += 4) { const c = row[i] * 3; px[o] = pal[c]; px[o + 1] = pal[c + 1]; px[o + 2] = pal[c + 2]; px[o + 3] = 255; }
-        }
-        canvas.getContext('2d').putImageData(image, 0, 0);
-        if (frame && frame.close) frame.close();
-        frame = canvas.transferToImageBitmap(); shown = false; backend.xframes++;
-      },
+      onFrame: (f) => { picture(f); backend.xframes++; },
     });
     // The page's keys (src/linuxrun.js; x11.js xKeys: scan codes, E0 marked) and pointer; whether the program
     // holds the pointer (a grab, DGA's mouse): the page locks it then and sends its moves.
-    backend.xkeys = keys; backend.xmouse = mouse; backend.xgrabbed = () => X.grabbed(); backend.xframes = 0;
+    backend.xkeys = keys; backend.xmouse = mouse; backend.xgrabbed = () => X.grabbed();
   }
   // libX11 for x86-64 programs (src/hle/x11-64.js): a window of 32-bit pixels, drawn by core requests, as the picture.
   let X64 = null;
@@ -180,12 +189,12 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
         frame = canvas.transferToImageBitmap(); shown = false; backend.xframes++;
       },
     });
-    backend.xkeys = keys; backend.xframes = 0;
+    backend.xkeys = keys;
   }
   const GLX64 = names.includes('glx-64') ? await (await import('./gl64.js')).glxLibrary64(lx, mem, M, X64, { onSwap: () => backend.swap() }) : null;
   // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
   const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
-  const make = { sdl12, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
+  const make = { sdl12: () => SDL, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
     glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => [...X.libs, xinput()], glx: () => GLX,
     'x11-64': () => X64.libs.map((l) => ({ ...l, x64: true })), 'glx-64': () => [{ ...GLX64, x64: true }] };
   const unknown = names.find((n) => !make[n]);
@@ -193,5 +202,5 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   const libs = names.flatMap((n) => make[n]());
   // An X program's libraries: what PRISM's Xlib, gl.js and glu.js have not, and GLX's entry points by name (x11-more.js).
   if (X) moreX11(libs, M);
-  return { libs, backend, frame: () => { shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
+  return { libs, backend, frame: () => { if (surface) { picture(surface); surface = null; } shown = true; return frame; }, size: () => size, gamma: () => backend.gamma, gl, M };
 }

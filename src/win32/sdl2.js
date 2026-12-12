@@ -23,7 +23,7 @@
 //
 //   The audio device, timers, threads: SDL's own threads as threads of the program's (CreateThread's), each
 //                       running a few instructions made here that wait in a trap and call the program's
-//                       function (src/hle/sdl12.js's loops): the device's callback, or its queue
+//                       function (src/hle/sdl-common.js's loops): the device's callback, or its queue
 //                       (SDL_QueueAudio), played on the machine's card (lx.dspPlay); SDL_mixer's buffers,
 //                       mixed by PRISM on the guest's clock, played the same way; mutexes, semaphores,
 //                       condition variables and atomics for those threads
@@ -32,18 +32,13 @@
 // Not made: a program's own RWops (PRISM calls their functions through M.icall, which stops here, named),
 // Mix_SetPostMix's hook, music, SDL_SaveBMP's file.
 import { prismM } from '../hle/prism-gl.js';
-import { audioLoop, threadCall, timerLoop } from '../hle/sdl12.js';
+import { audioLoop, threadCall, timerLoop, sdlSync, T, letter } from '../hle/sdl-common.js';
 import { HLE_BASE } from '../hle/elfso.js';
 
 const WS_POPUP = 0x80000000, WS_VISIBLE = 0x10000000, STYLE_NORMAL = 0x00ca0000;   // WS_OVERLAPPED|CAPTION|SYSMENU|MINIMIZEBOX
 const STYLE_RESIZABLE = 0x00050000, SDL_WINDOW_RESIZABLE = 0x20;                    // WS_THICKFRAME|MAXIMIZEBOX, SDL's
 const SDL_WINDOW_FULLSCREEN = 0x1, SDL_WINDOWPOS_MASK = 0xffff0000, SDL_WINDOWPOS_UNDEFINED = 0x1fff0000, SDL_WINDOWPOS_CENTERED = 0x2fff0000;
 const SDL_QUIT = 0x100, SDL_WINDOWEVENT = 0x200, SDL_MOUSEMOTION = 0x400, SDL_MOUSEBUTTONUP = 0x402, SDL_MOUSEWHEEL = 0x403;
-
-/** A PRISM type as MIRAGE's signature letter(s): 'p' a pointer, 'i'/'u' a 32-bit integer, 'f'/'d', 'uu' 64 bits. */
-const LETTER = { INT: 'i', LONG: 'i', SHORT: 'i', CHAR: 'i', SCHAR: 'i', UINT: 'u', ULONG: 'u', USHORT: 'u', UCHAR: 'u', BOOL: 'u', FLOAT: 'f', DOUBLE: 'd', LLONG: 'uu', ULLONG: 'uu' };
-const T = new Proxy({}, { get: (_, k) => (k === 'ptr' ? () => 'PTR' : String(k)) });
-const letter = (t) => (t === 'PTR' ? 'p' : LETTER[t]);
 
 /**
  * Which source pixel each of `dst` pixels takes when `src` are stretched over them: SDL 2.0.22's nearest
@@ -237,7 +232,7 @@ function makeDlls(lx, mem, { st, user32, target, formatC }, { sdl2, surface, ima
   };
 
   // ---- SDL's threads, as the program's ---------------------------------------------------------------------
-  // A thread made here: `bytes` of guest code (sdl12.js's loops) in the program's heap, run by CreateThread's
+  // A thread made here: `bytes` of guest code (sdl-common.js's loops) in the program's heap, run by CreateThread's
   // machinery (its TEB, its stack). The traps they call are this DLL's functions without a name.
   const trap = (name) => x.idOf(`SDL2.dll!${name}`);
   const thread = (bytes) => { const code = x.win.heapAlloc(bytes.length); x.write(code, Uint8Array.from(bytes)); return x.win.createThread(code, 0); };
@@ -280,34 +275,7 @@ function makeDlls(lx, mem, { st, user32, target, formatC }, { sdl2, surface, ima
 
   // Timers: timerLoop's thread each, `rec` (the interval, then what the callback returned) its id.
   const timers = new Map();
-  // Mutexes { owner, count }, semaphores { count }, conditions { seq }, by their block; a thread waiting keeps
-  // where it is in `waits` (a wait is its call made again until it may go on).
-  const sync = new Map(), waits = new Map();
-  const lock = (m) => { const o = sync.get(m); if (!o) return -1; if (o.owner && o.owner !== lx.pid) return null; o.owner = lx.pid; o.count++; return 0; };
-  const unlock = (m) => { const o = sync.get(m); if (!o || o.owner !== lx.pid) return -1; if (!--o.count) o.owner = 0; return 0; };
-  // SDL_CondWait(TimeOut): the mutex let go, a signal waited for (or the time), the mutex taken again.
-  const condWait = (c, m, ms) => {
-    const k = lx.pid, cv = sync.get(c); if (!cv) return -1;
-    let w = waits.get(k);
-    if (!w || w.c !== c) { w = { c, seq: cv.seq, until: ms >= 0 ? lx.mono() + ms / 1000 : Infinity, phase: 0, count: 0 }; waits.set(k, w); const o = sync.get(m); w.count = o ? o.count : 0; if (o) { o.owner = 0; o.count = 0; } }
-    if (w.phase === 0) {
-      if (cv.seq === w.seq && lx.mono() < w.until) return w.until === Infinity ? wait(0.001) : x.waitUntil(Math.min(w.until, lx.mono() + 0.001));
-      w.phase = 1; w.timedOut = cv.seq === w.seq;
-    }
-    const o = sync.get(m);
-    if (o && o.owner && o.owner !== k) return wait(0.001);
-    if (o) { o.owner = k; o.count = w.count || 1; }
-    waits.delete(k);
-    return w.timedOut ? 1 : 0;                                       // SDL_MUTEX_TIMEDOUT
-  };
-  const semWait = (sem, ms) => {
-    const o = sync.get(sem); if (!o) return -1;
-    if (o.count > 0) { o.count--; waits.delete(lx.pid); return 0; }
-    if (ms === 0) return 1;
-    let w = waits.get(lx.pid); if (!w || w.sem !== sem) waits.set(lx.pid, w = { sem, until: ms > 0 ? lx.mono() + ms / 1000 : Infinity });
-    if (lx.mono() >= w.until) { waits.delete(lx.pid); return 1; }
-    return x.waitUntil(Math.min(w.until, lx.mono() + 0.001));
-  };
+  const objects = new Map(), sync = sdlSync(lx, () => objects, (t) => x.waitUntil(t));
   // SDL_mixer's buffers: mixed by PRISM as the guest's clock makes them due (its pump), each queued for the
   // card by a thread of its own that plays them as the card takes them.
   let mixer_ = null;
@@ -375,17 +343,17 @@ function makeDlls(lx, mem, { st, user32, target, formatC }, { sdl2, surface, ima
     SDL_WaitThread: ['pp', (t, st) => { if (!t) return; const tid = x.r32(t); if (!lx.threadExits.has(tid)) return wait(0.001); if (st) x.w32(st, lx.threadExits.get(tid)); }],
     SDL_DetachThread: ['p', () => {}], SDL_GetThreadID: ['p', (t) => (t ? x.r32(t) : lx.pid)], SDL_ThreadID: ['', () => lx.pid],
     SDL_SetThreadPriority: ['i', () => 0],
-    SDL_CreateMutex: ['', () => { const m = x.win.heapAlloc(8); sync.set(m, { owner: 0, count: 0 }); return m; }],
-    SDL_LockMutex: ['p', (m) => lock(m) ?? wait(0.001)], SDL_TryLockMutex: ['p', (m) => lock(m) ?? 1], SDL_UnlockMutex: ['p', (m) => unlock(m)],
-    SDL_DestroyMutex: ['p', (m) => { if (sync.delete(m)) x.win.heapFree(m); }],
-    SDL_CreateSemaphore: ['u', (n) => { const p = x.win.heapAlloc(8); sync.set(p, { count: n }); return p; }],
-    SDL_DestroySemaphore: ['p', (p) => { if (sync.delete(p)) x.win.heapFree(p); }],
-    SDL_SemWait: ['p', (p) => semWait(p, -1)], SDL_SemTryWait: ['p', (p) => semWait(p, 0)], SDL_SemWaitTimeout: ['pu', (p, ms) => semWait(p, ms)],
-    SDL_SemPost: ['p', (p) => { const o = sync.get(p); if (!o) return -1; o.count++; return 0; }], SDL_SemValue: ['p', (p) => (sync.get(p) || { count: 0 }).count],
-    SDL_CreateCond: ['', () => { const c = x.win.heapAlloc(8); sync.set(c, { seq: 0 }); return c; }],
-    SDL_DestroyCond: ['p', (c) => { if (sync.delete(c)) x.win.heapFree(c); }],
-    SDL_CondSignal: ['p', (c) => { const o = sync.get(c); if (!o) return -1; o.seq++; return 0; }], SDL_CondBroadcast: ['p', (c) => { const o = sync.get(c); if (!o) return -1; o.seq++; return 0; }],
-    SDL_CondWait: ['pp', (c, m) => condWait(c, m, -1)], SDL_CondWaitTimeout: ['ppu', (c, m, ms) => condWait(c, m, ms)],
+    SDL_CreateMutex: ['', () => sync.make(x.win.heapAlloc(8), { owner: 0, count: 0 })],
+    SDL_LockMutex: ['p', sync.lock], SDL_TryLockMutex: ['p', (m) => sync.tryLock(m) ?? 1], SDL_UnlockMutex: ['p', sync.unlock],
+    SDL_DestroyMutex: ['p', (m) => { if (sync.drop(m)) x.win.heapFree(m); }],
+    SDL_CreateSemaphore: ['u', (n) => sync.make(x.win.heapAlloc(8), { count: n })],
+    SDL_DestroySemaphore: ['p', (p) => { if (sync.drop(p)) x.win.heapFree(p); }],
+    SDL_SemWait: ['p', (p) => sync.semWait(p, -1)], SDL_SemTryWait: ['p', (p) => sync.semWait(p, 0)], SDL_SemWaitTimeout: ['pu', sync.semWait],
+    SDL_SemPost: ['p', sync.post], SDL_SemValue: ['p', sync.count],
+    SDL_CreateCond: ['', () => sync.make(x.win.heapAlloc(8), { seq: 0 })],
+    SDL_DestroyCond: ['p', (c) => { if (sync.drop(c)) x.win.heapFree(c); }],
+    SDL_CondSignal: ['p', sync.signal], SDL_CondBroadcast: ['p', sync.signal],
+    SDL_CondWait: ['pp', (c, m) => sync.condWait(c, m, -1)], SDL_CondWaitTimeout: ['ppu', sync.condWait],
     // Atomics: threads change only at system calls, so a read and a write are one step.
     SDL_AtomicGet: ['p', (a) => x.r32(a) | 0], SDL_AtomicSet: ['pi', (a, v) => { const o = x.r32(a) | 0; x.w32(a, v); return o; }],
     SDL_AtomicAdd: ['pi', (a, v) => { const o = x.r32(a) | 0; x.w32(a, o + v); return o; }],
