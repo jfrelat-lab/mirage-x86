@@ -234,7 +234,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const sdlButton = (ev) => [1, 2, 3][ev.button] ?? 1;                   // SDL_BUTTON_LEFT, MIDDLE, RIGHT
   // An X program's pointer (src/hle/x11.js) is the visitor's over its window, free, until the program grabs
   // it (XGrabPointer, DGA's mouse: Quake's aim): then a click locks it and its moves go as deltas.
-  const xButtons = (ev, down) => { const b = btn(ev.button) || (ev.button === 1 ? 4 : 0); xMouse.buttons = down ? xMouse.buttons | b : xMouse.buttons & ~b; mc.blocked = false; };
+  const xButtons = (ev, down) => { const b = btn(ev.button) || (ev.button === 1 ? 4 : 0); xMouse.button(down ? xMouse.buttons | b : xMouse.buttons & ~b); mc.blocked = false; };
   const xAt = (ev) => { const [X, Y] = screenPoint(ev); xMouse.x = X; xMouse.y = Y; mc.blocked = false; };
   // A PRISM program's pointer: where it is over the frame, or captured (pointer lock) as motion when it asks (MOUSE_MODE 2).
   const pdShown = () => pd && pd.shown();
@@ -347,6 +347,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     const glFrame = hle && hle.frame(), cr = glFrame && w32wm && w32wm.clientRect();
     if (w32in && locked() && !w32in.captures()) document.exitPointerLock();   // the program let the mouse go
     if (xMouse && locked() && !hle.backend.xgrabbed()) document.exitPointerLock();
+    if (xMouse && xMouse.pending()) mc.blocked = false;                     // a click's release, held back until its press was read
     if (pdShown()) {                                                     // a PRISM program's frame, read out of its memory
       if (locked() && pd.pointer() !== 2) document.exitPointerLock();
       pd.paint(canvas);

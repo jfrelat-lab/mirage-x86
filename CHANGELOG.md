@@ -11,6 +11,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - An OASIS image can come in tags over a shared base: `linux/doom:gcc-1997` and `linux/doom:prism`.
 - Programs compiled by PRISM open X's core fonts (Abuse).
 - OASIS's libSDL 1.2 runs Linux programs that draw their own pixels, not only OpenGL ones.
+- Quick taps and double clicks reach Linux programs running on X11.
 
 ## 2026-12-10
 

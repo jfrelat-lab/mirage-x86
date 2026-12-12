@@ -5440,6 +5440,26 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: Xlib in JavaScript -- XFree86 keycodes, modifiers in the state, XNextEvent waits, events as selected', got,
     '2:38:0 3:38:0 2:50:0 2:38:1 1A ff52 4:1:1 true 0'); })();
+// A double tap whose four changes all came before the program read anything (src/hle/pointer.js): each is an event,
+// and the pressed button is there for a program that polls XQueryPointer, until the next change is shown.
+await (async () => { let got;
+  try { const { xlib } = await import('../src/hle/x11.js'), { prismM } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js'), { xPointer } = await import('../src/hle/pointer.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    let t = 5; const ptr = xPointer(() => t); ptr.x = 10; ptr.y = 20;
+    const X = await xlib(lx, mc.mem, prismM(lx, mc.mem), { keyboard: { pending: () => 0, next: () => null }, mouse: ptr.source }), fns = Object.assign({}, ...X.libs.map((l) => l.fns)), names = Object.keys(fns);
+    const x = { ...guestMemory(lx, mc.mem), lx, idOf: (n) => names.indexOf(n) }, call = (n, ...a) => fns[n][1](x, ...a);
+    const d = call('XOpenDisplay', 0), root = call('XRootWindow', d, 0), ev = lx.alloc(96), o = lx.alloc(32), out = [];
+    const win = call('XCreateSimpleWindow', d, root, 0, 0, 64, 48, 0, 0, 0); call('XSelectInput', d, win, 0xc); call('XMapWindow', d, win);
+    for (const b of [1, 0, 1, 0]) ptr.button(b);
+    for (let i = 0; i < 12; i++, t += 0.03) {
+      while (call('XPending', d)) { call('XNextEvent', d, ev); out.push(x.r32(ev)); }
+      call('XQueryPointer', d, win, o, o + 4, o + 8, o + 12, o + 16, o + 20, o + 24); out.push(x.r32(o + 24) ? 'down' : 'up');
+    }
+    out.push(ptr.pending()); got = out.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: an X program sees both taps of a double click made between two of its reads', got,
+    '4 down down 5 up up 4 down down 5 up up up up up up false'); })();
 // ...and GLX on it (x11.js glxLibrary, PRISM's glx.js): glXChooseVisual's visual the Display's TrueColor one (id 2,
 // depth 24), glXGetProcAddressARB a GL function's entry the program can call (code that traps into it, through
 // PRISM's procAddress hook; it answered NULL), NULL for a name GL does not have.

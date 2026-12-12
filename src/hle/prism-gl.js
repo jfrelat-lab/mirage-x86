@@ -158,13 +158,13 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   // libX11 and libXext (src/hle/x11.js): an 8-bit frame XPutImage put, through its palette, as the picture.
   let X = null;
   if (names.includes('x11')) {
-    const { xlib } = await import('./x11.js');
+    const [{ xlib }, { xPointer }] = await Promise.all([import('./x11.js'), import('./pointer.js')]);
     const keys = [];
     // The page's pointer (src/linuxrun.js): where it is over the window, and how far it moved while locked.
-    const mouse = { x: 0, y: 0, dx: 0, dy: 0, buttons: 0 };
+    const mouse = xPointer(() => lx.mono());
     X = await xlib(lx, mem, M, {
       keyboard: { pending: () => keys.length, next: () => keys.shift() || null },
-      mouse: { state: () => mouse.buttons, take: () => { const d = { dx: mouse.dx, dy: mouse.dy }; mouse.dx = mouse.dy = 0; return d; }, position: () => ({ x: mouse.x, y: mouse.y }) },
+      mouse: mouse.source,
       onFrame: (f) => { picture(f); backend.xframes++; },
     });
     // The page's keys (src/linuxrun.js; x11.js xKeys: scan codes, E0 marked) and pointer; whether the program
