@@ -7113,6 +7113,20 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: the work area, the size a menu bar leaves, a dialog\'s background', got, '0,0,1024,740 5 true 1 c8d0d4');
+  // A host without x86 code (PRISM's win32-host.js): the modal loop and a dispatched message go to it, through
+  // abi.modal(data) and abi.jump(proc, args), and its answers are the calls' results.
+  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = [];
+    // The host's calls: a procedure recorded by enter() answers 1, pushed as its return stub would, then mirageReturn.
+    let sent = null; x.abi.enter = (proc, args) => { sent = args; };
+    const run = (name, ...a) => { const sp = x.abi.sp(); let v = u(name)(...a); while (sent) { sent = null; x.abi.setSp(x.abi.sp() - 4); x.abi.wr(x.abi.sp(), 1); v = u('mirageReturn')(); } x.abi.setSp(sp); return v; };
+    x.abi.modal = (data) => { r.push(x.r32(data), x.r32(data + 4) !== 0); return 2; };
+    x.abi.jump = (proc, args) => { r.push(proc.toString(16), args.join()); return 7; };
+    r.push(run('MessageBoxA', 0, str('text'), str('title'), 1));
+    const m = x.win.heapAlloc(28); [0, 0x113, 3, 0x1234, 55].forEach((v, i) => x.w32(m + 4 * i, v));   // WM_TIMER with a TIMERPROC
+    const eip = x.cpu.eip; r.push(run('DispatchMessageA', m), x.cpu.eip === eip);
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a host without x86 code runs the modal loop and the dispatched procedure', got, '0 true 2 1234 0,275,3,55 7 true');
   // SetROP2's R2_WHITE (16): a line drawn white whatever the pen -- Minesweeper's raised edges, black before.
   try { const { mc, fn } = await w32(), g = (n) => fn('gdi32.dll', n);
     fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200);

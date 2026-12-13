@@ -290,6 +290,9 @@ export function windowsPart(shared) {
       const first = [...st.wins.values()].find((c) => c.parent === dlg && !c.dead && c.visible && c.enabled !== false && c.style & 0x10000);
       st.focus = first ? first.hwnd : dlg;
     }
+    // A host that runs no x86 code (a program compiled by PRISM) runs that loop itself: abi.modal(data), its
+    // answer the dialog's result.
+    if (x.abi.modal) return x.abi.modal(data);
     return send(x, [{ fn: modalLoop(x), args: [data] }], (eax) => eax, pop);
   };
   // The main window gone and another top-level window shown: that one is the screen's from now on, as

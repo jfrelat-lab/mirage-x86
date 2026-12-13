@@ -218,6 +218,8 @@ export function user32Part(shared) {
       const args = [x.r32(m), msg, x.r32(m + o.wp), timed ? x.r32(m + o.time) : x.r32(m + o.lp) | 0];
       // x64: the procedure called through x.abi (its four arguments in registers), its result the call's.
       if (o === MSG64) return send(x, [{ fn: proc, args }], (r) => r, 4);
+      // abi.jump(proc, args): a host that runs no x86 code calls the procedure itself, and answers what it returns.
+      if (x.abi.jump) return x.abi.jump(proc, args);
       const c = x.cpu;
       let sp = c.reg[4] >>> 0;
       for (const v of [c.eip >>> 0, ...args].reverse()) { sp -= 4; x.w32(sp, v); }
