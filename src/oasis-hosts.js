@@ -32,7 +32,7 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   // its authors' own release directory (linux/freeciv).
   'files.freeciv.org/stable/', 'zlib.net/fossils/', 'www.libsdl.org/projects/SDL_ttf/release/',
   // FreeType from Savannah's own main mirror: download.savannah.gnu.org redirects, and times out.
-  'download-mirror.savannah.gnu.org/releases/freetype/', 'www.ferzkopp.net/Software/SDL2_gfx/'];
+  'download-mirror.savannah.gnu.org/releases/freetype/', 'www.ferzkopp.net/Software/SDL2_gfx/', 'www.chiark.greenend.org.uk/~sgtatham/puzzles/'];
 
 /** Where a host above redirects to, for those files only: GitHub serves a release's file from its
  *  storage, under the repository's number (Xenoveritas/abuse: 21053782, brettcannon/cpython-wasi-build: 618564477). */
