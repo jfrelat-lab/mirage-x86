@@ -2,6 +2,7 @@
 import { ansi } from './common.js';
 import { findResource, loadString, resId } from './classic.js';
 import { scanToVk } from './input.js';
+import { frameWidth } from './wm.js';
 
 // A part of win32Apis (src/win32/api.js): its code as it was there, the names it reads from the parts before it
 // (and after it, bound once they exist) taken from `shared`, the ones others read put back in it.
@@ -9,7 +10,7 @@ export function user32Part(shared) {
   const { createWindow, screenOrigin, st, win, wm, invalidate, deskMode, activeFrames, dcFor, promote, uncoverRect, raise, send, ACTIVATE,
     resize, TASKBAR, sizeLp, paintOrder, isAncestor, placeOther, mainOrigin, windowPos, takeSent, firstMsg, guiThread, paintFor, putMsg,
     timerFor, keyHook, timerNext, msgAt, ncPaint, procOf, MSG64, defWindow, destroyOther, popFrame, messageBox, formatC, createDialog,
-    modal, dlgFocus, activateOther, elsewhere, sendAcross, mirageReturn, hwndOfDC } = shared;
+    modal, dlgFocus, activateOther, elsewhere, sendAcross, mirageReturn, hwndOfDC, eraseWith, ctlBrush } = shared;
   let takeMove, gdi32;
   shared.late.push(() => ({ takeMove, gdi32 } = shared));   // defined by a later part
   const user32 = {
@@ -50,7 +51,7 @@ export function user32Part(shared) {
     }],
     // A text up to an edit control's 32 KB (a licence shown in one: Quake III's setup), as WM_SETTEXT.
     SetWindowTextA: ['pp', (x, hwnd, t) => {
-      if (hwnd === st.hwnd) { st.title = t ? x.str(t, 0x8000) : ''; wm.redraw(); } else if (win(hwnd)) { win(hwnd).title = t ? x.str(t, 0x8000) : ''; invalidate(hwnd, true); }
+      if (hwnd === st.hwnd) { st.title = t ? x.str(t, 0x8000) : ''; wm.redraw(); } else if (win(hwnd)) { win(hwnd).title = t ? x.str(t, 0x8000) : ''; if (win(hwnd).sbr) win(hwnd).sbr.texts[0] = win(hwnd).title; invalidate(hwnd, true); }   // a status bar's: its first part's text
       if (deskMode() && win(hwnd) && (win(hwnd).main || !(win(hwnd).style & 0x40000000))) activeFrames(x, hwnd);   // a caption's title
       return 1;
     }],
@@ -103,7 +104,7 @@ export function user32Part(shared) {
       if (st.active || cmd === 0) return st.shown ? 1 : 0;
       // Shown framed: the desktop and its frame drawn now, at the desktop's size -- a program that draws only
       // through Direct3D (Deltarune) never presents through GDI, and the screen kept its swap chain's size.
-      const was = st.shown ? 1 : 0; st.shown = st.active = true; wm.dirty = true; if (!was && wm.framed()) wm.present(x.lx, null);
+      const was = st.shown ? 1 : 0; st.shown = st.active = true; wm.dirty = true; if (!was) { st.invalid.add(hwnd); if (wm.framed()) wm.present(x.lx, null); }   // its first WM_PAINT due
       const sized = st.needSize ? [[0x05, st.maximized ? 2 : 0, sizeLp()], [0x03, 0, 0]] : []; st.needSize = false;   // its first showing: WM_SIZE, WM_MOVE (above)
       return send(x, [...ACTIVATE.slice(0, 1), ...sized, ...ACTIVATE.slice(1)], () => was, 8);
     }],
@@ -353,7 +354,8 @@ export function user32Part(shared) {
     // DefDlgProcA: the dialog's DLGPROC first; what it does not handle (FALSE) goes to DefWindowProc, what it
     // does returns its DWL_MSGRESULT (WM_INITDIALOG and the messages that answer with a value: its own).
     // A window of a class of its own made with CreateWindowEx (Storm's SDlgDialog, Diablo's screens) keeps
-    // its DLGPROC at DWL_DLGPROC (4) of its extra bytes, as a template's dialog does.
+    // its DLGPROC at DWL_DLGPROC (4) of its extra bytes, as a template's dialog does. Its background is the brush
+    // WM_CTLCOLORDLG answers, the face's by default, not its class's (Simon Tatham's puzzles name the desktop's).
     DefDlgProcA: ['puuu', (x, hwnd, msg, wp, lp) => {
       const w = win(hwnd), fn = w && (w.dlgProc || (w.long && w.long.get(4)));
       // A message box's buttons end it with their id; Escape (IDCANCEL) is its only button's when it has
@@ -362,8 +364,9 @@ export function user32Part(shared) {
         let id = wp & 0xffff; if (!w.msgBox.includes(id)) { if (w.msgBox.length !== 1) return 0; id = w.msgBox[0]; }
         return user32.EndDialog[1](x, hwnd, id);
       }
-      if (!fn) { if (msg === 0x07 || (msg === 0x06 && (wp & 0xffff))) dlgFocus(hwnd); return user32.DefWindowProcA[1](x, hwnd, msg, wp, lp); }
+      if (!fn) { if (msg === 0x07 || (msg === 0x06 && (wp & 0xffff))) dlgFocus(hwnd); if (msg === 0x14) return eraseWith(x, wp, ctlBrush); return user32.DefWindowProcA[1](x, hwnd, msg, wp, lp); }
       return send(x, [{ fn, args: [hwnd, msg, wp, lp] }], (eax) => {
+        if (!eax && msg === 0x14) return send(x, [{ fn, args: [hwnd, 0x136, wp, hwnd] }], (br) => eraseWith(x, wp, br || ctlBrush), 16);
         if (!eax && (msg === 0x07 || (msg === 0x06 && (wp & 0xffff)))) dlgFocus(hwnd);
         if (!eax) return user32.DefWindowProcA[1](x, hwnd, msg, wp, lp);
         return [0x110, 0x19, 0x133, 0x134, 0x135, 0x136, 0x137, 0x138, 0x2b, 0x0f].includes(msg) ? eax : (w.long.get(0) ?? eax);
@@ -482,10 +485,10 @@ export function user32Part(shared) {
     // WINDOWPLACEMENT: its length at 0, then flags, show state, the two points and the normal rectangle.
     GetWindowPlacement: ['pp', (x, hwnd, p) => { x.write(p, new Uint8Array(44)); x.w32(p, 44); x.w32(p + 8, 1); x.w32(p + 36, st.w); x.w32(p + 40, st.h); return 1; }],
     SetWindowPlacement: ['pp', () => 1],
-    // The frame XP's classic style puts round a client area: a 3-pixel border and an 18-pixel caption
-    // (WS_CAPTION), a 1-pixel border alone (WS_BORDER) -- what AdjustWindowRectEx adds.
+    // The frame the classic style puts round a client area: its border (wm.js's frameWidth), an 18-pixel caption
+    // and the line under it (WS_CAPTION) -- what AdjustWindowRectEx adds.
     AdjustWindowRectEx: ['puiu', (x, r, style, menu) => {
-      const b = style & 0xc00000 ? 3 : style & 0x800000 ? 1 : 0, cap = (style & 0xc00000) === 0xc00000 ? 19 + (menu ? 19 : 0) : 0;
+      const b = frameWidth(style), cap = (style & 0xc00000) === 0xc00000 ? 19 + (menu ? 19 : 0) : 0;
       x.w32(r, (x.r32(r) | 0) - b); x.w32(r + 4, (x.r32(r + 4) | 0) - b - cap); x.w32(r + 8, (x.r32(r + 8) | 0) + b); x.w32(r + 12, (x.r32(r + 12) | 0) + b);
       return 1;
     }],
@@ -498,12 +501,11 @@ export function user32Part(shared) {
       x.w16(dm + 36, 156); x.w32(dm + 104, m[2]); x.w32(dm + 108, m[0]); x.w32(dm + 112, m[1]); x.w32(dm + 120, 60); x.w32(dm + 40, 0x1c0000);
       return 1;
     }],
-    // SPI_GETWORKAREA (30h): the screen; anything else asked is answered without change.
-    // SPI_GETWORKAREA (30h); SPI_GETNONCLIENTMETRICS (29h): XP's classic metrics -- 1-pixel borders,
+    // SPI_GETWORKAREA (30h): the desktop above the taskbar, or the mode a program set; SPI_GETNONCLIENTMETRICS (29h): XP's classic metrics -- 1-pixel borders,
     // 18-pixel captions and menu bar, Tahoma 8 points (bold in captions) -- which Jazz Jackrabbit 2 draws
     // its own caption with.
     SystemParametersInfoA: ['uupu', (x, what, n, p) => {
-      if (what === 0x30 && p) { x.w32(p, 0); x.w32(p + 4, 0); x.w32(p + 8, st.w); x.w32(p + 12, st.h); }
+      if (what === 0x30 && p) { x.w32(p, 0); x.w32(p + 4, 0); x.w32(p + 8, st.modeSet ? st.w : st.desk.w); x.w32(p + 12, st.modeSet ? st.h : st.desk.h - TASKBAR); }
       if (what === 0x29 && p) {
         const font = (at, bold) => { x.write(at, new Uint8Array(60)); x.w32(at, -11); x.w32(at + 16, bold ? 700 : 400); x.write(at + 28, new TextEncoder().encode('Tahoma\0')); };
         x.w32(p, 340); [1, 16, 16, 18, 18].forEach((v, i) => x.w32(p + 4 + 4 * i, v)); font(p + 24, true);

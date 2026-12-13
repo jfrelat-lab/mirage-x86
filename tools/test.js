@@ -6627,11 +6627,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: GetVersionExA (XP), MultiByteToWideChar, CompareStringA ignoring case, GetACP', got, '5 1 2600 3 75 2 1252');
   // The window's size follows SetWindowPos and its style: WinQuake's vid_mode 2 resizes a framed window
-  // to 806x625 (800x600 inside), its full-screen modes make it a popup with no frame.
+  // to 808x627 (800x600 inside, its frame one that can be sized), its full-screen modes make it a popup with no frame.
   try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16);
     const client = () => { u('GetClientRect')(0x10010, r); return `${x.r32(r + 8)}x${x.r32(r + 12)}`; };
-    u('CreateWindowExA')(0, 0, 0, 0xcf0000, 0, 0, 326, 265); const a = client();
-    u('SetWindowPos')(0x10010, 0, 0, 0, 806, 625, 0x184); const b = client();
+    u('CreateWindowExA')(0, 0, 0, 0xcf0000, 0, 0, 328, 267); const a = client();
+    u('SetWindowPos')(0x10010, 0, 0, 0, 808, 627, 0x184); const b = client();
     u('SetWindowPos')(0x10010, 0, 0, 0, 0, 0, 0x163); const c = client();             // SWP_NOSIZE: unchanged
     u('SetWindowLongA')(0x10010, -16, 0x80000000); u('SetWindowPos')(0x10010, 0, 0, 0, 640, 480, 0x104);
     got = [a, b, c, client()].join(' ');
@@ -6643,7 +6643,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   try { const { mc, fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n), c = mc.cpu;
     const wc = x.win.heapAlloc(40); x.write(wc, new Uint8Array(40)); x.w32(wc + 4, 0x401234); x.w32(wc + 36, str('Q'));
     u('RegisterClassA')(wc);
-    const sp0 = ((c.reg[4] >>> 0) - 0x100) & ~3, args = [0, str('q'), 0, 0xcf0000, 0, 0, 326, 265, 0, 0, 0x400000, 0x5150];
+    const sp0 = ((c.reg[4] >>> 0) - 0x100) & ~3, args = [0, str('q'), 0, 0xcf0000, 0, 0, 328, 267, 0, 0, 0x400000, 0x5150];
     x.w32(sp0, 0x401000); args.forEach((v, i) => x.w32(sp0 + 4 + 4 * i, v)); c.reg[4] = sp0;
     u('CreateWindowExA')(...args);
     const back = apis.find((d) => d.dll === 'user32.dll').fns.mirageReturn[1], seen = [];
@@ -6660,20 +6660,20 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   // the classic blue, its caption's gradient, its client area at its place on the screen -- and an
   // 8-bit section stretched into it lands there; a popup is the screen alone (the intros, unchanged).
   try { const { mc, fn, x } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n);
-    u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 100, 50, 326, 265); u('ShowWindow')(0x10010, 1);
+    u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 100, 50, 328, 267); u('ShowWindow')(0x10010, 1);
     const bmi = x.win.heapAlloc(1064); x.write(bmi, new Uint8Array(1064)); x.w32(bmi, 40); x.w32(bmi + 4, 320); x.w32(bmi + 8, -240); x.w16(bmi + 12, 1); x.w16(bmi + 14, 8);
     const pp = x.win.heapAlloc(4), dc = g('CreateCompatibleDC')(0), hbm = g('CreateDIBSection')(dc, bmi, 0, pp, 0, 0); g('SelectObject')(dc, hbm);
     const q = x.win.heapAlloc(4); x.w32(q, 0x123456); g('SetDIBColorTable')(dc, 7, 1, q); x.write(x.r32(pp), new Uint8Array(320 * 240).fill(7));
     g('BitBlt')(0x1001, 0, 0, 320, 240, dc, 0, 0, 0xcc0020);
     const fb = (X, Y) => new Uint32Array(mc.mem.u8.buffer, mc.mem.u8.byteOffset + mc.vbeFbBase + (Y * 1024 + X) * 4, 1)[0].toString(16);
-    got = [`${mc.vbe.width}x${mc.vbe.height}`, fb(0, 0), fb(103, 55), fb(103, 72), fb(422, 311), fb(423, 72)].join(' ');
+    got = [`${mc.vbe.width}x${mc.vbe.height}`, fb(0, 0), fb(104, 56), fb(104, 73), fb(423, 312), fb(424, 73)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32 wm: a captioned window on the 1024x768 desktop, its caption, its client area at (103, 72)', got, '1024x768 3a6ea5 a246a 123456 123456 d4d0c8');
+  eq('win32 wm: a captioned window on the 1024x768 desktop, its caption, its client area at (104, 73)', got, '1024x768 3a6ea5 a246a 123456 123456 d4d0c8');
   // Dragging the caption moves it; the move reaches the program as WM_MOVE at its next PeekMessage,
   // before it can look (WinQuake puts its window back where it remembers it otherwise). The close
   // button posts WM_CLOSE; a mode only tested (CDS_TEST) changes nothing.
   try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), i = apis.input, r = x.win.heapAlloc(16), m = x.win.heapAlloc(28);
-    u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 326, 265); u('ShowWindow')(0x10010, 1);
+    u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 328, 267); u('ShowWindow')(0x10010, 1); u('ValidateRect')(0x10010, 0);
     const rect = () => { u('GetWindowRect')(0x10010, r); return [x.r32(r), x.r32(r + 4)].join(','); };
     i.mouseAt(98, 10); i.mouseButton(0, true); i.mouseAt(398, 210); i.mouseButton(0, false);
     const before = rect(); u('PeekMessageA')(m, 0, 0, 0, 1); const after = rect();
@@ -6836,7 +6836,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     u('SetWindowTextA')(st, str('x'.repeat(2000))); const len = u('GetWindowTextLengthA')(st);
     got = [before === after, count, flags.toString(16), bits, b !== a, rect, len].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: stock objects kept, an OpenGL pixel format, a maximized window, a new main window, a long text', got, 'true 1 25 32/24/8 true -3,-3,1027,743 2000');
+  eq('win32: stock objects kept, an OpenGL pixel format, a maximized window, a new main window, a long text', got, 'true 1 25 32/24/8 true -4,-4,1028,744 2000');
   // The Win32 samples (tools/win32/samples, MinGW-w64, against Windows 2000): MinGW's start-up asks msvcrt
   // for __p__acmdln and _iob (three FILEs one after another); a dialog that is the first window is the
   // screen's, centred in the work area above the taskbar; text TextOut'd into a window's DC reaches the
@@ -6966,11 +6966,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     msg(sbw, 0x404, 3, parts); msg(sbw, 0x401, 1, str('Line 1')); msg(sbw, 0x05); const sbt = x.win.heapAlloc(16); msg(sbw, 0x402, 1, sbt);
     const sr = apis.windows().find((w) => parseInt(w.hwnd, 16) === sbw).rect;
     r.push(msg(sbw, 0x406, 0, 0), x.str(sbt), sr[1] + sr[3]);
+    u('SetWindowTextA')(sbw, str('Ready')); msg(sbw, 0x402, 0, sbt); r.push(x.str(sbt));                  // SetWindowText: its first part's text
     u('SetWindowPos')(tc, 1, 0, 0, 0, 0, 3); r.push(apis.windows().filter((w) => w.parent === main.toString(16)).at(-1).hwnd === tc.toString(16));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: comctl32\'s progress bar, trackbar, up-down, tabs, list view, toolbar, status bar; a child sent to the bottom', got,
-    '30 50 3 73,2,84,23 true 42 91 3 2 Advanced 2 1 2 KB 3 2 1 0 31 394 3 Line 1 275 true');
+    '30 50 3 73,2,84,23 true 42 91 3 2 Advanced 2 1 2 KB 3 2 1 0 31 392 3 Line 1 273 Ready true');
   // A tree view (comctl32's SysTreeView32) as AVS's editor fills it: items inserted at the root, first and
   // last, a child; walked, opened, read back, hit, selected and deleted.
   try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [];
@@ -7085,6 +7086,33 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a menu bar takes its 19 pixels; items by command in their popups, checked and greyed', got, '19 0 8 8 0 1 true 3 -1');
+  // GDI's shapes as Windows 2000 draws them (tools/win32/samples/shapes.c, whose pixels these are): a polygon is
+  // filled, points on its edges in by GDI's rule, its edge drawn by the pen, NULL_PEN none; a line half-way
+  // between two pixels takes the one above or to the left; a window made visible is due a WM_PAINT unasked.
+  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), r = [], pts = x.win.heapAlloc(64);
+    const main = u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 240, 0, 0); r.push(u('GetUpdateRect')(main, 0, 0));
+    const dc = g('CreateCompatibleDC')(0), bm = g('CreateBitmap')(8, 8, 1, 32, 0); g('SelectObject')(dc, bm);
+    g('SelectObject')(dc, g('CreateSolidBrush')(0x0000ff)); const pen = g('CreatePen')(0, 1, 0x00ff00);
+    const show = () => Array.from({ length: 6 }, (_, Y) => Array.from({ length: 7 }, (_, X) => ({ 0: '.', 0xff: 'r', 0xff00: 'g' })[g('GetPixel')(dc, X, Y)] ?? '?').join('')).join('/');
+    const poly = (...p) => { p.forEach((v, i) => x.w32(pts + 4 * i, v)); g('Polygon')(dc, pts, p.length / 2); const t = show(); g('PatBlt')(dc, 0, 0, 8, 8, 0x42); return t; };
+    g('SelectObject')(dc, pen); r.push(poly(0, 0, 6, 0, 0, 5));
+    g('SelectObject')(dc, g('GetStockObject')(8)); r.push(poly(0, 0, 6, 0, 0, 5)); g('Rectangle')(dc, 1, 1, 5, 4); r.push(show()); g('PatBlt')(dc, 0, 0, 8, 8, 0x42);
+    g('SelectObject')(dc, pen); g('MoveToEx')(dc, 0, 1, 0); g('LineTo')(dc, 6, 4); g('MoveToEx')(dc, 6, 3, 0); g('LineTo')(dc, 0, 0); r.push(show());
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: polygons filled and edged, NULL_PEN, lines, as Windows 2000 draws them', got, '1 ggggggg/grrrrg./grrgg../grg..../gg...../g...... rrrrrr./rrrrr../rrrr.../rrr..../rr...../....... ......./.rrr.../.rrr.../......./......./....... .g...../gggg.../..gggg./....ggg/......./.......');
+  // Simon Tatham's Mines: the work area is the desktop above the taskbar, not the window's own size; the WM_SIZE a
+  // menu bar posts carries the size at the time it is taken; DefDlgProc fills a dialog with the face's colour.
+  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(32), r = [];
+    const main = u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 240, 0, 0);
+    u('SystemParametersInfoA')(0x30, 0, rc, 0); r.push([0, 4, 8, 12].map((o) => x.r32(rc + o)).join(','));
+    const bar = u('CreateMenu')(); u('AppendMenuA')(bar, 0, 1, str('Game')); u('SetMenu')(main, bar); u('SetWindowPos')(main, 0, 0, 0, 200, 150, 6);
+    u('GetClientRect')(main, rc); const size = x.r32(rc + 12) * 65536 + x.r32(rc + 8); u('PeekMessageA')(rc, main, 5, 5, 1); r.push(x.r32(rc + 4), x.r32(rc + 12) === size);
+    u('CreateWindowExA')(0, str('sdlgdialog'), 0, 0x90000000, 0, 0, 50, 50, main); const dlg = parseInt(apis.windows().at(-1).hwnd, 16), dc = u('GetDC')(dlg);
+    r.push(u('DefDlgProcA')(dlg, 0x14, dc, 0), fn('gdi32.dll', 'GetPixel')(dc, 5, 5).toString(16));
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the work area, the size a menu bar leaves, a dialog\'s background', got, '0,0,1024,740 5 true 1 c8d0d4');
   // SetROP2's R2_WHITE (16): a line drawn white whatever the pen -- Minesweeper's raised edges, black before.
   try { const { mc, fn } = await w32(), g = (n) => fn('gdi32.dll', n);
     fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200);

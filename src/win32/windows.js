@@ -1,6 +1,7 @@
 // windows.js — user32's windows (src/win32/api.js): classes, windows and their order, dialogs, the
 // controls, the list and tree views, messages sent across threads, and SEH.
 import { COMMON_CONTROLS, commonControls } from './comctl.js';
+import { frameWidth } from './wm.js';
 import { ansi } from './common.js';
 import { decodeDib, findResource } from './classic.js';
 import { seh64Apis } from '../win64/seh.js';
@@ -77,6 +78,7 @@ export function windowsPart(shared) {
     // creates its window visible and only takes the mouse once WM_ACTIVATE has said it is active.
     const shown = st.shown ? (st.active = true, ACTIVATE) : [];
     st.wins.set(st.hwnd, { hwnd: st.hwnd, main: true, tid: x.lx.pid, cls: key, parent: 0, id: 0, ex: x.abi.rd(x.abi.argAt(0)), erase: true, z: zNext() });   // its first WM_PAINT erases
+    if (st.shown) st.invalid.add(st.hwnd);                           // a window shown is due a WM_PAINT, asked for or not
     // An overlapped window placed by Windows (CW_USEDEFAULT) gets its WM_SIZE and WM_MOVE when first shown,
     // not from CreateWindowEx (Wine's WIN_NEED_SIZE): Solitaire makes its game after CreateWindowEx returns,
     // and its WM_SIZE, sent before, read through a pointer still null.
@@ -349,7 +351,7 @@ export function windowsPart(shared) {
    * them over the main window and the desktop, framed as its style says (popupLayers). Its x and y are
    * its frame's corner on the screen, its w and h its client area's size.
    */
-  const popFrame = (w) => { const s = w.style | 0; return { b: s & 0xc00000 || s & 0x80 ? 3 : s & 0x800000 ? 1 : 0, cap: (s & 0xc00000) === 0xc00000 ? 19 : 0 }; };
+  const popFrame = (w) => { const s = w.style | 0; return { b: s & 0x80 && !(s & 0x40000) ? 3 : frameWidth(s), cap: (s & 0xc00000) === 0xc00000 ? 19 : 0 }; };
   const topOf = (h) => { let w = win(h); while (w && !w.main && (w.style & 0x40000000)) w = win(w.parent); return w; };
   /*
    * The order of the top-level windows, bottom to top: each window's z, given when it is made and again
@@ -484,6 +486,11 @@ export function windowsPart(shared) {
   };
   // DefWindowProc's part for the windows made here: the system controls painted and clicked, the
   // background erased with the class's brush, text set and got. undefined: the rest (below).
+  // A window's background filled with `br` (WM_ERASEBKGND): 0 with none, and the window stays to be erased.
+  const eraseWith = (x, hdc, br) => {
+    const c = brushColor(br); if (c === null || !br) return 0;
+    const t = target(x, hdc); if (t) { fillRect(t, 0, 0, t.w, t.h, c); t.done(); } return 1;
+  };
   const ctlBrush = 0x01a00000 + 15;                                      // COLOR_3DFACE's
   // comctl32's other controls (src/win32/comctl.js), made when one is first used: the helpers it draws with.
   let cc = null;
@@ -509,8 +516,7 @@ export function windowsPart(shared) {
       case 0x31: return w.font || 0;                                     // WM_GETFONT
       case 0x14: {                                                       // WM_ERASEBKGND: the class's background
         const info = st.classInfo.get(w.cls), br = w.cls === '#32770' ? ctlBrush : info ? (info[28] | info[29] << 8 | info[30] << 16 | info[31] << 24) >>> 0 : 0;
-        const c = brushColor(br); if (c === null || !br) return 0;
-        const t = target(x, wp); if (t) { fillRect(t, 0, 0, t.w, t.h, c); t.done(); } return 1;
+        return eraseWith(x, wp, br);
       }
       case 0x132: case 0x133: case 0x134: case 0x135: case 0x136: case 0x137: case 0x138: return ctlBrush;   // WM_CTLCOLOR*: the face
       case 0xf0: return w.checked | 0;                                   // BM_GETCHECK
@@ -1388,7 +1394,7 @@ export function windowsPart(shared) {
     x.abi.wr(m, e.hwnd ?? st.hwnd); x.w32(m + o.msg, e.msg); x.abi.wr(m + o.wp, e.wp); x.abi.wr(m + o.lp, e.lp | 0);   // LPARAM signed: -1 is all ones on x64
     x.w32(m + o.time, e.time || 0); x.w32(m + o.pt, st.mouseX ?? 0); x.w32(m + o.pt + 4, st.mouseY ?? 0);
   };
-  Object.assign(shared, { win, TASKBAR, procOf, createWindow, messageBox, modal, promote, activateOther, isAncestor, dlgFocus, deskMode,
+  Object.assign(shared, { win, eraseWith, ctlBrush, TASKBAR, procOf, createWindow, messageBox, modal, promote, activateOther, isAncestor, dlgFocus, deskMode,
     mainOrigin, screenOrigin, popFrame, topOf, zKey, raise, shownTop, topRect, topmost, coversOf, layerOf, originOf, deskScreen,
     uncoverRect, dcFor, hwndOfDC, shown, ncPaint, activeFrames, invalidate, paintOrder, placeOther, defWindow, isDrop, loadIcon,
     createDialog, destroyOther, ACTIVATE, sizeLp, windowPos, send, mirageReturn, elsewhere, takeSent, sendAcross, seh, seh64, resize,

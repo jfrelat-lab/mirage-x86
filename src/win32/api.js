@@ -178,7 +178,7 @@ export function assemblePart(shared) {
     SetTextAlign: ['pu', () => 0], GetTextAlign: ['p', () => 0], SetTextCharacterExtra: ['pi', () => 0],
     // GDI paths: accepted, nothing filled or stroked (Flash Player prints with them); a fill mode kept.
     BeginPath: ['p', () => 1], EndPath: ['p', () => 1], FillPath: ['p', () => 1], StrokePath: ['p', () => 1], SelectClipPath: ['pi', () => 1],
-    PolyBezierTo: ['ppu', () => 1], SetPolyFillMode: ['pi', () => 1],
+    PolyBezierTo: ['ppu', () => 1],
     // ExtCreatePen(style, width, LOGBRUSH, ...): a pen of the brush's colour, as CreatePen.
     ExtCreatePen: ['uupup', (x, style, width, lb) => gdi32.CreatePen[1](x, style & 0xf, width, lb ? x.r32(lb + 4) : 0)],
     // EnumFontFamiliesA: no family listed (the callback is not called); the program keeps its defaults.

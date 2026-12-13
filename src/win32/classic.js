@@ -232,7 +232,7 @@ export function classicApis({ st, wm }) {
     if (h !== st.hwnd) { const o = st.wins && st.wins.get(h); if (o) o.bar = m || 0; return 1; }   // its bar, for when it is the screen's
     const was = st.menu ? 19 : 0, now = m ? 19 : 0;
     st.menu = m || 0;
-    if (was !== now) { st.h = Math.max(1, st.h + was - now); st.msgs.push({ msg: 0x05, wp: 0, lp: ((st.h & 0xffff) << 16 | (st.w & 0xffff)) >>> 0 }); }
+    if (was !== now) { st.h = Math.max(1, st.h + was - now); st.msgs.push({ msg: 0x05, wp: 0, get lp() { return ((st.h & 0xffff) << 16 | (st.w & 0xffff)) >>> 0; } }); }   // the size when it is taken: the program may have set another since
     wm.dirty = true; return 1;
   };
   st.setMenu = setMenu;

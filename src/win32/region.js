@@ -50,18 +50,19 @@ export function combine(a, b, op) {
   return normalize(cells);
 }
 
-/** Edges [top point, bottom point, direction] filled (ALTERNATE 1, WINDING 2): the region's rectangles. */
-export function polyRects(edges, mode) {
+/** Edges [top point, bottom point, direction] filled (ALTERNATE 1, WINDING 2): the region's rectangles. `centre`:
+ *  where a pixel is tested -- 0 for a shape GDI draws, whose points are the pixels themselves. */
+export function polyRects(edges, mode, centre = 0.5) {
   if (!edges.length) return [];
   const y0 = Math.min(...edges.map((e) => e[0][1])), y1 = Math.max(...edges.map((e) => e[1][1])), cells = [];
   for (let y = y0; y < y1; y++) {
-    const cy = y + 0.5, xs = [];
+    const cy = y + centre, xs = [];
     for (const [a, b, d] of edges) if (cy >= a[1] && cy < b[1]) xs.push([a[0] + (b[0] - a[0]) * (cy - a[1]) / (b[1] - a[1]), d]);
     xs.sort((p, q) => p[0] - q[0]);
     let w = 0;
     for (let i = 0; i + 1 < xs.length; i++) {
       w = mode === 2 ? w + xs[i][1] : w ^ 1;
-      if (w) { const l = Math.ceil(xs[i][0] - 0.5), r = Math.ceil(xs[i + 1][0] - 0.5); if (r > l) cells.push([l, y, r, y + 1]); }
+      if (w) { const l = Math.ceil(xs[i][0] - centre), r = Math.ceil(xs[i + 1][0] - centre); if (r > l) cells.push([l, y, r, y + 1]); }
     }
   }
   return normalize(cells);

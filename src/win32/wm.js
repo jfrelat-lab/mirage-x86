@@ -28,6 +28,10 @@ const CAPTION_L = 0x0a246a, CAPTION_R = 0xa6caf0;           // the active captio
 const ARROW = ['1', '11', '121', '1221', '12221', '122221', '1222221', '12222221', '122222221', '1222222221',
   '12222211111', '1221221', '121 1221', '11  1221', '1    1221', '     1221', '      1221', '      1221', '       11'];
 
+/** How wide the frame a window's style gives it is: 4 pixels round one that can be sized (WS_THICKFRAME), 3 round
+ *  another with a caption or a dialog's frame, 1 for a border alone (Windows 2000's, tools/win32/samples). */
+export const frameWidth = (style) => (style & 0x40000 ? 4 : style & 0xc00000 ? ((style & 0xc00000) === 0x800000 ? 1 : 3) : 0);
+
 export function windowManager(st) {
   const wm = { dirty: true, drag: null, closeArmed: false, lx: null, view: null, under: null };
   st.desk = { w: 1024, h: 768 };
@@ -35,7 +39,7 @@ export function windowManager(st) {
   /** The frame round the client area: border width and caption height, as AdjustWindowRectEx adds. */
   wm.frame = () => {
     const s = st.style | 0, captioned = (s & 0xc00000) === 0xc00000, menu = captioned && st.menu ? MENU_H : 0;
-    return { b: s & 0xc00000 ? 3 : s & 0x800000 ? 1 : 0, cap: (captioned ? 19 : 0) + menu, menu };
+    return { b: frameWidth(s), cap: (captioned ? 19 : 0) + menu, menu };
   };
   /** Shown framed on the desktop: a caption, visible, and no display mode of the program's own. */
   wm.captioned = () => (st.style & 0xc00000) === 0xc00000;
@@ -134,13 +138,15 @@ export function windowManager(st) {
    */
   const captionBar = (fb, S, font, x, y, w, title, style, active, dialog) => {
     const [L, R] = active ? [CAPTION_L, CAPTION_R] : [SHADOW, 0xc0c0c0];
-    for (let i = 0; i < w; i++) fill(fb, S, x + i, y, 1, 18, lerp(L, R, w > 1 ? i / (w - 1) : 0) | 0);
     const sys = style & 0x80000, icon = sys && !dialog;
+    const close = sys ? { x: x + w - 2 - 16, y: y + 2, w: 16, h: 14 } : null, boxes = style & 0x30000 && sys;
+    const right = close ? (boxes ? close.x - 2 - 32 : close.x) : x + w;
+    // The gradient runs from past the icon to before the buttons, plain under both.
+    const g0 = icon ? 18 : 0, g1 = Math.max(g0 + 1, right - x - (close ? 2 : 0));
+    for (let i = 0; i < w; i++) fill(fb, S, x + i, y, 1, 18, lerp(L, R, Math.max(0, Math.min(1, (i - g0) / (g1 - g0)))) | 0);
     if (icon) {                                                       // IDI_APPLICATION, small: a window
       fill(fb, S, x + 2, y + 2, 14, 13, 0); fill(fb, S, x + 3, y + 3, 12, 11, 0xffffff); fill(fb, S, x + 3, y + 3, 12, 3, 0x0a246a);
     }
-    const close = sys ? { x: x + w - 2 - 16, y: y + 2, w: 16, h: 14 } : null, boxes = style & 0x30000 && sys;
-    const right = close ? (boxes ? close.x - 2 - 32 : close.x) : x + w;
     text(fb, S, font, title || '', x + (icon ? 20 : 3), y + 1, right - x - (icon ? 22 : 5), active ? 0xffffff : FACE, true);
     const button = (bx, glyph, on) => {
       fill(fb, S, bx, y + 2, 16, 14, FACE); raised(fb, S, bx, y + 2, 16, 14, LIGHT, FACE);

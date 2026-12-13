@@ -1,5 +1,6 @@
 // gdi32.js — gdi32.dll of src/win32/api.js: DCs and their targets, text, blits, brushes, lines, DIBs.
 import { decodeDib } from './classic.js';
+import { polyRects } from './region.js';
 
 // A part of win32Apis (src/win32/api.js): its code as it was there, the names it reads from the parts before it
 // (and after it, bound once they exist) taken from `shared`, the ones others read put back in it.
@@ -182,7 +183,7 @@ export function gdi32Part(shared) {
       const o = st.gdi.get(obj);
       if (o && o.kind === 'bitmap') { const prev = st.dcBitmaps.get(hdc) || 0x0185000f; st.dcBitmaps.set(hdc, obj); return prev; }   // DEFAULT_BITMAP's
       if ((o && o.kind === 'brush') || (!o && obj >= 0x01a00000 && obj < 0x01a00020) || (obj >= 0x01900010 && obj <= 0x01900015)) { const d = dcState(hdc), prev = d.brush || 0x01900010; d.brush = obj; return prev; }
-      if ((o && o.kind === 'pen') || (obj >= 0x01900016 && obj <= 0x01900018)) { const d = dcState(hdc), prev = d.pen || 0x01b00017; d.pen = obj; return prev; }
+      if ((o && o.kind === 'pen') || (obj >= 0x01900016 && obj <= 0x01900018) || obj === 0x01b00017) { const d = dcState(hdc), prev = d.pen || 0x01b00017; d.pen = obj; return prev; }
       if (!o || o.kind !== 'font') return 0x01900010;
       const prev = st.dcFonts.get(hdc) || 0x018a0021;                 // the DC's first font: SYSTEM_FONT's
       st.dcFonts.set(hdc, obj); return prev;
@@ -387,14 +388,27 @@ export function gdi32MorePart(shared) {
    *  R2_XORPEN 7, R2_NOP 11, R2_COPYPEN 13 (the default), R2_WHITE 16 -- Minesweeper draws its raised
    *  edges in R2_WHITE with whatever pen is selected. Others draw as the pen. */
   const mix = (rop, c) => (rop === 1 ? () => 0 : rop === 16 ? () => 0xffffff : rop === 6 ? (d) => d ^ 0xffffff : rop === 7 ? (d) => d ^ c : rop === 11 ? (d) => d : () => c);
+  // The pen a DC draws with: the program's, or a stock one (WHITE_PEN, NULL_PEN, BLACK_PEN -- a DC's first).
+  const penOf = (d) => st.gdi.get(d.pen) || { color: d.pen === 0x01900016 ? 0xffffff : 0, style: d.pen === 0x01900018 ? 5 : 0 };
+  // A one-pixel line, its last point left out as LineTo does. One pixel a step along its longer axis, the nearest
+  // on the other; half-way between two, the one above or to the left, whichever end it is drawn from.
   const line = (t, x0, y0, x1, y1, c, rop = 13) => {
-    const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, f = mix(rop, c);
-    let e = dx + dy;
-    for (;;) {
-      if (x0 === x1 && y0 === y1) break;                                // LineTo leaves out its last point
-      if (x0 >= 0 && y0 >= 0 && x0 < t.w && y0 < t.h) { const k = y0 * t.w + x0; t.px[k] = f(t.px[k]); }
-      const e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; }
+    const dx = x1 - x0, dy = y1 - y0, n = Math.max(Math.abs(dx), Math.abs(dy)), f = mix(rop, c);
+    const near = (d, i) => Math.floor((2 * i * d + n - 1) / (2 * n));
+    for (let i = 0; i < n; i++) {
+      const X = x0 + near(dx, i), Y = y0 + near(dy, i);
+      if (X >= 0 && Y >= 0 && X < t.w && Y < t.h) { const k = Y * t.w + X; t.px[k] = f(t.px[k]); }
     }
+  };
+  const polygons = (x, hdc, pts, counts) => {
+    const d = dcState(hdc), t = target(x, hdc); if (!t) return 1;
+    const shapes = []; let at = pts;
+    for (const c of counts) { const p = []; for (let i = 0; i < c; i++, at += 8) p.push([x.r32(at) | 0, x.r32(at + 4) | 0]); shapes.push(p); }
+    const fill = brushColor(d.brush ?? 0x01900010), pen = penOf(d), edges = [];
+    for (const p of shapes) p.forEach((a, i) => { const b = p[(i + 1) % p.length]; if (a[1] !== b[1]) edges.push(a[1] < b[1] ? [a, b, 1] : [b, a, -1]); });
+    if (fill !== null) for (const r of polyRects(edges, d.fillMode || 1, 0)) fillRect(t, ...r, fill);
+    if (pen.style !== 5) for (const p of shapes) p.forEach((a, i) => line(t, ...a, ...p[(i + 1) % p.length], pen.color, d.rop2 || 13));
+    t.done(); return 1;
   };
   // A DIB given as its header and its bits apart (StretchDIBits, SetDIBitsToDevice, CreateDIBitmap): its
   // pixels, through the decoder of packed DIBs.
@@ -431,7 +445,11 @@ export function gdi32MorePart(shared) {
     CreatePenIndirect: ['p', (x, lp) => st.newHandle('pen', { color: rgb(x.r32(lp + 12)), style: x.r32(lp), width: x.r32(lp + 4) | 0 })],
     // Lines through points: LineTo from each to the next (a polygon closed back to its first).
     Polyline: ['ppi', (x, hdc, pts, n) => { const d = dcState(hdc), sx = d.penX, sy = d.penY; for (let i = 0; i < n; i++) { const X = x.r32(pts + 8 * i) | 0, Y = x.r32(pts + 8 * i + 4) | 0; if (i) gdi32.LineTo[1](x, hdc, X, Y); else { d.penX = X; d.penY = Y; } } d.penX = sx; d.penY = sy; return 1; }],
-    Polygon: ['ppi', (x, hdc, pts, n) => { if (n > 1) { const q = x.win.heapAlloc(8 * (n + 1)); x.write(q, x.bytes(pts, 8 * n)); x.w32(q + 8 * n, x.r32(pts)); x.w32(q + 8 * n + 4, x.r32(pts + 4)); gdi32.Polyline[1](x, hdc, q, n + 1); x.win.heapFree(q); } return 1; }],
+    // A polygon: the brush inside it by the DC's fill mode, then the pen's edge. PolyPolygon: all of them one shape.
+    Polygon: ['ppi', (x, hdc, pts, n) => (n > 1 ? polygons(x, hdc, pts, [n]) : 0)],
+    PolyPolygon: ['pppi', (x, hdc, pts, counts, n) => polygons(x, hdc, pts, Array.from({ length: Math.max(0, n) }, (_, i) => x.r32(counts + 4 * i)))],
+    SetPolyFillMode: ['pi', (x, hdc, mode) => { const d = dcState(hdc), prev = d.fillMode || 1; if (mode === 1 || mode === 2) d.fillMode = mode; return prev; }],
+    GetPolyFillMode: ['p', (x, hdc) => dcState(hdc).fillMode || 1],
     PolyPolyline: ['pppu', (x, hdc, pts, counts, n) => { let p = pts; for (let i = 0; i < n; i++) { const k = x.r32(counts + 4 * i); gdi32.Polyline[1](x, hdc, p, k); p += 8 * k; } return 1; }],
     // GetObjectType: OBJ_PEN 1, BRUSH 2, DC 3, PAL 5, FONT 6, BITMAP 7, REGION 8.
     GetObjectType: ['p', (x, h) => { const o = st.gdi.get(h); return o ? ({ pen: 1, brush: 2, palette: 5, font: 6, bitmap: 7, region: 8 })[o.kind] || 0 : 3; }],
@@ -439,23 +457,25 @@ export function gdi32MorePart(shared) {
     GetWindowOrgEx: ['pp', (x, dc, p) => { x.w32(p, 0); x.w32(p + 4, 0); return 1; }],
     GetViewportOrgEx: ['pp', (x, dc, p) => { x.w32(p, 0); x.w32(p + 4, 0); return 1; }],
     LPtoDP: ['ppi', () => 1], DPtoLP: ['ppi', () => 1],                // MM_TEXT, no origin: the same
+    CreateHatchBrush: ['iu', (x, hatch, c) => st.newHandle('brush', { color: rgb(c) })],   // its colour, solid
     CreateBrushIndirect: ['p', (x, lb) => st.newHandle('brush', { color: rgb(x.r32(lb + 4)) })],
     GetCurrentPositionEx: ['pp', (x, hdc, p) => { const d = dcState(hdc); x.w32(p, d.penX | 0); x.w32(p + 4, d.penY | 0); return 1; }],
     MoveToEx: ['piip', (x, hdc, X, Y, old) => { const d = dcState(hdc); if (old) { x.w32(old, d.penX | 0); x.w32(old + 4, d.penY | 0); } d.penX = X; d.penY = Y; return 1; }],
     LineTo: ['pii', (x, hdc, X, Y) => {
-      const d = dcState(hdc), t = target(x, hdc), pen = st.gdi.get(d.pen);
-      if (t && !(pen && pen.style === 5)) { line(t, d.penX | 0, d.penY | 0, X, Y, pen ? pen.color : 0, d.rop2 || 13); t.done(); }   // PS_NULL draws nothing
+      const d = dcState(hdc), t = target(x, hdc), pen = penOf(d);
+      if (t && pen.style !== 5) { line(t, d.penX | 0, d.penY | 0, X, Y, pen.color, d.rop2 || 13); t.done(); }   // PS_NULL draws nothing
       d.penX = X; d.penY = Y; return 1;
     }],
     // Ellipse: the brush inside the ellipse the rectangle bounds, the pen's one-pixel edge round it.
     Ellipse: ['piiii', (x, hdc, l, tp, r, b) => {
-      const d = dcState(hdc), t = target(x, hdc); if (!t || r <= l || b <= tp) return 1;
-      const fill = brushColor(d.brush ?? 0x01900010), pen = st.gdi.get(d.pen), pc = pen ? pen.color : 0;
+      const d = dcState(hdc), t = target(x, hdc), pen = penOf(d); if (pen.style === 5) { r--; b--; }
+      if (!t || r <= l || b <= tp) return 1;
+      const fill = brushColor(d.brush ?? 0x01900010), pc = pen.color;
       const cx = (l + r - 1) / 2, cy = (tp + b - 1) / 2, ax = (r - l) / 2, ay = (b - tp) / 2;
       for (let Y = tp; Y < b; Y++) for (let X = l; X < r; X++) {
         const e = ((X - cx) / ax) ** 2 + ((Y - cy) / ay) ** 2; if (e > 1 || X < 0 || Y < 0 || X >= t.w || Y >= t.h) continue;
         const edge = ((X - cx) / (ax - 1)) ** 2 + ((Y - cy) / (ay - 1)) ** 2 > 1;
-        if (edge && !(pen && pen.style === 5)) t.px[Y * t.w + X] = pc; else if (fill !== null) t.px[Y * t.w + X] = fill;
+        if (edge && pen.style !== 5) t.px[Y * t.w + X] = pc; else if (fill !== null) t.px[Y * t.w + X] = fill;
       }
       t.done(); return 1;
     }],
@@ -493,9 +513,9 @@ export function gdi32MorePart(shared) {
     }],
     Rectangle: ['piiii', (x, hdc, l, tp, r, b) => {
       const d = dcState(hdc), t = target(x, hdc); if (!t) return 1;
-      const fill = brushColor(d.brush ?? 0x01900010), pen = st.gdi.get(d.pen), pc = pen ? pen.color : 0;
-      if (fill !== null) fillRect(t, l + 1, tp + 1, r - 1, b - 1, fill);
-      if (!(pen && pen.style === 5)) { fillRect(t, l, tp, r, tp + 1, pc); fillRect(t, l, b - 1, r, b, pc); fillRect(t, l, tp, l + 1, b, pc); fillRect(t, r - 1, tp, r, b, pc); }
+      const fill = brushColor(d.brush ?? 0x01900010), pen = penOf(d), pc = pen.color;
+      if (fill !== null) fillRect(t, l, tp, r - 1, b - 1, fill);      // with no pen, its right and bottom edges are left out
+      if (pen.style !== 5) { fillRect(t, l, tp, r, tp + 1, pc); fillRect(t, l, b - 1, r, b, pc); fillRect(t, l, tp, l + 1, b, pc); fillRect(t, r - 1, tp, r, b, pc); }
       t.done(); return 1;
     }],
     // BITMAP (bmType, bmWidth, bmHeight, bmWidthBytes, bmPlanes, bmBitsPixel, bmBits) for a bitmap;

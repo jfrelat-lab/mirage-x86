@@ -18,6 +18,7 @@ compared is the rest -- places, frames, captions, controls' faces, what covers w
 | `controls` | a dialog: push buttons (the default one, a disabled one), check boxes, radio buttons, a group box, single- and multi-line edits, a list box, a drop-down list, statics left, centred, right |
 | `treeview` | a dialog with a tree view: lines, buttons, lines at the root, an item opened, one selected |
 | `windows` | a framed window with a menu, GDI drawing in its client area, and two owned popups over it |
+| `shapes` | Polygon in both fill modes, with and without a pen, Rectangle, Ellipse, raised tiles |
 | `msgbox` | MessageBox: an information icon's text and OK / Cancel |
 | `common` | comctl32: tabs, progress bars (blocks and smooth), a trackbar with ticks, an up-down on its edit |
 | `listview` | a list view in report view: its header, columns left and right, a row selected |

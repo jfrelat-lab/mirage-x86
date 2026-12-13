@@ -676,6 +676,7 @@ export function ucrtApis({ st, send }) {
   };
   // ---- vcruntime140: the compiler's helpers ----------------------------------------------------------
   const vc = {
+    memcmp: str.memcmp,
     memcpy: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }, cd],
     memmove: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }, cd],
     memset: ['piu', (x, d, c, n) => { x.write(d, new Uint8Array(n).fill(c & 0xff)); return d; }, cd],
@@ -830,6 +831,7 @@ export function ucrtApis({ st, send }) {
     __p__iob: ['', (x) => stdFile(x, 0), cd],
     _environ: ['', (x) => args(x).env, { data: true }],               // char **: libgomp walks it at start-up
     __p___mb_cur_max: ['', (x) => (st.mbCurMax ||= (() => { const p = malloc(x, 4); x.w32(p, 1); return p; })()), cd],
+    _wassert: ['ppu', (x, msg, file, line) => { x.win.say(`Assertion failed: ${wstr(x, msg)}, file ${wstr(x, file)}, line ${line}`); x.lx.exitProcess(3); return 0; }, cd],
     _assert: ['ppu', (x, msg, file, line) => { x.win.say(`Assertion failed: ${x.str(msg)}, file ${x.str(file)}, line ${line}`); x.lx.exitProcess(3); return 0; }, cd],
     putchar: ['i', (x, c) => { out(x, fileOf(x, stdFile(x, 1)), Uint8Array.of(c & 0xff)); return c & 0xff; }, cd],
     _wfopen: ['pp', (x, name, mode) => { const m = wstr(x, mode), h = open(x, wstr(x, name), m); if (!h) { x.w32(errnoP(x), 2); return 0; } return fileBlock(x, { h, text: !m.includes('b') }); }, cd],
