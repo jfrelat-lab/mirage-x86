@@ -7210,15 +7210,17 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [three / one, x.r32(r + 8) <= 40].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: DrawTextA DT_WORDBREAK wraps at the rectangle\'s width', got, '3 true');
-  // A dialog's keyboard: Enter is IDOK, Escape IDCANCEL, each a WM_COMMAND posted to it; other keys not its.
+  // A dialog's keyboard: Enter is IDOK, Escape IDCANCEL, each a WM_COMMAND posted to it; another key is translated
+  // (its WM_CHAR posted) and dispatched by IsDialogMessage itself: Simon Tatham's Mines calls nothing more for it.
   try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), q = x.win.heapAlloc(28);
     const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 320, 200, 0, 0), btn = u('CreateWindowExA')(0, 0, 0, 0x50000000, 0, 0, 8, 8, main, 1);
     const key = (vk) => { x.w32(m, btn); x.w32(m + 4, 0x100); x.w32(m + 8, vk); return u('IsDialogMessageA')(main, m); };
     const r = [key(0x0d), key(0x41), key(0x1b)];
     while (u('PeekMessageA')(q, 0, 0x111, 0x111, 1)) r.push(x.r32(q + 8));
+    r.push(u('PeekMessageA')(q, 0, 0x102, 0x102, 1), String.fromCharCode(x.r32(q + 8)));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: IsDialogMessageA -- Enter posts IDOK, Escape IDCANCEL', got, '1 0 1 1 2');
+  eq('win32: IsDialogMessageA -- Enter posts IDOK, Escape IDCANCEL, another key its character', got, '1 1 1 1 2 1 a');
   // The console's output (GetStdHandle(STD_OUTPUT_HANDLE), WriteFile): the process's stdout -- a Visual C++
   // console program's printf.
   try { const { fn, x, lx, str } = await w32(), k = (n) => fn('kernel32.dll', n), seen = [];
@@ -10067,6 +10069,32 @@ await (async () => {
     mc.rec.reset();
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: an X client opens a core font, from the machine\'s VGA ROM glyphs', got.startsWith('9x15 ascent') ? 'opened' : got, 'opened'); })();
+// A Win32 program compiled by PRISM (its env "win32"), a process of MIRAGE-LINUX with MIRAGE's user32 and gdi32 in its
+// worker (src/prism/worker.js): tools/win32/samples/shapes.c, whose window and filled polygons are on the desktop its
+// display hands over, as its .exe draws them.
+await (async () => {
+  let got;
+  try {
+    const { buildHleTarget } = await import('../vendor/prism/tools/hle.mjs'), { prismWin32 } = await import('../src/node/host.js'), { controlViews, SLOT } = await import('../vendor/prism/src/env/webhost.js'), { fileURLToPath } = await import('node:url');
+    const exe = await buildHleTarget({ name: 'shapes', dir: fileURLToPath(new URL('./win32/samples/', import.meta.url)), units: { list: ['shapes.c'] }, env: ['stdio', 'win32'], defines: { _WIN32: '1', WIN32: '1' },
+      generated: ['src/env/win32-app.c', 'src/env/win32.c', 'src/env/win32-gui.c'], compile: { memory: 64, collect: true } });
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+    let d = null, frame = 'no frame';
+    lx.onDisplay = (e) => { d = e; };
+    lx.load(exe, ['shapes']);
+    for (let i = 0; i < 400 && !lx.done && frame === 'no frame'; i++) {
+      mc.runSlice(20000); if (mc.pending) await Promise.race([lx.settle(), new Promise((r) => setTimeout(r, 25))]);
+      if (!d) continue;
+      const c = controlViews(d.control).ctrl, w = Atomics.load(c, SLOT.WIDTH), h = Atomics.load(c, SLOT.HEIGHT); if (!w) continue;
+      const px = new Uint32Array(d.memory, Atomics.load(c, SLOT.PIXELS), w * h), n = (v) => px.reduce((k, p) => k + ((p & 0xffffff) === v), 0);
+      const red = n(0xdc3c28); if (red === 14270 || i === 399) frame = `${w}x${h}, the desktop ${(px[w * h - 1] & 0xffffff).toString(16)}, ${red} red pixels`;
+    }
+    // Stopped as the page stops it (SLOT.STOP), so that its worker ends.
+    if (d) { const c = controlViews(d.control).ctrl; Atomics.store(c, SLOT.STOP, 1); for (let i = 0; i < 400 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await Promise.race([lx.settle(), new Promise((r) => setTimeout(r, 25))]); } }
+    got = `${prismWin32(exe)} ${frame} ${lx.done}`;
+    mc.rec.reset();
+  } catch (e) { got = String(e.message || e).slice(0, 200); }
+  eq('prism: a Win32 program compiled by PRISM opens its window on MIRAGE\'s desktop', got, 'true 1024x768, the desktop 3a6ea5, 14270 red pixels true'); })();
 // A `prism` layer in a page (src/prism/layer.js), pulled before it is built, as Docker's: compiled by the PRISM
 // the site ships into the bytes tools/hle.mjs build writes (the commit stamped beside the revision), and,
 // when a bundle is published under the layer's key (oasis/layers/<key>, tools/site.mjs), that one taken.

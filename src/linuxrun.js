@@ -12,6 +12,7 @@ import { Keyboard } from './keyboard.js';
 import { VtConsole } from './vtconsole.js';
 import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
+import { isHlePrism } from './node/host.js';
 
 /** An ELF64 x86-64 file: what cpu64 runs. */
 export const isElf64 = (b) => b.length > 18 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b[18] === 62 && b[19] === 0;
@@ -68,8 +69,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const m = img.machine || {};
   // world "win32": the entry is a PE .exe, run by MIRAGE-WIN32 (src/win32) on the same machinery; its
   // RAM is what its image reserves, which a Crinkler intro touches much of.
-  const win32 = img.world === 'win32';
-  const exe = win32 ? host.read((img.entry || {}).run) : null;
+  // A program PRISM compiled, its entry there: a process of MIRAGE-LINUX, with the same windows (src/prism/worker.js).
+  const exe = img.world === 'win32' ? host.read((img.entry || {}).run) : null;
+  const win32 = img.world === 'win32' && !isHlePrism(exe);
   if (win32 && !exe) throw new Error(`${(img.entry || {}).run}: not in the image`);
   const win32Mod = win32 ? await import('./win32/index.js') : null;
   const ram = win32 ? win32Mod.win32Memory(exe, m.mem || 0) : (m.mem || 64) << 20;
@@ -89,6 +91,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // are its own while it presents frames; when it ends, the console has them back.
   let pd = null;
   lx.onDisplay = (d) => { import('./prism/display.js').then(({ prismDisplay }) => { if (stopped) return; if (pd) pd.close(false); pd = prismDisplay(d); }); };
+  // Such a process with Windows' windows (src/prism/worker.js): Arial, or the fonts the image names, and its desktop's size.
+  lx.win32Desk = async () => ({ desk: m.desktop || null, fonts: await (await import('./win32/fonts.js')).pageFonts(m.fonts || ['Arial'], (t) => onOutput(t + '\n'), !!m.fonts) });
   // Sound: /dev/dsp (src/linux.js) plays on the program's clock, which is the wall clock here; the
   // mixer takes the same one. The output starts with the first click or key, as a browser requires.
   mc.wallOffset = 0; mc.wallClockMs = () => performance.now() + mc.wallOffset;   // a kept moment goes on from its own time (src/snapshot.js)

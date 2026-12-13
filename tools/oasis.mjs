@@ -367,7 +367,7 @@ function treeCopy(root, src, dest) {
 
 // A target built by PRISM's own code (tools/hle.mjs's buildHleTarget), its variant folded in (src/target.js's
 // loadTarget), and the files it read listed with their hashes beside it: its units and the headers it opened.
-const TARGET_BUILD = `const [file, variant, out, src] = process.argv.slice(1);
+const TARGET_BUILD = `(async () => { const [file, variant, out, src] = process.argv.slice(1);
   const fs = await import('node:fs'), { createHash } = await import('node:crypto'), { resolve } = await import('node:path');
   const { loadTarget, targetUnits } = await import('./src/target.js'), { buildHleTarget } = await import('./tools/hle.mjs');
   const target = loadTarget(file, variant || null);
@@ -378,7 +378,7 @@ const TARGET_BUILD = `const [file, variant, out, src] = process.argv.slice(1);
   const head = JSON.parse(new TextDecoder().decode(bytes.subarray(11, bytes.indexOf(10, 11))));
   const units = targetUnits(target, process.cwd()).units.filter((u) => u.file && fs.existsSync(u.file)).map((u) => [u.file, sha(u.file)]);
   const headers = (head.headers || []).map(([f, h]) => [resolve(target.dir, f), h]);
-  fs.writeFileSync(out + '.reads', JSON.stringify([...units, ...headers]));`;
+  fs.writeFileSync(out + '.reads', JSON.stringify([...units, ...headers])); })();`;
 
 /**
  * { "prism": "<C source or PRISM target, from the repository's root>", "to": "/usr/bin/x" }: a program compiled by
@@ -406,9 +406,10 @@ export async function prismBuild(l, root = null, below = []) {
   // compiled by src/prism/layer.js, the code a page runs; a target by PRISM's tools/hle.mjs (its sources on disk).
   const one = `const [src, out] = process.argv.slice(1); const { prismCompile } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'prism', 'layer.js')).href)});
     (await import('node:fs')).writeFileSync(out, await prismCompile(${JSON.stringify(l)}, (await import('node:fs')).readFileSync(src)));`;
+  // No --input-type (TARGET_BUILD is a script, not a module): PRISM's wsock starts a thread as it builds, a thread inherits the option, and Node refuses it there.
   const r = /\.c$/.test(l.prism)
     ? spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', one, '--', local(l.prism), tmp], { stdio: ['ignore', 'ignore', 'inherit'] })
-    : spawnSync(process.execPath, ['--stack-size=7000', '--input-type=module', '-e', TARGET_BUILD, '--', local(l.prism), l.variant || '', tmp, srcDir], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
+    : spawnSync(process.execPath, ['--stack-size=7000', '-e', TARGET_BUILD, '--', local(l.prism), l.variant || '', tmp, srcDir], { cwd: join(ROOT, 'vendor', 'prism'), stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0 || !existsSync(tmp)) throw new Error(`oasis: PRISM could not compile ${l.prism} (vendor/prism checked out?)`);
   if (existsSync(tmp + '.reads')) renameSync(tmp + '.reads', out + '.reads');
   renameSync(tmp, out); chmodSync(out, 0o755);

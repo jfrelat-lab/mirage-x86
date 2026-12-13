@@ -30,6 +30,10 @@ export const isHlePrism = (b) => b && b.length >= 11 && b[0] === 0 && String.fro
 export const prismDraws = (b) => {
   try { const nl = b.indexOf(10, 11); return JSON.parse(new TextDecoder().decode(b.subarray(11, nl))).display === true; } catch { return false; }
 };
+/** Does it open Windows' windows (its header's env names "win32")? It gets MIRAGE's user32 and gdi32 in its worker. */
+export const prismWin32 = (b) => {
+  try { return JSON.parse(new TextDecoder().decode(b.subarray(11, b.indexOf(10, 11)))).env.includes('win32'); } catch { return false; }
+};
 /** Any executable the kernel runs as a JavaScript process: its kind ('node', 'prism'), or null. */
 export const hleKind = (b) => (isHleNode(b) ? 'node' : isHlePrism(b) ? 'prism' : null);
 
@@ -48,7 +52,8 @@ const take = (token, f) => {
 /**
  * Start a node: { argv, envp, exe, base, size } -> { ctrl, buf, failed (a promise), end() } or
  * { error } where it cannot run (a page that is not cross-origin isolated has no SharedArrayBuffer).
- * A PRISM program the same way, with { kind: 'prism', bytes } (its file, a copy): src/prism/worker.js.
+ * A PRISM program the same way, with { kind: 'prism', bytes } (its file, a copy): src/prism/worker.js; one with
+ * Windows' windows gives `win32`, a function to a promise of { fonts, desk }, awaited before it starts.
  */
 export function startNode(init) {
   const prism = init.kind === 'prism';
@@ -83,6 +88,8 @@ export function startNode(init) {
       // not unref()d: the machine's loop may be awaiting it (Atomics.waitAsync holds nothing alive); end() ends it
     }
   };
-  if (token) take(token, launch); else launch(null);
+  // The worker cannot fetch (its CSP): the fonts are found here, and go with the program.
+  if (init.win32) init.win32().then((w) => { data.win32 = w; launch(null); }, onError);
+  else if (token) take(token, launch); else launch(null);
   return { ctrl, buf, failure, end: () => { ended = true; try { if (worker) worker.terminate(); } catch { /* gone */ } } };
 }

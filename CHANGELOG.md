@@ -13,6 +13,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - OASIS's libSDL 1.2 runs Linux programs that draw their own pixels, not only OpenGL ones.
 - Windows games' DirectSound sounds are heard together, each with its volume, balance and speed.
 - Simon Tatham's puzzles for Windows are playable (Mines), their shapes drawn as Windows 2000 draws them.
+- Windows programs compiled from source by PRISM run on MIRAGE's Windows desktop.
+- Typing works in dialogs that leave the keyboard to Windows.
 - Quick taps and double clicks reach Linux programs running on X11.
 
 ## 2026-12-10

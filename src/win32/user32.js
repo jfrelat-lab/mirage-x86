@@ -13,6 +13,14 @@ export function user32Part(shared) {
     modal, dlgFocus, activateOther, elsewhere, sendAcross, mirageReturn, hwndOfDC, eraseWith, ctlBrush } = shared;
   let takeMove, gdi32;
   shared.late.push(() => ({ takeMove, gdi32 } = shared));   // defined by a later part
+  // The procedure a message goes to, and its arguments -- or null. WM_TIMER with a procedure in lParam goes to
+  // that one, with the time in its place (TIMERPROC).
+  const dispatched = (x, m) => {
+    const o = msgAt(x), msg = x.r32(m + o.msg), timed = msg === 0x113 && x.r32(m + o.lp);
+    if (msg === 0x0f) ncPaint(x, x.r32(m) || st.hwnd);
+    const fn = timed || procOf(x.r32(m)); if (!fn) { if (msg === 0x0f) st.invalid.delete(x.r32(m)); return null; }
+    return { fn, args: [x.r32(m), msg, x.r32(m + o.wp), timed ? x.r32(m + o.time) : x.r32(m + o.lp) | 0] };
+  };
   const user32 = {
     // The window: one, the size it was made or the display mode set; its DC and GL go to the backend.
     // The window: its client area is what a framed window keeps inside the frame AdjustWindowRectEx adds;
@@ -210,12 +218,8 @@ export function user32Part(shared) {
     // DispatchMessageA runs the window's procedure in the program: its four arguments pushed, its return
     // into this stub's `ret 4`, which then returns to the caller with what the procedure returned.
     DispatchMessageA: ['p', (x, m) => {
-      // WM_TIMER with a procedure in lParam: that procedure, with the time in its place (TIMERPROC).
-      const o = msgAt(x), msg = x.r32(m + o.msg);
-      const timed = msg === 0x113 && x.r32(m + o.lp);
-      if (msg === 0x0f) ncPaint(x, x.r32(m) || st.hwnd);
-      const proc = timed || procOf(x.r32(m)); if (!proc) { if (msg === 0x0f) st.invalid.delete(x.r32(m)); return 0; }
-      const args = [x.r32(m), msg, x.r32(m + o.wp), timed ? x.r32(m + o.time) : x.r32(m + o.lp) | 0];
+      const o = msgAt(x), to = dispatched(x, m); if (!to) return 0;
+      const { fn: proc, args } = to;
       // x64: the procedure called through x.abi (its four arguments in registers), its result the call's.
       if (o === MSG64) return send(x, [{ fn: proc, args }], (r) => r, 4);
       // abi.jump(proc, args): a host that runs no x86 code calls the procedure itself, and answers what it returns.
@@ -316,7 +320,9 @@ export function user32Part(shared) {
       return 1;
     }],
     // A dialog's keyboard: Enter is the push button with the focus (a message box's Yes), else IDOK; Escape
-    // IDCANCEL, each a WM_COMMAND posted to it, and the key taken; anything else is the caller's to dispatch.
+    // IDCANCEL, each a WM_COMMAND posted to it, and the key taken; any other message of the dialog's is translated
+    // and dispatched here, as on Windows: the program's loop calls neither for it (Simon Tatham's puzzles, whose
+    // Custom dialog took no typing).
     IsDialogMessageA: ['pp', (x, dlg, m) => {
       const mo = msgAt(x), h = x.r32(m), msg = x.r32(m + mo.msg), vk = x.r32(m + mo.wp);
       if (!win(dlg) || (h !== dlg && !isAncestor(dlg, h))) return 0;
@@ -336,7 +342,9 @@ export function user32Part(shared) {
       }
       if ((msg === 0x102 || msg === 0x101) && vk === 0x09) return 1;
       if ((msg === 0x102 || msg === 0x101) && (vk === 0x0d || vk === 0x1b)) return 1;
-      return 0;
+      user32.TranslateMessage[1](x, m);
+      const to = dispatched(x, m);
+      return to ? send(x, [to], () => 1, 8) : 1;
     }],
     // A dialog's control sent a message by its id (the dialog's GetDlgItem, then SendMessageA).
     // Its own five arguments' bytes taken off (20): through SendMessageA's 16, Pinball's Player Controls lost four a call -- 49,000 calls, its stack.

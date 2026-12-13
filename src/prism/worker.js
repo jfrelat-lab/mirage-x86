@@ -12,7 +12,15 @@ const inNode = typeof globalThis.process === 'object' && !!globalThis.process.ve
 // argv and the environment come as the kernel's byte strings; PRISM's C library takes them as UTF-8.
 const utf8 = (s) => { if (!/[\x80-\xff]/.test(s) || /[^\x00-\xff]/.test(s)) return s; try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(s, (c) => c.charCodeAt(0))); } catch { return s; } };
 
-function start(init) {
+// A program with Windows' windows (init.win32: { fonts, desk }) has MIRAGE's user32, gdi32 and the common controls
+// (src/win32) here, beside its memory, as they call its window procedures; loaded only then, and before confine().
+async function windows(init) {
+  if (!init.win32) return null;
+  const [{ win32Apis }, { guestMemory }] = await Promise.all([import('../win32/api.js'), import('../hle/memory.js')]);
+  return { win32Apis, guestMemory, ...init.win32 };
+}
+
+function start(init, win32) {
   const ctrl = new Int32Array(init.sab, 0, 16), buf = new Uint8Array(init.sab, 64, init.size);
   const wait = Atomics.wait, store = Atomics.store, notify = Atomics.notify, load = Atomics.load;
   const kernel = {
@@ -30,7 +38,7 @@ function start(init) {
   };
   // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
   // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.
-  const display = init.display ? { font: init.font || null, onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }) } : undefined;
+  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }) } : undefined;
   try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
   catch (e) {
     const msg = new TextEncoder().encode(`${init.exe}: PRISM's runtime failed: ${e && (e.message || e)}\n`).subarray(0, init.size);
@@ -44,9 +52,9 @@ let post = null;
 if (inNode) {
   const { workerData, parentPort } = await import('node:worker_threads');
   post = (m) => parentPort.postMessage(m);
-  start(workerData);
+  start(workerData, await windows(workerData));
 } else {
   const send = self.postMessage.bind(self);
   post = (m) => send(m);
-  self.onmessage = (ev) => { self.onmessage = null; confine(self); start(ev.data); };   // nothing outside the machine (src/node/confine.js)
+  self.onmessage = async (ev) => { self.onmessage = null; const win32 = await windows(ev.data); confine(self); start(ev.data, win32); };   // nothing outside the machine (src/node/confine.js)
 }
