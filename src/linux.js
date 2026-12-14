@@ -515,6 +515,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // kernel as any call does (BLOCK). In Node, the trap waits on Atomics itself a moment before pausing.
   // How long a page watches for a node's next call after serving one (the host's own `SPIN_US`, else 300 µs).
   const SPIN_MS = typeof window === 'undefined' ? 0 : (typeof window.SPIN_US === 'number' ? window.SPIN_US : 300) / 1000;
+  // ...and how long it serves one before the page has its turn: a program that asks the time again and again
+  // while it waits for its next frame (DOOM's TryRunTics, compiled by PRISM) always had a next call to serve,
+  // and the page froze.
+  const SERVE_MS = typeof window === 'undefined' ? Infinity : 8;
   // Several nodes at once (a worker thread is one, src/node/threads.js): one that runs its JavaScript no
   // longer holds the machine (PAUSE) -- it waits as a call that waits does (BLOCK), the others served
   // meanwhile, and when every process waits the machine waits for any of them to call (lx.nodesBusy).
@@ -573,8 +577,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       }
       const c = w.ctrl;
       let served = false;
+      const since = SERVE_MS === Infinity ? 0 : performance.now();
       for (;;) {
         const s = Atomics.load(c, 0);
+        if (served && SERVE_MS !== Infinity && performance.now() - since > SERVE_MS) return lx.procs.length ? BLOCK : pause();   // its call, if any, at the next turn
         if (s === NODE_RUN) {
           if (nodes().length > 1) {                                   // other nodes: they run meanwhile
             if (served) { const t = performance.now(); while (Atomics.load(c, 0) === NODE_RUN && performance.now() - t < 0.3); served = false; if (Atomics.load(c, 0) !== NODE_RUN) continue; }

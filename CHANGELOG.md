@@ -6,6 +6,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-14
 
 - Tux Racer and SuperTuxKart compiled by PRISM play in OASIS (`linux/tuxracer:prism`, `linux/supertuxkart:prism`), drawn by WebGL2.
+- PHP 8.6 compiled by PRISM runs scripts and serves pages in OASIS (`linux/php:prism`), starting twice as fast as the i386 build.
+- DOOM compiled by PRISM no longer freezes the page.
 - Debian's Tux Racer has its music and its sounds.
 - Programs compiled by PRISM download about ten times less, and no longer fetch the sources they were built from.
 

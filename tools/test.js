@@ -10042,6 +10042,24 @@ await (async () => {
       + 'const r = cp.spawnSync("/usr/bin/node", ["-e", "let x = 0; for (let i = 0; i < 3e7; i++) x += i; console.log(x > 0)"], { encoding: "utf8" }); const dt = ms() - t0; a.kill(); console.log(r.stdout.trim(), dt < 5000 ? "before the deadline" : dt)');
   } catch (e) { got = String(e.message || e).slice(0, 120); }
   eq('node: an HLE process\'s call is served before the clock goes to another\'s deadline', got, 'true before the deadline\n'); })();
+// A PRISM program that asks the time again and again while it waits (DOOM between two frames) always has a
+// next call: in a page, which watches for it rather than give the thread back, the page still has its turn
+// (SERVE_MS, src/linux.js). `window` stands for the page here, its watch made long.
+await (async () => {
+  let got; const had = globalThis.window;
+  try {
+    const { prismCompile } = await import('../src/prism/layer.js');
+    const src = '#include <stdio.h>\n#include <sys/time.h>\nint main(void){ struct timeval a, b; int n = 0; gettimeofday(&a, 0); do { gettimeofday(&b, 0); n++; } while ((b.tv_sec - a.tv_sec) * 1000 + (b.tv_usec - a.tv_usec) / 1000 < 600); printf("waited %d\\n", n > 100); return 0; }\n';
+    const exe = await prismCompile({ prism: 'poll.c', to: '/usr/bin/poll' }, new TextEncoder().encode(src));
+    globalThis.window = { SPIN_US: 20000 };
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc, { realTime: true });
+    lx.load(exe, ['poll']);
+    let longest = 0;
+    for (const t0 = performance.now(); !lx.done && performance.now() - t0 < 20000;) { const t = performance.now(); mc.runSlice(20000); longest = Math.max(longest, performance.now() - t); if (mc.pending) await lx.settle(); }
+    mc.rec.reset();
+    got = `${new TextDecoder().decode(Uint8Array.from(lx.stdout)).trim()}, ${longest < 300 ? 'the page has its turn' : `held ${Math.round(longest)} ms`}`;
+  } catch (e) { got = String(e.message || e).slice(0, 160); } finally { if (had === undefined) delete globalThis.window; else globalThis.window = had; }
+  eq('prism: a program that polls the clock leaves the page its turn', got, 'waited 1, the page has its turn'); })();
 // A PRISM program's display (PRISM's format 2, src/prism/display.js in a page): where the kernel has a
 // screen (lx.onDisplay) its worker hands over the control block and the program's memory, both shared, and
 // the frame PRISM's kdisplay.c presents (64x48, B,G,R,A, its blue pixel first) is read out of that memory;
