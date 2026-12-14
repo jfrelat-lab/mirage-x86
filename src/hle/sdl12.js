@@ -13,7 +13,7 @@
 // An OpenGL window is drawn by libGL (the backend's setVideoMode and swap); a surface the program draws into
 // itself is handed to `onFrame` at SDL_Flip and SDL_UpdateRect(s).
 import { WAIT } from './guest.js';
-import { audioLoop, threadCall, timerLoop, sdlSync, T, letter } from './sdl-common.js';
+import { trap, audioLoop, threadCall, timerLoop, sdlSync, T, letter } from './sdl-common.js';
 
 const SDL_OPENGL = 0x2, AUDIO_U8 = 0x0008, AUDIO_S16LSB = 0x8010;
 // SDL_Surface and SDL_PixelFormat, as PRISM lays them out (SDL 1.2's i386 ones).
@@ -32,7 +32,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   let x = null;                                                  // the context of the call being answered
   const waitUntil = (t) => x.waitUntil(t), ticks = () => Math.floor((lx.mono() - host.t0) * 1000);   // ms since SDL_Init
   // What a process keeps: its audio device, its timers, its mutexes and the like, by their address in it.
-  const kept = perSpace(G, () => ({ audio: null, timers: new Map(), objects: new Map() }));
+  const kept = perSpace(G, () => ({ audio: null, timers: new Map(), objects: new Map(), rw: new Map() }));
   const host = { t0: 0, lastSwap: 0, inited: 0, unicode: 0, pendingMouse: { x: 0, y: 0, buttons: 0 }, event: null };
 
   // A file SDL_RWFromFile names, from the process's working directory.
@@ -107,7 +107,54 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
     };
     const removeTimer = (rec) => { const t = kept().timers.get(rec); if (!t || t.removed) return 0; t.removed = true; return 1; };
 
+    // An SDL_RWops as the program sees it: SDL.h's SDL_RWseek, SDL_RWread and SDL_RWclose are macros that call through
+    // its pointers (SDL_mixer reads a sound's first word and seeks back), here to the traps that follow it. PRISM's
+    // handle (`of`), the whole file, stays behind it; the program's place in the file is kept here.
+    const RW = ['SDL_mirage_rwseek', 'SDL_mirage_rwread', 'SDL_mirage_rwwrite', 'SDL_RWclose'], RW_SIZE = 36;
+    const opened = (of, bytes) => {
+      if (!of) return 0;
+      const rw = G.malloc(RW_SIZE + 8 * RW.length);
+      G.fill(rw, RW_SIZE, 0);
+      RW.forEach((name, i) => { const at = rw + RW_SIZE + 8 * i; G.set32(rw + 4 * i, at); G.copyOut(at, Uint8Array.from(trap(x.idOf(name)))); });
+      kept().rw.set(rw, { of, bytes, at: 0 });
+      return rw;
+    };
+    const dropRW = (rw) => { const f = kept().rw.get(rw); if (!f) return 0; kept().rw.delete(rw); G.free(rw); return f.of; };
+    const ofRW = (rw, freesrc) => (freesrc ? dropRW(rw) : (kept().rw.get(rw) || { of: 0 }).of);
+    const bytesOf = (f) => (typeof f.bytes === 'function' ? f.bytes = f.bytes() : f.bytes);
+    const value = (rw, n, little) => {
+      const f = kept().rw.get(rw); let v = 0;
+      if (!f) return 0;
+      const b = bytesOf(f);
+      if (f.at + n > b.length) { f.at = b.length; return 0; }
+      for (let i = 0; i < n; i++) v = v * 256 + b[f.at + (little ? n - 1 - i : i)];
+      f.at += n;
+      return v;
+    };
+
     return {
+      SDL_RWFromFile: (name, mode) => { const path = G.cstr(name); return opened(api.SDL_RWFromFile(name, mode), () => M.files.find(path) || new Uint8Array(0)); },
+      SDL_RWFromMem: (mem, size) => opened(api.SDL_RWFromMem(mem, size), () => G.copyIn(mem, size)),
+      SDL_RWFromFP: () => { st.setError('SDL_RWFromFP: a C library FILE is not read here'); return 0; },
+      SDL_RWclose: (rw) => { const of = dropRW(rw); return of ? api.SDL_RWclose(of) : -1; },
+      SDL_LoadWAV_RW: (rw, freesrc, ...a) => api.SDL_LoadWAV_RW(ofRW(rw, freesrc), freesrc, ...a),
+      SDL_LoadBMP_RW: (rw, freesrc) => api.SDL_LoadBMP_RW(ofRW(rw, freesrc), freesrc),
+      SDL_SaveBMP_RW: (s, rw, freedst) => api.SDL_SaveBMP_RW(s, ofRW(rw, freedst), freedst),
+      SDL_mirage_rwseek: (rw, offset, whence) => {
+        const f = kept().rw.get(rw); if (!f) return -1;
+        const n = bytesOf(f).length;
+        return f.at = Math.max(0, Math.min(n, offset + (whence === 1 ? f.at : whence === 2 ? n : 0)));
+      },
+      SDL_mirage_rwread: (rw, to, size, max) => {
+        const f = kept().rw.get(rw); if (!f || !size) return 0;
+        const b = bytesOf(f), n = Math.min(max, Math.floor((b.length - f.at) / size));
+        G.copyOut(to, b.subarray(f.at, f.at + n * size)); f.at += n * size;
+        return n;
+      },
+      SDL_mirage_rwwrite: () => { st.setError('SDL_RWwrite: no files are written here'); return -1; },
+      SDL_ReadLE16: (rw) => value(rw, 2, true), SDL_ReadBE16: (rw) => value(rw, 2, false),
+      SDL_ReadLE32: (rw) => value(rw, 4, true), SDL_ReadBE32: (rw) => value(rw, 4, false),
+
       SDL_Init: (flags) => { host.t0 = lx.mono(); host.inited |= flags; return 0; },
       SDL_InitSubSystem: (flags) => { host.inited |= flags; return 0; },
       SDL_QuitSubSystem: (flags) => { host.inited &= ~flags; },
@@ -218,7 +265,9 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   }
 
   // ---- the library: PRISM's declarations, and the names it has not ----------------------------------------------
-  const OWN = { SDL_WasInit: 'u', SDL_GetAudioStatus: '', SDL_GetThreadID: 'p', SDL_mirage_audio: '', SDL_mirage_timer: 'p', SDL_mirage_thread_exit: 'i' };
+  const OWN = { SDL_WasInit: 'u', SDL_GetAudioStatus: '', SDL_GetThreadID: 'p',
+    SDL_RWFromFP: 'pi', SDL_ReadLE16: 'p', SDL_ReadBE16: 'p', SDL_ReadLE32: 'p', SDL_ReadBE32: 'p',
+    SDL_mirage_rwseek: 'pii', SDL_mirage_rwread: 'ppuu', SDL_mirage_rwwrite: 'ppuu', SDL_mirage_audio: '', SDL_mirage_timer: 'p', SDL_mirage_thread_exit: 'i' };
   const NARROW = { UCHAR: 0xff, USHORT: 0xffff };
   const fns = {};
   const add = (name, sig, masks = []) => {

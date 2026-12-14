@@ -23,6 +23,8 @@ export const audioLoop = (play, len, buf, userdata, callback) => [
   0xb8, ...b32(HLE_BASE + play), 0xcd, 0x80,
   0x68, ...b32(len), 0x68, ...b32(buf), 0x68, ...b32(userdata), 0xb8, ...b32(callback), 0xff, 0xd0, 0x83, 0xc4, 0x0c,
   0xeb, 0x100 - 34];
+/** A function the program calls by its address: the library's own stub, `mov eax, HLE(id) ; int 80h ; ret`. */
+export const trap = (id) => [0xb8, ...b32(HLE_BASE + id), 0xcd, 0x80, 0xc3];
 /** SDL_CreateThread's thread: fn(data), then the thread ends with what it returned (pushed twice: the
  *  trap reads its argument above a return address, as a stub's caller leaves one). */
 export const threadCall = (fn, data, exit) => [0x68, ...b32(data), 0xb8, ...b32(fn), 0xff, 0xd0, 0x50, 0x50, 0xb8, ...b32(HLE_BASE + exit), 0xcd, 0x80];

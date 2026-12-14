@@ -10,6 +10,8 @@
 //   DIAG=<js expression> DIAGFROM=<s> prints its value each second.
 //   KEYS items are separated by '|' when one holds a comma; "12:type=cd \\games\\liquiwar\n" types text;
 //   "100:down=ArrowUp,130:up=ArrowUp" holds a key from one second to another.
+//   WORKER=prism/worker.js profiles the page's Worker whose address holds that (a PRISM program, an HLE node),
+//   not the page; PROFILE=<file.cpuprofile> keeps the profile whole.
 //   Works on dos.html (window.mirage is the app) and boot.html (window.mirage is the session).
 //
 // Why: a tab driven by automation in the app's own browser pane is hidden, and a hidden tab gets no
@@ -44,11 +46,13 @@ if (!target) { console.error('Chrome did not come up'); process.exit(1); }
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener('open', r));
 let id = 0; const pending = new Map();
-ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
-const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+let worker = null;   // the DevTools session of WORKER's Worker
+ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.method === 'Target.attachedToTarget' && process.env.WORKER && m.params.targetInfo.url.includes(process.env.WORKER)) worker = m.params.sessionId; if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
+const send = (method, params = {}, sessionId = undefined) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
 const evaluate = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }); return r.result && r.result.result ? r.result.result.value : r; };
 
 await send('Page.enable'); await send('Runtime.enable'); await send('Profiler.enable');
+if (process.env.WORKER) await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
 // DOWNLOADS=<dir>: what the page hands the visitor (the Record button's video) is saved there.
 if (process.env.DOWNLOADS) for (const m of ['Browser.setDownloadBehavior', 'Page.setDownloadBehavior']) await send(m, { behavior: 'allow', downloadPath: process.env.DOWNLOADS });
 await send('Page.navigate', { url });
@@ -142,14 +146,18 @@ for (let s = 1; s <= SECS; s++) {
     window.__ipT = setInterval(() => { const k = ((c.cr0 & 1) ? 'PM ' : 'RM ') + c.seg[1].toString(16) + ':' + (c.eip >>> 0).toString(16) + (c.halted ? ' HLT' : ''); window.__ip.set(k, (window.__ip.get(k) || 0) + 1); }, 3); })()`);
   if (Number(process.env.PROBE) + 5 === s) console.log('PROBE', await evaluate(`JSON.stringify({ io: [...window.__io].sort((a, b) => b[1] - a[1]).slice(0, 12), ip: [...window.__ip].sort((a, b) => b[1] - a[1]).slice(0, 10), resets: window.__resets, rstack: window.__rstack, rv: window.__rv, banks: (window.mirage.machine || window.mirage.mc).rec.banks.map(b => !!b), pagingChanges: window.__pg, cr3: window.__cr3, compiles: (window.mirage.machine || window.mirage.mc).rec.stats.compiles - window.__c0, ticks: window.__ticks, IF: !!((window.mirage.machine || window.mirage.mc).cpu.flags & 0x200), mask: (window.mirage.machine || window.mirage.mc).irqPendingMask, hw: (window.mirage.machine || window.mirage.mc).hwIrqPending, pit: (window.mirage.machine || window.mirage.mc).pitReload, pic: JSON.stringify((window.mirage.machine || window.mirage.mc).pic) .slice(0, 400) })`));
   if (SHOTS.includes(s)) { const r = await send('Page.captureScreenshot', { format: 'png' }); (await import('fs')).writeFileSync(`${process.env.SHOTPREFIX || '/tmp/shot'}-${s}s.png`, Buffer.from(r.result.data, 'base64')); }
-  if (s === PROF_FROM + 1 && PROF_SECS > 0) { await send('Profiler.setSamplingInterval', { interval: 200 }); await send('Profiler.start'); profiling = true; }
+  if (s === PROF_FROM + 1 && PROF_SECS > 0) {
+    if (process.env.WORKER && !worker) console.log(`no Worker ${process.env.WORKER} in the page`);
+    else { if (worker) await send('Profiler.enable', {}, worker); await send('Profiler.setSamplingInterval', { interval: 200 }, worker || undefined); await send('Profiler.start', {}, worker || undefined); profiling = true; }
+  }
   await sleep(1000);
   const cur = await sample(), dt = (cur.t - prev.t) / 1000;
   const hz = cur.pit ? (18.2065 * cur.base / cur.pit) : 0;
   console.log(`${String(s).padStart(2)}  ${((cur.cyc - prev.cyc) / dt / 1e6).toFixed(1).padStart(8)}  ${String(Math.round((cur.frames - prev.frames) / dt)).padStart(6)}  ${(100 * (cur.long - prev.long) / (dt * 1000)).toFixed(0).padStart(8)}%  ${hz.toFixed(0).padStart(6)}  ${cur.ctx}`);
   prev = cur;
   if (profiling && s === PROF_FROM + PROF_SECS) {
-    const { result } = await send('Profiler.stop'); profiling = false;
+    const { result } = await send('Profiler.stop', {}, worker || undefined); profiling = false;
+    if (process.env.PROFILE) (await import('fs')).writeFileSync(process.env.PROFILE, JSON.stringify(result.profile));
     const p = result.profile, self = new Map(), byId = new Map(p.nodes.map((n) => [n.id, n]));
     let tot = 0;
     p.samples.forEach((sid, i) => { const n = byId.get(sid), d = p.timeDeltas[i] || 0, f = n.callFrame;
