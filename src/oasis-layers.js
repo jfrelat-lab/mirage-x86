@@ -282,7 +282,7 @@ const RUN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
 /**
  * A `prism` layer's executable (src/prism/layer.js), as Docker pulls a layer before building it: the
- * cache's, else the one published under its key (oasis/layers/<key>, tools/site.mjs), else compiled here
+ * cache's, else the one published under its key (oasis/layers/<key>, gzipped: tools/site.mjs), else compiled here
  * by the PRISM the site ships.
  */
 async function prismLayer(l, io, say, below) {
@@ -290,7 +290,7 @@ async function prismLayer(l, io, say, below) {
   const source = await io.fetchBytes(l.prism), key = await prismKey(l, source, below);
   let b = io.cache ? await io.cache.get(key) : null;
   if (b) return b;
-  try { b = await io.fetchBytes(`oasis/layers/${key}`); } catch { b = null; }   // not published: built here
+  try { b = await io.fetchBytes(`oasis/layers/${key}`); if (isGzip(b)) b = await gunzip(b); } catch { b = null; }   // not published: built here
   if (!b) { say(`PRISM compiles ${prismName(l)}`); b = await prismCompile(l, source); }
   if (io.cache) await io.cache.put(key, b);
   return b;
@@ -311,6 +311,7 @@ export async function buildTree(img, io) {
   let chain = '';
   const layers = withComponents(img.layers);
   for (const [i, l] of layers.entries()) {
+    if (l.build) continue;   // what a prism layer is compiled from, in Node (tools/oasis.mjs): a page takes the bundle published
     chain = await sha256(chain + JSON.stringify(l));
     if (l.docker) await dockerLayers(tree, l, io, say);
     else if (l.deb) tree.addEntries(await debEntries(l, get, io), l.into || '');

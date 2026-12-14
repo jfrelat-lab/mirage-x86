@@ -8855,6 +8855,62 @@ await (async () => { let got;
   eq('oasis: a prism layer\'s src -- a target compiled from the sources the layers below laid, keyed by them', got,
     'ran | 3 | oasis: /usr/src/none is not in the image\'s tree (the layers below the prism layer)');
 })();
+// An SDL_RWops of MIRAGE's libSDL is one to the program too: SDL.h's SDL_RWseek, SDL_RWread and SDL_RWclose call through
+// its pointers, as SDL_mixer does after a sound's first word (Tux Racer's sound, which jumped to 0). Run as x86 code.
+await (async () => { let got;
+  try { const { guestMemory } = await import('../src/hle/memory.js'), { HLE_BASE } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const lib = await sdlOf(lx, mc), f = lib.fns, names = Object.keys(f), x = { ...guestMemory(lx, mc.mem), lx, idOf: (n) => names.indexOf(n) };
+    const p = lx.alloc(16), to = lx.alloc(16); x.write(p, Uint8Array.from([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 5, 6]));
+    const rw = f.SDL_RWFromMem[1](x, p, 10);
+    // What the stub behind a pointer traps to: mov eax, HLE(id) ; int 80h ; ret.
+    const through = (i, ...a) => { const at = x.r32(rw + 4 * i), b = [...x.bytes(at, 8)]; if (b[0] !== 0xb8 || b[5] !== 0xcd || b[6] !== 0x80 || b[7] !== 0xc3) return 'no stub'; return f[names[(x.r32(at + 1) - HLE_BASE) >>> 0]][1](x, ...a) | 0; };
+    const le = f.SDL_ReadLE32[1](x, rw).toString(16), back = through(0, rw, -4, 1), be = f.SDL_ReadBE32[1](x, rw).toString(16), be16 = f.SDL_ReadBE16[1](x, rw);
+    const n = through(1, rw, to, 2, 9), data = [...x.bytes(to, 4)].join(), end = through(0, rw, 0, 2), past = f.SDL_ReadLE16[1](x, rw), closed = through(3, rw), again = through.length && f.SDL_RWclose[1](x, rw) | 0;
+    got = [le, back, be, be16, n, data, end, past, closed, again].join(' ');
+  } catch (e) { got = e.message.slice(0, 100); }
+  eq("hle: libSDL's SDL_RWops, called through its pointers as SDL_mixer does; SDL_ReadLE32 and its like", got, '46464952 0 52494646 258 2 3,4,5,6 10 0 0 -1'); })();
+// OpenGL's frame in a page (PIXFMT 2): the worker sends an ImageBitmap, kept by the host until the page draws it, once,
+// on a canvas sized to it; the one a newer frame replaces, the one drawn and the one left at the end are closed.
+await (async () => { let got;
+  try { const { prismDisplay } = await import('../src/prism/display.js'), { makeControl, controlViews, SLOT } = await import('../vendor/prism/src/env/webhost.js');
+    const { startNode } = await import('../src/node/host.js'), log = [], bmp = (n) => ({ n, width: 640, height: 480, close: () => log.push(`close ${n}`) });
+    const control = makeControl(), memory = new SharedArrayBuffer(64), v = controlViews(control);
+    let pd = null, posted = null; const G = globalThis, keep = [G.Worker, G.window];
+    G.window = G; G.Worker = class { postMessage() { posted = this; } terminate() {} };
+    try { startNode({ kind: 'prism', argv: ['x'], envp: [], exe: 'x', base: 0, size: 64, bytes: new Uint8Array(1), onDisplay: (d) => { pd = prismDisplay(d); } }); }
+    finally { G.Worker = keep[0]; if (keep[1] === undefined) delete G.window; else G.window = keep[1]; }
+    const send = (data) => posted.onmessage({ data });
+    send({ mirageDisplay: { control, memory } });
+    Atomics.store(v.ctrl, SLOT.WIDTH, 640); Atomics.store(v.ctrl, SLOT.HEIGHT, 480); Atomics.store(v.ctrl, SLOT.PIXFMT, 2); Atomics.store(v.ctrl, SLOT.TEXTMODE, 0);
+    const canvas = { width: 1, height: 1, getContext: () => ({ drawImage: (b) => log.push(`draw ${b.n} ${canvas.width}x${canvas.height}`) }) };
+    log.push(`shown ${pd.shown()}`); send({ mirageBitmap: bmp(1) }); send({ mirageBitmap: bmp(2) }); pd.paint(canvas); pd.paint(canvas); send({ mirageBitmap: bmp(3) }); pd.close();
+    got = log.join(' | ');
+  } catch (e) { got = e.message.slice(0, 160); }
+  eq('prism: an OpenGL frame in a page, an ImageBitmap drawn once and closed', got, 'shown true | close 1 | draw 2 640x480 | close 2 | close 3');
+})();
+// A layer with `"build": true` is a Dockerfile's build stage: the prism layer above compiles from what it lays, in Node,
+// the image does not hold it (its Node tree, a page's), a page does not fetch it, and no key changes with the mark.
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path');
+    const { gzipSync } = await import('zlib'), o = await import('./oasis.mjs'), { prismKey } = await import('../src/prism/layer.js'), { buildTree, tarWrite } = await import('../src/oasis-layers.js');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-build-')), put = (f, d) => { fsm.writeFileSync(path.join(tmp, f), d); return path.join(tmp, f); }, enc = (s) => new TextEncoder().encode(s);
+    const src = put('src.tar', tarWrite([{ type: 'file', path: 'b/b.c', data: enc(`#include <stdio.h>\nint main(void) { puts("built ${process.pid}"); return 0; }\n`), mode: 0o644 }]));
+    const target = put('t.json', JSON.stringify({ name: 'b', dir: 'corpus/none', units: { glob: '*.c' }, env: ['stdio'] })), data = put('data.txt', 'data');
+    const layers = [{ tar: src, into: 'usr/src', build: true }, { file: data, to: '/data.txt' }, { prism: target, src: '/usr/src/b', to: '/usr/bin/b' }];
+    const root = await o.linuxRoot(o.findImage(put('m.json', JSON.stringify({ oasis: 1, world: 'linux', layers }))));
+    const seen = (p) => root.files.has(p) || root.dirs.some((d) => fsm.existsSync(path.join(d, p)));
+    const node = ['/usr/src/b/b.c', '/data.txt', '/usr/bin/b'].map(seen).join(), bundle = fsm.readFileSync(root.files.get('/usr/bin/b'));
+    const asked = [], unmarked = layers.map(({ build, ...l }) => l);
+    const key = await prismKey(layers[2], fsm.readFileSync(target), layers.slice(0, 2)), same = key === await prismKey(layers[2], fsm.readFileSync(target), unmarked.slice(0, 2));
+    const host = (await buildTree({ layers }, { fetchBytes: async (s) => { asked.push(path.basename(s)); return new Uint8Array(s === `oasis/layers/${key}` ? gzipSync(bundle) : fsm.readFileSync(s)); } })).host();
+    const page = ['/usr/src/b/b.c', '/data.txt', '/usr/bin/b'].map((p) => !!host.lstat(p)).join() + (Buffer.compare(Buffer.from(host.read('/usr/bin/b')), bundle) ? ' not the bundle' : '');
+    fsm.rmSync(tmp, { recursive: true, force: true });
+    got = [node, bundle.includes(`built ${process.pid}`), page, asked.includes('src.tar'), asked.includes(key), same].join(' | ');
+  } catch (e) { got = e.message.slice(0, 160); }
+  eq('oasis: a build layer -- compiled from in Node, in neither tree, not fetched by a page, in no key; the bundle published gzipped', got, 'false,true,true | true | false,true,true | false | true | true');
+})();
 // A whole `zip` layer's `skip` (FreeCiv's translations, 104 MB of its release): the paths named, after
 // `strip`, are left out -- and not inflated (unzip's `want`); a `tar` layer is gunzipped by its bytes, not its
 // name (ferzkopp.net sends SDL2_gfx's .tar.gz with Content-Encoding: gzip, which fetch decodes on the way).

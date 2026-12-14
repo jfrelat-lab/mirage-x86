@@ -61,7 +61,13 @@ export function startNode(init) {
   const sab = new SharedArrayBuffer(64 + init.size), ctrl = new Int32Array(sab, 0, 16), buf = new Uint8Array(sab, 64, init.size);
   const data = { sab, size: init.size, base: init.base, argv: init.argv, envp: init.envp, exe: init.exe, ...(prism ? { bytes: init.bytes, display: !!init.onDisplay, font: init.font || null } : {}) };
   // A PRISM program's display, sent once by its worker: to the kernel's screen (lx.onDisplay).
-  const message = (m) => { if (m && m.mirageDisplay && init.onDisplay) init.onDisplay(m.mirageDisplay); else offer(m); };
+  // Then, for OpenGL in a page, each frame's ImageBitmap: the last one is kept there for the page to show.
+  let display = null;
+  const message = (m) => {
+    if (m && m.mirageDisplay && init.onDisplay) init.onDisplay(display = m.mirageDisplay);
+    else if (m && m.mirageBitmap) { if (display && display.bitmap) display.bitmap.close(); if (display) display.bitmap = m.mirageBitmap; else m.mirageBitmap.close(); }
+    else offer(m);
+  };
   const url = prism ? new URL('../prism/worker.js', import.meta.url) : new URL('./worker.js', import.meta.url);
   let worker = null, failed;
   const failure = new Promise((res) => { failed = res; });

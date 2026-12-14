@@ -37,7 +37,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { imageFrom, imagePath, imageName, RENAMED } from '../src/oasis-components.js';
 import { entryWords } from '../src/oasis-docker.js';
 import { xzDecompress } from '../src/xz.js';
-import { prismKey, prismName } from '../src/prism/layer.js';
+import { prismKey, prismName, layerJson } from '../src/prism/layer.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 import { HUB } from './oasis-hub.mjs';
@@ -87,7 +87,7 @@ const local = (s) => { const p = resolve(HUB, s); return existsSync(p) || s.star
 // gzip by its bytes, not its name, as src/oasis-layers.js decides: a server that sends a .tar.gz with
 // Content-Encoding: gzip (ferzkopp.net's SDL2_gfx) has it decoded by fetch on the way, a plain tar.
 const gzipped = (b) => b.length > 2 && b[0] === 0x1f && b[1] === 0x8b;
-const layerKey = (l) => createHash('sha256').update(JSON.stringify(l)).digest('hex').slice(0, 16);
+const layerKey = (l) => createHash('sha256').update(layerJson(l)).digest('hex').slice(0, 16);
 const cacheDir = (l) => join(CACHE, 'layers', layerKey(l));
 const needsPull = (l) => (l.tar || l.deb || l.docker || l.dockerLocal || l.lha || l.wise || l.didi || l.busybox || l.member || ((l.zip || l.file || l.gz) && isUrl(l.zip || l.file || l.gz)));
 
@@ -271,7 +271,7 @@ async function pullLayer(l) {
  *  the archive itself from theirs). */
 const unpacked = (l) => (l.zip && l.into && !l.member && !l.files && !l.lha ? { ...l, unzip: true } : null);
 async function pull(img) {
-  for (const l of img.layers || []) if (needsPull(l)) await pullLayer(img.world === 'linux' && unpacked(l) ? unpacked(l) : l);
+  for (const l of img.layers || []) if (!l.build && needsPull(l)) await pullLayer(img.world === 'linux' && unpacked(l) ? unpacked(l) : l);
   if (img.world === 'linux' && (img.layers || []).some((l) => l.run)) await linuxRoot(img);   // builds its `run` layers
 }
 
@@ -279,7 +279,7 @@ async function pull(img) {
  *  a layer — a Dockerfile's RUN. Its cache key covers every layer up to it, local files' bytes too,
  *  so changing anything below builds it again. */
 const chainStep = (chain, l) => {
-  const h = createHash('sha256').update(chain).update(JSON.stringify(l));
+  const h = createHash('sha256').update(chain).update(layerJson(l));
   const src = l.file || l.gz || l.zip;
   if (src && !isUrl(src) && existsSync(local(src))) h.update(readFileSync(local(src)));
   return h.digest('hex');
@@ -308,11 +308,14 @@ async function runLayer(l, root, dir) {
 }
 
 /** The image's file tree as an ordered list of host directories (later layers win), plus the
- *  files, links and directories laid on top — what MIRAGE-LINUX reads lazily through lx.host. */
+ *  files, links and directories laid on top — what MIRAGE-LINUX reads lazily through lx.host.
+ *  A layer with "build": true is not in it, as a Dockerfile's build stage: only the prism layers above it
+ *  (and the build layers) see what it lays, pulled when one of them has to be compiled. */
 async function linuxRoot(img) {
   const dirs = [], files = new Map(), links = new Map(), mkdirs = new Set();
   let chain = '';
   for (const [i, l] of (img.layers || []).entries()) {
+    if (l.build) continue;
     chain = chainStep(chain, l);
     if (l.run) dirs.push(await runLayer(l, { dirs: [...dirs], files, links, mkdirs }, runDir(chain)));
     else if (l.dir) dirs.push(local(l.dir));
@@ -333,7 +336,10 @@ async function linuxRoot(img) {
       const out = join(cacheDir(l), l.hle);
       if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `\0hle ${l.hle}\n`); chmodSync(out, 0o755); }
       files.set(l.to, out);
-    } else if (l.prism) files.set(l.to, await prismBuild(l, { dirs, files, links, mkdirs }, img.layers.slice(0, i)));
+    } else if (l.prism) files.set(l.to, await prismBuild(l, () => {
+      const below = img.layers.slice(0, i);
+      return below.some((b) => b.build) ? linuxRoot({ ...img, layers: below.map((b) => ({ ...b, build: undefined })) }) : { dirs, files, links, mkdirs };
+    }, img.layers.slice(0, i)));
   }
   return { dirs, files, links, mkdirs };
 }
@@ -399,7 +405,7 @@ export async function prismBuild(l, root = null, below = []) {
   mkdirSync(dirname(tmp), { recursive: true });
   // The directory holding `src` is copied out, its siblings with it: a target's include paths may reach them
   // (../zlib-1.1.3 beside freeciv-2.6.11). Kept: out.reads names its files.
-  const srcDir = l.src ? join(treeCopy(root, dirname(l.src), join(CACHE, 'layers', key, 'tree', dirname(l.src))), basename(l.src)) : '';
+  const srcDir = l.src ? join(treeCopy(await root(), dirname(l.src), join(CACHE, 'layers', key, 'tree', dirname(l.src))), basename(l.src)) : '';
   if (l.src && !existsSync(srcDir)) throw new Error(`oasis: ${l.src} is not in the image's tree (the layers below the prism layer)`);
   process.stderr.write(`oasis: PRISM compiles ${l.prism}${l.src ? ` from ${l.src}` : ''}\n`);
   // Large programs recurse deeper than Node's default stack (PRISM's own tools run with this one). A C file is
@@ -617,10 +623,10 @@ const indexText = (pub = false) => JSON.stringify(imageIndex().filter((m) => !pu
 
 /** Whether every layer of `img` is in the cache and every `run` layer built: a test runs it without fetching or building. */
 function ready(img) {
-  let chain = '';
+  let chain = '', all = '';   // the layers a layer sees: a build layer, every one below it
   for (const l of img.layers || []) {
-    chain = chainStep(chain, l);
-    if (l.run ? !existsSync(join(runDir(chain), '.oasis-done')) : needsPull(l) && !existsSync(join(cacheDir(l), '.oasis-done'))) return false;
+    all = chainStep(all, l); if (!l.build) chain = chainStep(chain, l);
+    if (l.run ? !existsSync(join(runDir(l.build ? all : chain), '.oasis-done')) : needsPull(l) && !existsSync(join(cacheDir(l), '.oasis-done'))) return false;
   }
   return true;
 }

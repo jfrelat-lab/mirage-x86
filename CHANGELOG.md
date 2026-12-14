@@ -3,6 +3,12 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-14
+
+- Tux Racer and SuperTuxKart compiled by PRISM play in OASIS (`linux/tuxracer:prism`, `linux/supertuxkart:prism`), drawn by WebGL2.
+- Debian's Tux Racer has its music and its sounds.
+- Programs compiled by PRISM download about ten times less, and no longer fetch the sources they were built from.
+
 ## 2026-12-12
 
 - PHP 8.6 runs in OASIS (`linux/php-8.6`), its built-in web server shown in the page; 21 well-known Composer packages give the same output as in Docker.

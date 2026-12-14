@@ -38,7 +38,8 @@ function start(init, win32) {
   };
   // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
   // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.
-  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }) } : undefined;
+  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }),
+    ...(inNode ? {} : { onBitmap: (b) => post({ mirageBitmap: b }, [b]) }) } : undefined;
   try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
   catch (e) {
     const msg = new TextEncoder().encode(`${init.exe}: PRISM's runtime failed: ${e && (e.message || e)}\n`).subarray(0, init.size);
@@ -46,7 +47,7 @@ function start(init, win32) {
   }
 }
 
-// The one message to the page, its display: postMessage kept here before confine() takes it from the
+// The messages to the page, its display and WebGL's frames (PRISM's src/env/gl-publish.js): postMessage kept here before confine() takes it from the
 // Worker's global, where the program's code could reach it.
 let post = null;
 if (inNode) {
@@ -55,6 +56,6 @@ if (inNode) {
   start(workerData, await windows(workerData));
 } else {
   const send = self.postMessage.bind(self);
-  post = (m) => send(m);
+  post = (m, transfer = []) => send(m, transfer);
   self.onmessage = async (ev) => { self.onmessage = null; const win32 = await windows(ev.data); confine(self); start(ev.data, win32); };   // nothing outside the machine (src/node/confine.js)
 }

@@ -21,6 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { HUB } from './oasis-hub.mjs';
+import { gzipSync } from 'node:zlib';
 import { fetchSources, sums, readme, PACKAGES, UPSTREAM, RELEASE } from './freedos-sources.mjs';
 /** The HLE node's Worker and a PRISM program's: their own scripts and the guest's code (new Function), nothing else (src/node/worker.js, src/prism/worker.js). */
 const NODE_WORKER_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'";
@@ -85,7 +86,7 @@ async function build() {
   const { prismLayers } = await import('./oasis.mjs'), { imageName } = await import('../src/oasis-components.js');
   for (const img of files.filter((f) => /^oasis\/images\/.+\.json$/.test(f))) {
     for (const { l, key, out } of await prismLayers(imageName(img.slice('oasis/images/'.length)))) {
-      const source = readFileSync(existsSync(join(HUB, l.prism)) ? join(HUB, l.prism) : join(ROOT, l.prism)), bundle = readFileSync(out);
+      const source = readFileSync(existsSync(join(HUB, l.prism)) ? join(HUB, l.prism) : join(ROOT, l.prism)), bundle = gzipSync(readFileSync(out), { level: 9 });   // a tenth of its size (src/oasis-layers.js gunzips it)
       if (bundle.length > MAX) throw new Error(`site: ${l.prism}'s bundle is ${bundle.length} bytes, over ${MAX}`);
       write(`oasis/layers/${key}`, bundle);
       if (!files.includes(l.prism)) write(l.prism, source);

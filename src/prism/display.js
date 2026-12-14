@@ -6,7 +6,7 @@
 import { controlViews, makeKeyboard, makeMouse, wake, SLOT, STATE, KBD_EXTENDED, KEY_HOLD_FRAMES, AUDIO_RING } from '../../vendor/prism/src/env/webhost.js';
 import { scancodeForEvent, extendedForEvent } from '../../vendor/prism/src/env/scancodes.js';
 
-/** `d`: { control, memory } from the worker. Returns the page's handle on that program's display. */
+/** `d`: { control, memory } from the worker, and `bitmap`, WebGL's latest frame (src/node/host.js puts it there). Returns the page's handle on that program's display. */
 export function prismDisplay(d) {
   const views = controlViews(d.control), ctrl = views.ctrl, guest = new Uint8Array(d.memory);
   const keyboard = makeKeyboard(views), mouse = makeMouse(views);
@@ -33,15 +33,26 @@ export function prismDisplay(d) {
   };
   return {
     /** The program presents a frame: the page shows it rather than the console. */
-    shown: () => !closed && Atomics.load(ctrl, SLOT.TEXTMODE) === 0 && Atomics.load(ctrl, SLOT.WIDTH) > 0 && Atomics.load(ctrl, SLOT.PIXELS) > 0,
+    shown: () => !closed && Atomics.load(ctrl, SLOT.TEXTMODE) === 0 && Atomics.load(ctrl, SLOT.WIDTH) > 0 && (Atomics.load(ctrl, SLOT.PIXELS) > 0 || Atomics.load(ctrl, SLOT.PIXFMT) === 2),
     ended: () => { const s = Atomics.load(ctrl, SLOT.STATE); return s === STATE.EXITED || s === STATE.ERROR; },
     /** Which pointer the program wants: 1 visible (its position), 2 captured (its motion). */
     pointer: () => mouse.wanted(),
     /** The frame into the canvas, sized to it: B, G, R, A in memory (PIXFMT 32; a canvas wants R first), or a
      *  byte a pixel (PIXFMT 0, an X client's PseudoColor XImage) through the palette: the control block's copy,
-     *  read again when PALGEN moves, or one the program keeps in its memory (PAL_ADDR), as PRISM's page reads it. */
+     *  read again when PALGEN moves, or one the program keeps in its memory (PAL_ADDR), as PRISM's page reads it.
+     *  PIXFMT 2, OpenGL's: the ImageBitmap the worker sent, drawn and let go. */
     paint(canvas) {
       const w = Atomics.load(ctrl, SLOT.WIDTH), h = Atomics.load(ctrl, SLOT.HEIGHT), p0 = Atomics.load(ctrl, SLOT.PIXELS), fmt = Atomics.load(ctrl, SLOT.PIXFMT);
+      if (fmt === 2) {
+        if (audioCtx === null && Atomics.load(ctrl, SLOT.AUDIO_RATE) > 0) startAudio();
+        const b = d.bitmap;
+        if (!b) return;                                                    // no new frame: the canvas keeps the last
+        d.bitmap = null;
+        if (canvas.width !== b.width || canvas.height !== b.height) { canvas.width = b.width; canvas.height = b.height; }
+        canvas.getContext('2d').drawImage(b, 0, 0);
+        b.close();
+        return;
+      }
       if ((fmt !== 32 && fmt !== 0) || p0 + w * h * (fmt === 32 ? 4 : 1) > guest.length) return;
       if (audioCtx === null && Atomics.load(ctrl, SLOT.AUDIO_RATE) > 0) startAudio();
       const cx = canvas.getContext('2d');
@@ -84,6 +95,7 @@ export function prismDisplay(d) {
     close(stop = true) {
       if (closed) return;
       closed = true;
+      if (d.bitmap) { d.bitmap.close(); d.bitmap = null; }
       if (stop) { Atomics.store(ctrl, SLOT.STOP, 1); wake(ctrl); }
       if (page) { removeEventListener('focus', focus); removeEventListener('blur', blur); }
       if (audioNode) audioNode.disconnect();

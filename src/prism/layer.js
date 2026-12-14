@@ -15,10 +15,12 @@ const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 export const prismName = (l) => l.to.split('/').pop();
 
 // A layer with `src` compiles sources the image's layers below it laid (its tree's directory `src`, the target's
-// `dir`): its key covers those layers, as a run layer's covers the layers under it.
+// `dir`): its key covers those layers, as a run layer's covers the layers under it. `"build": true` on a layer says
+// who sees it, not what it holds: it is in no key.
+export const layerJson = (l) => JSON.stringify(l, (k, v) => (k === 'build' ? undefined : v));
 export async function prismKey(l, source, below = []) {
   const what = JSON.stringify({ prism: l.prism, to: l.to, revision: PRISM_REVISION, source: await hex(source), ...(l.env ? { env: l.env } : {}), ...(l.variant ? { variant: l.variant } : {}),
-    ...(l.src ? { src: l.src, below: await hex(new TextEncoder().encode(JSON.stringify(below))) } : {}) });
+    ...(l.src ? { src: l.src, below: await hex(new TextEncoder().encode(layerJson(below))) } : {}) });
   return 'prism-' + (await hex(new TextEncoder().encode(what))).slice(0, 32);
 }
 

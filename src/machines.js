@@ -397,7 +397,7 @@ async function linux(world = 'linux') {
   let homeSaver = 0;
   const runImage = async (m, img, again, fail) => {
     over.hidden = true; setState('building', ''); showLog();
-    log(`${m.name}: ${(img.layers || []).length} layers`);
+    log(`${m.name}: ${(img.layers || []).filter((l) => !l.build).length} layers`);
     const [{ buildTree }, { webIO }, H] = await Promise.all([import('./oasis-layers.js'), import('./oasis-web.js'), import('./oasis-home.js')]);
     const t0 = performance.now();
     // A build's line comes back each second with its time: the log takes each new step once.
