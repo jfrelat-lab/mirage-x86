@@ -6,6 +6,17 @@
 import { controlViews, makeKeyboard, makeMouse, wake, SLOT, STATE, KBD_EXTENDED, KEY_HOLD_FRAMES, AUDIO_RING } from '../../vendor/prism/src/env/webhost.js';
 import { scancodeForEvent, extendedForEvent } from '../../vendor/prism/src/env/scancodes.js';
 
+/** Show `canvas` in the shape `ratio` (width over height) whatever its own pixels', as large as its parent holds it; 0: as
+ *  the page's style says (object-fit: contain, square pixels). The canvas keeps the program's own size. */
+export function shapeCanvas(canvas, ratio) {
+  const s = canvas.style, want = ratio ? String(ratio) : '';
+  if ((canvas.dataset.shape || '') === want) return;
+  canvas.dataset.shape = want;
+  if (canvas.parentElement) canvas.parentElement.style.containerType = ratio ? 'size' : '';
+  s.objectFit = ratio ? 'fill' : ''; s.margin = ratio ? 'auto' : '';
+  s.width = ratio ? `min(100cqw, ${ratio} * 100cqh)` : ''; s.height = ratio ? `min(100cqh, 100cqw / ${ratio})` : '';
+}
+
 /** `d`: { control, memory } from the worker, and `bitmap`, WebGL's latest frame (src/node/host.js puts it there). Returns the page's handle on that program's display. */
 export function prismDisplay(d) {
   const views = controlViews(d.control), ctrl = views.ctrl, guest = new Uint8Array(d.memory);
@@ -35,8 +46,12 @@ export function prismDisplay(d) {
     /** The program presents a frame: the page shows it rather than the console. */
     shown: () => !closed && Atomics.load(ctrl, SLOT.TEXTMODE) === 0 && Atomics.load(ctrl, SLOT.WIDTH) > 0 && (Atomics.load(ctrl, SLOT.PIXELS) > 0 || Atomics.load(ctrl, SLOT.PIXFMT) === 2),
     ended: () => { const s = Atomics.load(ctrl, SLOT.STATE); return s === STATE.EXITED || s === STATE.ERROR; },
+    /** The frames the program has presented, WebGL's (d.bitmaps) among them. */
+    frames: () => (Atomics.load(ctrl, SLOT.FRAME) >>> 0) + (d.bitmaps || 0),
     /** Which pointer the program wants: 1 visible (its position), 2 captured (its motion). */
     pointer: () => mouse.wanted(),
+    /** The shape the picture is shown in, width over height (a DOS program's 320x200 on its 4:3 monitor); 0: its own, square pixels. */
+    aspect: () => { const a = Atomics.load(ctrl, SLOT.ASPECT) >>> 0; return a & 0xffff ? (a >>> 16) / (a & 0xffff) : 0; },
     /** The frame into the canvas, sized to it: B, G, R, A in memory (PIXFMT 32; a canvas wants R first), or a
      *  byte a pixel (PIXFMT 0, an X client's PseudoColor XImage) through the palette: the control block's copy,
      *  read again when PALGEN moves, or one the program keeps in its memory (PAL_ADDR), as PRISM's page reads it.

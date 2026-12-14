@@ -65,7 +65,7 @@ export function startNode(init) {
   let display = null;
   const message = (m) => {
     if (m && m.mirageDisplay && init.onDisplay) init.onDisplay(display = m.mirageDisplay);
-    else if (m && m.mirageBitmap) { if (display && display.bitmap) display.bitmap.close(); if (display) display.bitmap = m.mirageBitmap; else m.mirageBitmap.close(); }
+    else if (m && m.mirageBitmap) { if (display && display.bitmap) display.bitmap.close(); if (display) { display.bitmap = m.mirageBitmap; display.bitmaps = (display.bitmaps || 0) + 1; } else m.mirageBitmap.close(); }
     else offer(m);
   };
   const url = prism ? new URL('../prism/worker.js', import.meta.url) : new URL('./worker.js', import.meta.url);

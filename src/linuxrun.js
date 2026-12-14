@@ -90,7 +90,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // A PRISM process's display (src/prism/display.js, PRISM's format 2): the canvas, the keys and the pointer
   // are its own while it presents frames; when it ends, the console has them back.
   let pd = null;
-  lx.onDisplay = (d) => { import('./prism/display.js').then(({ prismDisplay }) => { if (stopped) return; if (pd) pd.close(false); pd = prismDisplay(d); }); };
+  let shape = () => {};                                                // shapeCanvas, once a program has a display
+  lx.onDisplay = (d) => { import('./prism/display.js').then(({ prismDisplay, shapeCanvas }) => { if (stopped) return; if (pd) pd.close(false); pd = prismDisplay(d); shape = shapeCanvas; }); };
   // Such a process with Windows' windows (src/prism/worker.js): Arial, or the fonts the image names, and its desktop's size.
   lx.win32Desk = async () => ({ desk: m.desktop || null, fonts: await (await import('./win32/fonts.js')).pageFonts(m.fonts || ['Arial'], (t) => onOutput(t + '\n'), !!m.fonts) });
   // Sound: /dev/dsp (src/linux.js) plays on the program's clock, which is the wall clock here; the
@@ -231,7 +232,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // gets the pointer locked on a click, its moves relative, until it lets go.
   const locked = () => document.pointerLockElement === canvas;
   const screenPoint = (ev) => {                                       // the canvas is letterboxed (object-fit: contain)
-    const r = canvas.getBoundingClientRect(), k = Math.min(r.width / canvas.width, r.height / canvas.height) || 1;
+    const r = canvas.getBoundingClientRect();
+    if (canvas.dataset.shape) return [Math.floor((ev.clientX - r.left) * canvas.width / r.width), Math.floor((ev.clientY - r.top) * canvas.height / r.height)];   // stretched to a monitor's shape
+    const k = Math.min(r.width / canvas.width, r.height / canvas.height) || 1;
     return [Math.floor((ev.clientX - r.left - (r.width - canvas.width * k) / 2) / k), Math.floor((ev.clientY - r.top - (r.height - canvas.height * k) / 2) / k)];
   };
   const wbtn = (ev) => [0, 2, 1][ev.button] ?? 0;
@@ -302,7 +305,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
    */
   let presents = 0, busy = 0;
   if (hle && hle.backend && hle.backend.swap) { const swap = hle.backend.swap.bind(hle.backend); hle.backend.swap = (...a) => { presents++; return swap(...a); }; }
-  const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0) + ((hle && hle.backend && hle.backend.xframes) || 0);
+  const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0) + ((hle && hle.backend && hle.backend.xframes) || 0) + (pd ? pd.frames() : 0);
   tick.port1.onmessage = () => {
     if (stopped) return;
     const t0 = performance.now();
@@ -347,14 +350,14 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const draw = () => {
     if (stopped) return;
     const d0 = performance.now();
-    if (pd && pd.ended()) { pd.close(false); pd = null; video.imgW = -1; }   // the PRISM program ended: the console again, its canvas size back
+    if (pd && pd.ended()) { pd.close(false); pd = null; video.imgW = -1; shape(canvas, 0); }   // the PRISM program ended: the console again, its canvas size back
     const glFrame = hle && hle.frame(), cr = glFrame && w32wm && w32wm.clientRect();
     if (w32in && locked() && !w32in.captures()) document.exitPointerLock();   // the program let the mouse go
     if (xMouse && locked() && !hle.backend.xgrabbed()) document.exitPointerLock();
     if (xMouse && xMouse.pending()) mc.blocked = false;                     // a click's release, held back until its press was read
     if (pdShown()) {                                                     // a PRISM program's frame, read out of its memory
       if (locked() && pd.pointer() !== 2) document.exitPointerLock();
-      pd.paint(canvas);
+      pd.paint(canvas); shape(canvas, pd.aspect());
     } else if (cr) {                                                     // a framed Windows window: the screen, WebGL's picture in its client area
       // The desktop converted again only when the window manager changed it (or the canvas is not its size).
       const v = w32wm.version ? w32wm.version() : -1;
@@ -377,7 +380,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (now - last > 1000 && !lx.done && !fault) {
       const sec = (now - last) / 1000, f = programFrames(), fps = (f - f0) / sec, share = busy / (now - last);
       const shown = f > 0 ? `${Math.round(fps)} fps · max ≈ ${share > 0.95 ? Math.round(fps) : Math.round(fps / Math.max(share, 0.01))} · ` : '';
-      onStatus(paused ? 'paused' : `${shown}${((mc.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s`);
+      // A PRISM program's frames come from its own thread: neither this one's load nor x86 instructions say anything of it.
+      if (pdShown()) onStatus(paused ? 'paused' : fps >= 0.5 ? `${Math.round(fps)} fps` : 'running');
+      else onStatus(paused ? 'paused' : `${shown}${((mc.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s`);
       last = now; c0 = mc.cpu.cycles; f0 = f; busy = 0;
     }
     raf = requestAnimationFrame(draw);
@@ -400,7 +405,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     wake() { if (!stopped) tick.port2.postMessage(0); },
     stop() {
       stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; if (!term) keyboard.detach(window);
-      if (pd) { pd.close(); pd = null; } window.removeEventListener('keydown', pdDown, true); window.removeEventListener('keyup', pdUp, true); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
+      if (pd) { pd.close(); pd = null; } shape(canvas, 0); window.removeEventListener('keydown', pdDown, true); window.removeEventListener('keyup', pdUp, true); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
       window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
       mc.rec.reset();                                                    // its compiled blocks go now: alive, they slowed the next machine's
     },

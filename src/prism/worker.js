@@ -5,6 +5,7 @@
 // memory, heap and threads stay inside PRISM; the kernel sees only the call window.
 import { runBundle } from '../../vendor/prism/src/hle.js';
 import { PRISM_REVISION } from './revision.js';
+import { controlViews, SLOT } from '../../vendor/prism/src/env/webhost.js';
 import { confine } from '../node/confine.js';
 
 const ST = 0, REQ = 1, DONE = 2, FAIL = 3;
@@ -38,7 +39,8 @@ function start(init, win32) {
   };
   // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
   // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.
-  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => post({ mirageDisplay: { control, memory } }),
+  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => { controlViews(control).ctrl[SLOT.SPEED] = 100; post({ mirageDisplay: { control, memory } }); },   // its own speed (percent): at 0 nothing paces it, and Jump 'n Bump ran 29 times too fast
+   
     ...(inNode ? {} : { onBitmap: (b) => post({ mirageBitmap: b }, [b]) }) } : undefined;
   try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
   catch (e) {

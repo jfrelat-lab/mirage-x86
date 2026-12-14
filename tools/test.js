@@ -8871,6 +8871,17 @@ await (async () => { let got;
     got = [le, back, be, be16, n, data, end, past, closed, again].join(' ');
   } catch (e) { got = e.message.slice(0, 100); }
   eq("hle: libSDL's SDL_RWops, called through its pointers as SDL_mixer does; SDL_ReadLE32 and its like", got, '46464952 0 52494646 258 2 3,4,5,6 10 0 0 -1'); })();
+// A DOS program's 320x200 or 400x256 on its 4:3 monitor: PRISM names the shape (SLOT.ASPECT), the page stretches the
+// canvas to it, as large as its stage holds, and gives its style back when a square-pixelled program (0) or none follows.
+await (async () => { let got;
+  try { const { prismDisplay, shapeCanvas } = await import('../src/prism/display.js'), { makeControl, controlViews, SLOT } = await import('../vendor/prism/src/env/webhost.js');
+    const control = makeControl(), v = controlViews(control), pd = prismDisplay({ control, memory: new SharedArrayBuffer(64) }), canvas = { style: {}, dataset: {}, parentElement: { style: {} } };
+    const say = () => { shapeCanvas(canvas, pd.aspect()); return `${pd.aspect().toFixed(2)} ${canvas.style.objectFit || 'own'} ${canvas.style.width ? canvas.style.width.replace(/1\.3+ /, 'R ') : 'own'} ${canvas.parentElement.style.containerType || 'own'}`; };
+    const a = say(); Atomics.store(v.ctrl, SLOT.ASPECT, 4 << 16 | 3); const b = say(); Atomics.store(v.ctrl, SLOT.ASPECT, 0); const c = say(); pd.close();
+    got = [a, b, c].join(' | ');
+  } catch (e) { got = e.message.slice(0, 160); }
+  eq('prism: a DOS program\'s picture has its monitor\'s 4:3 shape in a page', got, '0.00 own own own | 1.33 fill min(100cqw, R * 100cqh) size | 0.00 own own own');
+})();
 // OpenGL's frame in a page (PIXFMT 2): the worker sends an ImageBitmap, kept by the host until the page draws it, once,
 // on a canvas sized to it; the one a newer frame replaces, the one drawn and the one left at the end are closed.
 await (async () => { let got;
@@ -8885,10 +8896,10 @@ await (async () => { let got;
     send({ mirageDisplay: { control, memory } });
     Atomics.store(v.ctrl, SLOT.WIDTH, 640); Atomics.store(v.ctrl, SLOT.HEIGHT, 480); Atomics.store(v.ctrl, SLOT.PIXFMT, 2); Atomics.store(v.ctrl, SLOT.TEXTMODE, 0);
     const canvas = { width: 1, height: 1, getContext: () => ({ drawImage: (b) => log.push(`draw ${b.n} ${canvas.width}x${canvas.height}`) }) };
-    log.push(`shown ${pd.shown()}`); send({ mirageBitmap: bmp(1) }); send({ mirageBitmap: bmp(2) }); pd.paint(canvas); pd.paint(canvas); send({ mirageBitmap: bmp(3) }); pd.close();
+    log.push(`shown ${pd.shown()}`); send({ mirageBitmap: bmp(1) }); send({ mirageBitmap: bmp(2) }); pd.paint(canvas); pd.paint(canvas); send({ mirageBitmap: bmp(3) }); log.push(`${pd.frames()} frames`); pd.close();
     got = log.join(' | ');
   } catch (e) { got = e.message.slice(0, 160); }
-  eq('prism: an OpenGL frame in a page, an ImageBitmap drawn once and closed', got, 'shown true | close 1 | draw 2 640x480 | close 2 | close 3');
+  eq('prism: an OpenGL frame in a page, an ImageBitmap drawn once and closed', got, 'shown true | close 1 | draw 2 640x480 | close 2 | 3 frames | close 3');
 })();
 // A layer with `"build": true` is a Dockerfile's build stage: the prism layer above compiles from what it lays, in Node,
 // the image does not hold it (its Node tree, a page's), a page does not fetch it, and no key changes with the mark.
@@ -10063,7 +10074,8 @@ await (async () => {
 // A PRISM program's display (PRISM's format 2, src/prism/display.js in a page): where the kernel has a
 // screen (lx.onDisplay) its worker hands over the control block and the program's memory, both shared, and
 // the frame PRISM's kdisplay.c presents (64x48, B,G,R,A, its blue pixel first) is read out of that memory;
-// headless (no lx.onDisplay) the same file runs with none.
+// headless (no lx.onDisplay) the same file runs with none. Its speed is set (100 %) before it starts: nothing
+// paces it at 0, and Jump 'n Bump ran 29 times too fast.
 await (async () => {
   let got;
   try {
@@ -10082,7 +10094,7 @@ await (async () => {
       let frame = 'no display';
       if (shown) {
         const v = controlViews(shown.control), c = v.ctrl, mem = new Uint8Array(shown.memory), at = Atomics.load(c, SLOT.PIXELS);
-        frame = `${shown.memory instanceof SharedArrayBuffer ? 'shared' : 'private'} ${Atomics.load(c, SLOT.WIDTH)}x${Atomics.load(c, SLOT.HEIGHT)} fmt ${Atomics.load(c, SLOT.PIXFMT)} first ${[...mem.subarray(at, at + 4)].join(',')} next ${[...mem.subarray(at + 4, at + 8)].join(',')}`;
+        frame = `${shown.memory instanceof SharedArrayBuffer ? 'shared' : 'private'} ${Atomics.load(c, SLOT.WIDTH)}x${Atomics.load(c, SLOT.HEIGHT)} fmt ${Atomics.load(c, SLOT.PIXFMT)} speed ${Atomics.load(c, SLOT.SPEED)} first ${[...mem.subarray(at, at + 4)].join(',')} next ${[...mem.subarray(at + 4, at + 8)].join(',')}`;
       }
       mc.rec.reset();
       return `${out} | ${frame}`;
@@ -10090,7 +10102,7 @@ await (async () => {
     got = [await run(true), await run(false)].join(' || ');
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: a program with a display hands its frame to the kernel\'s screen, and runs headless without one', got,
-    'frames 3 color ff000000 | shared 64x48 fmt 32 first 255,0,0,255 next 0,0,0,255 || frames 3 color ff000000 | no display'); })();
+    'frames 3 color ff000000 | shared 64x48 fmt 32 speed 100 first 255,0,0,255 next 0,0,0,255 || frames 3 color ff000000 | no display'); })();
 // An X client's display (PRISM's x11 env, DOOM's way: an 8-bit PseudoColor XImage, XStoreColors): PRISM's
 // kx11.c in "image" mode draws a 32x16 frame a byte a pixel, src/prism/display.js paints it through the
 // palette (index 1 blue, 2 yellow) into a canvas, and a key the page sends reaches XNextEvent. The page's
