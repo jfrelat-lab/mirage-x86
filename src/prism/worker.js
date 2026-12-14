@@ -39,8 +39,11 @@ function start(init, win32) {
   };
   // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
   // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.
-  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => { controlViews(control).ctrl[SLOT.SPEED] = 100; post({ mirageDisplay: { control, memory } }); },   // its own speed (percent): at 0 nothing paces it, and Jump 'n Bump ran 29 times too fast
-   
+  const display = init.display ? { font: init.font || null, win32, onReady: ({ control, memory }) => {
+      // Before main: its own speed (percent: at 0 nothing paces it, Jump 'n Bump ran 29 times too fast), and that there is a
+      // mouse, which a DOS program asks once as it starts.
+      const { ctrl } = controlViews(control); ctrl[SLOT.SPEED] = 100; ctrl[SLOT.MOUSE_HAS] = 1;
+      post({ mirageDisplay: { control, memory } }); },
     ...(inNode ? {} : { onBitmap: (b) => post({ mirageBitmap: b }, [b]) }) } : undefined;
   try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
   catch (e) {

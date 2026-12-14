@@ -10078,7 +10078,7 @@ await (async () => {
 // screen (lx.onDisplay) its worker hands over the control block and the program's memory, both shared, and
 // the frame PRISM's kdisplay.c presents (64x48, B,G,R,A, its blue pixel first) is read out of that memory;
 // headless (no lx.onDisplay) the same file runs with none. Its speed is set (100 %) before it starts: nothing
-// paces it at 0, and Jump 'n Bump ran 29 times too fast.
+// paces it at 0, and Jump 'n Bump ran 29 times too fast. So is its mouse, which a DOS program asks for once, as it starts.
 await (async () => {
   let got;
   try {
@@ -10097,7 +10097,7 @@ await (async () => {
       let frame = 'no display';
       if (shown) {
         const v = controlViews(shown.control), c = v.ctrl, mem = new Uint8Array(shown.memory), at = Atomics.load(c, SLOT.PIXELS);
-        frame = `${shown.memory instanceof SharedArrayBuffer ? 'shared' : 'private'} ${Atomics.load(c, SLOT.WIDTH)}x${Atomics.load(c, SLOT.HEIGHT)} fmt ${Atomics.load(c, SLOT.PIXFMT)} speed ${Atomics.load(c, SLOT.SPEED)} first ${[...mem.subarray(at, at + 4)].join(',')} next ${[...mem.subarray(at + 4, at + 8)].join(',')}`;
+        frame = `${shown.memory instanceof SharedArrayBuffer ? 'shared' : 'private'} ${Atomics.load(c, SLOT.WIDTH)}x${Atomics.load(c, SLOT.HEIGHT)} fmt ${Atomics.load(c, SLOT.PIXFMT)} speed ${Atomics.load(c, SLOT.SPEED)} mouse ${Atomics.load(c, SLOT.MOUSE_HAS)} first ${[...mem.subarray(at, at + 4)].join(',')} next ${[...mem.subarray(at + 4, at + 8)].join(',')}`;
       }
       mc.rec.reset();
       return `${out} | ${frame}`;
@@ -10105,7 +10105,7 @@ await (async () => {
     got = [await run(true), await run(false)].join(' || ');
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: a program with a display hands its frame to the kernel\'s screen, and runs headless without one', got,
-    'frames 3 color ff000000 | shared 64x48 fmt 32 speed 100 first 255,0,0,255 next 0,0,0,255 || frames 3 color ff000000 | no display'); })();
+    'frames 3 color ff000000 | shared 64x48 fmt 32 speed 100 mouse 1 first 255,0,0,255 next 0,0,0,255 || frames 3 color ff000000 | no display'); })();
 // An X client's display (PRISM's x11 env, DOOM's way: an 8-bit PseudoColor XImage, XStoreColors): PRISM's
 // kx11.c in "image" mode draws a 32x16 frame a byte a pixel, src/prism/display.js paints it through the
 // palette (index 1 blue, 2 yellow) into a canvas, and a key the page sends reaches XNextEvent. The page's
