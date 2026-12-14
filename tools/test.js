@@ -9011,9 +9011,12 @@ await (async () => { let got;
     const h = (await buildTree({ layers: [{ zip: 'https://ftp.scene.org/pub/x.zip', files: { 'party/linux/intro_640x480.i386': '/intro/intro.i386' } }] }, io)).host();
     let missing = 'none'; try { await buildTree({ layers: [{ zip: 'https://ftp.scene.org/pub/x.zip', files: { 'party/nope': '/x' } }] }, io); } catch (e) { missing = e.message; }
     const s1 = (await buildTree({ layers: [{ zip: 'https://ftp.scene.org/pub/x.zip', into: 'g', strip: 1 }] }, io)).host();
-    got = [new TextDecoder().decode(h.read('/intro/intro.i386')), h.list('/').join(), missing, s1.list('/g').sort().join(), new TextDecoder().decode(s1.read('/g/windows/intro.exe'))].join(' | ');
+    // id's shareware (Heretic 1.2): the files are in the archive DEICE.EXE joins from NAME.1, NAME.2.
+    const cut = zip.length >> 1, sw = zipOf([['DEICE.EXE', enc.encode('MZ')], ['G.1', zip.slice(0, cut)], ['G.2', zip.slice(cut)]]);
+    const d = (await buildTree({ layers: [{ zip: 'https://ftp.scene.org/pub/y.zip', files: { 'party/windows/intro.exe': '/g/g.exe' } }] }, { fetchBytes: async () => sw })).host();
+    got = [new TextDecoder().decode(h.read('/intro/intro.i386')), new TextDecoder().decode(d.read('/g/g.exe')), h.list('/').join(), missing, s1.list('/g').sort().join(), new TextDecoder().decode(s1.read('/g/windows/intro.exe'))].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('oasis in a page: a zip layer with files takes the members it names, to where it says; a whole zip with strip loses its first folder', got, 'a=/tmp/I | intro | oasis: party/nope is not in https://ftp.scene.org/pub/x.zip | linux,windows | MZ'); })();
+  eq('oasis in a page: a zip layer with files takes the members it names, to where it says; a whole zip with strip loses its first folder', got, 'a=/tmp/I | MZ | intro | oasis: party/nope is not in https://ftp.scene.org/pub/x.zip | linux,windows | MZ'); })();
 // src/hle/prism-gl.js: the M PRISM's gl.js reads guest memory through -- u8 by index across a page
 // boundary, slice and set, the DataView-like dv in every width (glCallLists reads GL_BYTE names with getInt8), cstr and intern.
 await (async () => { let got;

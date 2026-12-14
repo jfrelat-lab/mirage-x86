@@ -208,9 +208,9 @@ async function pullLayer(l) {
     }
   }
   else if (l.zip && l.files && !l.lha) { // files of a ZIP, each put where `files` says (an intro's dropper from its party archive)
-    const { unzip } = await import(join(ROOT, 'src', 'zip.js'));
+    const { unzip, deice } = await import(join(ROOT, 'src', 'zip.js'));
     const zb = isUrl(l.zip) ? await fetchBytes(l.zip) : readFileSync(local(l.zip));
-    const entries = await unzip(new Uint8Array(zb));
+    const entries = await deice(await unzip(new Uint8Array(zb)));   // id's shareware: the files of the archive its installer joins
     for (const [from, to] of Object.entries(l.files)) {
       const f = entries.find((e) => e.path === from);
       if (!f) throw new Error(`oasis: ${from} is not in ${l.zip}`);

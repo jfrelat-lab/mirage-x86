@@ -16,7 +16,7 @@
 import { Machine } from './machine.js';
 import { installBIOS } from './bios.js';
 import { installLinux } from './linux.js';
-import { unzip } from './zip.js';
+import { unzip, deice } from './zip.js';
 import { unlha } from './lha.js';
 import { wiseLayer } from './wise.js';
 import { didiLayer } from './didi.js';
@@ -317,7 +317,7 @@ export async function buildTree(img, io) {
     else if (l.deb) tree.addEntries(await debEntries(l, get, io), l.into || '');
     else if (l.tar) { let b = await get(l.tar); await checkIntegrity(b, l, l.tar); tree.addEntries(stripEntries(tarEntries(await unpackTar(b)), l.strip || 0), l.into || ''); }
     else if (l.zip && l.files && !l.lha) {        // files of a ZIP, each put where `files` says
-      const entries = await unzip(await get(l.zip));
+      const entries = await deice(await unzip(await get(l.zip)));   // id's shareware: the files of the archive its installer joins
       for (const [from, to] of Object.entries(l.files)) {
         const f = entries.find((e) => e.path === from);
         if (!f) throw new Error(`oasis: ${from} is not in ${l.zip}`);
