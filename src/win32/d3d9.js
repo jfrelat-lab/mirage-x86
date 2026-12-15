@@ -730,16 +730,18 @@ export function d3d9Apis(st) {
    */
   const math = d3dxMath();
   const stackTop = (s) => s.mem + 64 * s.depth;
+  // The operation's matrix made in JavaScript and multiplied with the top, read once and written once (Atrium makes
+  // thousands a frame; through a matrix in guest memory and D3DXMatrixMultiply, they cost a third of its time).
   const stackOp = (make) => (local) => (x, self, ...a) => {
-    const s = o(self), t = stackTop(s);
-    make(x, s.tmp, ...a);
-    return math.D3DXMatrixMultiply[1](x, t, local ? s.tmp : t, local ? t : s.tmp), S_OK;
+    const s = o(self), t = stackTop(s), m = make(x, ...a), top = math.read(x, t);
+    math.write(x, t, local ? math.mul(m, top) : math.mul(top, m));
+    return S_OK;
   };
-  const rotAxis = stackOp((x, m, pv, ang) => math.D3DXMatrixRotationAxis[1](x, m, pv, ang));
-  const rotYPR = stackOp((x, m, yaw, pitch, roll) => math.D3DXMatrixRotationYawPitchRoll[1](x, m, yaw, pitch, roll));
-  const scale = stackOp((x, m, sx, sy, sz) => math.D3DXMatrixScaling[1](x, m, sx, sy, sz));
-  const translate = stackOp((x, m, tx, ty, tz) => math.D3DXMatrixTranslation[1](x, m, tx, ty, tz));
-  const mult = stackOp((x, m, pm) => x.write(m, x.bytes(pm, 64)));
+  const rotAxis = stackOp(math.D3DXMatrixRotationAxis.pure);
+  const rotYPR = stackOp(math.D3DXMatrixRotationYawPitchRoll.pure);
+  const scale = stackOp(math.D3DXMatrixScaling.pure);
+  const translate = stackOp(math.D3DXMatrixTranslation.pure);
+  const mult = stackOp((x, pm) => math.read(x, pm));
   const matrixStack = {
     Push: (x, self) => {
       const s = o(self);
@@ -1365,8 +1367,10 @@ function d3dxExports(v, impl, NOT) {
 
 /** D3DX's math, as d3dx9math.h defines it: row vectors, row-major matrices, left- and right-handed. */
 function d3dxMath() {
-  const rd = (x, p) => Array.from({ length: 16 }, (_, i) => x.f32(p + 4 * i));
-  const wf = (x, p, vals) => { const f = new Float32Array(vals), u = new Uint32Array(f.buffer); u.forEach((v, i) => x.w32(p + 4 * i, v)); return p; };
+  // A matrix read and written in one block (not a float at a time through the page map): Atrium makes thousands of
+  // matrix-stack and transform calls a frame.
+  const rd = (x, p) => { const b = x.bytes(p, 64), dv = new DataView(b.buffer, b.byteOffset, 64), m = new Array(16); for (let i = 0; i < 16; i++) m[i] = dv.getFloat32(4 * i, true); return m; };
+  const wf = (x, p, vals) => { x.write(p, new Uint8Array(new Float32Array(vals).buffer)); return p; };
   const vec = (x, p, n) => Array.from({ length: n }, (_, i) => x.f32(p + 4 * i));
   const mul = (a, b) => { const r = new Array(16).fill(0); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) r[i * 4 + j] += a[i * 4 + k] * b[k * 4 + j]; return r; };
   const norm = (v) => { const l = Math.hypot(...v); return l ? v.map((c) => c / l) : v.map(() => 0); };
@@ -1390,20 +1394,33 @@ function d3dxMath() {
     }
     return [inv, det];
   };
-  const M = (sig, f) => [sig, (x, out, ...a) => wf(x, out, f(x, ...a))];
+  // A matrix maker; its `pure` the matrix itself, for ID3DXMatrixStack's operations.
+  const M = (sig, f) => Object.assign([sig, (x, out, ...a) => wf(x, out, f(x, ...a))], { pure: f });
   // D3DXVec3TransformCoordArray(out, outStride, in, inStride, matrix, n) and its kin: each vector as the
   // single function transforms it, strided both ways.
-  const coord = (q, m) => { const r = [0, 1, 2, 3].map((j) => q[0] * m[j] + q[1] * m[4 + j] + q[2] * m[8 + j] + m[12 + j]); return r.slice(0, 3).map((c) => c / r[3]); };
-  const ARR = (n, f) => ['pupupu', (x, out, os, pin, is, pm, count) => {
-    const m = rd(x, pm);
-    for (let i = 0; i < count; i++) wf(x, out + os * i, f(vec(x, pin + is * i, n), m));
+  // The vectors are read in one block and written in one, each through a kernel that writes its `k` components
+  // into `o` with the single function's arithmetic (Atrium transforms its scene's every vertex so, each frame: a
+  // float at a time through the page map, with arrays made for each, it drew at 5 frames a second).
+  const ARR = (n, k, f) => ['pupupu', (x, out, os, pin, is, pm, count) => {
+    if (!count) return out;
+    const m = rd(x, pm), src = x.bytes(pin, is * (count - 1) + 4 * n), sv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+    const span = os * (count - 1) + 4 * k;
+    const dst = os === 4 * k ? new Uint8Array(span) : new Uint8Array(x.bytes(out, span)), dv = new DataView(dst.buffer);   // a stride's gaps kept
+    const q = [0, 0, 0, 0], o = [0, 0, 0, 0];
+    for (let i = 0; i < count; i++) {
+      for (let c = 0; c < n; c++) q[c] = sv.getFloat32(is * i + 4 * c, true);
+      f(q, m, o);
+      for (let c = 0; c < k; c++) dv.setFloat32(os * i + 4 * c, o[c], true);
+    }
+    x.write(out, dst);
     return out;
   }];
-  return {
-    D3DXVec3TransformCoordArray: ARR(3, coord),
-    D3DXVec3TransformNormalArray: ARR(3, (q, m) => [0, 1, 2].map((j) => q[0] * m[j] + q[1] * m[4 + j] + q[2] * m[8 + j])),
-    D3DXVec3TransformArray: ARR(3, (q, m) => [0, 1, 2, 3].map((j) => q[0] * m[j] + q[1] * m[4 + j] + q[2] * m[8 + j] + m[12 + j])),
-    D3DXVec4TransformArray: ARR(4, (q, m) => [0, 1, 2, 3].map((j) => q.reduce((s, c, k) => s + c * m[k * 4 + j], 0))),
+  const T3 = (q, m, j) => q[0] * m[j] + q[1] * m[4 + j] + q[2] * m[8 + j] + m[12 + j];
+  const fns = {
+    D3DXVec3TransformCoordArray: ARR(3, 3, (q, m, o) => { const w = T3(q, m, 3); o[0] = T3(q, m, 0) / w; o[1] = T3(q, m, 1) / w; o[2] = T3(q, m, 2) / w; }),
+    D3DXVec3TransformNormalArray: ARR(3, 3, (q, m, o) => { for (let j = 0; j < 3; j++) o[j] = q[0] * m[j] + q[1] * m[4 + j] + q[2] * m[8 + j]; }),
+    D3DXVec3TransformArray: ARR(3, 4, (q, m, o) => { for (let j = 0; j < 4; j++) o[j] = T3(q, m, j); }),
+    D3DXVec4TransformArray: ARR(4, 4, (q, m, o) => { for (let j = 0; j < 4; j++) o[j] = 0 + q[0] * m[j] + q[1] * m[4 + j] + q[2] * m[8 + j] + q[3] * m[12 + j]; }),
     D3DXMatrixIdentity: M('p', () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     D3DXMatrixMultiply: M('ppp', (x, a, b) => mul(rd(x, a), rd(x, b))),
     D3DXMatrixMultiplyTranspose: M('ppp', (x, a, b) => { const m = mul(rd(x, a), rd(x, b)); return m.map((_, i) => m[(i % 4) * 4 + (i >> 2)]); }),
@@ -1432,6 +1449,8 @@ function d3dxMath() {
     D3DXVec3Transform: M('ppp', (x, v, pm) => { const [a, b, c] = vec(x, v, 3), m = rd(x, pm); return [0, 1, 2, 3].map((j) => a * m[j] + b * m[4 + j] + c * m[8 + j] + m[12 + j]); }),
     D3DXVec4Transform: M('ppp', (x, v, pm) => { const q = vec(x, v, 4), m = rd(x, pm); return [0, 1, 2, 3].map((j) => q.reduce((s, c, k) => s + c * m[k * 4 + j], 0)); }),
   };
+  // its helpers for ID3DXMatrixStack, out of the exports' sight
+  return Object.defineProperties(fns, { read: { value: rd }, write: { value: wf }, mul: { value: mul } });
 }
 
 /**
@@ -1442,7 +1461,8 @@ function d3dxMath() {
 export function d3dxVectorMath() {
   const vec = (x, p, n) => Array.from({ length: n }, (_, i) => x.f32(p + 4 * i));
   const wf = (x, p, vals) => { const f = new Float32Array(vals), u = new Uint32Array(f.buffer); u.forEach((v, i) => x.w32(p + 4 * i, v)); return p; };
-  const M = (sig, f) => [sig, (x, out, ...a) => wf(x, out, f(x, ...a))];
+  // A matrix maker; its `pure` the matrix itself, for ID3DXMatrixStack's operations.
+  const M = (sig, f) => Object.assign([sig, (x, out, ...a) => wf(x, out, f(x, ...a))], { pure: f });
   const F = (sig, f) => [sig, (x, ...a) => ({ st0: Math.fround(f(x, ...a)) })];
   const dot = (a, b) => a.reduce((s, c, i) => s + c * b[i], 0);
   const out = {};

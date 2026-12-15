@@ -39,7 +39,9 @@ const MACHINES = [
 ];
 const mid = MACHINES.some((m) => m.id === params.get('m')) ? params.get('m') : 'dos';
 const machine = MACHINES.find((m) => m.id === mid);
-const go = (q) => { location.search = new URLSearchParams(q).toString(); };
+// a query of this page's: ?embed kept (the machine alone, in another page's frame)
+const query = (q) => { const u = new URLSearchParams(q); if (params.has('embed')) u.set('embed', ''); return u.toString(); };
+const go = (q) => { location.search = query(q); };
 
 // ---- the frame: rail, title strip, shelf ----------------------------------------------------------
 $('rail').innerHTML = MACHINES.map((m) => `<a class="machine" href="?m=${m.id}"${m.id === mid ? ' aria-current="page"' : ''}>
@@ -386,7 +388,7 @@ async function linux(world = 'linux') {
     session = null;
     logEl.replaceChildren(); logPartial = '';                          // the log is the new program's
     $('vmSpec').textContent = machine.spec;                            // a Docker image's line was its own
-    history.replaceState(null, '', '?' + new URLSearchParams(q).toString());
+    history.replaceState(null, '', '?' + query(q));
   };
   /*
    * An image built in this page (src/oasis-layers.js through the oasis-fetch relay), started on the canvas,
@@ -535,7 +537,7 @@ async function linux(world = 'linux') {
       setState('running');
       canvas.focus();
       if (isLinux) watchPorts(s);
-      preparing(s.resumed ? null : img.prepare);                     // a kept moment has computed it already
+      preparing(s.resumed ? null : img.prepare, s);                     // a kept moment has computed it already
     } catch (e) { status.textContent = String(e.message || e); setState('failed', 'err'); }
   };
   /*
@@ -567,11 +569,14 @@ async function linux(world = 'linux') {
     tick();
   };
   // "prepare": { "seconds", "note" } in a manifest: what the program computes before its first frame,
-  // shown over the black screen with a bar on the page's clock, then taken away.
-  const preparing = (p) => {
+  // shown over the black screen with a bar on the page's clock, taken away once the program draws (a few
+  // frames presented: Elevated and Atrium drew under it until the bar's time was up) or when closed (x).
+  const preparing = (p, s) => {
     const box = document.getElementById('prep');
     clearInterval(preparing.timer); box.hidden = true;
     if (!p || !p.seconds) return;
+    box.querySelector('button').onclick = () => { clearInterval(preparing.timer); box.hidden = true; };
+    const f0 = s && s.frames ? s.frames() : 0, drawing = () => !!(s && s.frames && s.frames() - f0 >= 3);
     box.querySelector('b').textContent = `Preparing — about ${p.seconds < 90 ? `${p.seconds} seconds` : `${Math.round(p.seconds / 60 * 2) / 2} minutes`}`;
     box.querySelector('span').textContent = p.note || 'the program computes before its first frame';
     const bar = box.querySelector('em'), t0 = performance.now();
@@ -579,7 +584,7 @@ async function linux(world = 'linux') {
     preparing.timer = setInterval(() => {
       const f = (performance.now() - t0) / 1000 / p.seconds;
       bar.style.width = `${Math.min(100, f * 100)}%`;
-      if (f >= 1.15) { clearInterval(preparing.timer); box.hidden = true; }
+      if (f >= 1.15 || drawing()) { clearInterval(preparing.timer); box.hidden = true; }
     }, 500);
   };
   if (!images) {

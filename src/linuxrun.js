@@ -413,6 +413,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       if (lx.wasm || lx.procs.some((q) => q.wasm)) throw new Error('a WebAssembly program or an HLE node cannot be kept yet');
       return snap.packSnapshot(snap.saveMachine(mc), { ...meta, kept: Date.now(), cycles: mc.cpu.cycles });
     },
+    /** The frames the program has presented since it started (the status line's count). */
+    frames: programFrames,
     w32: w32in ? { input: w32in, wm: w32wm } : null,                   // a Windows program's input, for tests that drive the page
     /** A Windows program's icon once it has ended, for the desktop the page shows then (src/machines.js). */
     programIcon: () => (w32wm && w32loaded ? w32wm.icon(w32loaded.x) : null),

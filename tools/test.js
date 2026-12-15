@@ -5870,6 +5870,29 @@ await (async () => { let got;
     got = [wired, size, blob, off, bytes.join(''), tex, [0, 5, 10, 11, 14].map((i) => +x.f32(m + 4 * i).toFixed(3)).join(' ')].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Direct3D 9 objects, D3DXCompileShader\'s blob, a vertex buffer\'s lock, D3DX\'s perspective', got, 'true | 640x480 | ffff0200,4d535250,true,ffff | 16 | 12345678 | 3 3 256 8192 256 | 0.5 1 1.5 1 -1.5'); })();
+// D3DX's vector arrays (Atrium transforms its scene's every vertex so, each frame), read and written in one block:
+// D3DXVec3TransformCoordArray divides by w, strides on both sides and leaves the gaps between the outputs as they
+// were; D3DXVec3TransformArray gives four components.
+await (async () => { let got;
+  try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
+    const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc);
+    const exe = new Uint8Array(1024); exe.set([0x4d, 0x5a]); new DataView(exe.buffer).setUint32(0x3c, 0x40, true);
+    exe.set([0x50, 0x45, 0, 0, 0x4c, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe0, 0, 2, 1], 0x40);
+    const o = new DataView(exe.buffer, 0x58); o.setUint16(0, 0x10b, true); o.setUint32(28, 0x400000, true); o.setUint32(32, 0x1000, true); o.setUint32(36, 0x200, true); o.setUint32(56, 0x2000, true); o.setUint32(60, 0x200, true);
+    const apis = win32Apis(), { x } = loadPE(lx, mc.mem, mc.cpu, exe, { apis, backend: traceBackend() });
+    const fn = (n) => apis.find((d) => d.dll === 'd3dx9_37.dll').fns[n][1];
+    const f32 = (p, v) => { const b = new Uint8Array(new Float32Array(v).buffer); x.write(p, b); };
+    const m = x.win.heapAlloc(64), pin = x.win.heapAlloc(32), out = x.win.heapAlloc(32), out4 = x.win.heapAlloc(32);
+    f32(m, [2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 1, 2, 3, 2]);              // a scale, a translation, w = 2
+    f32(pin, [1, 1, 1, 99, -2, 0.5, 4, 99]);                               // two vectors 16 bytes apart
+    x.write(out, new Uint8Array(32).fill(0x7f));
+    fn('D3DXVec3TransformCoordArray')(x, out, 16, pin, 16, m, 2);
+    fn('D3DXVec3TransformArray')(x, out4, 16, pin, 16, m, 2);
+    const fl = (p, k) => Array.from({ length: k }, (_, i) => x.f32(p + 4 * i));
+    got = [fl(out, 3).join(','), x.r32(out + 12).toString(16), fl(out + 16, 3).join(','), fl(out4, 8).join(',')].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: D3DX\'s vector arrays in one block: TransformCoord divides by w, keeps the stride\'s gaps; Transform gives four', got,
+    '1.5,2.5,3.5 | 7f7f7f7f | -1.5,1.75,9.5 | 3,5,7,2,-3,3.5,19,2'); })();
 // What Chocolate Doom 3.1.0's 32-bit build (MinGW-w64, SDL 2.30.5) needs of MIRAGE-WIN32 (src/win32/mingw.js and
 // the others): a slim reader/writer lock (taken, refused while held, shared twice); a condition variable whose
 // sleeper gives its lock up, waits (the call made again) until woken, and has it back, or times out with

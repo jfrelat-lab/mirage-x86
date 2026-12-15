@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- ?embed: the machine alone, its strip, screen and status, for a page that hosts it in a frame under its own header (OASIS's run.html) -->
+<script>if (new URLSearchParams(location.search).has('embed')) document.documentElement.classList.add('embed');</script>
 <title>MIRAGE — machines</title>
 <meta name="description" content="MIRAGE's machines on one page: DOS, Linux programs with no kernel, Windows intros with no Windows, and the bare PC.">
 <meta property="og:type" content="website">
@@ -57,6 +59,8 @@
   .machine .msub { font-size: 10px; color: var(--dim); }
 
   main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 26%); min-height: 0; }
+  html.embed header.site, html.embed aside { display: none !important; }   /* site.css gives the header an id's weight */
+  html.embed body { grid-template-rows: minmax(0, 1fr); } html.embed main { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); } aside { border-left: none; border-top: 1px solid var(--edge); } }
   /* A phone: the page scrolls — the screen at its own 4:3 above the shelf, the header on two rows. */
   @media (max-width: 600px) {
@@ -93,6 +97,8 @@
   /* An image that computes before its first frame says so (its manifest's "prepare"), with the time it takes. */
   #prep { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, 86%); padding: 16px 18px;
           background: rgba(10, 14, 18, .88); border: 1px solid #1f2c38; border-radius: 8px; color: #c6d4de; font: 13px/1.5 ui-monospace, Menlo, monospace; text-align: center; }
+  #prep button { position: absolute; top: 4px; right: 8px; background: none; border: 0; color: #8aa0b0; font: 18px/1 ui-monospace, Menlo, monospace; cursor: pointer; padding: 2px 4px; }
+  #prep button:hover { color: #c6d4de; }
   #prep b { display: block; color: #00d0a0; margin-bottom: 4px; } #prep span { display: block; color: #8aa0b0; }
   #prep i { display: block; height: 4px; margin-top: 12px; background: #1f2c38; border-radius: 2px; overflow: hidden; }
   #prep em { display: block; height: 100%; width: 0; background: #00d0a0; transition: width .5s linear; }
@@ -183,7 +189,7 @@
       <button id="logBtn" aria-pressed="false" title="What the machine is doing: layers fetched and built, its output">Log</button>
       <button id="fullscreen" title="Fullscreen (Alt+Enter)">Fullscreen</button>
     </div>
-    <div id="stage"><canvas id="screen" width="640" height="400" tabindex="0"></canvas><div id="over" class="over" hidden></div><div id="prep" hidden><b></b><span></span><i><em></em></i></div></div>
+    <div id="stage"><canvas id="screen" width="640" height="400" tabindex="0"></canvas><div id="over" class="over" hidden></div><div id="prep" hidden><button type="button" aria-label="Close">×</button><b></b><span></span><i><em></em></i></div></div>
     <div id="under"><span id="status">starting…</span><span id="hint"></span></div>
     <div id="log" hidden></div>
     <div id="portsBar"><span id="ports"></span><a id="previewOpen" target="_blank" rel="noopener" hidden>open in a tab</a></div>
