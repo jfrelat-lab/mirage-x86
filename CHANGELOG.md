@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-15
 
+- A PRISM game on the DOS machine shows its frames a second and the most it could reach, as PRISM's own page does.
 - MIRAGE's DOS runs the DOS games PRISM compiles, Heretic and Jump 'n Bump: their .EXE is started from the prompt like any other, and OASIS's DOS images are built in the page.
 - Atrium runs twice as fast after its precalculation; the "Preparing" panel leaves once the picture moves and has a close button; machines.html and dos.html can show the machine alone (?embed), for OASIS's run page.
 - Neverball plays in OASIS twice: Debian 8's own binary on an SDL 2 made in JavaScript (`linux/neverball`), and the same release compiled by PRISM (`linux/neverball:prism`).

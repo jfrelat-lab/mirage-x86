@@ -42,12 +42,14 @@ export function prismDisplay(d) {
       await audioCtx.resume();
     } catch (e) { console.warn(`PRISM display: no sound (${e.message || e})`); }
   };
-  return {
+  const pd = {
     /** The program presents a frame: the page shows it rather than the console. */
     shown: () => !closed && Atomics.load(ctrl, SLOT.TEXTMODE) === 0 && Atomics.load(ctrl, SLOT.WIDTH) > 0 && (Atomics.load(ctrl, SLOT.PIXELS) > 0 || Atomics.load(ctrl, SLOT.PIXFMT) === 2),
     ended: () => { const s = Atomics.load(ctrl, SLOT.STATE); return s === STATE.EXITED || s === STATE.ERROR; },
     /** The frames the program has presented, WebGL's (d.bitmaps) among them. */
     frames: () => (Atomics.load(ctrl, SLOT.FRAME) >>> 0) + (d.bitmaps || 0),
+    /** The time its thread spent waiting (PRISM's pacer, its sleeps), in tenths of a millisecond; its kernel calls are not in it. */
+    idle: () => Atomics.load(ctrl, SLOT.IDLE),
     /** Which pointer the program wants: 1 visible (its position), 2 captured (its motion). */
     pointer: () => mouse.wanted(),
     /** The shape the picture is shown in, width over height (a DOS program's 320x200 on its 4:3 monitor); 0: its own, square pixels. */
@@ -116,5 +118,27 @@ export function prismDisplay(d) {
       if (audioNode) audioNode.disconnect();
       if (audioCtx) audioCtx.close();
     },
+  };
+  /** `35 fps · max ≈ 120` since its last call (frameMeter). */
+  pd.rate = frameMeter(pd);
+  return pd;
+}
+
+/** A status line's rate, as PRISM's page gives it: `35 fps · max ≈ 400`, the frames a second since the last call, and what
+ *  they would be if the program never waited -- its frames over the time it worked, both summed over the last five calls,
+ *  so that a second of menu or of loading does not swing it. A program at its own pace (Heretic's 35 tics) shows its
+ *  room; one that works all the time is at its maximum. Only where its waits are PRISM's (a DOS program): a Linux one
+ *  sleeps in MIRAGE's kernel, which this does not see, and would look at its maximum. */
+export function frameMeter(pd, span = 5) {
+  let t0 = performance.now(), f0 = pd.frames(), i0 = pd.idle();
+  const window = [];
+  return () => {
+    const now = performance.now(), f = pd.frames(), i = pd.idle(), ms = Math.max(1, now - t0);
+    const frames = f - f0, worked = ms - Math.min(ms, Math.max(0, ((i - i0) | 0) / 10));
+    t0 = now; f0 = f; i0 = i;
+    window.push({ frames, ms, worked }); if (window.length > span) window.shift();
+    const sum = (k) => window.reduce((a, w) => a + w[k], 0), all = sum('frames');
+    const max = sum('worked') > 0.95 * sum('ms') ? (all * 1000) / sum('ms') : (all * 1000) / Math.max(sum('worked'), 1);
+    return `${Math.round((frames * 1000) / ms)} fps · max ≈ ${Math.round(max)}`;
   };
 }

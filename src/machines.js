@@ -158,8 +158,9 @@ async function dos() {
     onFrame: () => {
       const now = performance.now();
       if (now - last < 1000) return;
-      const st = app.stats();
-      status.textContent = `${((app.machine.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s · ${st.running ? 'running' : 'at the prompt'}`;
+      const st = app.stats(), pd = app.pd && app.pd.shown() ? app.pd : null;
+      // A program PRISM compiled draws from its own thread: its frames say how it goes, not the DOS's x86 instructions.
+      status.textContent = pd ? `${pd.rate()} · running` : `${((app.machine.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s · ${st.running ? 'running' : 'at the prompt'}`;
       setState(app.paused ? 'paused' : st.running ? 'running' : 'ready', app.paused ? '' : 'on');
       last = now; c0 = app.machine.cpu.cycles;
     },
