@@ -5636,6 +5636,38 @@ await (async () => { let got;
     got = [lx.done && lx.status, ord('GlmfBeginGlsBlock'), ord('glAccum'), ord('glViewport'), ord('wglCreateContext'), ord('wglUseFontOutlinesW'), cos.st0].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a PE walks the PEB to kernel32\'s exports as Crinkler does; opengl32\'s ordinals as XP\'s; a double returned in ST0', got, '42 1 7 343 346 368 -1'); })();
+// libSDL2-2.0.so.0 (machine.hle "sdl2", src/hle/sdl2.js) for Debian's Neverball: SDL_RWFromConstMem a real SDL_RWops
+// whose functions are code the program calls (Debian's SDL2_ttf reads its fonts so) -- its size and a seek from the
+// end in EDX:EAX, a read --, the page's keys as SDL scancodes and the text they type (Shift held), the pointer's moves
+// alone while the program holds it, SDL_realloc keeping a block's bytes, SDL_strchr, SDL_SetError as printf.
+await (async () => { let got;
+  try { const { sdl2 } = await import('../src/hle/sdl2.js'), { prismM } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js'), { HLE_BASE } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const M = prismM(lx, mc.mem); M.gl = { resize() {} };
+    const lib = await sdl2(lx, mc.mem, M), names = Object.keys(lib.fns);
+    const events = [{ type: 'keydown', scancode: 0x2a }, { type: 'keydown', scancode: 0x03 }, { type: 'keyup', scancode: 0x2a }, { type: 'keydown', scancode: 0x48, e0: true },
+      { type: 'mousemove', x: 30, y: 40 }];
+    const x = { ...guestMemory(lx, mc.mem), lx, cpu: mc.cpu, idOf: (n) => names.indexOf(n), backend: { nextEvent: () => events.shift() || null } };
+    const call = (n, ...a) => lib.fns[n][1](x, ...a), str = (t) => { const b = new TextEncoder().encode(t + '\0'), p = lx.alloc(b.length); x.write(p, b); return p; };
+    const font = str('ABCDEFGHIJ'), rw = call('SDL_RWFromConstMem', font, 10), stub = x.r32(rw + 8), want = (HLE_BASE + names.indexOf('MIRAGE_rwread')) >>> 0;
+    const trapOk = x.r8(stub) === 0xb8 && x.r32(stub + 1) === want && x.r16(stub + 5) === 0x80cd;
+    const size = call('MIRAGE_rwsize', rw), seek = call('MIRAGE_rwseek', rw, -3 >>> 0, 0xffffffff, 2), buf = lx.alloc(8), n = call('MIRAGE_rwread', rw, buf, 1, 8);
+    const ev = lx.alloc(56), seen = [];
+    for (let i = 0; i < 8 && call('SDL_PollEvent', ev); i++) {
+      const t = x.r32(ev);
+      seen.push(t === 0x300 || t === 0x301 ? `${t === 0x300 ? 'D' : 'U'}${x.r32(ev + 16)}` : t === 0x303 ? `T${x.str(ev + 12)}` : t === 0x400 ? `M${x.r32(ev + 20) | 0},${x.r32(ev + 24) | 0},${x.r32(ev + 28) | 0},${x.r32(ev + 32) | 0}` : t.toString(16));
+    }
+    call('SDL_SetRelativeMouseMode', 1); events.push({ type: 'mousemove', dx: 7, dy: -2 }); call('SDL_PollEvent', ev);
+    const rel = `${lib.relative()} ${x.r32(ev + 20) | 0},${x.r32(ev + 24) | 0},${x.r32(ev + 28) | 0},${x.r32(ev + 32) | 0}`;
+    const a = call('SDL_malloc', 4); x.write(a, Uint8Array.of(1, 2, 3, 4)); const b = call('SDL_realloc', a, 64), kept = [...x.bytes(b, 4)].join('');
+    const s = str('neverball.ttf'), dot = call('SDL_strchr', s, 0x2e) - s, none = call('SDL_strchr', s, 0x7a);
+    const sp = mc.cpu.reg[4], fmt = str('%s at %d'); mc.cpu.reg[4] = lx.alloc(64); const st = mc.cpu.reg[4]; x.w32(st + 4, fmt); x.w32(st + 8, str('font')); x.w32(st + 12, 12);
+    const err = call('SDL_SetError', fmt); mc.cpu.reg[4] = sp;
+    got = [trapOk, `${size.eax}/${size.edx}`, `${seek.eax}/${seek.edx}`, n, x.str(buf), seen.join(' '), rel, kept, dot, none, err | 0, x.str(call('SDL_GetError'))].join(' | ');
+  } catch (e) { got = e.stack.slice(0, 200); }
+  eq('hle: libSDL2 for Debian\'s Neverball -- a real RWops in EDX:EAX, keys and their text, the held pointer, SDL_realloc', got,
+    'true | 10/0 | 7/0 | 3 | HIJ | D225 D31 T@ U225 D82 M30,40,30,40 | true 30,40,7,-2 | 1234 | 9 | 0 | -1 | font at 12'); })();
 // SDL2.dll made in JavaScript (machine.hle "sdl2", src/win32/sdl2.js): PRISM's SDL 2 on a Windows program's
 // memory. A whole 8-bit surface blitted onto a 32-bit one a row at a time gives PRISM's bytes (its path: the
 // same blit given a rectangle), with and without an alpha channel; SDL_PollEvent(NULL) leaves the event it

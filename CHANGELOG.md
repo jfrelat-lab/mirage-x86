@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-15
+
+- Neverball plays in OASIS twice: Debian 8's own binary on an SDL 2 made in JavaScript (`linux/neverball`), and the same release compiled by PRISM (`linux/neverball:prism`).
+
 ## 2026-12-14
 
 - Tux Racer and SuperTuxKart compiled by PRISM play in OASIS (`linux/tuxracer:prism`, `linux/supertuxkart:prism`), drawn by WebGL2.

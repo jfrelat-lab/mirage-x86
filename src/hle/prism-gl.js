@@ -9,6 +9,7 @@ import { pagedGuest } from './guest.js';
 import { gl as glTable, glu as gluTable, glut as glutTable } from './gl.js';
 import { asound } from './asound.js';
 import { sdl12 } from './sdl12.js';
+import { sdl2 } from './sdl2.js';
 import { fxmesa, glide } from './fxmesa.js';
 import { xinput } from './xinput.js';
 import { moreX11 } from './x11-more.js';
@@ -155,6 +156,9 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   // libSDL (src/hle/sdl12.js): a surface shown is converted when the page asks, not at each SDL_UpdateRect.
   let surface = null;
   const SDL = names.includes('sdl12') ? await sdl12(lx, mem, M, { onFrame: (f) => { surface = f; backend.xframes++; } }) : null;
+  // libSDL2 (src/hle/sdl2.js): an OpenGL window, libGL's; whether the program holds the pointer, for the page.
+  const SDL2 = names.includes('sdl2') ? await sdl2(lx, mem, M) : null;
+  if (SDL2) backend.sdlRelative = SDL2.relative;
   // libX11 and libXext (src/hle/x11.js): an 8-bit frame XPutImage put, through its palette, as the picture.
   let X = null;
   if (names.includes('x11')) {
@@ -194,11 +198,11 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   const GLX64 = names.includes('glx-64') ? await (await import('./gl64.js')).glxLibrary64(lx, mem, M, X64, { onSwap: () => backend.swap() }) : null;
   // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
   const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
-  const make = { sdl12: () => SDL, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
+  const make = { sdl12: () => SDL, sdl2: () => SDL2, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
     glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => [...X.libs, xinput()], glx: () => GLX,
     'x11-64': () => X64.libs.map((l) => ({ ...l, x64: true })), 'glx-64': () => [{ ...GLX64, x64: true }] };
   const unknown = names.find((n) => !make[n]);
-  if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, gl, glu, glut, asound, fxmesa, glide, x11, glx, x11-64, glx-64)`);
+  if (unknown) throw new Error(`machine.hle: no library '${unknown}' (sdl12, sdl2, gl, glu, glut, asound, fxmesa, glide, x11, glx, x11-64, glx-64)`);
   const libs = names.flatMap((n) => make[n]());
   // An X program's libraries: what PRISM's Xlib, gl.js and glu.js have not, and GLX's entry points by name (x11-more.js).
   if (X) moreX11(libs, M);

@@ -134,10 +134,13 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: 'C:\\' + (root ? img.entry.run.slice(root === '/' ? 1 : root.length + 1).split('/').join('\\') : img.entry.run.split('/').pop()), args: (img.entry.args || []).join(' '), apis, backend: hle.backend });
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
-    hle = await prismLibraries(lx, mc.mem, m.hle);
+    // machine.glExtensions: PRISM's optional GL extensions the program is told of (Neverball requires three);
+    // a program given them gets their entry points too, from glXGetProcAddress and SDL_GL_GetProcAddress.
+    const glExtensions = m.glExtensions || [];
+    hle = await prismLibraries(lx, mc.mem, m.hle, { extensions: glExtensions });
     // x86-64 libraries ("x11-64", "glx-64") as ELF64 objects where Debian's ld.so looks; their traps answered by linux64.
     const libs32 = hle.libs.filter((l) => !l.x64), libs64 = hle.libs.filter((l) => l.x64);
-    const files = [...installHLE(lx, mc.mem, mc.cpu, libs32, hle.backend),
+    const files = [...installHLE(lx, mc.mem, mc.cpu, libs32, hle.backend, { entries: glExtensions.length > 0 }),
       ...(libs64.length ? installHLE64(lx, mc.mem, libs64, hle.backend, { dir: '/usr/lib/x86_64-linux-gnu' }).files : [])];
     for (const f of files) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
   }
@@ -204,7 +207,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const toWin32 = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } w32in.key(!(c & 0x80), c & 0x7f, e0); e0 = false; } };
   // A program on MIRAGE's libSDL (machine.hle "sdl12": Tux Racer) gets its keys and its mouse as SDL
   // events, once it has a window -- the scancodes as SDLK keys (src/hle/sdl12.js) -- not on the console.
-  const sdlIn = hle && m.hle && m.hle.includes('sdl12') && hle.backend.events ? hle.backend : null;
+  const sdlIn = hle && m.hle && (m.hle.includes('sdl12') || m.hle.includes('sdl2')) && hle.backend.events ? hle.backend : null;
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
   // An X program on MIRAGE's libX11 (machine.hle "x11", src/hle/x11.js) gets them as KeyPress and KeyRelease,
   // XFree86's keycodes (the E0 keys among them); a key wakes a program waiting in XNextEvent. An x86-64 one
@@ -239,6 +242,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   };
   const wbtn = (ev) => [0, 2, 1][ev.button] ?? 0;
   const sdlButton = (ev) => [1, 2, 3][ev.button] ?? 1;                   // SDL_BUTTON_LEFT, MIDDLE, RIGHT
+  // An SDL 2 program that holds the pointer (SDL_SetRelativeMouseMode: Neverball's tilt) gets it locked on a click,
+  // and its moves alone.
+  const sdlHeld = () => !!(sdlIn && sdlIn.sdlRelative && sdlIn.sdlRelative());
   // An X program's pointer (src/hle/x11.js) is the visitor's over its window, free, until the program grabs
   // it (XGrabPointer, DGA's mouse: Quake's aim): then a click locks it and its moves go as deltas.
   const xButtons = (ev, down) => { const b = btn(ev.button) || (ev.button === 1 ? 4 : 0); xMouse.button(down ? xMouse.buttons | b : xMouse.buttons & ~b); mc.blocked = false; };
@@ -256,7 +262,10 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       if (!locked()) xAt(ev);
       xButtons(ev, true); ev.preventDefault(); return;
     }
-    if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mousedown', button: sdlButton(ev), x: X, y: Y }); ev.preventDefault(); return; }
+    if (sdlIn) {
+      if (sdlHeld() && !locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
+      const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mousedown', button: sdlButton(ev), x: X, y: Y }); ev.preventDefault(); return;
+    }
     if (w32in && !locked()) {
       if (w32in.captures()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
       w32in.mouseAt(...screenPoint(ev)); w32in.mouseButton(wbtn(ev), true); ev.preventDefault(); return;
@@ -282,7 +291,14 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       else if (ev.target === canvas || xMouse.buttons) xAt(ev);
       return;
     }
-    if (sdlIn) { if (ev.target === canvas) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mousemove', x: X, y: Y }); } return; }
+    if (sdlIn) {
+      if (locked()) {
+        if (sdlHeld()) { if (ev.movementX || ev.movementY) sdlIn.events.push({ type: 'mousemove', dx: ev.movementX, dy: ev.movementY }); return; }
+        document.exitPointerLock();                                     // let go: its menus take the pointer where it is
+      }
+      if (ev.target === canvas) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mousemove', x: X, y: Y }); }
+      return;
+    }
     if (w32in && !locked()) { if (ev.target === canvas || ev.buttons) w32in.mouseAt(...screenPoint(ev)); return; }
     if (locked() && (ev.movementX || ev.movementY)) { if (w32in) w32in.mouseMove(ev.movementX, ev.movementY); else lx.mouseInput(ev.movementX, ev.movementY, buttons); }
   };
