@@ -124,6 +124,7 @@ What the two cores share, and what they do not: the system calls (one table, `li
 | File | Role |
 |---|---|
 | `dos.js` | The DOS kernel: INT 21h, the PSP and memory control blocks, the loader, EXEC. |
+| `prism/doshost.js` | A program PRISM compiled for DOS, in its DOS .EXE (an MZ stub, then the program): `dos.js` loads it as a process whose code is INT E7h, which starts its Worker (`node/host.js`) and serves its few calls (read, write, open, close, time, lseek, getdents64) over drive C:; its screen, keys and mouse are the page's while it draws (`ui.js`, `prism/display.js`), its exit code the process's. |
 | `vfs.js` | The in-memory drive C: with 8.3 names. |
 | `xms.js`, `ems.js`, `dpmi.js` | Extended memory, expanded memory, and a DPMI 0.9 host for DOS extenders. |
 | `mouse.js` | The INT 33h mouse driver. |

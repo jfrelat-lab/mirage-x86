@@ -545,8 +545,73 @@ export function installDOS(machine, vfs) {
     cpu.halted = false;
   };
 
+  // ---- A program PRISM compiled (src/prism/doshost.js) ---------------------
+  // PRISM's DOS .EXE is an MZ stub (it tells a real DOS that it needs MIRAGE), then "PRISM-DOS\0" where the
+  // stub's image ends, then the program as JavaScript. Loaded, here or by EXEC, it becomes a process like any
+  // other -- a PSP, a block, its parent waiting -- whose code is four bytes, INT E7h and a jump back to it: the
+  // INT starts the program's Worker (src/node/host.js), serves its calls over drive C:, and ends the process
+  // with the program's exit code (INT 21h/4Ch's, for AH=4Dh and ERRORLEVEL). Its screen, keys and mouse are
+  // the page's (machine.onPrismDisplay); headless it has none.
+  const PRISM_INT = 0xe7, PRISM_MARK = 'PRISM-DOS\0', PRISM_BASE = 0x08100000, PRISM_BUF = 0x100000;
+  const isPrismExe = (b) => {
+    if (!isMZ(b) || b.length < 32) return false;
+    const last = b[2] | (b[3] << 8), at = (b[4] | (b[5] << 8)) * 512 - (last ? 512 - last : 0);
+    for (let i = 0; i < PRISM_MARK.length; i++) if (b[at + i] !== PRISM_MARK.charCodeAt(i)) return false;
+    return true;
+  };
+  // The process's code, and what its INT starts: the program, its path (argv[0]) and its directory on C:.
+  const prismStub = (bytes, path) => {
+    const abs = /^[A-Z]:|^\\/i.test(path) ? path.replace(/^\\/, 'C:\\') : `${vfs.cwdString().replace(/\\$/, '')}\\${path}`;
+    const dir = abs.slice(0, abs.lastIndexOf('\\')) || 'C:';
+    dos.prismNext = { exe: bytes, path: abs, dir };
+    return Uint8Array.of(0xcd, PRISM_INT, 0xeb, 0xfc);
+  };
+  dos.prism = null;
+  const prismEnd = (code) => { const p = dos.prism; dos.prism = null; if (p.host) p.host.end(); if (p.w) p.w.end(); terminate(code & 0xff); };
+  const prismSay = (text) => { for (const ch of text) out(ch.charCodeAt(0)); };
+  machine.hookInterrupt(PRISM_INT, () => {
+    let p = dos.prism;
+    if (!p) {
+      const next = dos.prismNext; dos.prismNext = null;
+      if (!next) { terminate(1); return; }
+      p = dos.prism = { ...next, w: null, host: null, failed: null };
+      Promise.all([import('./prism/doshost.js'), import('./node/host.js')]).then(([dh, nh]) => {
+        if (dos.prism !== p) return;
+        const hle = dh.fromDosExe(p.exe), argv0 = p.path;
+        const draws = !!machine.onPrismDisplay && nh.prismDraws(hle);
+        const w = nh.startNode({ kind: 'prism', bytes: hle.slice(), argv: [argv0], envp: [], exe: argv0, base: PRISM_BASE, size: PRISM_BUF,
+          ...(draws ? { onDisplay: (d) => machine.onPrismDisplay && machine.onPrismDisplay(d) } : {}) });
+        if (w.error) { p.failed = `${argv0}: ${w.error}\r\n`; return; }
+        p.w = w;
+        p.host = dh.prismDosHost({ vfs, dir: p.dir, buf: w.buf, base: PRISM_BASE, out: (fd, b) => { for (const c of b) { if (c === 10) out(13); out(c); } } });   // its output on the console, LF as CR LF
+      }).catch((e) => { if (dos.prism === p) p.failed = `${p.path}: ${e && (e.message || e)}\r\n`; });
+    }
+    if (p.failed) { prismSay(p.failed); prismEnd(1); return; }
+    if (!p.w) { machine.block(2); return; }                 // its modules still loading
+    // Its calls, and the next ones while they come within a millisecond of the last (a game reads its data in
+    // thousands at its start), for 8 at most; then the frame goes on, and the INT, made again, comes back to it.
+    // None waiting: nothing is watched -- the program runs on its own, and the page's thread is the page's.
+    const c = p.w.ctrl, t0 = performance.now();
+    let last = 0;
+    for (;;) {
+      const st = Atomics.load(c, 0);
+      if (st === 2) { prismEnd(c[9]); return; }              // DONE: its exit code
+      if (st === 3) { prismSay(new TextDecoder('latin1').decode(p.w.buf.slice(0, c[9])).replace(/\n/g, '\r\n')); prismEnd(70); return; }   // FAIL
+      if (st === 1) {                                         // REQ
+        c[9] = p.host.serve(c[1], c[2] | 0, c[3] | 0, c[4] | 0);
+        Atomics.store(c, 0, 0); Atomics.notify(c, 0);
+        last = performance.now();
+        continue;
+      }
+      const now = performance.now();
+      if (!last || now - last > 1 || now - t0 > 8) break;
+    }
+    machine.block(2);
+  });
+
   /** Detect format and load. bytes: Uint8Array, tail: command-line string. */
   dos.load = function (bytes, tail, progPath) {
+    if (isPrismExe(bytes)) bytes = prismStub(bytes, progPath || 'C:\\PROGRAM.EXE');
     if (isMZ(bytes)) dos.loadEXE(bytes, tail, progPath);
     else dos.loadCOM(bytes, tail, progPath);
   };
@@ -563,8 +628,9 @@ export function installDOS(machine, vfs) {
   dos.childPsps = new Map();
 
   function execChild(path, pbLin) {
-    const bytes = vfs.readFile(path) || vfs.readFile('\\' + path);
+    let bytes = vfs.readFile(path) || vfs.readFile('\\' + path);
     if (!bytes) return 2;                                 // file not found
+    if (isPrismExe(bytes)) bytes = prismStub(bytes, path);   // a program PRISM compiled: its process's code is the stub's INT
     // +1: the MCB header of the block being handed to the child lives in the paragraph BELOW its PSP,
     // exactly as the parent's does at PSP_SEG - 1. Putting the child's PSP on that paragraph
     // overwrote the header, and the chain then read as corrupt from there on.

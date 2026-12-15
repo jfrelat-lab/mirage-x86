@@ -35,3 +35,10 @@ export async function prismCompile(l, source) {
   if (program.undefined.length) throw new Error(`oasis: ${l.prism}: unresolved ${program.undefined.map((u) => u.name).join(' ')}`);
   return H.writeHle(C.snapshotProgram(program), { name: prismName(l), env, prism: PRISM_REVISION, commit: PRISM_COMMIT });
 }
+
+/** What the layer lays in the tree: its program, or with `"dos": true` the program inside PRISM's DOS .EXE (an MZ stub, then
+ *  the program: vendor/prism/src/hle.js dosExe), which MIRAGE's DOS runs as a process (src/dos.js, src/prism/doshost.js).
+ *  The layer's key and its published bundle are the program's alone: the .EXE is made from it where it is laid. */
+export async function prismPlaced(l, program) {
+  return l.dos ? (await import('../../vendor/prism/src/hle.js')).dosExe(program) : program;
+}

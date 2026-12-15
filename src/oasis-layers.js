@@ -286,14 +286,14 @@ const RUN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
  * by the PRISM the site ships.
  */
 async function prismLayer(l, io, say, below) {
-  const { prismKey, prismCompile, prismName } = await import('./prism/layer.js');
+  const { prismKey, prismCompile, prismName, prismPlaced } = await import('./prism/layer.js');
   const source = await io.fetchBytes(l.prism), key = await prismKey(l, source, below);
   let b = io.cache ? await io.cache.get(key) : null;
-  if (b) return b;
+  if (b) return prismPlaced(l, b);
   try { b = await io.fetchBytes(`oasis/layers/${key}`); if (isGzip(b)) b = await gunzip(b); } catch { b = null; }   // not published: built here
   if (!b) { say(`PRISM compiles ${prismName(l)}`); b = await prismCompile(l, source); }
   if (io.cache) await io.cache.put(key, b);
-  return b;
+  return prismPlaced(l, b);
 }
 
 /**

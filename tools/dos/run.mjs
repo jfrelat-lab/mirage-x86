@@ -55,6 +55,8 @@ let why = '';
 const hostT0 = performance.now(), cyc0 = mc.cpu.cycles, exec0 = mc.rec.stats.exec;
 while (!dos.programDone && !fault) {
   mc.runSlice(200000);
+  // A program PRISM compiled (src/dos.js, INT E7h) waits on its Worker, not on a key: the thread is given back to it.
+  if (mc.blocked && (dos.prism || dos.prismNext)) { await new Promise((r) => setTimeout(r, 1)); continue; }
   if (mc.blocked && mc.keyQueue.length === 0 && !typeNext()) { why = 'waiting for a key, and stdin is done'; break; }
   if (mc.cpu.cycles > LIMIT) { why = `still running after ${LIMIT} cycles`; break; }
 }

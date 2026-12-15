@@ -10,6 +10,7 @@
 // DOS and PC titles come from examples/manifest.json (the home page's examples); Linux images from
 // the OASIS server's /oasis-images.json (tools/oasis.mjs serve).
 import { Mirage } from './ui.js';
+import { VFS } from './vfs.js';
 import { fetchWhole } from './fetch-whole.js';
 import { RENAMED } from './oasis-components.js';
 import { Machine } from './machine.js';
@@ -30,6 +31,8 @@ const canvas = $('screen'), over = $('over'), status = $('status'), hint = $('hi
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const params = new URLSearchParams(location.search);
 if (RENAMED[params.get('run')]) params.set('run', RENAMED[params.get('run')]);   // an image renamed: an old link still starts it
+// ...in its new world, when it moved to another (linux/heretic:prism is dos/heretic:prism: MIRAGE's DOS runs it)
+if (/^(\w+)\//.test(params.get('run') || '') && params.get('m') && params.get('m') !== params.get('run').split('/')[0] && ['dos', 'linux', 'win32'].includes(params.get('run').split('/')[0])) params.set('m', params.get('run').split('/')[0]);
 
 const MACHINES = [
   { id: 'dos', name: 'DOS', sub: 'built-in DOS · no image', spec: '586 · 16 MB · VGA · SB16 · XMS · EMS · DPMI' },
@@ -207,8 +210,29 @@ async function dos() {
   shelf('C:\\GAMES — or type a name at the prompt', sections(list.map((e) => ({ ...e, thumb: `examples/thumbs/${e.id}.png`,
     note: e.kind === 'zip' ? e.run : e.file.split('/').pop().toUpperCase(), open: () => start(e) })), 'Games and programs'), params.get('run'));
   hint.textContent = 'Type a title (CDOGS, DOOM, KEEN1…) at C:\\> — DIR, CD, CLS work as in DOS';
+  // An OASIS image of the DOS world (dos/heretic:prism, its manifest beside the page): its tree built here from its
+  // layers (src/oasis-layers.js: the archives through the relay, a `prism` layer's program as PRISM's DOS .EXE), its
+  // files a directory of C:\OASIS -- C:\GAMES is MIRAGE's titles', and its HERETIC (id's x86 one) is mounted over a
+  // namesake when a command names it -- and its entry typed at the prompt, as a title's is.
+  const runOasis = async (name) => {
+    const [{ imagePath, imageFrom }, { buildTree }, { webIO }] = await Promise.all([import('./oasis-components.js'), import('./oasis-layers.js'), import('./oasis-web.js')]);
+    const manifest = async (n) => { const r = await fetch('oasis/images/' + imagePath(n)); if (!r.ok) throw new Error(`${n}: no such image`); return r.json(); };
+    let img, tree;
+    try {
+      img = await imageFrom({ ...(await manifest(name)), name }, manifest);
+      log(`${name}: ${(img.layers || []).filter((l) => !l.build).length} layers`);
+      tree = await buildTree(img, webIO({ onProgress: (t) => { status.textContent = `${img.title}: ${t}…`; log(t); } }));
+    } catch (err) { log(String(err.message || err)); setState('failed', 'err'); status.textContent = String(err.message || err); return; }
+    const dir = VFS.dosName((img.entry && img.entry.dir) || name.split('/').pop().replace(/:.*/, '')).replace(/\..*$/, '');
+    for (const [p, n] of tree.nodes) if (n.type === 'file') app.vfs.addFile(`\\OASIS\\${dir}${p.replace(/\//g, '\\')}`, n.data);
+    current = { id: name, run: img.entry.run };
+    app.runCommand(`OASIS\\${dir}\\${img.entry.run.replace(/\.(exe|com|bat)$/i, '')}`);
+    canvas.focus();
+  };
   const wanted = list.find((e) => e.id === params.get('run'));
-  if (wanted) start(wanted); else app.runCommand('DIR GAMES');
+  if (wanted) start(wanted);
+  else if (/^dos\//.test(params.get('run') || '')) runOasis(params.get('run'));
+  else app.runCommand('DIR GAMES');
   canvas.focus();
 }
 

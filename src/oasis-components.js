@@ -64,4 +64,5 @@ export function imageFrom(img, load = null, seen = []) {
 }
 
 /** Images renamed: the old name -> the new, so a link or a command made before still finds it. */
-export const RENAMED = { 'linux/node-hle': 'linux/oasis-node', 'linux/python-wasi': 'linux/oasis-python-3.15', 'linux/oasis-python': 'linux/oasis-python-3.15', 'linux/doom-twin': 'linux/doom:prism', 'linux/freeciv': 'linux/freeciv:prism' };
+export const RENAMED = { 'linux/node-hle': 'linux/oasis-node', 'linux/python-wasi': 'linux/oasis-python-3.15', 'linux/oasis-python': 'linux/oasis-python-3.15', 'linux/doom-twin': 'linux/doom:prism', 'linux/freeciv': 'linux/freeciv:prism',
+  'linux/heretic:prism': 'dos/heretic:prism', 'linux/jumpnbump:prism': 'dos/jumpnbump:prism' };   // PRISM's DOS games, run by MIRAGE's DOS

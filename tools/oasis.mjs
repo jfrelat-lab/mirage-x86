@@ -37,7 +37,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { imageFrom, imagePath, imageName, RENAMED } from '../src/oasis-components.js';
 import { entryWords } from '../src/oasis-docker.js';
 import { xzDecompress } from '../src/xz.js';
-import { prismKey, prismName, layerJson } from '../src/prism/layer.js';
+import { prismKey, prismName, layerJson, prismPlaced } from '../src/prism/layer.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 import { HUB } from './oasis-hub.mjs';
@@ -224,7 +224,7 @@ async function pullLayer(l) {
     const want = l.skip && l.skip.length ? (path) => !l.skip.some((s) => (s.endsWith('/') ? (relOf(path) + '/').startsWith(s) : relOf(path) === s)) : null;
     for (const f of await unzip(new Uint8Array(zb), { dirs: true, want })) {
       const rel = relOf(f.path); if (!rel) continue;
-      const to = join(dir, l.into, rel);
+      const to = join(dir, l.into || '', rel);   // no `into`: at the top (a DOS image's directory)
       if (f.dir) { mkdirSync(to, { recursive: true }); continue; }
       mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, f.bytes, f.mode ? { mode: f.mode } : {});
     }
@@ -269,7 +269,7 @@ async function pullLayer(l) {
 }
 /** A whole ZIP under `into`, in a Linux tree: unpacked there (a cache of its own: DOS and Win32 read
  *  the archive itself from theirs). */
-const unpacked = (l) => (l.zip && l.into && !l.member && !l.files && !l.lha ? { ...l, unzip: true } : null);
+const unpacked = (l) => (l.zip && (l.into || l.unzip) && !l.member && !l.files && !l.lha ? { ...l, unzip: true } : null);
 async function pull(img) {
   for (const l of img.layers || []) if (!l.build && needsPull(l)) await pullLayer(img.world === 'linux' && unpacked(l) ? unpacked(l) : l);
   if (img.world === 'linux' && (img.layers || []).some((l) => l.run)) await linuxRoot(img);   // builds its `run` layers
@@ -336,10 +336,16 @@ async function linuxRoot(img) {
       const out = join(cacheDir(l), l.hle);
       if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `\0hle ${l.hle}\n`); chmodSync(out, 0o755); }
       files.set(l.to, out);
-    } else if (l.prism) files.set(l.to, await prismBuild(l, () => {
-      const below = img.layers.slice(0, i);
-      return below.some((b) => b.build) ? linuxRoot({ ...img, layers: below.map((b) => ({ ...b, build: undefined })) }) : { dirs, files, links, mkdirs };
-    }, img.layers.slice(0, i)));
+    } else if (l.prism) {
+      const built = await prismBuild(l, () => {
+        const below = img.layers.slice(0, i);
+        return below.some((b) => b.build) ? linuxRoot({ ...img, layers: below.map((b) => ({ ...b, build: undefined })) }) : { dirs, files, links, mkdirs };
+      }, img.layers.slice(0, i));
+      // `"dos": true`: the program in PRISM's DOS .EXE (src/prism/layer.js prismPlaced), made beside the bundle (<name>.dos)
+      let laid = built;
+      if (l.dos) { laid = built + '.dos'; if (!existsSync(laid) || statSync(laid).mtimeMs < statSync(built).mtimeMs) writeFileSync(laid, await prismPlaced(l, readFileSync(built))); }
+      files.set(l.to, laid);
+    }
   }
   return { dirs, files, links, mkdirs };
 }
@@ -356,7 +362,8 @@ export async function prismLayers(name) {
     const below = img.layers.slice(0, i), key = await prismKey(l, readFileSync(local(l.prism)), below);
     if (seen.has(key)) continue;
     if (l.src && !root) root = await linuxRoot(img);
-    seen.set(key, { l, key, out: l.src ? root.files.get(l.to) : await prismBuild(l, null, below) });
+    const laid = l.src ? root.files.get(l.to) : null;   // with `dos`, the .EXE beside the program (.dos): the program is what is published
+    seen.set(key, { l, key, out: laid ? (l.dos ? laid.replace(/\.dos$/, '') : laid) : await prismBuild(l, null, below) });
   }
   return [...seen.values()];
 }
@@ -490,6 +497,13 @@ function serve(img, host, port = 0) {
       // Cross-origin isolated as the site is (tools/site.mjs _headers): an HLE node needs SharedArrayBuffer.
       const send = (code, body, type = 'application/octet-stream') => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', ...(u.pathname === '/src/node/worker.js' || u.pathname === '/src/prism/worker.js' ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self' 'unsafe-eval'" } : {}) }); res.end(body); };
       if (STATIC_ONLY && (u.pathname.startsWith('/oasis-fs/') || u.pathname === '/oasis-image.json' || u.pathname === '/oasis-images.json')) return send(404, 'a static host');
+      // A prism layer's program, under the key a page looks for (src/oasis-layers.js), as the site publishes it
+      // (tools/site.mjs): here the one built in the cache, when it was (`oasis run`, `oasis build`).
+      const lk = /^\/oasis\/layers\/(prism-[0-9a-f]{32})$/.exec(u.pathname);
+      if (lk && !STATIC_ONLY) {
+        const d = join(CACHE, 'layers', lk[1]), f = existsSync(d) && readdirSync(d).find((n) => !/\.(dos|reads)$/.test(n) && statSync(join(d, n)).isFile());
+        if (f) return send(200, readFileSync(join(d, f)));
+      }
       if (u.pathname.startsWith('/oasis-fs/')) {
         const p = u.searchParams.get('p') || '/', op = u.pathname.slice(10), want = u.searchParams.get('img');
         try {
@@ -573,6 +587,20 @@ async function run(img, args, out) {
   const e0 = img.entry || {}, world = img.world, [run0, ...argv] = entryWords(e0, args), e = { ...e0, run: run0 };
   out = out || img.output || 'terminal';
   if (world === 'dos') {
+    // A program PRISM compiled for DOS (a `prism` layer with "dos": true): the page builds the image's tree (machines.html, the DOS
+    // machine), and here its files are laid in a directory as linuxRoot lays them.
+    const prism = (img.layers || []).some((l) => l.prism);
+    if (prism && out === 'window') return window(img, `machines.html?m=dos&run=${encodeURIComponent(img.name)}`);
+    if (prism) {
+      const root = await linuxRoot(img), dir = mkdtempSync(join(tmpdir(), 'oasis-'));
+      // DOS's names, upper case: a later layer's file takes the place of an earlier one whatever their case (the PRISM .EXE
+      // over the release's own), on a file system that tells them apart too.
+      const put = (rel, host) => { const to = join(dir, rel.toUpperCase()); mkdirSync(dirname(to), { recursive: true }); copyFileSync(host, to); };
+      const walk = (base, rel = '') => { for (const n of readdirSync(join(base, rel))) { if (n === '.oasis-done') continue; const r = rel ? `${rel}/${n}` : n; if (statSync(join(base, r)).isDirectory()) walk(base, r); else put(r, join(base, r)); } };
+      for (const d of root.dirs) walk(d);
+      for (const [p, host] of root.files) put(p.replace(/^\/+/, ''), host);
+      return child('tools/dos/run.mjs', [join(dir, e.run.toUpperCase()), ...argv], { MIRAGE_CPU: (img.machine && img.machine.cpu) || '586' }, () => rmSync(dir, { recursive: true, force: true }));
+    }
     if (out === 'window') {
       const zip = (img.layers || []).find((l) => l.zip), adds = (img.layers || []).filter((l) => l.file);
       if (!zip || needsPull(zip)) throw new Error('oasis: a DOS window needs a zip layer from the repository for now');

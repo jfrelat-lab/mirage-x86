@@ -3475,6 +3475,31 @@ await (async () => { const mc = new Machine({ memSize: 16 << 20 }); installBIOS(
   eq('INT 31h returns with ES, FS, GS, DS and SS reloaded from the descriptor it changed',
     out && new TextDecoder().decode(out).trim(), 'ES=B FS=B GS=B DS=B SS=B'); })();
 
+// A program PRISM compiled, in its DOS .EXE (vendor/prism/src/hle.js dosExe: an MZ stub that tells a real DOS it needs
+// MIRAGE, then the program): MIRAGE's DOS runs it as a process (src/dos.js, INT E7h; src/prism/doshost.js), its
+// files on C: in its own directory -- one read, one written back as it closes, the directory listed (getdents64),
+// its output on the console -- and its exit code is the process's, for AH=4Dh and ERRORLEVEL. Loaded as
+// anything else, the stub ran and printed "This program needs MIRAGE".
+await (async () => { let got;
+  try {
+    const { prismCompile } = await import('../src/prism/layer.js'), { dosExe } = await import('../vendor/prism/src/hle.js');
+    const src = '#include <stdio.h>\n#include <string.h>\n#include <dirent.h>\nint main(void){ char b[32] = {0}, names[128] = ""; FILE *f = fopen("data.txt", "r"); fgets(b, sizeof b, f); fclose(f);\n' +
+      ' f = fopen("out.txt", "w"); fprintf(f, "got %s", b); fclose(f);\n DIR *d = opendir("."); struct dirent *e; while ((e = readdir(d))) if (e->d_name[0] != \'.\') { strcat(names, e->d_name); strcat(names, " "); } closedir(d);\n' +
+      ' printf("%s\\n", names); return 3; }\n';
+    const exe = dosExe(await prismCompile({ prism: 't.c', to: '/t' }, new TextEncoder().encode(src)));
+    const mc = new Machine({ memSize: 16 << 20 }); installBIOS(mc);
+    const vfs = new VFS(), dos = installDOS(mc, vfs);
+    vfs.mkdir('\\PROG'); vfs.writeFile('\\PROG\\T.EXE', exe); vfs.writeFile('\\PROG\\DATA.TXT', new TextEncoder().encode('hello'));
+    let out = ''; dos.onPrint = (c) => { out += String.fromCharCode(c); };
+    dos.load(exe, '', 'C:\\PROG\\T.EXE');
+    for (const t0 = performance.now(); !dos.programDone && performance.now() - t0 < 20000;) { mc.runSlice(20000); if (mc.blocked) await new Promise((r) => setTimeout(r, 1)); }
+    mc.rec.reset();
+    const written = vfs.readFile('\\PROG\\OUT.TXT');
+    got = [out.trim(), written && new TextDecoder().decode(written), dos.exitCode].join(' | ');
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  eq('dos: a PRISM program\'s .EXE runs as a DOS process: its files on C:, its directory, its output, its exit code', got,
+    'T.EXE DATA.TXT OUT.TXT | got hello | 3'); })();
+
 // ---- the DOS player's memory: 16 MiB of RAM, and the VBE aperture above it, not inside it --------
 // DOSBox-X's default 16 MiB machine offers 15,360 KB of XMS (its MEM command). With the linear
 // framebuffer carved out of the top of 16 MiB of RAM, MIRAGE offered 11,200: Stash asks for one
@@ -10260,6 +10285,19 @@ await (async () => {
       (h.lstat('/usr/bin/kwc').mode & 0o777).toString(8), new TextDecoder().decode((await tree(true)).read('/usr/bin/kwc').subarray(11))].join(' ');
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: a layer in a page, compiled as in Node or taken where published', got, 'commit same bytes 755 published'); })();
+// A prism layer with "dos": true lays its program inside PRISM's DOS .EXE (src/prism/layer.js prismPlaced), which MIRAGE's
+// DOS runs (dos/heretic:prism): the program published under the layer's key, unchanged, the .EXE made where it is laid.
+await (async () => {
+  let got;
+  try {
+    const { buildTree } = await import('../src/oasis-layers.js'), { prismKey } = await import('../src/prism/layer.js'), { fromDosExe } = await import('../vendor/prism/src/hle.js');
+    const l = { prism: 'x.c', to: '/X.EXE', dos: true }, source = new TextEncoder().encode('int main(void){return 0;}'), key = await prismKey(l, source);
+    const program = new TextEncoder().encode('\0hle prism\n{"display":false}\npublished');
+    const tree = await buildTree({ layers: [l] }, { fetchBytes: async (s) => { if (s === `oasis/layers/${key}`) return program; if (s === 'x.c') return source; throw new Error('HTTP 404'); } });
+    const exe = tree.host().read('/X.EXE'), inner = exe && fromDosExe(exe);
+    got = [exe && String.fromCharCode(exe[0], exe[1]), inner && new TextDecoder().decode(inner.subarray(inner.length - 9))].join(' ');
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  eq('prism: a layer with "dos" lays its program in a DOS .EXE', got, 'MZ published'); })();
 // A buffer packed as its non-zero pages: a megabyte with a byte in its 101st page and its odd tail (the
 // last page short) comes back whole, and packs in less than a kilobyte head and all.
 await (async () => {

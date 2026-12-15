@@ -104,11 +104,53 @@ export class Mirage {
       return title ? this.ensureGame(title) : null;
     };
     this.shell.boot();
+    this._attachPrism();                                            // before the keyboard: its keys go first
     this.keyboard.attach(window, { text: this.canvas });            // and text that comes without keys (pasted, composed)
     this._attachMouse();
     this._lastTick = this._lastLoop = performance.now();
     this._loop();
     return this;
+  }
+
+  // A program PRISM compiled, started by the DOS (src/dos.js, INT E7h): while it presents frames, the canvas
+  // shows its screen (src/prism/display.js) and its keys and pointer are its own, not the emulated PC's; when
+  // it ends, the PC's screen is back.
+  _attachPrism() {
+    const c = this.canvas;
+    this.pd = null;
+    this.machine.onPrismDisplay = (d) => import('./prism/display.js').then(({ prismDisplay, shapeCanvas }) => {
+      if (this.pd) this.pd.close(false);
+      this.pd = prismDisplay(d); this._shape = shapeCanvas;
+    });
+    const live = () => this.pd && this.pd.shown();
+    const key = (down) => (e) => { if (live() && this.pd.key(e, down)) { e.preventDefault(); e.stopImmediatePropagation(); } };
+    window.addEventListener('keydown', key(true), true);
+    window.addEventListener('keyup', key(false), true);
+    const point = (e) => {                                          // the frame's pixel under the pointer
+      const r = c.getBoundingClientRect();
+      return [Math.floor((e.clientX - r.left) * c.width / r.width), Math.floor((e.clientY - r.top) * c.height / r.height)];
+    };
+    const locked = () => document.pointerLockElement === c;
+    c.addEventListener('mousemove', (e) => {
+      if (!live()) return;
+      if (this.pd.pointer() === 2) { if (locked()) this.pd.move(e.movementX, e.movementY); } else this.pd.at(...point(e));
+      e.stopImmediatePropagation();
+    }, true);
+    c.addEventListener('mousedown', (e) => {
+      if (!live()) return;
+      if (this.pd.pointer() === 2 && !locked()) { if (c.requestPointerLock) c.requestPointerLock(); }
+      else { if (this.pd.pointer() !== 2) this.pd.at(...point(e)); this.pd.button(e.button, true); }
+      e.preventDefault(); e.stopImmediatePropagation();
+    }, true);
+    window.addEventListener('mouseup', (e) => { if (live()) { this.pd.button(e.button, false); e.stopImmediatePropagation(); } }, true);
+  }
+
+  /** The frame on the canvas: a PRISM program's while it shows one, else the emulated VGA's. */
+  _render() {
+    const pd = this.pd;
+    if (pd && pd.ended()) { pd.close(false); this.pd = null; this.video.imgW = 0; if (this._shape) this._shape(this.canvas, 0); }
+    if (this.pd && this.pd.shown()) { this.pd.paint(this.canvas); this._shape(this.canvas, this.pd.aspect()); }
+    else this.video.render();
   }
 
   // Feed browser mouse events into the INT 33h driver: relative motion (movementX/Y)
@@ -314,7 +356,7 @@ export class Mirage {
         m.cyclesPerSecond = m.cyclesPerSecond ? m.cyclesPerSecond * 0.9 + rate * 0.1 : rate;
       }
       this._cyc0 = c; this._cpsT = now; }
-    this.video.render();
+    this._render();
     this.audioOut.pump();
     if (this.onFrame) this.onFrame(this);
   }
