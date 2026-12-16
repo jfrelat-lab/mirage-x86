@@ -45,15 +45,19 @@ export class LxMemory {
     this.tlb = new Int32Array(1 << 20);      // frame + 1 per virtual page, for reads; 0 = ask lx
     this.tlbW = new Int32Array(1 << 20);     // the same for writes: 0 also for a read-only page
     this.filled = [];
+    this.code = null;                        // the running CPU64's codePages: no slot in tlbW, a store there is cpu.wr's
   }
   flush() { for (const v of this.filled) { this.tlb[v] = 0; this.tlbW[v] = 0; } this.filled.length = 0; }
+  /** Page v holds decoded code from now on. */
+  noWrite(v) { if (v < 1 << 20) this.tlbW[v] = 0; }
   miss(v, w, a) {
     const lx = this.lx, va = v * PAGE;
     let p = lx.phys(va) >= 0 ? lx.pages.get(v) : null;
     if (!p && va < STACK_TOP && va >= STACK_TOP - STACK_MAX) { lx.mapRange(va, va + PAGE, true); p = lx.pages.get(v); }
     if (!p || p.none || (w && !p.write)) throw new PageFault(a, w);
+    if (v < 16 || v >= 0xffff0) return p.frame + 1;              // never kept: an address that wrapped lands here (rec.js eaC)
     if (!this.tlb[v]) this.filled.push(v);
-    this.tlb[v] = p.frame + 1; this.tlbW[v] = p.write ? p.frame + 1 : 0;
+    this.tlb[v] = p.frame + 1; this.tlbW[v] = p.write && !(this.code !== null && this.code.has(v)) ? p.frame + 1 : 0;
     return p.frame + 1;
   }
   p(a, w) {
@@ -149,7 +153,7 @@ export function installLinux64(lx, machine, opts = {}) {
   const cpuOf = (tok) => { let c = cpus.get(tok); if (!c) cpus.set(tok, c = newCpu()); return c; };
   k.adopt = () => { cpus.set(k.token, k.cpu); };
   /** A new program's CPU64 (load's here, src/macos's) runs from now on. */
-  k.setCpu = (c) => { k.cpu = c; k.token = {}; k.adopt(); k.active = true; };
+  k.setCpu = (c) => { k.cpu = c; mem.code = c.codePages; k.token = {}; k.adopt(); k.active = true; };
   lx.x64Save = () => (k.cpu ? { token: k.token, st: save(k.cpu) } : null);
   lx.x64Restore = (x) => {
     k.active = !!x;                                                             // an i386 process runs next, or an x86-64 one
@@ -158,7 +162,7 @@ export function installLinux64(lx, machine, opts = {}) {
     if (!x) { if (k.cpu) k.cpu.rip = STOP; return; }
     const c = cpuOf(x.token);
     if (k.cpu && c !== k.cpu) { c.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
-    load(c, x.st); k.cpu = c; k.token = x.token; mem.flush();
+    load(c, x.st); k.cpu = c; mem.code = c.codePages; k.token = x.token; mem.flush();
   };
   /** After fork: the parent (waiting in the queue) returns the child's id, the child (running) 0. */
   const forked = (r) => {

@@ -847,6 +847,38 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   cpu.ax = 0x4300; cpu.si = 0x600; int13();
   eq('...43h: write protected', [cpu.flags & 1, cpu.ax >> 8].join(), '1,3'); })();
 
+// The x86-64 recompiler's operands over linux64.js's memory, whose address is an int32 (rec.js eaC): a sum that wraps
+// at 4 GB or below 0 faults where the interpreter does, with the first and last pages mapped; and a store into a page
+// with decoded code, which has no slot in the write TLB, drops the code it overwrites.
+{
+  const { CPU64 } = await import('../src/cpu64/cpu.js'), { LxMemory } = await import('../src/cpu64/linux64.js');
+  const run = (engine, code, regs) => {
+    const u8 = new Uint8Array(0x10000), pages = new Map([0, 0xfffff, 0x400, 0x401].map((v, i) => [v, { frame: i * 0x1000, write: true }]));
+    const m = new LxMemory({ phys: (a) => (pages.has(Math.floor(a / 4096)) ? 0 : -1), pages, mapRange: () => {} }, u8);
+    u8.fill(0x5a, 0, 0x2000); u8.set(code, 0x2000);
+    const c = new CPU64(m, { engine, hot: 1 }); m.code = c.codePages;
+    for (const [r, l] of Object.entries(regs)) c.rl[r] = l | 0;
+    c.rip = 0x400000;
+    let f = ''; try { c.run(0x400000 + code.length, 1e4); } catch (e) { f = e.message; }
+    return [f, (c.rip).toString(16), ...[0, 3, 4].map((r) => c.rh[r] + ':' + c.rl[r])].join(' ');
+  };
+  const both = (name, code, regs, want) => { const a = run('interp', code, regs), b = run('rec', code, regs); eq('x86-64 operands: ' + name, [b, want(a)].join(), [a, true].join()); };
+  // mov rcx,[rdx] first, on the page the wrapped address would fall in.
+  both('a load past 4 GB', [0x48, 0x8b, 0x0a, 0x48, 0x8b, 0x43, 0x10], { 2: 0, 3: -8 }, (a) => a.includes('#PF'));                      // mov rax,[rbx+10h]
+  both('a load below 0', [0x48, 0x8b, 0x0a, 0x48, 0x8b, 0x43, 0xf0], { 2: -8, 3: 8 }, (a) => a.includes('#PF'));                         // mov rax,[rbx-10h]
+  both('a load past 4 GB, with an index', [0x48, 0x8b, 0x0a, 0x48, 0x8b, 0x04, 0x1b], { 2: 0x400000, 3: 0x80200000 }, (a) => a.includes('#PF'));   // mov rax,[rbx+rbx]
+  both('POP at the last qword below 4 GB carries into RSP', [0x58], { 4: -8 }, (a) => a.endsWith('1:0'));
+  both('PUSH at 4 borrows from RSP and faults', [0x50], { 4: 4 }, (a) => a.includes('#PF') && a.endsWith('0:4'));
+  // mov ecx,2; xchg ax,ax; top: mov eax,1; mov dword [rbx],2; dec ecx; jnz top -- [rbx] the MOV EAX's immediate, read again on the second turn.
+  both('a store into its own code', [0xb9, 2, 0, 0, 0, 0x66, 0x90, 0xb8, 1, 0, 0, 0, 0xc7, 0x03, 2, 0, 0, 0, 0xff, 0xc9, 0x75, 0xf1], { 3: 0x400008 }, (a) => a.includes(' 0:2 '));
+  // mov ecx,2; mov dword [rbx],1 (the page's slot in the write TLB is filled); top: call 401003h; mov dword [rbx],2; dec ecx; jnz top; jmp end
+  // 401003h: mov eax,0 (its immediate at [rbx]); ret.
+  const two = new Array(0x1009).fill(0x90);
+  [0xb9, 2, 0, 0, 0, 0xc7, 0x03, 1, 0, 0, 0, 0xe8, 0xf3, 0x0f, 0, 0, 0xc7, 0x03, 2, 0, 0, 0, 0xff, 0xc9, 0x75, 0xf1, 0xe9, 0xea, 0x0f, 0, 0].forEach((x, i) => { two[i] = x; });
+  [0xb8, 0, 0, 0, 0, 0xc3].forEach((x, i) => { two[0x1003 + i] = x; });
+  both('a store into a page written before it had code', two, { 3: 0x401004, 4: 0x401800 }, (a) => a.startsWith(' 401009 0:2 '));
+}
+
 // Text that comes without keys (pasted, composed by an input method, a phone's keyboard, a tool's
 // insertText) typed as a US keyboard types it: each character's make and break, Shift around the
 // shifted ones, and its pair on the BIOS path; a character no US key makes, its code alone. The page

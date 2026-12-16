@@ -223,7 +223,7 @@ export class CPU64 {
       const p0 = Math.floor(a / 4096), p1 = Math.floor((a + op.len - 1) / 4096);
       for (let p = p0; p <= p1; p++) {
         let list = this.codePages.get(p);
-        if (list === undefined) { list = []; this.codePages.set(p, list); }
+        if (list === undefined) { list = []; this.codePages.set(p, list); if (this.mem.code === this.codePages) this.mem.noWrite(p); }
         list.push(a);
       }
       if (p0 * 4096 < this.codeLo) this.codeLo = p0 * 4096;
