@@ -368,7 +368,7 @@ function strOp(cpu, op) {
  */
 export function gen(list, fast = false, sys = false) {
   const region = list.length > 1, at = new Map(list.map((b, k) => [b.start, k]));
-  let cur = 0, base = 0, ops, start, live, last, loops, fuse, fused;
+  let faults = false, cur = 0, base = 0, ops, start, live, last, loops, fuse, fused;
   const used = new Set();
   // Dword accesses: with `fast` (linux64.js's LxMemory: a TLB of frame + 1 per page, the RAM as Int32Array),
   // an aligned access to a page in the TLB is done here; anything else calls the memory.
@@ -395,10 +395,12 @@ export function gen(list, fast = false, sys = false) {
   let tmp = 0;
   const T = () => `t${tmp++}_`;                      // the _ keeps `${t}1` apart from t11
   // ---- registers ----
+  const high0 = new Set();                                     // registers whose high half is known to be 0 here
   const reg = (n) => { used.add(n); return [`L${n}`, `H${n}`]; };
   /** [lo, hi] expressions of register n at size sz (hi '0' below 64). */
+  const val = (n) => { const [l, h] = reg(n); return [l, high0.has(n) ? '0' : h]; };
   const getReg = (n, sz) => {
-    if (sz === 64) return reg(n);
+    if (sz === 64) return val(n);
     if (sz === 32) return [reg(n)[0], '0'];
     if (sz === 16) return [`(${reg(n)[0]} & 0xffff)`, '0'];
     return n < 16 ? [`(${reg(n)[0]} & 0xff)`, '0'] : [`((${reg(n - 16)[0]} >> 8) & 0xff)`, '0'];
@@ -439,20 +441,27 @@ export function gen(list, fast = false, sys = false) {
   const compact = new Map();
   const comp = (p, h, more, slow) => { compact.set(p, { h, more, slow }); return p; };
   const eaC = (op) => {
-    if (!fast || op.seg || op.a32) return ea(op);
+    if (!fast || op.a32) return ea(op);
+    if (op.seg) {
+      if (!(op.abs || (op.base < 0 && op.idx < 0))) return ea(op);
+      const v = T();
+      body.push(`const ${v}s = cpu.${op.seg === 4 ? 'fsBase' : 'gsBase'} + ${op.disp}, ${v} = ${v}s | 0;`);
+      return comp(v, '0', ` && ${v}s >= 0 && ${v}s < ${TWO32}`, `${v}s`);
+    }
     if (op.abs || (op.base < 0 && op.idx < 0)) { if (!(op.disp >= 0 && op.disp < TWO32)) return ea(op); const v = T(); body.push(`const ${v} = ${op.disp | 0};`); return comp(v, '0', '', String(op.disp)); }
     const v = T(), d = op.disp | 0;
     if (op.base >= 0 && op.idx < 0 && d > -65536 && d < 65536) {
-      const [l, h] = reg(op.base);
-      body.push(`const ${v} = ${d ? `(${l} + ${d}) | 0` : l}, ${v}h = ${h};`);
-      return comp(v, `${v}h`, '', `AX(${v}, ${v}h, ${d})`);
+      const [l, h] = val(op.base), vh = h === '0' ? h : `${v}h`;
+      body.push(`const ${v} = ${d ? `(${l} + ${d}) | 0` : l}${h === '0' ? '' : `, ${v}h = ${h}`};`);
+      return comp(v, vh, '', `AX(${v}, ${vh}, ${d})`);
     }
     const s = [], hs = [];
-    if (op.base >= 0) { const [l, h] = reg(op.base); s.push(`(${l} >>> 0)`); hs.push(h); }
-    if (op.idx >= 0) { const [l, h] = reg(op.idx), m = 1 << op.sc; s.push(m === 1 ? `(${l} >>> 0)` : `(${l} >>> 0) * ${m}`); hs.push(m === 1 ? h : `${h} * ${m}`); }
+    if (op.base >= 0) { const [l, h] = val(op.base); s.push(`(${l} >>> 0)`); if (h !== '0') hs.push(h); }
+    if (op.idx >= 0) { const [l, h] = val(op.idx), m = 1 << op.sc; s.push(m === 1 ? `(${l} >>> 0)` : `(${l} >>> 0) * ${m}`); if (h !== '0') hs.push(m === 1 ? h : `${h} * ${m}`); }
     if (d) s.push(String(d));
-    body.push(`const ${v}s = ${s.join(' + ')}, ${v}h = ${hs.join(' + ')}, ${v} = ${v}s | 0;`);
-    return comp(v, `${v}h`, `${d < 0 ? ` && ${v}s >= 0` : ''} && ${v}s < ${TWO32}`, `A(${v}s, ${v}h)`);
+    const vh = hs.length ? `${v}h` : '0';
+    body.push(`const ${v}s = ${s.join(' + ')}${hs.length ? `, ${v}h = ${hs.join(' + ')}` : ''}, ${v} = ${v}s | 0;`);
+    return comp(v, vh, `${d < 0 ? ` && ${v}s >= 0` : ''} && ${v}s < ${TWO32}`, `A(${v}s, ${vh})`);
   };
   /** The test that lets n bytes at the compact operand a be done here, q the TLB's slot. */
   const guard = (a, n, tlb) => {
@@ -531,8 +540,12 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
     const f = fuse[idx], t = T();
     // Below 32 bits the operands are values of sz bits (an immediate comes sign-extended: masked here).
     const mk = (x) => (sz >= 32 ? x : `(${x}) & ${sz === 8 ? 0xff : 0xffff}`);
-    body.push(`const ${t}a = ${mk(d[0])}, ${t}ah = ${d[1]}, ${t}b = ${mk(s[0])}, ${t}bh = ${s[1]};`);
-    for (const r of f.readers) fused.set(r, fusedCond(kind, sz, ops[r].cc, `${t}a`, `${t}ah`, `${t}b`, `${t}bh`));
+    const v = [mk(d[0]), d[1], mk(s[0]), s[1]].map((x, i) => { if (/^(t\d+_\w*|-?\d+)$/.test(x)) return x; body.push(`const ${t}${i} = ${x};`); return `${t}${i}`; });
+    for (const r of f.readers) {
+      let cc = ops[r].cc, z = sz;
+      if (sz === 64 && kind === 'sub' && v[1] === '0' && v[3] === '0' && cc >> 1 !== 0) { z = 32; cc = { 4: 2, 6: 2, 7: 6 }[cc >> 1] !== undefined ? { 4: 2, 6: 2, 7: 6 }[cc >> 1] | (cc & 1) : cc; }   // S and L are B, LE is BE
+      fused.set(r, fusedCond(kind, z, cc, ...v));
+    }
   };
   /** An ALU op (sub 0..7) on [dl,dh] and [sl,sh]: [rl, rh] variables; flags computed if live. */
   /**
@@ -548,9 +561,9 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
     if (kind === 'or' || kind === 'and' || kind === 'xor') {
       const o = { or: '|', and: '&', xor: '^' }[kind];
       if (sz === 64) body.push(`const ${r} = ${d[0]} ${o} ${s[0]}, ${r}h = ${d[1]} ${o} ${s[1]};`);
-      else if (sz === 32) body.push(`const ${r} = ${d[0]} ${o} ${s[0]}, ${r}h = 0;`);
-      else body.push(`const ${r} = (${d[0]} ${o} ${s[0]}) & ${sz === 8 ? 0xff : 0xffff}, ${r}h = 0;`);
-      return { r, rh: `${r}h`, f: szp(r, `${r}h`) };
+      else if (sz === 32) body.push(`const ${r} = ${d[0]} ${o} ${s[0]};`);
+      else body.push(`const ${r} = (${d[0]} ${o} ${s[0]}) & ${sz === 8 ? 0xff : 0xffff};`);
+      return { r, rh: sz === 64 ? `${r}h` : '0', f: szp(r, `${r}h`) };
     }
     const add = kind === 'add';
     if (sz === 64) {
@@ -575,6 +588,7 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   };
   const ARITH_KIND = { 0: 'add', 1: 'or', 4: 'and', 5: 'sub', 6: 'xor', 7: 'sub' };
   const aluOp = (sub, sz, d, s, flagsLive) => {
+    if (sub === 7 && !flagsLive) return null;                  // CMP, its reader fused: nothing left to compute
     if (sub in ARITH_KIND && (flagsLive || sz < 32)) {
       const x = arith(ARITH_KIND[sub], sz, d, s);
       if (flagsLive) body.push(`F = (F & ~${ARITH}) | ${x.f};`);
@@ -614,6 +628,15 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   const light = (op, fn, flags = false) => {
     const r = op.mem && !op.abs ? [op.base, op.idx].filter((n) => n >= 0) : [];
     body.push(`${r.map((n) => { const [l, h] = reg(n); return `rl[${n}] = ${l}; rh[${n}] = ${h};`; }).join(' ')}${flags ? ' cpu.flags = F;' : ''} ${fn}(cpu, OPS[${base + idx}]);${flags ? ' F = cpu.flags;' : ''}`);
+  };
+
+  /** After op (its statements from body[from] on): the registers it wrote, their high half 0 or not known any more. */
+  const highs = (op, from) => {
+    const s = body.slice(from).join('\n');
+    if (s.includes('RL;')) { high0.clear(); return; }
+    const z = new Map();
+    for (const [, n, e] of s.matchAll(/\bH(\d+) = ([^;]*);/g)) z.set(+n, (z.get(+n) ?? true) && e === '0');
+    for (const [n, zero] of z) if (!zero) high0.delete(n); else if (op.k !== K.BSF && op.k !== K.BSR && (op.k !== K.CMOVCC || op.sz === 32)) high0.add(n);   // those may not write
   };
 
   // ---- the stack ----
@@ -783,11 +806,14 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   for (let k = 0; k < list.length; k++) {
   enter(k);
   if (region) body.push(`case ${k}: {`);
+  high0.clear();
   for (idx = 0; idx < ops.length; idx++) {
     const op = ops[idx], sz = op.sz;
     // Any flag read before it is written again (by an op other than the readers a fusion serves).
     const flagsLive = fuse[idx] ? fuse[idx].needF : (live[idx] & ARITH) !== 0;
-    body.push(`i = ${base + idx};`);
+    if (op.mem || !NOFAULT.has(op.k)) { body.push(`i = ${base + idx};`); faults = true; }
+    const from = body.length;
+    try {
     if (!translatable(op)) { interp(op); continue; }
     switch (op.k) {
       case K.ALU_EG: case K.ALU_EI: {
@@ -819,13 +845,12 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
       case K.MOV_EG: {
         const a = op.mem ? eaC(op) : null;
         const [l, h] = getReg(op.reg, sz);
-        const t = T(); body.push(`const ${t} = ${l}, ${t}h = ${h};`);
-        body.push(setE(op, a, sz, t, `${t}h`, op.next));
+        body.push(setE(op, a, sz, l, h, op.next));
         break;
       }
       case K.MOV_GE: {
         const a = op.mem ? eaC(op) : null;
-        const [l, h] = getE(op, a, sz);
+        const [l, h] = op.mem ? rd(a, sz) : getReg(op.rm, sz);
         body.push(setReg(op.reg, sz, l, h));
         break;
       }
@@ -921,6 +946,23 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
         const d = getE(op, a, sz), r = T(), m = sz === 64 ? 63 : 31;
         const cnt = op.cnt < 0 ? `(${reg(1)[0]} & ${m})` : String(op.cnt & m);
         const c = op.cnt < 0 ? -1 : op.cnt & m;
+        if (c > 0 && sz >= 32 && op.sub >= 4) {
+          const [l, h] = d, left = op.sub === 4 || op.sub === 6, sar = op.sub === 7, n = c - 32;
+          const [lo, hi] = sz === 32 ? [left ? `${l} << ${c}` : sar ? `${l} >> ${c}` : `(${l} >>> ${c}) | 0`, '0']
+            : left ? (n < 0 ? [`${l} << ${c}`, `(${h} << ${c}) | (${l} >>> ${-n})`] : ['0', n ? `${l} << ${n}` : l])
+              : n < 0 ? [`(${l} >>> ${c}) | (${h} << ${-n})`, sar ? `${h} >> ${c}` : `(${h} >>> ${c}) | 0`]
+                : [n ? (sar ? `${h} >> ${n}` : `(${h} >>> ${n}) | 0`) : h, sar ? `${h} >> 31` : '0'];
+          body.push(`const ${r} = ${lo}${hi === '0' ? '' : `, ${r}h = ${hi}`};`);
+          const rh = hi === '0' ? '0' : `${r}h`, top = sz === 64 ? rh : r;
+          if (fuse[idx]) fuseFlags('and', sz, [r, rh], [r, rh]);
+          if (flagsLive) {                                    // CF the last bit out, OF the sign's change (SHL) or the sign (SHR), AF 0
+            const cf = sz === 32 ? (left ? `(${l} >>> ${32 - c}) & 1` : `(${l} >>> ${c - 1}) & 1`)
+              : left ? (n <= 0 ? `(${h} >>> ${-n}) & 1` : `(${l} >>> ${32 - n}) & 1`) : n <= 0 ? `(${l} >>> ${c - 1}) & 1` : `(${h} >>> ${n - 1}) & 1`;
+            body.push(`const ${r}c = ${cf}; F = (F & ~${ARITH}) | PARITY[${r} & 0xff] | ((${r} | ${rh}) === 0 ? ${ZF} : 0) | (${top} < 0 ? ${SF} : 0) | ${r}c${sar ? '' : left ? ` | (((${top} >>> 31) ^ ${r}c) !== 0 ? ${OF} : 0)` : ` | (${sz === 64 ? h : l} < 0 ? ${OF} : 0)`};`);
+          }
+          body.push(setE(op, a, sz, r, rh, op.next));
+          break;
+        }
         if (!flagsLive && sz === 32 && c > 0 && op.sub !== 2 && op.sub !== 3) {
           const e = { 0: `(${d[0]} << ${c}) | (${d[0]} >>> ${32 - c})`, 1: `(${d[0]} >>> ${c}) | (${d[0]} << ${32 - c})`,
             4: `${d[0]} << ${c}`, 6: `${d[0]} << ${c}`, 5: `(${d[0]} >>> ${c}) | 0`, 7: `${d[0]} >> ${c}` }[op.sub];
@@ -1123,6 +1165,7 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
       }
       default: throw new Error('rec: translatable() and gen disagree on ' + op.k);
     }
+    } finally { highs(op, from); }
   }
   // A block cut at MAXOPS (or before an undecodable op) falls through.
   if (!ENDS.has(last.k)) { idx = ops.length - 1; body.push(go(last.next, true)); }
@@ -1131,16 +1174,19 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
 
   const regs = [...used].sort((x, y) => x - y);
   const decl = regs.length ? `let ${regs.map((n) => `L${n} = rl[${n}], H${n} = rh[${n}]`).join(', ')};` : '';
-  const wb = regs.map((n) => `rl[${n}] = L${n}; rh[${n}] = H${n};`).join(' ') + ' cpu.flags = F;';
+  // Only what the code assigns is written back (an op run by a call wrote the registers itself).
+  const set = new Set(Array.from(body.join('\n').matchAll(/\b([LH]\d+|F) [-+|&^]?= /g), (x) => x[1]));
+  const wb = regs.map((n) => `${set.has(`L${n}`) ? `rl[${n}] = L${n}; ` : ''}${set.has(`H${n}`) ? `rh[${n}] = H${n}; ` : ''}`).join('') + (set.has('F') ? 'cpu.flags = F;' : '');
   const rl = regs.map((n) => `L${n} = rl[${n}]; H${n} = rh[${n}];`).join(' ') + ' F = cpu.flags;';
   const edges = region || loops;
+  // A fault inside a call (the interpreter, strOp) leaves the registers and flags as the call left them (a REP op
+  // advanced RCX/RDI before it): the locals were written back before it, and are stale (`calls`, in the catch below).
   const code = body.join('\n').replace(/\bWB;/g, wb).replace(/\bRL;/g, rl);
   return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8, XF32 = cpu.xf32, XF64 = cpu.xf64, TLB = m.tlb, TLBW = m.tlbW, I32 = m.i32, U8 = m.u8;
-const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));${region ? `\nconst LOC = ${JSON.stringify(list.flatMap((b) => b.ops.map((o, i) => i)))};` : ''}
 return function ${region ? 'region' : 'block'}(budget, until) {${region ? '\n  if (until !== -1) return PLAIN(budget, until);' : ''}
   ${decl}
   let F = cpu.flags, i = 0, c = 0, e = 0, q = 0, nx = 0${region ? ', b = 0' : ''};
-  try {
+  ${faults ? 'try {' : '{'}
     for (;;) {
       out: {
 ${edges ? `edge: {${region ? ' switch (b) {' : ''}
@@ -1150,15 +1196,18 @@ ${region ? '} ' : ''}}
       }
       ${wb} R.n = c + e; return nx;
     }
-  } catch (x) {
-    // A fault inside a call (the interpreter, strOp) leaves the registers and flags as the call left
-    // them (a REP op advanced RCX/RDI before it): the locals were written back before it, and are stale.
-    if (!CALL[i]) { ${regs.map((n) => `rl[${n}] = L${n}; rh[${n}] = H${n};`).join(' ')} cpu.flags = F; }
-    if (!x.rec64) { cpu.rip = ADDR[i]; R.n = c + ${region ? 'LOC[i]' : 'i'}; x.rec64 = true; }
+  }${faults ? ` catch (x) {
+    ${wb ? `${calls.size ? `if (!${JSON.stringify([...calls])}.includes(i)) ` : ''}{ ${wb} }` : ''}
+    if (!x.rec64) { cpu.rip = OPS[i].addr; R.n = c + ${region ? `${JSON.stringify(list.flatMap((b) => b.ops.map((o, i) => i)))}[i]` : 'i'}; x.rec64 = true; }
     throw x;
-  }
+  }` : ''}
 };`;
 }
+
+/** The kinds that cannot fault on registers alone: `i`, the op a fault is at, is not kept for them. */
+const NOFAULT = new Set([K.ALU_EG, K.ALU_GE, K.ALU_EI, K.TEST_EG, K.TEST_EI, K.MOV_EG, K.MOV_GE, K.MOV_EI, K.LEA, K.XCHG, K.MOVZX, K.MOVSX, K.MOVSXD,
+  K.INCDEC, K.NOT, K.NEG, K.SHIFT, K.SETCC, K.CMOVCC, K.NOP, K.JCC, K.JMP, K.IMUL_GE, K.IMUL_GEI, K.MUL, K.IMUL1, K.BT, K.BSF, K.BSR, K.BSWAP, K.CBW, K.CWD,
+  K.SHLD, K.SHRD, K.FLAG]);
 
 /** The ops the generator translates; the rest go to the interpreter (cpu.exec). */
 function translatable(op) {
@@ -1280,6 +1329,7 @@ function planFusion(ops, live) {
     let kind = null;
     if ((op.k === K.ALU_EG || op.k === K.ALU_GE || op.k === K.ALU_EI) && op.sub in FUSE_KIND) kind = FUSE_KIND[op.sub];
     else if (op.k === K.TEST_EG || op.k === K.TEST_EI) kind = 'and';
+    else if (op.k === K.SHIFT && op.sz >= 32 && op.sub >= 4 && op.cnt >= 0 && (op.cnt & (op.sz === 64 ? 63 : 31)) > 0) kind = 'shift';
     else if (op.k === K.INCDEC && op.sub <= 1) kind = op.sub === 0 ? 'inc' : 'dec';
     if (kind === null) continue;
     const readers = [];

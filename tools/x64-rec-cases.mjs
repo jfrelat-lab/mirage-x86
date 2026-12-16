@@ -167,3 +167,20 @@ for (const [a, b] of [[1, 2], [2, 1]]) {
     REC_CASES.push({ n: `${n} onto the block that runs it`, code: [...nops(16), ...op, ...nops(8)], regs: { [RAX]: N8, 3: BASE + 18, 4: BASE + 8 }, want: [4, BASE] });
   REC_CASES.push({ n: 'XCHG with a qword of the block that runs it', code: [0x48, 0x87, 0x06, ...nops(40)], regs: { [RAX]: CLC, [RSI]: BASE + 0x10 }, want: [RAX, 0x90909090 | 0] });
 }
+// A high half known to be 0 (after a 32-bit write) is read as 0: not where the op may leave the register alone.
+{
+  const movR8 = [0x49, 0x89, 0xd0];                           // mov r8,rdx
+  for (const [n, op] of [['CMOVZ RDX,RCX', [0x48, 0x0f, 0x44, 0xd1]], ['BSF RDX,R9', [0x49, 0x0f, 0xbc, 0xd1]], ['BSR RDX,R9', [0x49, 0x0f, 0xbd, 0xd1]]])
+    REC_CASES.push({ n: `high halves: ${n} that writes nothing`, code: [0xb9, 1, 0, 0, 0, 0x85, 0xc0, ...op, ...movR8], regs: { [RAX]: 1, 2: [5, 7], 9: 0 }, wants: [[8, 5, 7]] });
+  REC_CASES.push({ n: 'high halves: MOV EDX,EDX then ADD RDX,RDX carries into the high half', code: [0x89, 0xd2, 0x48, 0x01, 0xd2, ...movR8], regs: { 2: [0x80000001 | 0, 7] }, wants: [[8, 2, 1]] });
+  // CMP and TEST of two zero-extended registers, every condition, then the flags dead and live.
+  for (const [a, b] of [[1, 2], [2, 1], [3, 3], [0x80000000, 1], [1, 0x80000000], [0, 0], [0xffffffff, 0xfffffffe]])
+    for (const op of [0x39, 0x85]) for (let cc = 0; cc < 16; cc++) for (const live of [0, 1])
+      REC_CASES.push({ n: `high halves: ${op === 0x39 ? 'CMP' : 'TEST'} RAX,RBX of ${a}, ${b}, SET${cc}${live ? '' : ', flags dead'}`,
+        code: [0x89, 0xc0, 0x89, 0xdb, 0x48, op, 0xd8, 0x0f, 0x90 | cc, 0xc1, ...(live ? [] : [0x4d, 0x85, 0xdb])], regs: { [RAX]: [a | 0, 9], 3: [b | 0, 8], [RCX]: 0 } });
+  // SHL, SHR, SAR by a constant, read by SETcc, with their flags live and dead; the high half known and not.
+  for (const v of [[1, 0], [0x80000000 | 0, 0x80000000 | 0], [0, 1], [-1, -1], [0x12345678, 0x9abcdef0 | 0]])
+    for (const rm of [0xe0, 0xe8, 0xf8]) for (const [w, cs] of [[[], [1, 3, 31]], [[0x48], [1, 4, 31, 32, 33, 63]]]) for (const c of cs) for (const ext of [0, 1]) for (const cc of [2, 4, 5, 8, 12]) for (const live of [0, 1])
+      REC_CASES.push({ n: `SH ${rm.toString(16)} ${w.length ? 'RAX' : 'EAX'},${c} of ${v}${ext ? ' (zero-extended)' : ''}, SET${cc}${live ? '' : ', flags dead'}`,
+        code: [...(ext ? [0x89, 0xc0] : []), ...w, 0xc1, rm, c, 0x0f, 0x90 | cc, 0xc1, ...(live ? [] : [0x4d, 0x85, 0xdb])], regs: { [RAX]: v, [RCX]: 0 } });
+}
