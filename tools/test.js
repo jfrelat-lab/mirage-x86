@@ -10366,6 +10366,32 @@ await (async () => {
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   fsm.rmSync(tmp, { recursive: true, force: true });
   eq('linux: a script started first, its interpreter x86-64', got, 'x64'); })();
+// Two x86-64 processes kept (Node is eleven threads): the parent in wait4, its registers in the queue, the child
+// reading the console. Taken back, the child reads a key typed then and writes it, the parent goes on and writes p.
+await (async () => {
+  let got;
+  try {
+    const { enableLinux64 } = await import('../src/cpu64/linux64.js'), { keepX64 } = await import('../src/linuxrun.js'), { snapHook } = await import('../src/snapshot.js');
+    const one = [1, 0, 0, 0], sys = [0x0f, 5], exit = [0xb8, 60, 0, 0, 0, 0x31, 0xff, ...sys], write = [0xb8, ...one, 0xbf, ...one, 0x48, 0x89, 0xe6, 0xba, ...one, ...sys];   // write(1, rsp, 1)
+    const child = [0x31, 0xc0, 0x31, 0xff, 0x48, 0x89, 0xe6, 0xba, ...one, ...sys, ...write, ...exit];                      // read(0, rsp, 1)
+    const code = [0xb8, 57, 0, 0, 0, ...sys, 0x85, 0xc0, 0x75, child.length, ...child,                                       // fork
+      0xb8, 61, 0, 0, 0, 0xbf, 255, 255, 255, 255, 0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, ...sys, 0xc6, 4, 0x24, 0x70, ...write, ...exit];   // wait4(-1, 0, 0, 0)
+    const b = new Uint8Array(0x78 + code.length), d = new DataView(b.buffer), q = (o, v) => d.setUint32(o, v, true);
+    b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]); d.setUint16(16, 2, true); d.setUint16(18, 62, true); q(20, 1); q(24, 0x400078); q(32, 64);
+    d.setUint16(52, 64, true); d.setUint16(54, 56, true); d.setUint16(56, 1, true);
+    q(64, 1); q(68, 5); q(80, 0x400000); q(88, 0x400000); q(96, b.length); q(104, b.length); q(112, 0x1000); b.set(code, 0x78);
+    const mk = () => {
+      const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), o = { mc, lx, screen: '' };
+      lx.consoleStdio(); lx.console = { write: (x) => { o.screen += String.fromCharCode(...x); } };
+      enableLinux64(lx, mc, { engine: 'rec' }); lx.load(b, ['/a'], []); keepX64(lx, mc, snapHook); return o;
+    };
+    const run = ({ mc, lx }) => { for (let i = 0; i < 1000 && !lx.done; i++) { mc.runSlice(1000); if (mc.blocked) return; } };
+    const a = mk(); run(a);
+    const c = mk(); loadMachine(c.mc, (await unpackSnapshot(await packSnapshot(saveMachine(a.mc)))).snap);
+    c.lx.ttyInput([0x6b, 13]); c.mc.blocked = false; run(c);
+    got = [a.lx.procs.length, c.screen.trim().split(/\s+/).join(' '), c.lx.done].join(' ');
+  } catch (e) { got = String(e.message || e).slice(0, 120); }
+  eq('snapshot: two x86-64 processes kept, one waiting for the other', got, '1 k kp true'); })();
 
 console.log(`\nmirage recompiler: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFailures:'); for (const f of fails) console.log('  ✗ ' + f); process.exit(1); }

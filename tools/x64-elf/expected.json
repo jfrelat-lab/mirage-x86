@@ -1860,5 +1860,38 @@
   "stdout": "before: 86016\ndontneed: 0 -> 28672 0 28672\nwritten again: 9\nwillneed: 0 -> 28672\nread-only reads: 0\nmprotect: 0 -> 5\n",
   "status": 0,
   "stdoutFrom": "linux/amd64 debian:bookworm-slim (OrbStack, Rosetta 2)"
+ },
+ "dyn rt": {
+  "argv": [
+   "/w/rt"
+  ],
+  "stdout": "128-bit: sum 0961c964d22c417c39084bdcc77b33c8 -7/2 fffffffffffffffffffffffffffffffd -7%2 ffffffffffffffffffffffffffffffff\n0000000000000000 3ff0000000000000 0000000000000000 3fe0000000000000 00000000 3f800000 3dcccccc\nbff0000000000000 8000000000000000 8000000000000000 bfe0000000000000 bf800000 80000000 bdcccccc\n4000000000000000 4008000000000000 4000000000000000 3fd0000000000000 40000000 40400000 3dccccc8\nc008000000000000 c000000000000000 c000000000000000 bfd0000000000000 c0400000 c0000000 bdccccc8\n7e37e43c8800759c 7e37e43c8800759c 7e37e43c8800759c 0000000000000000 7f800000 7f800000 7fc00000\n8000000000000000 8000000000000000 8000000000000000 8000000000000000 80000000 80000000 80000000\n4330000000000002 4330000000000002 4330000000000002 0000000000000000 59800000 59800000 3dcccccb\n7ff0000000000000 7ff0000000000000 7ff0000000000000 7ff8000000000000 7f800000 7f800000 7fc00000\nsqrt 3ff6a09e667f3bcd 3fb504f3\nedge: 8191 0 200 8191 1\nedge: hello 1 1 1\nhigh bytes: 1 1\noverlap: hehello\nstrlen off the end: signal 11 at +0\nmemset to nothing: signal 11 at +0\na 128-bit division by zero: signal 8 at +0\ncode: 3003\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)",
+  "syscalls": [
+   "arch_prctl",
+   "set_tid_address",
+   "brk",
+   "brk",
+   "mmap",
+   "mprotect",
+   "mprotect",
+   "ioctl",
+   "writev",
+   "mmap",
+   "munmap",
+   "rt_sigprocmask",
+   "rt_sigaction",
+   "rt_sigaction",
+   "rt_sigprocmask",
+   "rt_sigprocmask",
+   "rt_sigprocmask",
+   "rt_sigprocmask",
+   "rt_sigprocmask",
+   "rt_sigprocmask",
+   "writev",
+   "exit_group"
+  ],
+  "syscallsFrom": "mirage, reviewed by hand"
  }
 }

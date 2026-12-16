@@ -32,12 +32,13 @@ export function keepX64(lx, mc, snapHook) {
     if (!x) return null;
     const st = {};
     for (const [f, v] of Object.entries(x.st)) st[f] = ArrayBuffer.isView(v) ? { b: bytes(v) } : v;
-    return { st, instret: x.cpu.instret };
+    return { st, instret: lx.x64.cpu.instret };
   }, (d) => {
     if (!d || !lx.x64.cpu) return;
     const c = lx.x64.cpu, st = {};
+    lx.x64.adopt();
     for (const [f, v] of Object.entries(d.st)) st[f] = v && v.b ? typed(c[f], v.b) : v;
-    lx.x64Restore({ cpu: c, st });
+    lx.x64Restore({ token: lx.x64.token, st });
     c.instret = d.instret;
   });
 }
@@ -104,7 +105,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   lx.host = host;
   // machine.hle: libraries made in JavaScript in /usr/lib — ["sdl12", "gl", "glu", "asound"], the GL ones
   // PRISM's (src/hle/prism-gl.js) — for the Linux OpenGL intros of 2003-2010.
-  let hle = null, w32in = null, w32wm = null, w32loaded = null;
+  let hle = null, preload = '', w32in = null, w32wm = null, w32loaded = null;
   if (win32) {
     const [{ prismLibraries }, { win32Apis }] = await Promise.all([import('./hle/prism-gl.js'), import('./win32/api.js')]);
     const { WIN32_GL_EXTENSIONS } = await import('./win32/api.js');
@@ -140,6 +141,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     hle = await prismLibraries(lx, mc.mem, m.hle, { extensions: glExtensions });
     // x86-64 libraries ("x11-64", "glx-64") as ELF64 objects where Debian's ld.so looks; their traps answered by linux64.
     const libs32 = hle.libs.filter((l) => !l.x64), libs64 = hle.libs.filter((l) => l.x64);
+    if (libs64.some((l) => l.preload)) preload = (await import('./hle/rt64.js')).preloads(libs64, '/usr/lib/x86_64-linux-gnu');
     const files = [...installHLE(lx, mc.mem, mc.cpu, libs32, hle.backend, { entries: glExtensions.length > 0 }),
       ...(libs64.length ? installHLE64(lx, mc.mem, libs64, hle.backend, { dir: '/usr/lib/x86_64-linux-gnu' }).files : [])];
     for (const f of files) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
@@ -159,6 +161,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // else the visitor's name, on uid 0.
   const as = e.user && !win32 ? lx.runAs(e.user) : null, home = (e.env && e.env.HOME) || (as ? as.home : '/root');
   const env = ['PATH=/usr/local/bin:/usr/bin:/bin', `HOME=${home}`, 'LANG=C', ...Object.entries(e.env || {}).filter(([k]) => k !== 'HOME').map(([k, v]) => `${k}=${v}`)];
+  if (preload) env.push(`LD_PRELOAD=${preload}`);
   if (as) env.push(`USER=${as.name}`, `LOGNAME=${as.name}`);
   else if (user) { const u = lx.setUser(user); env.push(`USER=${u}`, `LOGNAME=${u}`); }   // the visitor's name, on uid 0
   if (m.fb) { const [w, h] = String(m.fb).split('x').map(Number); lx.setFb(w, h); }   // machine.fb: /dev/fb0's size, "1024x768"

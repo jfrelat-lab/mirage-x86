@@ -33,6 +33,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { runElf64, lockstepElf64 } from './x64-elf/harness.mjs';
+import { rt64 } from '../src/hle/rt64.js';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'x64-elf');
 const EXPECTED = join(DIR, 'expected.json');
@@ -122,6 +123,7 @@ const CASES = [
   // The container runs each with every file of x64-dyn/bin beside it, as MIRAGE does (dl opens plug.so).
   { name: 'dyn hello', file: 'hello', dyn: true, args: ['a'] },
   { name: 'dyn dl', file: 'dl', dyn: true },
+  { name: 'dyn rt', file: 'rt', dyn: true },   // the C runtime's leaf functions: libc's here, src/hle/rt64.js's below
   ...THREADS.map((name) => ({ name: 'dyn ' + name, file: name, dyn: true, untraced: true })),
   // glibc (stage 8): Debian bookworm's glibc 2.36 and gcc 12 (tools/x64-glibc/Dockerfile, mirage-oracle-glibc).
   // Nothing of Debian's is committed: `--build-glibc` compiles the programs into x64-glibc/bin and copies
@@ -192,7 +194,7 @@ if (flag('--build')) {
   execFileSync('docker', ['build', '--platform', 'linux/amd64', '-q', '-t', IMAGE, DIR], { stdio: 'inherit' });
   execFileSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${DIR}:/w`, '-w', '/w', IMAGE, 'sh', '-c', sh], { stdio: 'inherit' });
   // The dynamic ones: PIEs against musl's ld.so, plug.so for dl, the thread programs again; ld.so itself copied out.
-  const dyn = 'set -e; gcc -O2 -s -o bin/hello src/hello.c; gcc -O2 -s -shared -fPIC -o bin/plug.so src/plug.c; gcc -O2 -s -rdynamic -o bin/dl src/dl.c; '
+  const dyn = 'set -e; gcc -O2 -s -o bin/hello src/hello.c; gcc -O2 -s -shared -fPIC -o bin/plug.so src/plug.c; gcc -O2 -s -rdynamic -o bin/dl src/dl.c; gcc -O2 -s -fno-builtin -o bin/rt src/rt.c -lm; '
     + `for f in ${THREADS.join(' ')}; do gcc -O2 -s -o bin/$f ../x64-elf/src/$f.c; done; cp ${LDSO} lib/`;
   execFileSync('docker', ['run', '--rm', '--platform', 'linux/amd64', '-v', `${join(DIR, '..')}:/t`, '-w', '/t/x64-dyn', IMAGE, 'sh', '-c', dyn], { stdio: 'inherit' });
   console.log('built', readdirSync(join(DIR, 'bin')).join(' '), '|', readdirSync(join(DYN, 'bin')).join(' '));
@@ -277,6 +279,19 @@ if (!flag('--no-lockstep')) {
   }
   console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter`);
 }
+// The dynamic programs again with the C runtime's leaf functions in JavaScript before their libraries (src/hle/rt64.js):
+// the x86-64 HLE interface held to Linux's outputs. args, auxv and env print their environment or the stack it moves.
+const HLE_NOT = new Set(['args', 'auxv', 'debian env']), calls = new Map(); let hleRuns = 0;
+for (const c of ACTIVE.filter((k) => (k.dyn || k.glibc) && !HLE_NOT.has(k.file || k.name) && expected[k.name])) {
+  const r = runElf64(elfOf(c), argvOf(c), { env: ENV, engine: 'rec', files: filesOf(c), libs: [rt64()], calls });
+  const out = Buffer.from(r.stdout).toString('latin1'), e = expected[c.name], pairs = c.hw ? (Array.isArray(c.hw[0]) ? c.hw : [c.hw]) : [];
+  const want = c.x87exact ? e.stdoutDouble : pairs.reduce((s, [was, is]) => s.replace(was, is), e.stdout), a = out.split('\n'), b = want.split('\n');
+  hleRuns++;
+  if (out === want && r.status === e.status) pass++;
+  else { fail++; const i = a.findIndex((l, j) => l !== b[j]); console.log(`  x ${c.name} [rt-64]: status ${r.status}, want ${e.status}${r.fault ? ` (${r.fault.what})` : ''}; line ${i + 1}: got ${JSON.stringify(a[i])}, want ${JSON.stringify(b[i])}; stderr ${JSON.stringify(Buffer.from(r.stderr).toString('latin1').slice(0, 200))}`); }
+}
+if (hleRuns) console.log(`  rt-64: ${hleRuns} dynamic programs with ${calls.size} of their functions in JavaScript, ${[...calls.values()].reduce((a, n) => a + n, 0)} calls`);
+if (flag('-v')) console.log('  ' + [...calls].sort((a, b) => b[1] - a[1]).map(([n, k]) => `${n} ${k}`).join(', '));
 const skippedGlibc = skipped.filter((c) => c.glibc).length, skippedGo = skipped.filter((c) => c.go).length;
 if (skippedGlibc) console.log(`  skipped ${skippedGlibc} glibc cases: tools/x64-glibc is not built (node tools/test-x64-elf.mjs --build-glibc, Docker)`);
 if (skippedGo) console.log(`  skipped ${skippedGo} Go cases: tools/x64-go is not built (node tools/test-x64-elf.mjs --build-go, Docker)`);

@@ -142,14 +142,23 @@ export function installLinux64(lx, machine, opts = {}) {
   const ARCH = ['rl', 'rh', 'fpr', 'xu8'], ARCH_N = ['rip', 'flags', 'fsBase', 'gsBase', 'mxcsr', 'fcw', 'fsw', 'ftw'];
   const save = (c) => { const st = {}; for (const f of ARCH) st[f] = c[f].slice(); for (const f of ARCH_N) st[f] = c[f]; return st; };
   const load = (c, st) => { for (const f of ARCH) c[f].set(st[f]); for (const f of ARCH_N) c[f] = st[f]; };
-  lx.x64Save = () => (k.cpu ? { cpu: k.cpu, st: save(k.cpu) } : null);
+  // Each CPU64 goes by a token, a plain object its processes and threads share: a kept machine (src/snapshot.js)
+  // holds data only, and one taken back makes the CPU64s of its waiting threads again (k.adopt: the running one's).
+  const cpus = new WeakMap();
+  const newCpu = () => { const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, vendor: VENDOR }); c.onSyscall = syscall; return c; };
+  const cpuOf = (tok) => { let c = cpus.get(tok); if (!c) cpus.set(tok, c = newCpu()); return c; };
+  k.adopt = () => { cpus.set(k.token, k.cpu); };
+  /** A new program's CPU64 (load's here, src/macos's) runs from now on. */
+  k.setCpu = (c) => { k.cpu = c; k.token = {}; k.adopt(); k.active = true; };
+  lx.x64Save = () => (k.cpu ? { token: k.token, st: save(k.cpu) } : null);
   lx.x64Restore = (x) => {
     k.active = !!x;                                                             // an i386 process runs next, or an x86-64 one
     // An i386 one: the CPU64 that ran leaves its loop (an x86-64 child's exit back to its i386 parent: vondehi's
     // xzcat), or it ran on in the parent's memory.
     if (!x) { if (k.cpu) k.cpu.rip = STOP; return; }
-    if (k.cpu && x.cpu !== k.cpu) { x.cpu.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
-    load(x.cpu, x.st); k.cpu = x.cpu; mem.flush();
+    const c = cpuOf(x.token);
+    if (k.cpu && c !== k.cpu) { c.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
+    load(c, x.st); k.cpu = c; k.token = x.token; mem.flush();
   };
   /** After fork: the parent (waiting in the queue) returns the child's id, the child (running) 0. */
   const forked = (r) => {
@@ -850,12 +859,11 @@ export function installLinux64(lx, machine, opts = {}) {
     sp -= words.length * 8; sp -= sp & 15;                                      // RSP 16-aligned at argc
     put(sp, le(8, words));
 
-    const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, vendor: VENDOR });
+    const c = newCpu();
     if (k.cpu) c.instret = k.cpu.instret;                                      // execve: the machine's count goes on
-    k.cpu = c; k.active = true;
+    k.setCpu(c);
     c.set64(4, sp);
     c.rip = start;
-    c.onSyscall = syscall;
     mem.flush();
     lx.done = false; lx.status = 0; lx.signal = 0;
   };

@@ -136,9 +136,11 @@ export function frameMeter(pd, span = 5) {
     const now = performance.now(), f = pd.frames(), i = pd.idle(), ms = Math.max(1, now - t0);
     const frames = f - f0, worked = ms - Math.min(ms, Math.max(0, ((i - i0) | 0) / 10));
     t0 = now; f0 = f; i0 = i;
-    window.push({ frames, ms, worked }); if (window.length > span) window.shift();
+    if (!frames) window.length = 0;                                          // loading, not drawing: no part of the average
+    else { window.push({ frames, ms, worked }); if (window.length > span) window.shift(); }
     const sum = (k) => window.reduce((a, w) => a + w[k], 0), all = sum('frames');
     const max = sum('worked') > 0.95 * sum('ms') ? (all * 1000) / sum('ms') : (all * 1000) / Math.max(sum('worked'), 1);
-    return `${Math.round((frames * 1000) / ms)} fps · max ≈ ${Math.round(max)}`;
+    const fps = (frames * 1000) / ms;
+    return `${Math.round(fps)} fps · max ≈ ${Math.round(Math.max(max || 0, fps))}`;
   };
 }

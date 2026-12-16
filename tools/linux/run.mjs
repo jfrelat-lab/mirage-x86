@@ -87,6 +87,15 @@ if (process.env.MIRAGE_LXHLE) {
   }
   for (const f of installHLE(lx, mc.mem, mc.cpu, libs, hleTrace)) { lx.addFile(f.path, f.bytes); for (const l of f.links) lx.addFile(l, f.bytes); }
 }
+// MIRAGE_LXHLE64=rt-64: the C runtime's leaf functions in JavaScript for x86-64 programs (src/hle/rt64.js), preloaded;
+// the calls each got are printed at the end with MIRAGE_LXSTATS.
+let calls64 = null, preload64 = '';
+if (process.env.MIRAGE_LXHLE64) {
+  if (process.env.MIRAGE_LXHLE64 !== 'rt-64') throw new Error(`MIRAGE_LXHLE64: no library '${process.env.MIRAGE_LXHLE64}' (rt-64)`);
+  const { installHLE64 } = await import('../../src/hle/index.js'), { rt64, preloads } = await import('../../src/hle/rt64.js'), libs = [rt64()];
+  calls64 = new Map(); preload64 = preloads(libs, '/usr/lib');
+  for (const f of installHLE64(lx, mc.mem, libs, { trace: (n) => calls64.set(n, (calls64.get(n) || 0) + 1) }).files) lx.addFile(f.path, f.bytes);
+}
 const image = ROOT || SPEC ? lx.readFile(prog) : new Uint8Array(readFileSync(prog));
 if (!image) { console.error(`mirage-linux: ${prog}: not found under ${ROOT || 'the image'}`); process.exit(127); }
 if (process.env.MIRAGE_WASITRACE) lx.wasiTrace = (line) => process.stderr.write('wasi: ' + line + '\n');   // a WebAssembly program's calls (src/wasi.js)
@@ -94,6 +103,7 @@ if (process.env.MIRAGE_LXCONSOLE) lx.consoleStdio();   // stdio on /dev/tty1, a 
 const extraEnv = Object.entries(JSON.parse(process.env.MIRAGE_LXENV || '{}')).map(([k, v]) => `${k}=${v}`);
 if (process.env.MIRAGE_LXFB) { const [w, h] = process.env.MIRAGE_LXFB.split('x').map(Number); lx.setFb(w, h); }   // /dev/fb0's size (machine.fb)
 if (process.env.MIRAGE_LXHZ) lx.hz = Number(process.env.MIRAGE_LXHZ) || 0;   // a 1997 kernel's timeouts (machine.hz)
+if (preload64) extraEnv.push(`LD_PRELOAD=${preload64}`);
 // MIRAGE_LXRUNAS=<user[:group]>: run as an image's own user (a Docker image's User, entry.user), resolved in its
 // /etc/passwd: its ids, USER, LOGNAME, and its HOME unless the image sets one. Else MIRAGE_LXUSER names uid 0.
 let home = JSON.parse(process.env.MIRAGE_LXENV || '{}').HOME || '/root';
@@ -164,6 +174,7 @@ if (process.env.MIRAGE_LXSTATS) {               // what a benchmark's score is m
   const n = mc.cpu.cycles - cyc0, s = (performance.now() - hostT0) / 1000;
   const x64 = lx.x64 && lx.x64.cpu, d = x64 ? x64.rec && x64.rec.stats : null;   // an x86-64 program: cpu64's count (instructions retired)
   console.error(`mirage-linux: ${(n / 1e6).toFixed(1)} M instructions in ${s.toFixed(2)} s of host time, ${(n / s / 1e6).toFixed(0)} M a second, ${x64 ? 'x86-64' : (n / (mc.rec.stats.exec - exec0)).toFixed(1) + ' a dispatch'}`);
+  if (calls64) console.error('mirage-linux: rt-64: ' + [...calls64].sort((a, b) => b[1] - a[1]).map(([name, k]) => `${name} ${k}`).join(', '));
   if (d) console.error(`mirage-linux: x86-64: ${(x64.instret / 1e6).toFixed(1)} M retired by the last program; recompiler ${JSON.stringify(d)}`);
   const st = mc.rec.stats;                       // what the recompiler did for it: translations, flushes of its cache, invalidations by writes
   console.error(`mirage-linux: ${st.compiles} blocks compiled (${st.memoHits} from the memo), ${st.flushes} cache flushes, ${st.invalidations} invalidations, ${st.t2compiles} tier-2 regions`);

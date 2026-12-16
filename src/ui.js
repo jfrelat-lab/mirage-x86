@@ -264,6 +264,8 @@ export class Mirage {
   }
   /** The running machine and its shell, as bytes to keep (src/snapshot.js): `resume` takes them back. */
   async keep(meta = {}) {
+    // A program PRISM compiled (src/prism/doshost.js) runs in the browser's engine, its call stack out of reach.
+    if (this.dos.prism || this.dos.prismNext) throw new Error('a program compiled by PRISM cannot be kept yet');
     return packSnapshot(saveMachine(this.machine, { with: { shell: this.shell } }), { ...meta, kept: Date.now(), cycles: this.machine.cpu.cycles });
   }
   /** Go on from bytes `keep` made, in this player as built (the same page, before anything runs). */

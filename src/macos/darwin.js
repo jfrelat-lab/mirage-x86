@@ -326,7 +326,7 @@ export function installMacOS(lx, machine, k, opts = {}) {
 
     const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine });
     if (k.cpu) c.instret = k.cpu.instret;                                    // execve: the machine's count goes on
-    k.cpu = c; k.active = true;
+    k.setCpu(c);
     c.set64(4, sp);
     c.rip = SP.start;
     c.onSyscall = k.syscall;

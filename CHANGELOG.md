@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-16
 
 - Docker's own 64-bit Node.js 22 (`node:22-alpine`) runs, unmodified, from its shell script of an entry.
+- Keep works for 64-bit Linux programs of several processes or threads, Node.js among them.
 - Large Linux programs start faster: that Node.js about a quarter less time.
 
 ## 2026-12-15

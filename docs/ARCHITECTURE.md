@@ -70,7 +70,7 @@ recompiler), not a mode of `cpu.js`:
 | Entry | `cpu64/linux64.js` (`tools/linux/run.mjs`, the Linux page) | `win64/index.js` | `macos/darwin.js` |
 | Loads | a static or dynamic ELF64 | a PE32+ `.exe` (`win64/pe64.js`) | a Mach-O executable (`macos/macho.js`) |
 | The system | SYSCALL renumbered onto `linux.js`'s i386 table: one kernel for both widths | `linux.js`'s processes; x64 SEH, threads (`win64/`) | `linux64.js`'s threads; libSystem in JavaScript (`macos/ls-*.js`) |
-| Libraries | the image's own, or `hle/` at 64 bits (`elfso64.js`, `x11-64.js`, `gl64.js`) | `win32/`'s tables through the x64 calling convention (`win64/abi.js`, `dll64.js`) | libSystem only |
+| Libraries | the image's own, or `hle/` at 64 bits (`elfso64.js`, `x11-64.js`, `gl64.js`; `rt64.js`, the C runtime's leaf functions, preloaded) | `win32/`'s tables through the x64 calling convention (`win64/abi.js`, `dll64.js`) | libSystem only |
 
 The bare PC with the `x86-64` profile starts on the 32-bit core (real and protected mode, its BIOS and
 devices) and hands the CPU to `cpu64` at the far jump into a 64-bit code segment (`cpu64/pclong.js`).
