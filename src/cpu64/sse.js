@@ -82,13 +82,13 @@ export function arith64(cpu, k, dn, sn) {
   switch (k) { case 0: r = p + q; break; case 1: r = p * q; break; case 4: r = p - q; break; default: r = p / q; }
   if (r !== r) { x[2 * dn] = 0; x[2 * dn + 1] = QNAN64H; } else f[dn] = r;
 }
-function sqrt32(cpu, di, si) {
+export function sqrt32(cpu, di, si) {
   const x = cpu.x32, b = x[si];
   if (nan32(b)) { x[di] = b | 0x400000; return; }
   const r = Math.fround(Math.sqrt(cpu.xf32[si]));
   if (r !== r) x[di] = QNAN32; else cpu.xf32[di] = r;
 }
-function sqrt64(cpu, dn, sn) {
+export function sqrt64(cpu, dn, sn) {
   const x = cpu.x32, sl = x[2 * sn], sh = x[2 * sn + 1];
   if (nan64(sl, sh)) { x[2 * dn] = sl; x[2 * dn + 1] = sh | 0x80000; return; }
   const r = Math.sqrt(cpu.xf64[sn]);
@@ -151,12 +151,12 @@ function i64ToFloat(lo, hi, single) {
   return single ? Math.fround(r) : r;
 }
 /** float32 bits -> float64 written at double lane dn (a NaN keeps its payload, quieted). */
-function f32to64(cpu, bits, dn) {
+export function f32to64(cpu, bits, dn) {
   const x = cpu.x32;
   if (nan32(bits)) { const f = bits & 0x7fffff; x[2 * dn + 1] = (bits & 0x80000000) | 0x7ff80000 | (f >>> 3); x[2 * dn] = (f & 7) << 29; return; }
   x[2 * dn] = bits; cpu.xf64[dn] = cpu.xf32[2 * dn];          // (lane 2*dn is overwritten next: read first)
 }
-function f64to32(cpu, l, h) {
+export function f64to32(cpu, l, h) {
   if (nan64(l, h)) return (h & 0x80000000) | 0x7fc00000 | ((h & 0xfffff) << 3) | (l >>> 29);
   I32[0] = l; I32[1] = h;
   F32[0] = F64[0];

@@ -39,7 +39,7 @@ import {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, AF, DF, ARITH, PARITY,
 } from './alu.js';
-import { pint, pshift, unpack, pack, arith32, arith64, rint, execSSE } from './sse.js';
+import { pint, pshift, unpack, pack, arith32, arith64, sqrt32, sqrt64, f32to64, f64to32, toI32, rint, execSSE } from './sse.js';
 
 const MAXOPS = 64;
 const HOT = 8000;                     // instructions interpreted from a block's start before it is compiled (Rec64's opts.hot)
@@ -316,7 +316,7 @@ export class Rec64 {
 // What generated code calls, by name.
 const HELPERS = {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
-  bsf32, bsr32, bswap32, A, AX, strOp, pint, pshift, unpack, pack, arith32, arith64, rint, execSSE, PARITY,
+  bsf32, bsr32, bswap32, A, AX, strOp, pint, pshift, unpack, pack, arith32, arith64, sqrt32, sqrt64, f32to64, f64to32, toI32, rint, execSSE, PARITY,
 };
 const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS);
 
@@ -710,6 +710,11 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
     if (cross) { const t = T(); body.push(`const ${e.map((x, i) => (x === null ? null : `${t}${i} = ${x}`)).filter((x) => x).join(', ')};`); e = e.map((x, i) => (x === null ? null : `${t}${i}`)); }
     body.push(e.map((x, i) => (x === null ? '' : `X[${d * 4 + i}] = ${x};`)).join(' '));
   };
+  /** The lanes of a float op (PS, PD, SS, SD by its prefix) from slot `s`: dbl, their numbers n, the array V, lane 0 of both operands in it. */
+  const flanes = (op, s) => {
+    const pf = op.sub >> 8, dbl = (pf & 1) === 1, w = dbl ? 2 : 4;
+    return { dbl, n: pf >= 2 ? [0] : dbl ? [0, 1] : [0, 1, 2, 3], V: dbl ? 'XF64' : 'XF32', A: op.reg * w, B: Number(s) * w };
+  };
   const genSSE = (op) => {
     const k = sseKind(op), d = op.reg, D = d * 4;
     switch (k) {
@@ -772,20 +777,67 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
       }
       case 'pint': body.push(`pint(cpu, ${op.sub & 0xff}, ${d}, ${sseSlot(op)});`); return;
       case 'unpack': {
-        const b = op.sub & 0xff, s = sseSlot(op);
+        const b = op.sub & 0xff;
         const e = op.sub >> 8 === 0 ? 4 : b === 0x14 || b === 0x15 || b === 0x6c || b === 0x6d ? 8 : 1 << (b & 3);
         const high = b === 0x15 || (b >= 0x68 && b <= 0x6a) || b === 0x6d;
-        body.push(`unpack(cpu, ${d}, ${s}, ${e}, ${high});`); return;
+        if (e < 4) { body.push(`unpack(cpu, ${d}, ${sseSlot(op)}, ${e}, ${high});`); return; }
+        const s = sseSrc(op), o = high ? 2 : 0;
+        if (e === 4) xset(d, [`X[${D + o}]`, s[o], `X[${D + o + 1}]`, s[o + 1]], true);
+        else xset(d, high ? [`X[${D + 2}]`, `X[${D + 3}]`, s[2], s[3]] : [null, null, s[0], s[1]], true);
+        return;
       }
       case 'pack': body.push(`pack(cpu, ${op.sub & 0xff}, ${d}, ${sseSlot(op)});`); return;
       case 'nop': return;
       case 'light': light(op, 'execSSE'); return;
-      // Scalar arithmetic: a result that is a number had two numbers for operands; a NaN is arith's to make.
+      // Arithmetic and square roots: a result that is a number had numbers for operands; a NaN is arith's (sqrt's) to make.
       case 'fop': {
-        const dbl = op.sub >> 8 === 3, f = (op.sub & 0xff) - 0x58, o = { 0: '+', 1: '*', 4: '-', 6: '/' }[f], s = sseSlot(op), r = T();
-        if (dbl) body.push(`const ${r} = XF64[${d * 2}] ${o} XF64[${s * 2}]; if (${r} === ${r}) XF64[${d * 2}] = ${r}; else arith64(cpu, ${f}, ${d * 2}, ${s * 2});`);
-        else body.push(`const ${r} = Math.fround(XF32[${D}] ${o} XF32[${s * 4}]); if (${r} === ${r}) XF32[${D}] = ${r}; else arith32(cpu, ${f}, ${D}, ${s * 4});`);
+        const f = (op.sub & 0xff) - 0x58, o = { 0: '+', 1: '*', 4: '-', 6: '/' }[f], s = sseSlot(op), r = T(), { dbl, n, V, A, B } = flanes(op, s);
+        const e = (i) => { const x = f < 0 ? `Math.sqrt(${V}[${B + i}])` : `${V}[${A + i}] ${o} ${V}[${B + i}]`; return dbl ? x : `Math.fround(${x})`; };
+        body.push(`const ${n.map((i) => `${r}${i} = ${e(i)}`).join(', ')};`,
+          `if (${n.map((i) => `${r}${i} === ${r}${i}`).join(' && ')}) { ${n.map((i) => `${V}[${A + i}] = ${r}${i};`).join(' ')} }`,
+          `else { ${n.map((i) => (f < 0 ? `sqrt${dbl ? 64 : 32}(cpu, ${A + i}, ${B + i});` : `arith${dbl ? 64 : 32}(cpu, ${f}, ${A + i}, ${B + i});`)).join(' ')} }`);
         return;
+      }
+      case 'minmax': {                                                // the source unless strictly less (greater): its bits, a NaN's too
+        const s = sseSlot(op), { dbl, n, V, A, B } = flanes(op, s), S = Number(s) * 4, o = (op.sub & 0xff) === 0x5d ? '<' : '>';
+        body.push(n.map((i) => `if (!(${V}[${A + i}] ${o} ${V}[${B + i}])) { ${dbl ? `X[${D + 2 * i}] = X[${S + 2 * i}]; X[${D + 2 * i + 1}] = X[${S + 2 * i + 1}];` : `X[${D + i}] = X[${S + i}];`} }`).join('\n'));
+        return;
+      }
+      case 'fcmp': {
+        const s = sseSlot(op), r = T(), { dbl, n, V, A, B } = flanes(op, s), k = op.imm & 7;
+        const e = (p, q) => [`${p} === ${q}`, `${p} < ${q}`, `${p} <= ${q}`, `${p} !== ${p} || ${q} !== ${q}`][k & 3];
+        body.push(n.map((i) => `const ${r}${i} = (${e(`${V}[${A + i}]`, `${V}[${B + i}]`)}) ? ${k < 4 ? '-1 : 0' : '0 : -1'}; ${dbl ? `X[${D + 2 * i}] = ${r}${i}; X[${D + 2 * i + 1}] = ${r}${i};` : `X[${D + i}] = ${r}${i};`}`).join('\n'));
+        return;
+      }
+      case 'shufps': { const s = sseSrc(op), i = op.imm; xset(d, [`X[${D + (i & 3)}]`, `X[${D + ((i >> 2) & 3)}]`, s[(i >> 4) & 3], s[(i >> 6) & 3]], true); return; }
+      case 'shufpd': { const s = sseSrc(op), a = D + (op.imm & 1) * 2, c = op.imm & 2; xset(d, [`X[${a}]`, `X[${a + 1}]`, s[c], s[c + 1]], true); return; }
+      case 'movmsk': {                                                // MOVMSKPS/PD
+        const r = op.rm * 4, n = op.sub === 0x150 ? [1, 3] : [0, 1, 2, 3];
+        body.push(setReg(d, 32, n.map((x, i) => `((X[${r + x}] >>> 31) << ${i})`).join(' | '), '0')); return;
+      }
+      case 'widen': {                                                 // CVTSS2SD, CVTPS2PD
+        const s = Number(sseSlot(op)) * 4, r = T(), n = op.sub === 0x05a ? [0, 1] : [0];
+        body.push(`const ${n.map((i) => `${r}${i} = XF32[${s + i}], ${r}b${i} = X[${s + i}]`).join(', ')};`,
+          n.map((i) => `if (${r}${i} === ${r}${i}) XF64[${2 * d + i}] = ${r}${i}; else f32to64(cpu, ${r}b${i}, ${2 * d + i});`).join(' '));
+        return;
+      }
+      case 'narrow': {                                                // CVTSD2SS, CVTPD2PS
+        const s = Number(sseSlot(op)), r = T(), n = op.sub === 0x15a ? [0, 1] : [0];
+        const lane = (i) => `if (${r}${i} === ${r}${i}) XF32[${D + i}] = ${r}${i}; else X[${D + i}] = f64to32(cpu, X[${4 * s + 2 * i}], X[${4 * s + 2 * i + 1}]);`;
+        if (n.length === 1) { body.push(`const ${r}0 = XF64[${2 * s}]; ${lane(0)}`); return; }
+        body.push(`const ${r}0 = XF64[${2 * s}], ${r}1 = XF64[${2 * s + 1}], ${r}l = X[${4 * s + 2}], ${r}h = X[${4 * s + 3}];`, lane(0),
+          `if (${r}1 === ${r}1) XF32[${D + 1}] = ${r}1; else X[${D + 1}] = f64to32(cpu, ${r}l, ${r}h);`, `X[${D + 2}] = 0; X[${D + 3}] = 0;`);
+        return;
+      }
+      case 'cvtdq': {                                                 // CVTDQ2PS, CVTDQ2PD
+        const s = sseSrc(op), r = T(), n = op.sub === 0x05b ? [0, 1, 2, 3] : [0, 1];
+        body.push(`const ${n.map((i) => `${r}${i} = ${s[i]}`).join(', ')};`, n.map((i) => (op.sub === 0x05b ? `XF32[${D + i}] = ${r}${i};` : `XF64[${2 * d + i}] = ${r}${i};`)).join(' '));
+        return;
+      }
+      case 'cvt2dq': {                                                // CVT(T)PS2DQ, CVT(T)PD2DQ
+        const s = Number(sseSlot(op)), r = T(), pd = (op.sub & 0xff) === 0xe6, n = pd ? [0, 1] : [0, 1, 2, 3], f = op.sub === 0x25b || op.sub === 0x1e6 ? 'Math.trunc' : 'rint';
+        body.push(`const ${n.map((i) => `${r}${i} = toI32(${f}(${pd ? `XF64[${2 * s + i}]` : `XF32[${4 * s + i}]`}))`).join(', ')};`);
+        xset(d, [0, 1, 2, 3].map((i) => (i < n.length ? `${r}${i}` : '0'))); return;
       }
       case 'comis': {                                                 // (U)COMISS/SD
         const s = sseSlot(op), v = T(), dbl = op.sub >> 8 === 1;
@@ -1281,16 +1333,25 @@ function sseKind(op) {
     case 0x168: case 0x169: case 0x16a: case 0x16d: return 'unpack';
     case 0x163: case 0x167: case 0x16b: return 'pack';
     case 0x0ae: return !op.mem ? 'nop' : null;                     // LFENCE, MFENCE, SFENCE
-    case 0x258: case 0x259: case 0x25c: case 0x25e: case 0x358: case 0x359: case 0x35c: case 0x35e: return 'fop';
+    case 0x258: case 0x259: case 0x25c: case 0x25e: case 0x358: case 0x359: case 0x35c: case 0x35e:
+    case 0x058: case 0x059: case 0x05c: case 0x05e: case 0x158: case 0x159: case 0x15c: case 0x15e:
+    case 0x051: case 0x151: case 0x251: case 0x351: return 'fop';
+    case 0x05d: case 0x05f: case 0x15d: case 0x15f: case 0x25d: case 0x25f: case 0x35d: case 0x35f: return 'minmax';
+    case 0x0c2: case 0x1c2: case 0x2c2: case 0x3c2: return 'fcmp';
+    case 0x0c6: return 'shufps';
+    case 0x1c6: return 'shufpd';
+    case 0x050: case 0x150: return 'movmsk';
+    case 0x05a: case 0x25a: return 'widen';
+    case 0x15a: case 0x35a: return 'narrow';
+    case 0x05b: case 0x2e6: return 'cvtdq';
+    case 0x15b: case 0x25b: case 0x1e6: case 0x3e6: return 'cvt2dq';
     case 0x02e: case 0x02f: case 0x12e: case 0x12f: return 'comis';
     case 0x32a: return 'cvtsi';
     case 0x22a: return op.sz === 64 ? null : 'cvtsi';
     case 0x22c: case 0x22d: case 0x32c: case 0x32d: return 'cvt2si';
-    case 0x0c6: case 0x1c6: case 0x270: case 0x370: case 0x0c2: case 0x1c2: case 0x2c2: case 0x3c2:
-    case 0x05a: case 0x15a: case 0x25a: case 0x35a: case 0x05b: case 0x15b: case 0x25b: case 0x1e6: case 0x2e6: case 0x3e6:
+    case 0x270: case 0x370:
     case 0x1d1: case 0x1d2: case 0x1d3: case 0x1e1: case 0x1e2: case 0x1f1: case 0x1f2: case 0x1f3: return 'light';
   }
-  if (b === 0x51 || (b >= 0x58 && b <= 0x5f)) return 'light';      // the float arithmetic not above: packed, SQRT, MIN, MAX
   return (id >> 8) === 1 && PINT.has(b) ? 'pint' : null;
 }
 

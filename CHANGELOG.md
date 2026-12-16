@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Keep works for 64-bit Linux programs of several processes or threads, Node.js among them.
 - Large Linux programs start faster: that Node.js about a quarter less time.
 - 64-bit Linux programs run faster: Node.js starts sooner, handles JSON a quarter faster and calculates twice as fast.
+- 64-bit programs that compute on vectors of floating-point numbers run 3 to 9 times faster.
 
 ## 2026-12-15
 

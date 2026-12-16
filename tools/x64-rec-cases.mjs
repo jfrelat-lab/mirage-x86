@@ -2,7 +2,7 @@
 // tools/test-x64-uc.mjs on both engines over one FlatMemory: the recompiler must end in the
 // interpreter's registers, flags, fault and memory, byte for byte (the interpreter is the one checked
 // against the oracles). Each case: `code` at BASE, `regs` (number or [lo, hi] by register number),
-// optional `size` (the memory's, BASE onward; default SIZE), `x0` (XMM0's dwords, low first, as int32),
+// optional `size` (the memory's, BASE onward; default SIZE), `x0`, `x1` (XMM0's and XMM1's dwords, low first, as int32),
 // `want` ([register, value] the interpreter must end with, so a case cannot pass vacuously), or `wants`
 // ([register, low, high] each, both halves).
 // The memory is patterned (i * 7 + (i >> 8)) & 0xff; FS base is D; flags start 0x202.
@@ -183,4 +183,33 @@ for (const [a, b] of [[1, 2], [2, 1]]) {
     for (const rm of [0xe0, 0xe8, 0xf8]) for (const [w, cs] of [[[], [1, 3, 31]], [[0x48], [1, 4, 31, 32, 33, 63]]]) for (const c of cs) for (const ext of [0, 1]) for (const cc of [2, 4, 5, 8, 12]) for (const live of [0, 1])
       REC_CASES.push({ n: `SH ${rm.toString(16)} ${w.length ? 'RAX' : 'EAX'},${c} of ${v}${ext ? ' (zero-extended)' : ''}, SET${cc}${live ? '' : ', flags dead'}`,
         code: [...(ext ? [0x89, 0xc0] : []), ...w, 0xc1, rm, c, 0x0f, 0x90 | cc, 0xc1, ...(live ? [] : [0x4d, 0x85, 0xdb])], regs: { [RAX]: v, [RCX]: 0 } });
+}
+// ---- float SSE (rec.js genSSE) ----
+// Every op the generator makes, on registers and on 16 aligned bytes, the destination its own source too: lanes that
+// are all numbers (the way taken inline) and lanes with one NaN, infinity, -0 or conversion limit among them. The
+// grid of x64-gen-sse.mjs, checked against the oracles, has a NaN in nearly every case.
+{
+  const f32 = (...v) => [...new Int32Array(new Float32Array(v).buffer)], f64 = (...v) => [...new Int32Array(new Float64Array(v).buffer)];
+  const SNAN32 = 0x7fa12345, SNAN64 = [0x89abcdef | 0, 0x7ff12345];
+  const S32 = [[1.5, -2.25, 3e10, 0.1], [2.5, 0.5, -7, 1e-30], [-0, 0, Infinity, -1], [0.5, 1.5, 2.5, 4e9], [0, -0, -Infinity, 2147483648]].map((v) => f32(...v));
+  for (const i of [0, 1, 3]) { const v = f32(1, 2, 3, 4); v[i] = i ? SNAN32 : -1; S32.push(v); }
+  const S64 = [[1.5, -2.25], [0.1, 3e300], [-0, 0], [0, -0], [Infinity, -1], [2147483647.5, -2147483648.5], [2.5, 3.5], [1e-310, 1e39]].map((v) => f64(...v));
+  S64.push([...SNAN64, ...f64(2)], [...f64(2), ...SNAN64], [...f64(-1), -1, -1]);
+  const INT = [[1, -2, 16777217, -2147483648], [0, 2147483647, 33554433, 7]];
+  const OPS = [];                                            // [prefix bytes, opcode, the pool, immediates]
+  for (const b of [0x51, 0x58, 0x59, 0x5c, 0x5d, 0x5e, 0x5f]) OPS.push([[], b, S32], [[0x66], b, S64], [[0xf3], b, S32], [[0xf2], b, S64]);
+  for (const [p, pool] of [[[], S32], [[0x66], S64], [[0xf3], S32], [[0xf2], S64]]) OPS.push([p, 0xc2, pool, [0, 1, 2, 3, 4, 5, 6, 7]]);
+  OPS.push([[], 0xc6, S32, [0x00, 0x1b, 0xe4, 0x93]], [[0x66], 0xc6, S64, [0, 1, 2, 3]]);
+  for (const b of [0x14, 0x15]) OPS.push([[], b, S32], [[0x66], b, S64]);
+  for (const b of [0x62, 0x6a, 0x6c, 0x6d]) OPS.push([[0x66], b, INT]);
+  OPS.push([[], 0x5a, S32], [[0xf3], 0x5a, S32], [[0x66], 0x5a, S64], [[0xf2], 0x5a, S64], [[], 0x5b, INT], [[0xf3], 0xe6, INT]);
+  OPS.push([[0x66], 0x5b, S32], [[0xf3], 0x5b, S32], [[0x66], 0xe6, S64], [[0xf2], 0xe6, S64]);
+  const hex = (b) => b.toString(16).padStart(2, '0');
+  for (const [p, b, pool, imms = [null]] of OPS) for (const imm of imms) for (let i = 0; i < pool.length; i++) for (const form of ['reg', 'mem', 'same']) for (const step of form === 'same' ? [0] : [1, 3]) {
+    const tail = imm === null ? [] : [imm];
+    // movdqu [rsi],xmm1 ; op xmm0,xmm1 | xmm0,[rsi] | xmm0,xmm0 ; movmskps ecx,xmm0 ; movmskpd edx,xmm0 ; movdqu [rsi+10h],xmm0
+    REC_CASES.push({ n: `float: ${p.map(hex).join('')} 0f ${hex(b)}${imm === null ? '' : ' ' + hex(imm)} ${form}, lanes ${i}, ${(i + step) % pool.length}`,
+      code: [0xf3, 0x0f, 0x7f, 0x0e, ...p, 0x0f, b, form === 'reg' ? 0xc1 : form === 'mem' ? 0x06 : 0xc0, ...tail, 0x0f, 0x50, 0xc8, 0x66, 0x0f, 0x50, 0xd0, 0xf3, 0x0f, 0x7f, 0x46, 0x10],
+      regs: { [RSI]: D }, x0: pool[i], x1: pool[(i + step) % pool.length] });
+  }
 }
