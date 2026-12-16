@@ -10346,6 +10346,26 @@ await (async () => {
     got = [b.lx.freeFrames.length, b.lx.readFile('/x'), String.fromCharCode(...b.lx.ttyIn, ...b.lx.tty.line), zeros].join(' ');
   } catch (e) { got = String(e.message || e).slice(0, 120); }
   eq('snapshot: MIRAGE-LINUX kept -- the frames given back, a removed path, a Shift held', got, '65  A true'); })();
+// A script as the program to start, its interpreter x86-64 (node's Docker image: docker-entrypoint.sh over an
+// amd64 /bin/sh): tools/linux/run.mjs follows the #! lines, two here, to know the CPU it needs. The interpreter
+// writes a text of its file's second page.
+await (async () => {
+  let got; const fsm = await import('fs'), os = await import('os'), path = await import('path'), { spawnSync } = await import('child_process');
+  const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'mirage-script64-'));
+  try {
+    const b = new Uint8Array(0x1014), d = new DataView(b.buffer), q = (o, v) => d.setUint32(o, v, true);
+    b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]); d.setUint16(16, 2, true); d.setUint16(18, 62, true); q(20, 1); q(24, 0x400078); q(32, 64);
+    d.setUint16(52, 64, true); d.setUint16(54, 56, true); d.setUint16(56, 1, true);
+    q(64, 1); q(68, 5); q(80, 0x400000); q(88, 0x400000); q(96, b.length); q(104, b.length); q(112, 0x1000);
+    b.set([0xb8, 1, 0, 0, 0, 0xbf, 1, 0, 0, 0, 0xbe, 0x10, 0x10, 0x40, 0, 0xba, 4, 0, 0, 0, 0x0f, 5,   // write(1, 0x401010, 4)
+      0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 5], 0x78);                                                   // exit(0)
+    b.set([0x78, 0x36, 0x34, 10], 0x1010);
+    fsm.writeFileSync(path.join(tmp, 'prog'), b); fsm.writeFileSync(path.join(tmp, 'sh'), '#!/prog\n'); fsm.writeFileSync(path.join(tmp, 'go'), '#! /sh -e\necho\n');
+    const r = spawnSync(process.execPath, [path.join(path.dirname((await import('url')).fileURLToPath(import.meta.url)), 'linux', 'run.mjs'), '/go'], { env: { ...process.env, MIRAGE_LXROOT: tmp }, input: '', encoding: 'utf8' });
+    got = (r.stdout + r.stderr).trim().slice(0, 160);
+  } catch (e) { got = String(e.message || e).slice(0, 160); }
+  fsm.rmSync(tmp, { recursive: true, force: true });
+  eq('linux: a script started first, its interpreter x86-64', got, 'x64'); })();
 
 console.log(`\nmirage recompiler: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFailures:'); for (const f of fails) console.log('  ✗ ' + f); process.exit(1); }

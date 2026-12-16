@@ -3,6 +3,11 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-16
+
+- Docker's own 64-bit Node.js 22 (`node:22-alpine`) runs, unmodified, from its shell script of an entry.
+- Large Linux programs start faster: that Node.js about a quarter less time.
+
 ## 2026-12-15
 
 - A PRISM game on the DOS machine shows its frames a second and the most it could reach, as PRISM's own page does.

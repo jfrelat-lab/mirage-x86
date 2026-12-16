@@ -100,7 +100,9 @@ let home = JSON.parse(process.env.MIRAGE_LXENV || '{}').HOME || '/root';
 if (process.env.MIRAGE_LXRUNAS) { const u = lx.runAs(process.env.MIRAGE_LXRUNAS); extraEnv.push(`USER=${u.name}`, `LOGNAME=${u.name}`); if (!JSON.parse(process.env.MIRAGE_LXENV || '{}').HOME) home = u.home; }
 else if (process.env.MIRAGE_LXUSER) { const u = lx.setUser(process.env.MIRAGE_LXUSER); extraEnv.push(`USER=${u}`, `LOGNAME=${u}`); }   // the user's name (oasis run: the host's)
 // An x86-64 program (an amd64 image's): cpu64's recompiler over the same kernel (src/cpu64/linux64.js).
-if (image.length > 18 && image[4] === 2 && image[18] === 62) (await import('../../src/cpu64/linux64.js')).enableLinux64(lx, mc, { engine: process.env.MIRAGE_X64ENGINE || 'rec' });
+// A script (an image's docker-entrypoint.sh) is its interpreter's.
+const elf = lx.entryOf(image);
+if (elf && elf.length > 18 && elf[4] === 2 && elf[18] === 62) (await import('../../src/cpu64/linux64.js')).enableLinux64(lx, mc, { engine: process.env.MIRAGE_X64ENGINE || 'rec' });
 lx.load(image, [ROOT || SPEC ? prog : '/w/' + basename(prog), ...args], ['PATH=/usr/local/bin:/usr/bin:/bin', `HOME=${home}`, 'LANG=C', ...extraEnv.filter((kv) => !kv.startsWith('HOME='))]);
 // A guest second as the guest's clock counts it (lx.mono): 18.2 PIT ticks were 3.3 million cycles,
 // a thirtieth of one — MIRAGE_LXSECS=600 stopped after 20 of the program's seconds.

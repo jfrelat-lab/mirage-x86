@@ -782,7 +782,12 @@ export function installLinux64(lx, machine, opts = {}) {
       const po = va & 0xfff, fileEnd = va + p.filesz;
       lx.mapRange(va - po, end, w);
       const pageEnd = Math.min(Math.ceil(end / PAGE) * PAGE, Math.ceil(fileEnd / PAGE) * PAGE);
-      for (let x = va - po, o = p.off - po; x < pageEnd; x++, o++) u8[lx.phys(x)] = x < fileEnd && o < elf.length ? elf[o] : 0;
+      // A page at a time: Node's 113 MB, a byte and a walk of the page map each, were two seconds of its start.
+      for (let x = va - po, o = p.off - po; x < pageEnd; x += PAGE, o += PAGE) {
+        const at = lx.phys(x), from = Math.max(o, 0), to = Math.min(o + Math.min(PAGE, fileEnd - x), elf.length);
+        u8.fill(0, at, at + PAGE);
+        if (to > from) u8.set(elf.subarray(from, to), at + from - o);
+      }
       if (!phdr && p.off <= h.phoff && h.phoff < p.off + p.filesz) phdr = va + (h.phoff - p.off);
       top = Math.max(top, end);
     }

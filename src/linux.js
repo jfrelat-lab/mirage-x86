@@ -295,7 +295,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (from >= 0 && ph.filesz) {
         const fileEnd = va + ph.filesz, pageEnd = Math.min(va + Math.max(ph.memsz, ph.filesz) + 0xfff, (fileEnd + 0xfff) & ~0xfff) >>> 0;
         mapRange(va - po, pageEnd, (ph.flags & 2) !== 0);
-        for (let a = va - po, k = from; a < pageEnd; a++, k++) mem.u8[phys(a)] = k < elf.length ? elf[k] : 0;
+        for (let a = va - po, k = from; a < pageEnd; a += PAGE, k += PAGE) {   // a page at a time, not a walk of the map per byte
+          const at = phys(a), n = Math.min(PAGE, pageEnd - a), have = Math.min(n, Math.max(0, elf.length - k));
+          if (have) mem.u8.set(elf.subarray(k, k + have), at);
+          if (have < n) mem.u8.fill(0, at + have, at + n);
+        }
         if (ph.memsz > ph.filesz) for (let a = fileEnd; a < pageEnd; a++) mem.u8[phys(a)] = 0;
       } else for (let k = 0; k < ph.filesz; k++) mem.u8[phys(va + k)] = elf[ph.off + k];
       if (!phdr && ph.off <= h.phoff && h.phoff < ph.off + ph.filesz) phdr = va + (h.phoff - ph.off);
@@ -624,6 +628,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.wasm = handler;
     enterUser(WASM_CODE, STACK_TOP - 16);
     lx.exe = norm(argv[0] || (kind === 'prism' ? '/a.out' : '/usr/bin/node'));
+  };
+
+  /** The file that runs when `bytes` is started: a script's `#!` interpreter (a Docker image's entry is often one),
+   *  itself perhaps a script, else `bytes`; null when an interpreter is missing. What it is says which CPU to set up. */
+  lx.entryOf = (bytes, depth = 4) => {
+    if (!bytes || bytes[0] !== 0x23 || bytes[1] !== 0x21 || !depth) return bytes;
+    const line = new TextDecoder().decode(bytes.subarray(2, 256)).split('\n')[0];
+    return lx.entryOf(lx.readFile(line.trim().split(/\s+/)[0]), depth - 1);
   };
 
   lx.load = (elf, argv = ['a.out'], envp = []) => {
