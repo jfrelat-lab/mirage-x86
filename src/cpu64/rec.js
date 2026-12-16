@@ -288,9 +288,9 @@ export class Rec64 {
   }
 
   /**
-   * The arithmetic flags the code at `rip` may read before writing them: its ops scanned forward to
-   * the first that ends a block (MAXOPS at most), every flag not written by then counted as read;
-   * all of them at `until`, or where the code cannot be decoded. The pages scanned go into `pages`.
+   * The arithmetic flags the code at `rip` may read before writing them: its ops scanned forward, through the jumps
+   * and calls whose target is known, to the first other that ends a block (MAXOPS at most), every flag not written by
+   * then counted as read; all of them at `until`, or where the code cannot be decoded. The pages scanned go into `pages`.
    * Also what the ELF lockstep masks RFLAGS with at a block exit: the bits outside it may be stale.
    */
   liveIn(rip, until, pages = null) {
@@ -304,8 +304,9 @@ export class Rec64 {
       const u = translatable(op) ? flagUse(op) : { kill: 0, read: ARITH };
       need |= u.read & ~kill; kill |= u.kill;
       if ((need | kill) === ARITH) return need;
-      if (ENDS.has(op.k)) break;
-      a = op.next;
+      if (op.k === K.JMP || op.k === K.CALL) a = op.target;
+      else if (ENDS.has(op.k)) break;
+      else a = op.next;
       if (a === until) break;
     }
     return need | (ARITH & ~kill);

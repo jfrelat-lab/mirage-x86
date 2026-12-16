@@ -878,6 +878,8 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   [0xb8, 0, 0, 0, 0, 0xc3].forEach((x, i) => { two[0x1003 + i] = x; });
   both('a store into a page written before it had code', two, { 3: 0x401004, 4: 0x401800 }, (a) => a.startsWith(' 401009 0:2 '));
   both('a store into a page written before it had code, not compiled yet', two, { 3: 0x401004, 4: 0x401800 }, (a) => a.startsWith(' 401009 0:2 '), 1e9);
+  // The flags at a block's end are looked for through the next jumps (rec.js liveIn): CF read two blocks on, after a jmp.
+  both('flags read after a jump', [0x39, 0xd8, 0x74, 7, 0x66, 0x90, 0xeb, 5, 0x90, 0x90, 0x90, 1, 0xc9, 0x0f, 0x92, 0xc0], { 3: 1 }, (a) => a.includes(' 0:1 0:1 '));           // cmp eax,ebx; jz k; nop; jmp r; k: add ecx,ecx; r: setb al
   // The ops of a block not compiled yet are kept in a list (rec.js slow): a store that changes one further down the list, on its third turn.
   // jmp 400800h: mov ecx,3; top: mov [rbx],ecx; mov eax,9 (its immediate at 400808h); sub rbx,800h; dec ecx; jnz top.
   const late = new Array(0x800).fill(0x90); [0xe9, 0xfb, 7, 0, 0].forEach((x, i) => { late[i] = x; });
