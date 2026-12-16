@@ -76,6 +76,7 @@ export class CPU64 {
     this.useCache = true;
     // Self-modifying code: the pages holding decoded instructions, and the range they span, so a
     // store outside it costs two comparisons; a store inside a decoded page drops that page's ops.
+    this.codeGen = 0;                    // counts the times decoded ops were dropped (rec.js slow)
     this.codePages = new Map();          // page number -> addresses of the ops decoded in it
     this.codeLo = Infinity; this.codeHi = -Infinity;
     initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
@@ -201,7 +202,7 @@ export class CPU64 {
 
   /** Forget every decoded instruction (after a loader writes code behind the CPU's back: the
    *  CPU's own stores are seen by smc()). */
-  flushCode() { this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; if (this.rec) this.rec.reset(); }
+  flushCode() { this.codeGen++; this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; if (this.rec) this.rec.reset(); }
 
   /** A store of n bytes at a hit the decoded range: drop the ops of the page(s) it touches. */
   smc(a, n) {
@@ -210,7 +211,7 @@ export class CPU64 {
       const list = this.codePages.get(p);
       if (list === undefined) continue;
       for (let i = 0; i < list.length; i++) this.cache.delete(list[i]);
-      this.codePages.delete(p);
+      this.codePages.delete(p); this.codeGen++;
     }
   }
 

@@ -42,7 +42,7 @@ import {
 import { pint, pshift, unpack, pack, arith32, arith64, rint, execSSE } from './sse.js';
 
 const MAXOPS = 64;
-const HOT = 4000;                     // instructions interpreted from a block's start before it is compiled (Rec64's opts.hot)
+const HOT = 8000;                     // instructions interpreted from a block's start before it is compiled (Rec64's opts.hot)
 const REGION = 4;                     // samples in a block before its loop becomes a region (Rec64's opts.region; 0: never)
 // What a region may hold. V8 optimizes no function past a size: SHA-256's loop, 579 ops, ran 9 % slower as a region
 // than block by block, and long blocks gain little (their registers are in locals already).
@@ -116,7 +116,8 @@ export class Rec64 {
     this.hot = opts.hot ?? HOT;
     this.regionAt = opts.region ?? REGION;
     this.lost = new Map();            // address -> regions lost there to a store: a page written again and again
-    this.heat = new Map();            // address -> instructions the interpreter ran from there
+    this.heat = new Map();            // address -> { at, heat: instructions interpreted from there, ops: the block's, gen }, until it is compiled
+    this.cold = undefined;            // the one find looked up last
     this.blocks = new Map();          // address -> block
     this.pages = new Map();           // page -> blocks with an op in it
     this.cur = null;                  // the running block
@@ -185,7 +186,7 @@ export class Rec64 {
     if (b === undefined) {
       // Cold code is interpreted: most of a kernel's start, or of a short process, runs once or twice, and
       // compiling it (gen, then V8's parse and first run of the new function) costs more than that.
-      if (this.hot > 1 && (this.heat.get(rip) ?? 0) < this.hot) return null;
+      if (this.hot > 1) { const r = this.heat.get(rip); if (r === undefined || r.heat < this.hot) { this.cold = r; return null; } }
       this.heat.delete(rip);
       b = this.compile(rip, until);
     }
@@ -196,17 +197,24 @@ export class Rec64 {
   }
   /** The interpreter, from rip to the end of a block (an op that ends one), `until`, or `budget` instructions. */
   slow(rip, until, budget) {
-    const cpu = this.cpu, start = rip;
+    const cpu = this.cpu;
+    let r = this.cold; this.cold = undefined;                 // find's, when it has just looked for rip
+    if (r === undefined || r.at !== rip) r = this.heat.get(rip);
+    if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], gen: cpu.codeGen });
+    else if (r.gen !== cpu.codeGen) { r.ops = []; r.gen = cpu.codeGen; }
+    const ops = r.ops, gen = r.gen;
     this.n = 0; this.stats.interpBlocks++;
-    for (let k = 1; ; k++) {
+    for (let k = 0; ;) {
       cpu.rip = rip;                                         // where a fault leaves it
-      const op = cpu.fetch(rip);
+      // The ops of the last time, while no decoded code was dropped; they follow each other up to the one that ends the block.
+      let op;
+      if (k < ops.length && gen === cpu.codeGen && ops[k].addr === rip) op = ops[k]; else { op = cpu.fetch(rip); if (gen === cpu.codeGen && k === ops.length) ops.push(op); }
       if (op.k === K.STR) { strOp(cpu, op); rip = op.next; }  // REP MOVS/STOS a page at a time, as in a block
       else rip = cpu.exec(op);
-      this.n = k;
+      this.n = ++k;
       if (k >= budget || rip === until || ENDS.has(op.k)) break;
     }
-    this.heat.set(start, (this.heat.get(start) ?? 0) + this.n);
+    r.heat += this.n;
     return rip;
   }
 

@@ -852,17 +852,17 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
 // with decoded code, which has no slot in the write TLB, drops the code it overwrites.
 {
   const { CPU64 } = await import('../src/cpu64/cpu.js'), { LxMemory } = await import('../src/cpu64/linux64.js');
-  const run = (engine, code, regs) => {
+  const run = (engine, code, regs, hot = 1) => {
     const u8 = new Uint8Array(0x10000), pages = new Map([0, 0xfffff, 0x400, 0x401].map((v, i) => [v, { frame: i * 0x1000, write: true }]));
     const m = new LxMemory({ phys: (a) => (pages.has(Math.floor(a / 4096)) ? 0 : -1), pages, mapRange: () => {} }, u8);
     u8.fill(0x5a, 0, 0x2000); u8.set(code, 0x2000);
-    const c = new CPU64(m, { engine, hot: 1 }); m.code = c.codePages;
+    const c = new CPU64(m, { engine, hot }); m.code = c.codePages;
     for (const [r, l] of Object.entries(regs)) c.rl[r] = l | 0;
     c.rip = 0x400000;
     let f = ''; try { c.run(0x400000 + code.length, 1e4); } catch (e) { f = e.message; }
     return [f, (c.rip).toString(16), ...[0, 3, 4].map((r) => c.rh[r] + ':' + c.rl[r])].join(' ');
   };
-  const both = (name, code, regs, want) => { const a = run('interp', code, regs), b = run('rec', code, regs); eq('x86-64 operands: ' + name, [b, want(a)].join(), [a, true].join()); };
+  const both = (name, code, regs, want, hot) => { const a = run('interp', code, regs), b = run('rec', code, regs, hot); eq('x86-64 operands: ' + name, [b, want(a)].join(), [a, true].join()); };
   // mov rcx,[rdx] first, on the page the wrapped address would fall in.
   both('a load past 4 GB', [0x48, 0x8b, 0x0a, 0x48, 0x8b, 0x43, 0x10], { 2: 0, 3: -8 }, (a) => a.includes('#PF'));                      // mov rax,[rbx+10h]
   both('a load below 0', [0x48, 0x8b, 0x0a, 0x48, 0x8b, 0x43, 0xf0], { 2: -8, 3: 8 }, (a) => a.includes('#PF'));                         // mov rax,[rbx-10h]
@@ -877,6 +877,12 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   [0xb9, 2, 0, 0, 0, 0xc7, 0x03, 1, 0, 0, 0, 0xe8, 0xf3, 0x0f, 0, 0, 0xc7, 0x03, 2, 0, 0, 0, 0xff, 0xc9, 0x75, 0xf1, 0xe9, 0xea, 0x0f, 0, 0].forEach((x, i) => { two[i] = x; });
   [0xb8, 0, 0, 0, 0, 0xc3].forEach((x, i) => { two[0x1003 + i] = x; });
   both('a store into a page written before it had code', two, { 3: 0x401004, 4: 0x401800 }, (a) => a.startsWith(' 401009 0:2 '));
+  both('a store into a page written before it had code, not compiled yet', two, { 3: 0x401004, 4: 0x401800 }, (a) => a.startsWith(' 401009 0:2 '), 1e9);
+  // The ops of a block not compiled yet are kept in a list (rec.js slow): a store that changes one further down the list, on its third turn.
+  // jmp 400800h: mov ecx,3; top: mov [rbx],ecx; mov eax,9 (its immediate at 400808h); sub rbx,800h; dec ecx; jnz top.
+  const late = new Array(0x800).fill(0x90); [0xe9, 0xfb, 7, 0, 0].forEach((x, i) => { late[i] = x; });
+  late.push(0xb9, 3, 0, 0, 0, 0x89, 0x0b, 0xb8, 9, 0, 0, 0, 0x48, 0x81, 0xeb, 0, 8, 0, 0, 0xff, 0xc9, 0x75, 0xee);
+  both('a store further down its own block, not compiled yet', late, { 3: 0x401808 }, (a) => a.includes(' 0:1 '), 1e9);
 }
 
 // Text that comes without keys (pasted, composed by an input method, a phone's keyboard, a tool's
