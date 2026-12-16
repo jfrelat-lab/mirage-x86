@@ -20,6 +20,11 @@
 //   - An effective address is a sum `s` of the low halves (unsigned) and the displacement, exact in a
 //     double, and a sum `h` of the high halves; when the high halves are 0 and s >= 0, the address
 //     is s (a carry past 4 GB included). Otherwise the interpreter's formula (`A`), which wraps at 2^64 as ea() does.
+//   - Regions: a loop of several blocks becomes one function too, so its registers stay in locals from one
+//     block to the next. `run` stops every quantum anyway: the block it stopped in is a sample (no counter in the
+//     dispatcher), and a block sampled REGION times looks for the loop it is in, along the exits its blocks
+//     took (two remembered per block: an indirect jump's and a RET's too, checked against the address). The
+//     budget is checked at each block's edge, as the dispatcher does: the same stops, the same clock.
 //   - A store into the decoded range (cpu.codeLo..codeHi) runs cpu.smc, which this recompiler hooks to
 //     drop the blocks of the page; if that was the running block, it exits after the store.
 //   - A fault (a memory access, an interpreter call) leaves RIP at the faulting op and the registers as
@@ -30,10 +35,14 @@ import {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, AF, DF, ARITH, PARITY,
 } from './alu.js';
-import { pint, pshift, unpack, pack } from './sse.js';
+import { pint, pshift, unpack, pack, arith32, arith64, rint, execSSE } from './sse.js';
 
 const MAXOPS = 64;
 const HOT = 4000;                     // instructions interpreted from a block's start before it is compiled (Rec64's opts.hot)
+const REGION = 4;                     // samples in a block before its loop becomes a region (Rec64's opts.region; 0: never)
+// What a region may hold. V8 optimizes no function past a size: SHA-256's loop, 579 ops, ran 9 % slower as a region
+// than block by block, and long blocks gain little (their registers are in locals already).
+const REGION_OPS = 100, REGION_BLOCKS = 48;
 const TWO32 = 4294967296;
 const PAGE = 4096;
 /** The interpreter's address formula (cpu.ea) from s = the low sums and disp, h = the high sums. */
@@ -56,7 +65,8 @@ function flagUse(op) {
       const c = op.cnt < 0 ? -1 : op.cnt & (op.sz === 64 ? 63 : 31);
       return c === 0 ? { kill: 0, read: 0 } : c > 0 ? { kill: ARITH, read: 0 } : { kill: 0, read: ARITH };
     }
-    case K.SSE: return sseKind(op) !== null ? { kill: 0, read: 0 } : { kill: 0, read: ARITH };
+    case K.SSE: { const k = sseKind(op); return k === 'comis' ? { kill: ARITH, read: 0 } : k !== null ? { kill: 0, read: 0 } : { kill: 0, read: ARITH }; }
+    case K.X87: return x87Flags(op) ? { kill: 0, read: ARITH } : { kill: 0, read: 0 };
     case K.FLAG: return op.sub === 1 || op.sub === 2 ? { kill: CF, read: 0 } : op.sub === 0 ? { kill: 0, read: CF } : { kill: 0, read: 0 };
     case K.SETCC: case K.CMOVCC: return { kill: 0, read: ARITH };
     case K.SHIFT: {
@@ -82,7 +92,12 @@ function flagUse(op) {
 // The end of Rec64.run, out of its loop: code after a loop that V8 optimized on the stack (OSR) has no type
 // feedback there, and the cached OSR code was thrown away at every exit (254 deoptimizations in a 300 M
 // instruction run). A call to a module function needs none.
-function finish(r, rip, n) { const cpu = r.cpu; cpu.rip = rip; cpu.instret += n; return n; }
+function finish(r, rip, n, b, until) {
+  const cpu = r.cpu; cpu.rip = rip; cpu.instret += n;
+  if (b !== null && r.regionAt > 0 && until === -1 && ++b.samples === r.regionAt) r.region(b);
+  return n;
+}
+const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, src: '', liveOut, pages, samples: 0, plain: null });
 
 export class Rec64 {
   /**
@@ -92,15 +107,18 @@ export class Rec64 {
   constructor(cpu, opts = {}) {
     this.cpu = cpu;
     this.hot = opts.hot ?? HOT;
+    this.regionAt = opts.region ?? REGION;
+    this.lost = new Map();            // address -> regions lost there to a store: a page written again and again
     this.heat = new Map();            // address -> instructions the interpreter ran from there
     this.blocks = new Map();          // address -> block
     this.pages = new Map();           // page -> blocks with an op in it
     this.cur = null;                  // the running block
     this.stale = false;               // the running block was dropped by a store into its page
     this.n = 0;                       // instructions the last block function retired
-    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0 };
+    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0 };
     // linux64.js's LxMemory: generated code reads and writes aligned dwords through its TLB itself.
     this.fast = cpu.mem.i32 instanceof Int32Array && cpu.mem.tlb instanceof Int32Array && cpu.mem.tlbW instanceof Int32Array;
+    if (!this.fast) this.regionAt = 0;
     const smc = cpu.smc.bind(cpu);
     cpu.smc = (a, n) => { smc(a, n); this.drop(a, n); };
   }
@@ -114,6 +132,7 @@ export class Rec64 {
       for (const b of list) {
         if (b.dead) continue;
         b.dead = true; this.stats.dropped++;
+        if (b.plain !== null) this.lost.set(b.start, (this.lost.get(b.start) ?? 0) + 1);
         if (this.blocks.get(b.start) === b) this.blocks.delete(b.start);
         if (b === this.cur) this.stale = true;
       }
@@ -150,7 +169,7 @@ export class Rec64 {
         prev = b;
       }
     } catch (e) { cpu.instret += n + this.n; this.cur = null; throw e; }
-    return finish(this, rip, n);
+    return finish(this, rip, n, prev, until);
   }
 
   /** The block at rip, compiled if need be, remembered as one of prev's two exits; null if none. */
@@ -197,22 +216,60 @@ export class Rec64 {
       if (a === until) break;
     }
     const last = ops[ops.length - 1];
-    const b = { start, end: last.next, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, src: '' };
     // The flags live at the block's end: those its successors may read, when they are known.
     const pages = new Set(), k = last.k;
     const liveOut = k === K.JCC ? this.liveIn(last.target, until, pages) | this.liveIn(last.next, until, pages)
       : k === K.JMP || k === K.CALL ? this.liveIn(last.target, until, pages)
         : ENDS.has(k) ? ARITH : this.liveIn(last.next, until, pages);
-    const src = gen(ops, start, liveOut, this.fast);
-    b.src = src;
-    b.fn = new Function('cpu', 'R', 'OPS', ...HELPER_NAMES, src)(cpu, this, ops, ...HELPER_VALUES);
-    this.blocks.set(start, b);
     // Its pages, and the pages of the successor code its liveness was read from: a store there drops it.
     const p0 = Math.floor(start / PAGE), p1 = Math.floor((last.next - 1) / PAGE);
     for (let p = p0; p <= p1; p++) pages.add(p);
-    for (const p of pages) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
+    const b = newBlock(start, last.next, ops, liveOut, pages);
+    this.install(b, [b]);
     this.stats.compiled++;
     return b;
+  }
+  /** Generate `b` from the blocks of `list` (itself, or a region's) and put it at its address. */
+  install(b, list) {
+    const ops = list.length === 1 ? list[0].ops : list.flatMap((x) => x.ops);
+    b.src = gen(list, this.fast, this.cpu.sys === true);
+    b.fn = new Function('cpu', 'R', 'OPS', 'PLAIN', ...HELPER_NAMES, b.src)(this.cpu, this, ops, b.plain && b.plain.fn, ...HELPER_VALUES);
+    this.blocks.set(b.start, b);
+    for (const p of b.pages) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
+  }
+
+  /**
+   * The loop `root` is in, as one function in its place: the compiled blocks its exits lead to and that lead back
+   * to it, by the exits taken so far. `root` goes dead, so the blocks chained to it look its address up again and
+   * find the region; a store into any of its blocks' code drops the region, and its blocks compile again as before.
+   */
+  region(root) {
+    if (root.plain !== null || root.dead || (this.lost.get(root.start) ?? 0) > 3) return;
+    const plain = (a) => { const b = this.blocks.get(a); return b === undefined ? null : b.plain ?? b; };
+    const outs = (b) => { const l = []; for (const a of [b.t0, b.t1]) if (a === a) l.push(a); const e = b.ops[b.ops.length - 1]; if ((e.k === K.JCC || e.k === K.JMP) && e.target === b.start) l.push(b.start); return l; };
+    const found = new Map([[root.start, root]]), queue = [root]; let n = root.ops.length;
+    for (let i = 0; i < queue.length; i++) for (const a of outs(queue[i])) {
+      const b = found.has(a) ? null : plain(a);
+      if (b === null || found.size >= REGION_BLOCKS || n + b.ops.length > REGION_OPS) continue;
+      found.set(a, b); queue.push(b); n += b.ops.length;
+    }
+    // Those that lead back to the root.
+    const back = new Set([root.start]);
+    for (let more = true; more;) { more = false; for (const b of queue) if (!back.has(b.start) && outs(b).some((a) => back.has(a))) { back.add(b.start); more = true; } }
+    if (back.size < 2) { root.samples = -64; return; }           // no loop seen, or its own: asked again later, its exits better known
+    // In the order they run where it can be: each followed by its successor, which is then fallen into.
+    const list = [], left = new Set(queue.filter((b) => back.has(b.start)));
+    const put = (b) => { list.push(b); left.delete(b); };
+    for (put(root); left.size;) {
+      const b = list[list.length - 1], e = b.ops[b.ops.length - 1];
+      const want = e.k === K.JCC ? [e.next, e.target] : e.k === K.JMP || e.k === K.CALL ? [e.target] : outs(b);
+      const a = want.find((x) => found.has(x) && left.has(found.get(x)));
+      put(a === undefined ? left.values().next().value : found.get(a));
+    }
+    const r = newBlock(root.start, root.end, root.ops, root.liveOut, new Set(list.flatMap((b) => [...b.pages])));
+    r.plain = root; root.dead = true;
+    this.install(r, list);
+    this.stats.regions++;
   }
 
   /**
@@ -243,7 +300,7 @@ export class Rec64 {
 // What generated code calls, by name.
 const HELPERS = {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
-  bsf32, bsr32, bswap32, A, strOp, pint, pshift, unpack, pack, PARITY,
+  bsf32, bsr32, bswap32, A, strOp, pint, pshift, unpack, pack, arith32, arith64, rint, execSSE, PARITY,
 };
 const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS);
 
@@ -299,27 +356,33 @@ function strOp(cpu, op) {
 
 /**
  * The source of a block function `(budget, until) -> next RIP`, which leaves in R.n the instructions
- * it retired. OPS[i] is the i-th op (for the interpreter calls).
+ * it retired. `list`: the block ({ ops, start, liveOut }), or a region's, the first its entry. OPS[i] is the
+ * i-th op of them all (for the interpreter calls); idx counts in its block, `c` what retired before it.
  */
-export function gen(ops, start, liveOut = ARITH, fast = false) {
+export function gen(list, fast = false, sys = false) {
+  const region = list.length > 1, at = new Map(list.map((b, k) => [b.start, k]));
+  let cur = 0, base = 0, ops, start, live, last, loops, fuse, fused;
   const used = new Set();
   // Dword accesses: with `fast` (linux64.js's LxMemory: a TLB of frame + 1 per page, the RAM as Int32Array),
   // an aligned access to a page in the TLB is done here; anything else calls the memory.
   const R32 = (a) => (fast ? `((${a} & 3) === 0 && ${a} >= 0 && ${a} < ${TWO32} && (q = TLB[${a} >>> 12]) !== 0 ? I32[(q - 1 + (${a} & 0xfff)) >> 2] : m.r32(${a}))` : `m.r32(${a})`);
   const W32 = (a, v) => (fast ? `if ((${a} & 3) === 0 && ${a} >= 0 && ${a} < ${TWO32} && (q = TLBW[${a} >>> 12]) !== 0) I32[(q - 1 + (${a} & 0xfff)) >> 2] = ${v}; else m.w32(${a}, ${v});` : `m.w32(${a}, ${v});`);
-  let flagsAll = false;
-  // Liveness of the arithmetic flags after each op (all live after the last).
-  const live = new Array(ops.length);
-  let lv = liveOut;
-  for (let i = ops.length - 1; i >= 0; i--) {
-    live[i] = lv;
-    const t = translatable(ops[i]) ? flagUse(ops[i]) : { kill: 0, read: ARITH };
-    lv = (lv & ~t.kill) | t.read;
-  }
-  const last = ops[ops.length - 1];
-  const loops = (last.k === K.JCC || last.k === K.JMP) && last.target === start;
-  const fuse = planFusion(ops, live);
-  const fused = new Map();                                    // reader idx -> its condition, from operands
+  /** The block generated from here on. */
+  const enter = (k) => {
+    base += k ? ops.length : 0; cur = k; ({ ops, start } = list[k]);
+    // Liveness of the arithmetic flags after each op (all live after the last).
+    live = new Array(ops.length);
+    let lv = list[k].liveOut;
+    for (let i = ops.length - 1; i >= 0; i--) {
+      live[i] = lv;
+      const t = translatable(ops[i]) ? flagUse(ops[i]) : { kill: 0, read: ARITH };
+      lv = (lv & ~t.kill) | t.read;
+    }
+    last = ops[ops.length - 1];
+    loops = (last.k === K.JCC || last.k === K.JMP) && last.target === start;
+    fuse = planFusion(ops, live);
+    fused = new Map();                                        // reader idx -> its condition, from operands
+  };
 
   const body = [];
   let tmp = 0;
@@ -365,23 +428,31 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
     body.push(`const ${l} = ${sz === 32 ? R32(a) : `m.r${sz}(${a})`};`);
     return [l, '0'];
   };
-  let wrIdx = 0;
   /** Statements storing [lo, hi] at a, with the self-modifying-code check; `next` is where to resume. */
-  const wr = (a, sz, lo, hi, next) => {
+  /** `then`: what else the op writes, done once the store went through and before the block may be left for it. */
+  const wr = (a, sz, lo, hi, next, then = '') => {
     const st = sz === 64 ? `${W32(a, lo)} ${W32(`(${a} + 4)`, hi)}` : sz === 32 ? W32(a, lo) : `m.w${sz}(${a}, ${lo});`;
-    wrIdx++;
-    return `${st} if (${a} < cpu.codeHi && ${a} + 8 > cpu.codeLo) { cpu.smc(${a}, ${sz >> 3}); if (R.stale) { ${exit(String(next), 1)} } }`;
+    return `${st} ${then} if (${a} < cpu.codeHi && ${a} + 8 > cpu.codeLo) { cpu.smc(${a}, ${sz >> 3}); if (R.stale) { ${exit(String(next), 1)} } }`;
   };
   /** The r/m operand of op at size sz: [lo, hi] (the address variable when it is memory). */
   const getE = (op, a, sz) => (op.mem ? rd(a, sz) : getReg(op.rm, sz).map((x) => { if (x === '0') return '0'; const t = T(); body.push(`const ${t} = ${x};`); return t; }));
-  const setE = (op, a, sz, lo, hi, next) => (op.mem ? wr(a, sz, lo, hi, next) : setReg(op.rm, sz, lo, hi));
+  const setE = (op, a, sz, lo, hi, next, then = '') => (op.mem ? wr(a, sz, lo, hi, next, then) : `${setReg(op.rm, sz, lo, hi)} ${then}`);
   // ---- exits ----
   let idx = 0;
   /** Leave the block at `nextExpr` having retired the ops up to idx (plus `extra`). */
   // Every exit goes through one epilogue (the registers written back once in the function, not at each exit).
   const exit = (nextExpr, extra = 1) => `{ R.n = c + ${idx + extra}; nx = ${nextExpr}; break out; }`;
-  const flushRegs = () => 'WB;';
-  const reloadRegs = () => 'RL;';
+  /** The block's end going to address `a`: on to its block if the region has it (the next one generated is fallen
+   *  into when `fall`), the budget checked first; else out. */
+  const go = (a, fall = false) => {
+    const k = region ? at.get(a) : loops && a === start ? 0 : undefined;
+    if (k === undefined) return exit(String(a));
+    const on = region ? 'c < budget' : `c < budget && ${start} !== until`;
+    if (fall && k === cur + 1) return `c += ${ops.length}; if (c >= budget) ${exitAt(a)}`;
+    return `c += ${ops.length}; if (${on}) { ${region ? `b = ${k}; ` : ''}continue; } ${exitAt(a)}`;
+  };
+  /** The same for an address in a variable: the region's blocks this one went to so far, compared. */
+  const goVar = (v) => `${region ? [list[cur].t0, list[cur].t1].filter((a) => at.has(a)).map((a) => `if (${v} === ${a}) { ${go(a)} } `).join('') : ''}${exit(v)}`;
   const cond = (cc) => {
     if (fused.has(idx)) return fused.get(idx);
     const r = ['(F & 0x800)', '(F & 0x1)', '(F & 0x40)', '(F & 0x41)', '(F & 0x80)', '(F & 0x4)',
@@ -471,8 +542,15 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
   /** The interpreter runs op i (its registers and flags written back first, read again after). */
   const calls = new Set();                                    // ops run by a call that writes cpu.rl/rh itself
   const interp = (op) => {
-    flagsAll = true; calls.add(idx);
-    body.push(`WB; ${ENDS.has(op.k) ? `R.n = c + ${idx + 1}; return cpu.exec(OPS[${idx}]);` : `cpu.exec(OPS[${idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`}`);
+    calls.add(base + idx);
+    body.push(`WB; ${ENDS.has(op.k) ? `R.n = c + ${idx + 1}; return cpu.exec(OPS[${base + idx}]);` : `cpu.exec(OPS[${base + idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`}`);
+  };
+
+  /** Op i run by `fn`, which touches no general register but those of its memory operand, and no flag unless `flags`:
+   *  only these are written back, and nothing is read again. */
+  const light = (op, fn, flags = false) => {
+    const r = op.mem && !op.abs ? [op.base, op.idx].filter((n) => n >= 0) : [];
+    body.push(`${r.map((n) => { const [l, h] = reg(n); return `rl[${n}] = ${l}; rh[${n}] = ${h};`; }).join(' ')}${flags ? ' cpu.flags = F;' : ''} ${fn}(cpu, OPS[${base + idx}]);${flags ? ' F = cpu.flags;' : ''}`);
   };
 
   // ---- SSE (XMM stays in cpu.x32: X, XU8) ----
@@ -488,7 +566,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
   /** The address of an SSE memory operand, with sse.js's alignment check (#GP before any access). */
   const sseAddr = (op) => {
     const a = ea(op);
-    if (op.al) body.push(`if (${a} % 16 !== 0) cpu.fault(13, OPS[${idx}], 'misaligned SSE operand');`);
+    if (op.al) body.push(`if (${a} % 16 !== 0) cpu.fault(13, OPS[${base + idx}], 'misaligned SSE operand');`);
     return a;
   };
   /** The source as an XMM slot for a helper: the register, or T (16) loaded as sse.js's src(). */
@@ -577,15 +655,47 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
       }
       case 'pack': body.push(`pack(cpu, ${op.sub & 0xff}, ${d}, ${sseSlot(op)});`); return;
       case 'nop': return;
+      case 'light': light(op, 'execSSE'); return;
+      // Scalar arithmetic: a result that is a number had two numbers for operands; a NaN is arith's to make.
+      case 'fop': {
+        const dbl = op.sub >> 8 === 3, f = (op.sub & 0xff) - 0x58, o = { 0: '+', 1: '*', 4: '-', 6: '/' }[f], s = sseSlot(op), r = T();
+        if (dbl) body.push(`const ${r} = XF64[${d * 2}] ${o} XF64[${s * 2}]; if (${r} === ${r}) XF64[${d * 2}] = ${r}; else arith64(cpu, ${f}, ${d * 2}, ${s * 2});`);
+        else body.push(`const ${r} = Math.fround(XF32[${D}] ${o} XF32[${s * 4}]); if (${r} === ${r}) XF32[${D}] = ${r}; else arith32(cpu, ${f}, ${D}, ${s * 4});`);
+        return;
+      }
+      case 'comis': {                                                 // (U)COMISS/SD
+        const s = sseSlot(op), v = T(), dbl = op.sub >> 8 === 1;
+        if (!((live[idx] & ARITH) !== 0)) return;
+        body.push(`const ${v} = ${dbl ? `XF64[${d * 2}]` : `XF32[${D}]`}, ${v}s = ${dbl ? `XF64[${s * 2}]` : `XF32[${s * 4}]`};`,
+          `F = (F & ~${ARITH}) | (${v} > ${v}s ? 0 : ${v} < ${v}s ? ${CF} : ${v} === ${v}s ? ${ZF} : ${ZF | PF | CF});`);
+        return;
+      }
+      case 'cvtsi': {                                                 // CVTSI2SD, CVTSI2SS of 32 bits
+        let l, h;
+        if (op.mem) { const a = ea(op), v = T(); body.push(`const ${v} = ${R32(a)}, ${v}h = ${op.sz === 64 ? R32(`(${a} + 4)`) : '0'};`); l = v; h = `${v}h`; }
+        else [l, h] = getReg(op.rm, op.sz);
+        body.push(`${op.sub >> 8 === 3 ? `XF64[${d * 2}]` : `XF32[${D}]`} = ${op.sz === 64 ? `${h} * ${TWO32} + (${l} >>> 0)` : l};`);
+        return;
+      }
+      case 'cvt2si': {                                                // CVT(T)SS2SI, CVT(T)SD2SI
+        const s = sseSlot(op), v = T(), x = op.sub >> 8 === 3 ? `XF64[${s * 2}]` : `XF32[${s * 4}]`;
+        body.push(`const ${v} = ${(op.sub & 0xff) === 0x2c ? `Math.trunc(${x})` : `rint(${x})`};`);
+        if (op.sz === 64) body.push(`const ${v}k = ${v} >= -9223372036854775808 && ${v} < 9223372036854775808;`, setReg(d, 64, `${v}k ? ${v} | 0 : 0`, `${v}k ? Math.floor(${v} / ${TWO32}) | 0 : ${0x80000000 | 0}`));
+        else body.push(setReg(d, 32, `${v} >= -2147483648 && ${v} <= 2147483647 ? ${v} | 0 : ${0x80000000 | 0}`, '0'));
+        return;
+      }
       default: throw new Error('rec: no SSE generator for ' + k);
     }
   };
 
+  for (let k = 0; k < list.length; k++) {
+  enter(k);
+  if (region) body.push(`case ${k}: {`);
   for (idx = 0; idx < ops.length; idx++) {
     const op = ops[idx], sz = op.sz;
     // Any flag read before it is written again (by an op other than the readers a fusion serves).
     const flagsLive = fuse[idx] ? fuse[idx].needF : (live[idx] & ARITH) !== 0;
-    body.push(`i = ${idx};`);
+    body.push(`i = ${base + idx};`);
     if (!translatable(op)) { interp(op); continue; }
     switch (op.k) {
       case K.ALU_EG: case K.ALU_EI: {
@@ -653,8 +763,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         const a = op.mem ? ea(op) : null;
         const e = getE(op, a, sz);
         const g = getReg(op.reg, sz).map((x) => { if (x === '0') return '0'; const t = T(); body.push(`const ${t} = ${x};`); return t; });
-        body.push(setE(op, a, sz, g[0], g[1], op.next));
-        body.push(setReg(op.reg, sz, e[0], e[1]));
+        body.push(setE(op, a, sz, g[0], g[1], op.next, setReg(op.reg, sz, e[0], e[1])));
         break;
       }
       case K.MOVZX: case K.MOVSX: case K.MOVSXD: {
@@ -672,8 +781,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         else { const a = op.mem ? ea(op) : null; v = getE(op, a, sz); }
         const sp = T(), [l4, h4] = reg(4);
         body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - ${sz >> 3};`);
-        body.push(wr(sp, sz, v[0], v[1], op.next));
-        body.push(`${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
+        body.push(wr(sp, sz, v[0], v[1], op.next, `${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`));
         break;
       }
       case K.POP_E: {
@@ -762,7 +870,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
       case K.DIV: case K.IDIV: {
         const a = op.mem ? ea(op) : null;
         const s = getE(op, a, sz), [l0, h0] = reg(0), [l2, h2] = reg(2);
-        body.push(`if (!divide(${sz}, ${op.k === K.IDIV}, ${l0}, ${h0}, ${l2}, ${h2}, ${s[0]}, ${s[1]})) cpu.fault(0, OPS[${idx}], 'divide error');`);
+        body.push(`if (!divide(${sz}, ${op.k === K.IDIV}, ${l0}, ${h0}, ${l2}, ${h2}, ${s[0]}, ${s[1]})) cpu.fault(0, OPS[${base + idx}], 'divide error');`);
         if (sz === 8) body.push(setReg(0, 16, '(out.q & 0xff) | ((out.r & 0xff) << 8)', '0'));
         else if (sz === 16) body.push(setReg(0, 16, 'out.q', '0'), setReg(2, 16, 'out.r', '0'));
         else if (sz === 32) body.push(`${l0} = out.q; ${h0} = 0; ${l2} = out.r; ${h2} = 0;`);
@@ -865,9 +973,29 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         break;
       }
       case K.SSE: genSSE(op); break;
+      case K.X87:
+        if (op.sub === 0x3c && !op.mem && (op.rm & 7) === 0) { body.push(setReg(0, 16, 'cpu.fsw', '0')); break; }   // FNSTSW AX
+        light(op, 'cpu.execX87', x87Flags(op));
+        if (op.mem) body.push(`if (R.stale) { ${exit(String(op.next))} }`);
+        break;
+      case K.LAHF: { const [l0] = reg(0); body.push(`${l0} = (${l0} & ~0xff00) | (((F & 0xd5) | 2) << 8);`); break; }
+      case K.SAHF: body.push(`F = (F & ~0xd5) | ((${reg(0)[0]} >> 8) & 0xd5);`); break;
+      case K.PUSHF: {
+        const sp = T(), [l4, h4] = reg(4);
+        body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - 8;`, wr(sp, 64, 'F & 0xfcffff', '0', op.next, `${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`));
+        break;
+      }
+      case K.POPF: {
+        if (sys) { interp(op); break; }                        // IF and IOPL by the privilege level: system.js
+        const sp = T(), [l4, h4] = reg(4);
+        body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0);`);
+        const v = rd(sp, 64);
+        body.push(`${l4} = (${sp} + 8) | 0; ${h4} = Math.floor((${sp} + 8) / ${TWO32}) | 0; F = (F & ~0x254dd5) | (${v[0]} & 0x254dd5) | 2;`);
+        break;
+      }
       case K.STR:
-        calls.add(idx);
-        body.push(`WB; strOp(cpu, OPS[${idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`);
+        calls.add(base + idx);
+        body.push(`WB; strOp(cpu, OPS[${base + idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`);
         break;
       case K.SETCC: {
         const a = op.mem ? ea(op) : null;
@@ -882,22 +1010,19 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
       }
       case K.NOP: break;
       case K.JCC: {
-        if (loops && op.target === start) body.push(`if (${cond(op.cc)}) { c += ${ops.length}; if (c < budget && ${start} !== until) continue; ${exitAt(start)} }`);
-        else body.push(`if (${cond(op.cc)}) { ${exit(String(op.target))} }`);
-        body.push(exit(String(op.next)));
+        if (region && at.get(op.target) === k + 1) { body.push(`if (!(${cond(op.cc)})) { ${go(op.next)} }`, go(op.target, true)); break; }
+        body.push(`if (${cond(op.cc)}) { ${go(op.target)} }`, go(op.next, true));
         break;
       }
       case K.JMP: {
-        if (loops) body.push(`c += ${ops.length}; if (c < budget && ${start} !== until) continue; ${exitAt(start)}`);
-        else body.push(exit(String(op.target)));
+        body.push(go(op.target, true));
         break;
       }
       case K.CALL: {
         const sp = T(), [l4, h4] = reg(4), nx = op.next;
         body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - 8;`);
-        body.push(wr(sp, 64, String(nx | 0), String(Math.floor(nx / TWO32)), op.target));
-        body.push(`${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
-        body.push(exit(String(op.target)));
+        body.push(wr(sp, 64, String(nx | 0), String(Math.floor(nx / TWO32)), op.target, `${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`));
+        body.push(go(op.target, true));
         break;
       }
       case K.RET: {
@@ -906,7 +1031,7 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         const v = rd(sp, 64);
         const nsp = `${sp} + ${8 + op.imm}`;
         body.push(`${l4} = (${nsp}) | 0; ${h4} = Math.floor((${nsp}) / ${TWO32}) | 0;`);
-        body.push(exit(`${v[1]} * ${TWO32} + (${v[0]} >>> 0)`));
+        const to = T(); body.push(`const ${to} = ${v[1]} * ${TWO32} + (${v[0]} >>> 0);`, goVar(to));
         break;
       }
       case K.JMP_E: case K.CALL_E: {
@@ -916,17 +1041,18 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
         if (op.k === K.CALL_E) {
           const sp = T(), [l4, h4] = reg(4), nx = op.next;
           body.push(`const ${sp} = ${h4} * ${TWO32} + (${l4} >>> 0) - 8;`);
-          body.push(wr(sp, 64, String(nx | 0), String(Math.floor(nx / TWO32)), t));
-          body.push(`${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`);
+          body.push(wr(sp, 64, String(nx | 0), String(Math.floor(nx / TWO32)), t, `${l4} = ${sp} | 0; ${h4} = Math.floor(${sp} / ${TWO32}) | 0;`));
         }
-        body.push(exit(t));
+        body.push(goVar(t));
         break;
       }
       default: throw new Error('rec: translatable() and gen disagree on ' + op.k);
     }
   }
   // A block cut at MAXOPS (or before an undecodable op) falls through.
-  if (!ENDS.has(last.k)) body.push(`R.n = c + ${ops.length}; nx = ${last.next}; break out;`);
+  if (!ENDS.has(last.k)) { idx = ops.length - 1; body.push(go(last.next, true)); }
+  if (region) body.push('}');
+  }
 
   function exitAt(rip) { return `{ R.n = c; nx = ${rip}; break out; }`; }
 
@@ -934,25 +1060,24 @@ export function gen(ops, start, liveOut = ARITH, fast = false) {
   const decl = regs.length ? `let ${regs.map((n) => `L${n} = rl[${n}], H${n} = rh[${n}]`).join(', ')};` : '';
   const wb = regs.map((n) => `rl[${n}] = L${n}; rh[${n}] = H${n};`).join(' ') + ' cpu.flags = F;';
   const rl = regs.map((n) => `L${n} = rl[${n}]; H${n} = rh[${n}];`).join(' ') + ' F = cpu.flags;';
-  void flagsAll;
   const code = body.join('\n').replace(/\bWB;/g, wb).replace(/\bRL;/g, rl);
-  return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8, TLB = m.tlb, TLBW = m.tlbW, I32 = m.i32;
-const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));
-return function block(budget, until) {
+  return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8, XF32 = cpu.xf32, XF64 = cpu.xf64, TLB = m.tlb, TLBW = m.tlbW, I32 = m.i32;
+const ADDR = OPS.map((o) => o.addr), CALL = OPS.map((o, i) => ${JSON.stringify([...calls])}.includes(i));${region ? `\nconst LOC = ${JSON.stringify(list.flatMap((b) => b.ops.map((o, i) => i)))};` : ''}
+return function ${region ? 'region' : 'block'}(budget, until) {${region ? '\n  if (until !== -1) return PLAIN(budget, until);' : ''}
   ${decl}
-  let F = cpu.flags, i = 0, c = 0, q = 0, nx = 0;
+  let F = cpu.flags, i = 0, c = 0, q = 0, nx = 0${region ? ', b = 0' : ''};
   try {
     for (;;) {
-      out: {
+      out: {${region ? ' switch (b) {' : ''}
 ${code}
-      }
+      }${region ? ' }' : ''}
       ${wb} return nx;
     }
   } catch (e) {
     // A fault inside a call (the interpreter, strOp) leaves the registers and flags as the call left
     // them (a REP op advanced RCX/RDI before it): the locals were written back before it, and are stale.
     if (!CALL[i]) { ${regs.map((n) => `rl[${n}] = L${n}; rh[${n}] = H${n};`).join(' ')} cpu.flags = F; }
-    if (!e.rec64) { cpu.rip = ADDR[i]; R.n = c + i; e.rec64 = true; }
+    if (!e.rec64) { cpu.rip = ADDR[i]; R.n = c + ${region ? 'LOC[i]' : 'i'}; e.rec64 = true; }
     throw e;
   }
 };`;
@@ -972,7 +1097,8 @@ function translatable(op) {
     case K.FLAG: case K.STR:
       return true;
     case K.SSE: return sseKind(op) !== null;
-    case K.RET: case K.LEAVE: return op.sz === 64;
+    case K.X87: case K.LAHF: case K.SAHF: return true;
+    case K.RET: case K.LEAVE: case K.PUSHF: case K.POPF: return op.sz === 64;
     default: return false;
   }
 }
@@ -981,6 +1107,8 @@ function translatable(op) {
 // as the name of their generator; null for the rest, which go to the interpreter (execSSE).
 const PINT = new Set([0xdc, 0xdd, 0xd5, 0xd8, 0xd9, 0xda, 0xde, 0xe0, 0xe3, 0xe4, 0xe5, 0xe8, 0xe9, 0xea, 0xec, 0xed, 0xee,
   0xf4, 0xf5, 0xf6, 0xf8, 0xf9, 0xfc, 0xfd, 0x64, 0x65, 0x74, 0x75]);
+/** Does an x87 op read or write RFLAGS: FCMOVcc, F(U)COMI(P). */
+function x87Flags(op) { const esc = op.sub >> 3, r = op.sub & 7; return !op.mem && (((esc === 2 || esc === 3) && r < 4) || ((esc === 3 || esc === 7) && (r === 5 || r === 6))); }
 function sseKind(op) {
   if (op.mmx) return null;
   const id = op.sub, b = id & 0xff;
@@ -1012,13 +1140,22 @@ function sseKind(op) {
     case 0x170: return 'pshufd';
     case 0x171: return op.ext === 2 || op.ext === 4 || op.ext === 6 ? 'shiftw' : null;
     case 0x172: return op.ext === 2 || op.ext === 4 || op.ext === 6 ? 'shiftd' : null;
-    case 0x173: return op.ext === 2 || op.ext === 6 ? 'shiftq' : null;
+    case 0x173: return op.ext === 2 || op.ext === 6 ? 'shiftq' : op.ext === 3 || op.ext === 7 ? 'light' : null;
     case 0x1d7: return 'pmovmskb';
     case 0x014: case 0x015: case 0x114: case 0x115: case 0x160: case 0x161: case 0x162: case 0x16c:
     case 0x168: case 0x169: case 0x16a: case 0x16d: return 'unpack';
     case 0x163: case 0x167: case 0x16b: return 'pack';
     case 0x0ae: return !op.mem ? 'nop' : null;                     // LFENCE, MFENCE, SFENCE
+    case 0x258: case 0x259: case 0x25c: case 0x25e: case 0x358: case 0x359: case 0x35c: case 0x35e: return 'fop';
+    case 0x02e: case 0x02f: case 0x12e: case 0x12f: return 'comis';
+    case 0x32a: return 'cvtsi';
+    case 0x22a: return op.sz === 64 ? null : 'cvtsi';
+    case 0x22c: case 0x22d: case 0x32c: case 0x32d: return 'cvt2si';
+    case 0x0c6: case 0x1c6: case 0x270: case 0x370: case 0x0c2: case 0x1c2: case 0x2c2: case 0x3c2:
+    case 0x05a: case 0x15a: case 0x25a: case 0x35a: case 0x05b: case 0x15b: case 0x25b: case 0x1e6: case 0x2e6: case 0x3e6:
+    case 0x1d1: case 0x1d2: case 0x1d3: case 0x1e1: case 0x1e2: case 0x1f1: case 0x1f2: case 0x1f3: return 'light';
   }
+  if (b === 0x51 || (b >= 0x58 && b <= 0x5f)) return 'light';      // the float arithmetic not above: packed, SQRT, MIN, MAX
   return (id >> 8) === 1 && PINT.has(b) ? 'pint' : null;
 }
 

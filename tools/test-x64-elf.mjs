@@ -268,16 +268,20 @@ for (const { c, x87, engine } of RUNS) {
   if (flag('-v')) process.stdout.write(out.replace(/^/gm, `    ${label}| `) + '\n');
 }
 if (flag('--lock')) writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + '\n');
-// Lockstep: the recompiler and the interpreter compared after every block the recompiler runs.
-let lsBlocks = 0;
+// Lockstep: the recompiler and the interpreter compared after every block the recompiler runs,
+// then after runs of up to 400 instructions, which go through the regions (rec.js) block to block.
+let lsBlocks = 0, lsRegions = 0;
 if (!flag('--no-lockstep')) {
   for (const c of ACTIVE) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
     const elf = elfOf(c);
-    const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, files: filesOf(c) });
-    lsBlocks += r.blocks;
-    if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}) lockstep: ${r.diff}`); } else pass++;
+    for (const stride of x87 === 'exact' ? [0] : [0, 400]) {
+      const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, files: filesOf(c), stride });
+      lsBlocks += r.blocks; if (stride) lsRegions += r.regions;
+      if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}${stride ? ', by runs' : ''}) lockstep: ${r.diff}`); } else pass++;
+    }
   }
-  console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter`);
+  console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter; ${lsRegions} regions`);
+  if (!lsRegions && ACTIVE.length > 20) { fail++; console.log('  x lockstep: no region was made'); }
 }
 // The dynamic programs again with the C runtime's leaf functions in JavaScript before their libraries (src/hle/rt64.js):
 // the x86-64 HLE interface held to Linux's outputs. args, auxv and env print their environment or the stack it moves.

@@ -145,7 +145,7 @@ export function installLinux64(lx, machine, opts = {}) {
   // Each CPU64 goes by a token, a plain object its processes and threads share: a kept machine (src/snapshot.js)
   // holds data only, and one taken back makes the CPU64s of its waiting threads again (k.adopt: the running one's).
   const cpus = new WeakMap();
-  const newCpu = () => { const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, vendor: VENDOR }); c.onSyscall = syscall; return c; };
+  const newCpu = () => { const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, region: opts.region, vendor: VENDOR }); c.onSyscall = syscall; return c; };
   const cpuOf = (tok) => { let c = cpus.get(tok); if (!c) cpus.set(tok, c = newCpu()); return c; };
   k.adopt = () => { cpus.set(k.token, k.cpu); };
   /** A new program's CPU64 (load's here, src/macos's) runs from now on. */

@@ -29,7 +29,7 @@ export function runElf64(elf, argv, opts = {}) {
 }
 
 /** A fresh MIRAGE-LINUX machine with `elf` loaded, not yet run: { k, lx, out }. */
-function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, hot, stdin = null, loader = null, libs = [], calls = null } = {}) {
+function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, hot, region, stdin = null, loader = null, libs = [], calls = null } = {}) {
   const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' });
   const out = [[], [], []];
   const lx = installLinux(mc, { onOutput: (fd, b) => { out[fd === 2 ? 2 : 1].push(...b); if (onOutput) onOutput(fd, b); } });
@@ -38,7 +38,7 @@ function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/ro
   lx.chdir('/w');
   lx.epoch = 1700000000;
   if (stdin) { lx.stdin = stdin; lx.stdinPos = 0; }
-  const k = installLinux64(lx, mc, { x87, engine, hot });
+  const k = installLinux64(lx, mc, { x87, engine, hot, region });
   k.trace = [];
   if (libs.length) {
     const trace = calls && ((name) => calls.set(name, (calls.get(name) || 0) + 1));
@@ -53,7 +53,8 @@ function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/ro
 /**
  * Lockstep: `elf` on two machines, the recompiler's and the interpreter's. After each block the
  * recompiler runs, the interpreter runs the same number of instructions, and the two states must be
- * equal: RIP, the 16 registers, RFLAGS, XMM0-15 and MXCSR, MM/x87 (registers, TOP, tags, FCW). Returns
+ * equal (`stride`: after up to that many instructions, a count that varies, so that a region runs through its
+ * blocks; every block sampled twice looks for its region): RIP, the 16 registers, RFLAGS, XMM0-15 and MXCSR, MM/x87 (registers, TOP, tags, FCW). Returns
  * { blocks, instret, diff: null or 'what differs, where', stdout (the recompiler's) }.
  */
 /** x32 lanes of sse.js's scratch slots (T 16, U 17, V 26): not architectural, each engine uses them its own way. */
@@ -61,7 +62,7 @@ const SCRATCH_LANE = (i) => (i >> 2) === 16 || (i >> 2) === 17 || (i >> 2) === 2
 
 export function lockstepElf64(elf, argv, opts = {}) {
   // The recompiler compiles every block at its first run (hot 1): cold code is compared too.
-  const A = boot(elf, argv, { ...opts, engine: 'rec', hot: 1 }), B = boot(elf, argv, { ...opts, engine: 'interp' });
+  const A = boot(elf, argv, { ...opts, engine: 'rec', hot: 1, region: 2 }), B = boot(elf, argv, { ...opts, engine: 'interp' });
   let a = A.k.cpu, b = B.k.cpu;
   const max = opts.max ?? 2e9;
   const hx = (v) => (v >>> 0).toString(16);
@@ -82,11 +83,12 @@ export function lockstepElf64(elf, argv, opts = {}) {
     for (let i = 0; i < 8; i++) if (!Object.is(x.fpr[i], y.fpr[i])) return false;
     return true;
   };
-  let blocks = 0, diff = null;
+  let blocks = 0, diff = null, seed = 1;
+  const budget = () => (opts.stride ? 1 + (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % opts.stride : 1);
   const step = (K, c, n) => { try { c.run(STOP, n); return null; } catch (e) { if (!K.k.faulted(e, c)) throw e; return e.message; } };
   while (!A.lx.done && a.instret < max && a.rip !== STOP) {
     const from = a.rip, before = a.instret;
-    const ea = step(A, a, 1), n = a.instret - before;
+    const ea = step(A, a, budget()), n = a.instret - before;
     const eb = step(B, b, ea ? n + 1 : n);
     blocks++;
     if (ea !== eb) { diff = `block at 0x${from.toString(16)}: fault ${ea} want ${eb}`; break; }
@@ -104,5 +106,5 @@ export function lockstepElf64(elf, argv, opts = {}) {
   }
   if (!diff && !A.lx.done) diff = `not ended after ${a.instret} instructions`;
   if (!diff && Buffer.compare(Buffer.from(A.out[1]), Buffer.from(B.out[1]))) diff = 'stdout differs';
-  return { blocks, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
+  return { blocks, regions: A.k.cpu.rec.stats.regions, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
 }

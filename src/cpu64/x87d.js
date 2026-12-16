@@ -82,7 +82,8 @@ function prem(c, a, b, ieee) {
   if (d >= 64) { const s = 2 ** (d - (32 + d % 32)); c.fsw |= C2; return a % (b * s); }
   let r = a % b;
   const ab = Math.abs(b);
-  let q = Math.round((Math.abs(a) % (8 * ab) - Math.abs(r)) / ab) & 7;
+  // The quotient's low bits: a whole number, so its division is good to half of one below 2^50.
+  let q = (d < 50 ? Math.round((Math.abs(a) - Math.abs(r)) / ab) % 8 : Math.round((Math.abs(a) % (8 * ab) - Math.abs(r)) / ab)) & 7;
   if (ieee) {
     const t = Math.abs(r) * 2;
     if (t > ab || (t === ab && (q & 1))) { r -= Math.sign(r) * ab; q = (q + 1) & 7; }

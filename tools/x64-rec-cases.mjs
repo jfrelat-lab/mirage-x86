@@ -160,3 +160,10 @@ for (const [a, b] of [[1, 1], [1, 2]]) {
 for (const [a, b] of [[1, 2], [2, 1]]) {
   REC_CASES.push({ n: `live: CMP, JMP; INC EAX, JMP; SETB, ${a} ${b}`, code: [0x39, 0xfe, 0xeb, 0x00, 0xff, 0xc0, 0xeb, 0x00, ...setcc(2, 1)], regs: { 6: a, 7: b } });
 }
+// A store into the block that runs it: the op's other results (RSP, XCHG's register) are written before the block is left.
+{
+  const N8 = [0x90909090 | 0, 0x90909090 | 0], CLC = [0xf8f8f8f8 | 0, 0xf8f8f8f8 | 0];
+  for (const [n, op] of [['PUSH RAX', [0x50]], ['PUSHFQ', [0x9c]], ['CALL', [0xe8, 0, 0, 0, 0]], ['CALL RBX', [0xff, 0xd3]]])
+    REC_CASES.push({ n: `${n} onto the block that runs it`, code: [...nops(16), ...op, ...nops(8)], regs: { [RAX]: N8, 3: BASE + 18, 4: BASE + 8 }, want: [4, BASE] });
+  REC_CASES.push({ n: 'XCHG with a qword of the block that runs it', code: [0x48, 0x87, 0x06, ...nops(40)], regs: { [RAX]: CLC, [RSI]: BASE + 0x10 }, want: [RAX, 0x90909090 | 0] });
+}
