@@ -9,7 +9,7 @@
 //
 // Memory is anything with r8/r16/r32/w8/w16/w32 taking a number address (see memory.js).
 
-import { decode, K, STR } from './decode.js';
+import { decode, K, STR, SYS } from './decode.js';
 import { initXmm, execSSE } from './sse.js';
 import { execMMX } from './mmx.js';
 import { execX87Full, x87Regs } from './x87.js';
@@ -38,11 +38,11 @@ export const REG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'
 
 /**
  * CPUID.1:EDX, and AT_HWCAP: only what cpu64 implements, by src/cpu.js's rule -- FPU (0), TSC (4, RDTSC),
- * CX8 (8, CMPXCHG8B), CMOV (15), MMX (23), FXSR (24, FXSAVE/FXRSTOR), SSE (25), SSE2 (26): the x86-64
+ * CX8 (8, CMPXCHG8B), CMOV (15), CLFSH (19, its line of 64 bytes in EBX), MMX (23), FXSR (24, FXSAVE/FXRSTOR), SSE (25), SSE2 (26): the x86-64
  * baseline, which glibc's ld.so checks before it loads a library marked for it ("CPU ISA level is lower
  * than required"). CMPXCHG16B is implemented but CX16 (leaf 1 ECX) not claimed.
  */
-export const CPUID1_EDX = 0x07808111;
+export const CPUID1_EDX = 0x07888111;
 /**
  * CPUID.1:ECX: SSE3 (0), SSSE3 (9), SSE4.1 (19) -- each whole (sse4.js; SSE3's FISTTP is the x87's). Not
  * SSE4.2, POPCNT, CX16 (CMPXCHG16B is there, the bit is not claimed) or anything later.
@@ -82,7 +82,7 @@ export class CPU64 {
     initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
     this.engine = opts.engine === 'rec' ? 'rec' : 'interp';
     this.rec = null;
-    if (this.engine === 'rec') { this.rec = new Rec64(this, { hot: opts.hot, region: opts.region }); this.run = (until, max) => this.rec.run(until, max); }
+    if (this.engine === 'rec') { this.rec = new Rec64(this, { hot: opts.hot, region: opts.region, code: opts.code }); this.run = (until, max) => this.rec.run(until, max); }
   }
 
   /** Raise an exception (used by sse.js). */
@@ -539,6 +539,9 @@ export class CPU64 {
       case K.RDTSC: { const t = this.tsc(); this.rl[0] = t | 0; this.rl[2] = Math.floor(t / TWO32) | 0; this.rh[0] = this.rh[2] = 0; break; }
       case K.CMPXCHG8B: this.cmpxchg8b(op); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
+      case K.SYSX:                                           // a system instruction is #UD here, but CLFLUSH: it reads the byte, no more
+        if (op.sub === SYS.CLFLUSH) { this.mem.r8(this.ea(op)); break; }
+        throw new CpuFault(6, op.addr);
       default: throw new CpuFault(6, op.addr);
     }
     return next;
@@ -603,7 +606,7 @@ export class CPU64 {
     const w = (i) => v.charCodeAt(i) | (v.charCodeAt(i + 1) << 8) | (v.charCodeAt(i + 2) << 16) | (v.charCodeAt(i + 3) << 24);
     let a = 0, b = 0, c = 0, d = 0;
     if (leaf === 0) { a = 1; b = w(0); d = w(4); c = w(8); }
-    else if (leaf === 1) { a = 0x0600; c = CPUID1_ECX; d = CPUID1_EDX; }  // family 6, model 0
+    else if (leaf === 1) { a = 0x0600; b = 8 << 8; c = CPUID1_ECX; d = CPUID1_EDX; }  // family 6, model 0
     else if (leaf === 0x80000000) a = 0x80000001;
     else if (leaf === 0x80000001) d = (1 << 29) | (1 << 11);
     this.rl[0] = a; this.rl[3] = b; this.rl[1] = c; this.rl[2] = d;

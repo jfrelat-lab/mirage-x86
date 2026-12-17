@@ -29,7 +29,7 @@ export function runElf64(elf, argv, opts = {}) {
 }
 
 /** A fresh MIRAGE-LINUX machine with `elf` loaded, not yet run: { k, lx, out }. */
-function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, hot, region, stdin = null, loader = null, libs = [], calls = null } = {}) {
+function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root'], files = new Map(), onOutput = null, x87, engine, hot, region, code, stdin = null, loader = null, libs = [], calls = null } = {}) {
   const mc = new Machine({ memSize: 256 << 20, ramSize: 256 << 20, cpu: '686' });
   const out = [[], [], []];
   const lx = installLinux(mc, { onOutput: (fd, b) => { out[fd === 2 ? 2 : 1].push(...b); if (onOutput) onOutput(fd, b); } });
@@ -38,7 +38,7 @@ function boot(elf, argv, { env = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/ro
   lx.chdir('/w');
   lx.epoch = 1700000000;
   if (stdin) { lx.stdin = stdin; lx.stdinPos = 0; }
-  const k = installLinux64(lx, mc, { x87, engine, hot, region });
+  const k = installLinux64(lx, mc, { x87, engine, hot, region, code });
   k.trace = [];
   if (libs.length) {
     const trace = calls && ((name) => calls.set(name, (calls.get(name) || 0) + 1));
@@ -106,5 +106,5 @@ export function lockstepElf64(elf, argv, opts = {}) {
   }
   if (!diff && !A.lx.done) diff = `not ended after ${a.instret} instructions`;
   if (!diff && Buffer.compare(Buffer.from(A.out[1]), Buffer.from(B.out[1]))) diff = 'stdout differs';
-  return { blocks, regions: A.k.cpu.rec.stats.regions, traces: A.k.cpu.rec.stats.traces, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
+  return { blocks, regions: A.k.cpu.rec.stats.regions, traces: A.k.cpu.rec.stats.traces, aged: A.k.cpu.rec.stats.aged, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
 }

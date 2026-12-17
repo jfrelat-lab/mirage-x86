@@ -87,7 +87,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const sharedIn = (node, lo = 0, hi = node.size) => {
     if (!node.maps) return;
     hi = Math.min(hi, node.size);
-    for (const sh of node.maps.values()) {
+    const only = hi - lo <= PAGE && lo % PAGE === 0 ? node.maps.get(lo / PAGE) : null;   // one page: no look at the others
+    for (const sh of only ? [only] : node.maps.values()) {
       const a = Math.max(lo, sh.i * PAGE), b = Math.min(hi, (sh.i + 1) * PAGE);
       if (!sh.w || a >= b) continue;
       grow(node, node.size); node.data.set(mem.u8.subarray(sh.frame + a - sh.i * PAGE, sh.frame + b - sh.i * PAGE), a);
@@ -186,11 +187,18 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   const clearPte = (vpn) => { const pde = dv.getUint32(PD_BASE + (vpn >>> 10) * 4, true); if (pde & 1) dv.setUint32((pde & 0xfffff000) + (vpn & 0x3ff) * 4, 0, true); };
   const installPages = (pages) => { for (const [vpn, pg] of pages) if (pg.none) clearPte(vpn); else setPte(vpn, pg.frame, pg.write); };
+  /** The mapped pages of [first, end), in no order: a JVM reserves hundreds of megabytes it has touched nothing of. */
+  const pagesIn = (first, end) => {
+    const list = [];
+    if (end - first <= lx.pages.size) { for (let p = first; p < end; p++) if (lx.pages.has(p)) list.push(p); }
+    else for (const p of lx.pages.keys()) if (p >= first && p < end) list.push(p);
+    return list;
+  };
+  lx.pagesIn = pagesIn;
   const unmapRange = (start, end) => {
     const gone = [];
-    for (let p = start >>> 12; p < Math.ceil(end / PAGE); p++) {
+    for (const p of pagesIn(start >>> 12, Math.ceil(end / PAGE))) {
       const had = lx.pages.get(p);
-      if (!had) continue;
       lx.pages.delete(p); gone.push(p);
       dropPage(had);
       const pde = dv.getUint32(PD_BASE + (p >>> 10) * 4, true);
@@ -202,26 +210,33 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // ---- the program's memory, as the kernel sees it -------------------------------------------------
   // Physical addresses through our own map: no CPU translation, no fault in the kernel.
   // A page of a reserved range (lx.lazy: Win32's SizeOfImage, its heap) is committed when first touched,
-  // by the kernel as by the CPU.
+  // by the kernel as by the CPU. A range is [start, end, its rights as mprotect gave them (none: all)].
+  const reservedAt = (va) => lx.lazy && lx.lazy.find(([a, b]) => va >= a && va < b);
+  lx.reservedAt = reservedAt;
+  const commit = (vpn) => {
+    const r = reservedAt(vpn * PAGE);
+    if (!r || r[2] === 0) return false;                    // PROT_NONE: a thread's guard pages
+    mapPage(vpn, r[2] === undefined || !!(r[2] & 2));
+    return true;
+  };
   const page = (vpn) => {
     const p = lx.pages.get(vpn);
     if (p || !lx.lazy || !lx.lazy.length) return p;
-    const va = vpn * PAGE;
-    if (!lx.lazy.some(([a, b]) => va >= a && va < b)) return p;
-    mapPage(vpn, true); cpu.setCR3(cpu.cr3);
+    if (!commit(vpn)) return p;
+    cpu.setCR3(cpu.cr3);
     return lx.pages.get(vpn);
   };
   const phys = (va) => { const p = page(va >>> 12); return p ? p.frame + (va & 0xfff) : -1; };
   // A range unmapped is no longer reserved: what is left of each reservation either side of it stays.
   const unreserve = (a, b) => {
     if (!lx.lazy || !lx.lazy.length) return;
-    lx.lazy = lx.lazy.flatMap(([x, y]) => (b <= x || a >= y ? [[x, y]] : [...(x < a ? [[x, a]] : []), ...(y > b ? [[b, y]] : [])]));
+    lx.lazy = lx.lazy.flatMap(([x, y, prot]) => (b <= x || a >= y ? [[x, y, prot]] : [...(x < a ? [[x, a, prot]] : []), ...(y > b ? [[b, y, prot]] : [])]));
   };
   /** Where [at, end) is taken -- by a page or a reservation -- the end of the last such place in it; else 0. */
   const takenIn = (at, end) => {
-    let top = 0;
+    let top = at < STACK_TOP && end > STACK_TOP - STACK_MAX ? Math.min(STACK_TOP, end) : 0;   // the stack's
     for (const [x, y] of lx.lazy || []) if (x < end && y > at) top = Math.max(top, Math.min(y, end));
-    for (let p = end / PAGE - 1, low = Math.max(at, top) / PAGE; p >= low; p--) if (lx.pages.has(p)) return (p + 1) * PAGE;
+    for (const p of pagesIn(Math.max(at, top) / PAGE, end / PAGE)) top = Math.max(top, (p + 1) * PAGE);
     return top;
   };
   /**
@@ -231,7 +246,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * into its stack: Ruby's YJIT, which looks for a place for its 128 MiB, got there in seconds.
    */
   const takeRange = (size) => {
-    const top = STACK_TOP - STACK_MAX, from = lx.mmapNext;
+    const top = lx.mmapTop || STACK_TOP - STACK_MAX, from = lx.mmapNext;   // mmapTop: past the stack too, for x86-64 (linux64.js)
     for (let at = from, wrapped = false; ;) {
       if (at + size > top) { if (wrapped) return 0; wrapped = true; at = MMAP_BASE; continue; }
       if (wrapped && at >= from) return 0;
@@ -716,7 +731,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       let line = ''; for (let i = 2; i < elf.length && elf[i] !== 10 && i < 256; i++) line += String.fromCharCode(elf[i]);
       const [interp, ...rest] = line.trim().split(/\s+/), ib = lx.readFile(interp);
       if (!ib) throw new Error(`mirage-linux: ${argv[0]}: its interpreter ${interp} is not here`);
-      return lx.load(ib, [interp, ...(rest.length ? [rest.join(' ')] : []), argv[0], ...argv.slice(1)], envp);
+      return lx.load(ib, [interp, ...(rest.length ? [rest.join(' ')] : []), argv[0], ...argv.slice(1)], envp);   // and /proc/self/exe is the interpreter's
     }
     prepareSpace();
     const ah = aoutHeader(elf);
@@ -813,7 +828,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const cr2 = cpu.cr2 >>> 0;
     if (n === 14 && !(err & 1) && cr2 < STACK_TOP && cr2 >= STACK_TOP - STACK_MAX) { mapPage(cr2 >>> 12, true); return; }
     // Memory reserved and committed on first touch (src/win32: an image's SizeOfImage, a stack).
-    if (n === 14 && !(err & 1) && lx.lazy && lx.lazy.some(([a, b]) => cr2 >= a && cr2 < b)) { mapPage(cr2 >>> 12, true); return; }
+    if (n === 14 && !(err & 1) && !lx.pages.has(cr2 >>> 12) && commit(cr2 >>> 12)) return;
     const sig = n === 0 ? SIG.SIGFPE : n === 6 ? SIG.SIGILL : n === 16 || n === 19 ? SIG.SIGFPE : SIG.SIGSEGV;
     lx.faultInfo = { n, err, eip: cpu.eip >>> 0, cr2: cpu.cr2 >>> 0, esp: cpu.reg[4] >>> 0, code: (() => { try { return Array.from(lx.rdBytes(cpu.eip >>> 0, 12)); } catch { return []; } })(), top: (() => { try { return lx.rdBytes(cpu.reg[4] >>> 0, 4).reduce((v, b, i) => v | (b << (8 * i)), 0) >>> 0; } catch { return 0; } })() };
     const h = lx.sigHandlers[sig] || 0;
@@ -1173,7 +1188,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const execve = (path, argv, envp, node = null) => {
     const ml = !node && magicLink(path);
     if (ml) { if (!ml.node) return -E.ENOENT; node = ml.node; path = ml.path; }
-    const p = node ? path : resolve(path), n = node || (p && getNode(p));
+    const n = node || getNode(resolve(path) || '');
+    let p = node ? path : resolve(path);
     if (!n) return -E.ENOENT;
     if (n.dir) return -E.EACCES;
     let bytes = execBytes(n);
@@ -1183,7 +1199,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       argv = [interp, ...(rest.length ? [rest.join(' ')] : []), path, ...argv.slice(1)];
       const ib = lx.readFile(interp);
       if (!ib) return -E.ENOENT;
-      bytes = ib;
+      bytes = ib; p = resolve(interp);                                   // /proc/self/exe: the interpreter, where the links end
     }
     if (!(bytes[0] === 0x7f && bytes[1] === 0x45) && !aoutHeader(bytes) && !isWasm(bytes) && !hleKind(bytes) && !lx.otherFormat?.(bytes)) return -E.ENOEXEC;
     if (isWasm(bytes)) {                                                 // compiled before anything of the old program goes
@@ -1327,6 +1343,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   const mkdirs = (p) => { if (getNode(p)) return; mkdirs(parent(p)); fs.set(p, { dir: true, mtime: lx.now() }); };
   lx.fs = fs; lx.cwd = '/';
+  lx.resolve = resolve;                                                    // src/cpu64/linux64.js: what /proc/self/exe says
   fs.set('/tmp', { dir: true, mtime: 0 });                                 // tmpnam() and friends write there
   // The character devices every program assumes. A tree unpacked on the host has none (macOS's tar
   // cannot make device nodes), and Perl stops at once: "Can't open /dev/null".
@@ -2229,7 +2246,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return 0;
   };
   const statPath = (base, path, buf, follow = true) => {
-    const p = resolve(rdStr(path), base, follow), node = p && getNode(p);
+    const name = rdStr(path), ml = magicLink(name);
+    if (ml && ml.node) return putStat(buf, follow ? ml.node : { link: ml.path }, follow ? ml.path : name);
+    const p = resolve(name, base, follow), node = p && getNode(p);
     return node ? putStat(buf, node, p) : -E.ENOENT;
   };
   const putTime = (buf, s, frac, scale, wide) => {                          // timespec / timeval, 32- or 64-bit seconds
@@ -2691,7 +2710,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const readlink = (path, base, buf, size) => {
     let t;
     const fdl = /^\/proc\/(?:self|\d+)\/fd\/(\d+)$/.exec(path);
-    if (path === '/proc/self/exe') t = lx.exe;
+    const own = /^\/proc\/(self|\d+)\/exe$/.exec(path);
+    if (own && (own[1] === 'self' || +own[1] === lx.pid)) t = lx.exe;
     else if (fdl) {                                                       // what a descriptor names: ttyname() reads it (busybox's tty, xterm's shell)
       const f = fds[+fdl[1]]; if (!f) return -E.ENOENT;
       t = f.path || (f.sk ? 'socket:[' + (+fdl[1] + 1000) + ']' : f.pp || f.pipe !== undefined ? 'pipe:[' + (+fdl[1] + 2000) + ']' : '/dev/null');
@@ -2939,6 +2959,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (exact && takenIn(addr, addr + size)) return -17;                 // EEXIST
       const at = (flags & 0x10) || exact ? addr : takeRange(size);         // MAP_FIXED
       if (!at) return -E.ENOMEM;
+      unreserve(at, at + size);                                             // MAP_FIXED over a reservation: its rights go too
       let src = null;
       if (!(flags & 0x20) && fds[fd] && fds[fd].node && fds[fd].node.dev === 'dsp') {   // the card's buffer
         unmapRange(at, at + size); mapRange(at, at + size, true);
@@ -2984,15 +3005,28 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     },
     86: (path) => uselib(rdStr(path)),                                     // uselib
     91: (addr, len) => { unmapRange(addr, addr + len); unreserve(addr >>> 0, (addr + len) >>> 0); return 0; },   // munmap
-    163: (old, oldLen, newLen, flags) => {                                 // mremap: move to fresh pages
-      if (!(flags & 1)) return newLen <= oldLen ? old : -E.ENOMEM;          // MREMAP_MAYMOVE
-      const size = Math.ceil(newLen / PAGE) * PAGE, at = takeRange(size);
-      if (!at) return -E.ENOMEM;
-      const sh = (lx.pages.get(old >>> 12) || {}).file;                       // a file's shared pages: the same ones, and the file's next
-      if (sh) mapShared(at, size, sh.node, sh.i, lx.pages.get(old >>> 12).write);
-      else mapRange(at, at + size, true);
-      if (!sh) wrBytes(at, rdBytes(old, Math.min(oldLen, newLen)));
-      unmapRange(old, old + oldLen); unreserve(old >>> 0, (old + oldLen) >>> 0); return at;
+    // mremap: cut at its end, grown where it is when what follows is free, else moved (MREMAP_MAYMOVE).
+    163: (old, oldLen, newLen, flags) => {
+      old >>>= 0; oldLen = Math.ceil((oldLen >>> 0) / PAGE) * PAGE; newLen = Math.ceil((newLen >>> 0) / PAGE) * PAGE;
+      if (old % PAGE || !newLen || !oldLen || (flags & ~1)) return -E.EINVAL;   // MREMAP_FIXED and MREMAP_DONTUNMAP: not done
+      const end = old + oldLen, drop = (from) => { unmapRange(from, end); unreserve(from, end); };
+      if (newLen <= oldLen) { if (newLen < oldLen) drop(old + newLen); return old; }
+      const first = lx.pages.get(old / PAGE) || {}, sh = first.file;           // a file's shared pages: the same ones, and the file's next
+      if (old + newLen <= (lx.mmapTop || STACK_TOP - STACK_MAX) && !takenIn(end, old + newLen)) {
+        if (sh) mapShared(end, newLen - oldLen, sh.node, sh.i + oldLen / PAGE, first.write);
+        else { const r = SYS[192](end, newLen - oldLen, 3, 0x32, -1, 0); if (r < 0) return r; }
+        return old;
+      }
+      if (!(flags & 1)) return -E.ENOMEM;
+      let at;
+      if (sh) { at = takeRange(newLen); if (!at) return -E.ENOMEM; mapShared(at, newLen, sh.node, sh.i, first.write); }
+      else {
+        at = SYS[192](0, newLen, 3, 0x22, -1, 0); if (at < 0 && at > -4096) return at;
+        at >>>= 0;
+        for (let p = 0; p < oldLen; p += PAGE) { const x = lx.pages.get((old + p) / PAGE); if (x && !x.none) wrBytes(at + p, mem.u8.slice(x.frame, x.frame + PAGE)); }   // one never touched is zero there too
+      }
+      drop(old);
+      return at;
     },
     // mprotect: the pages' rights as Linux sets them — writable with PROT_WRITE, absent with PROT_NONE
     // (the kernel's own reads go through lx.pages, not the PTEs). Quake's Sys_MakeCodeWriteable asks
@@ -3000,16 +3034,28 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // first patch faulted (err 7) in the code.
     125: (addr, len, prot) => {
       if (addr & 0xfff) return -E.EINVAL;
-      const first = addr >>> 12, end = Math.ceil((addr + len) / PAGE);
-      // A reserved page not yet touched stays reserved, committed (writable) when first touched: V8 and
-      // glibc's thread stacks reserve hundreds of megabytes PROT_NONE and mprotect parts of them, and
-      // committing each such page ran Node out of frames before its first line.
-      const reserved = (p) => lx.lazy && lx.lazy.some(([a, b]) => p * PAGE >= a && p * PAGE < b);
-      for (let p = first; p < end; p++) if (!lx.pages.get(p) && !reserved(p)) return -E.ENOMEM;
+      const first = addr >>> 12, end = Math.ceil(((addr >>> 0) + (len >>> 0)) / PAGE);
+      // A reserved page not yet touched stays reserved, with these rights when it is: V8, the JVM and glibc's
+      // thread stacks reserve hundreds of megabytes PROT_NONE and mprotect parts of them, and committing each
+      // such page ran Node out of frames before its first line.
+      const held = [];
+      for (let p = first; p < end;) {
+        if (lx.pages.has(p)) { p++; continue; }
+        const r = reservedAt(p * PAGE);
+        if (!r) return -E.ENOMEM;
+        const to = Math.min(end, Math.ceil(r[1] / PAGE));
+        held.push([p * PAGE, to * PAGE]); p = to;
+      }
+      for (const [a, b] of held) {
+        if (reservedAt(a)[2] === (prot & 7)) continue;
+        unreserve(a, b);
+        const before = lx.lazy.findIndex((r) => r[1] === a && r[2] === (prot & 7)), after = lx.lazy.findIndex((r) => r[0] === b && r[2] === (prot & 7));
+        const whole = [before < 0 ? a : lx.lazy[before][0], after < 0 ? b : lx.lazy[after][1], prot & 7];   // one with its neighbours
+        lx.lazy = [...lx.lazy.filter((_, i) => i !== before && i !== after), whole];
+      }
       const changed = [];
-      for (let p = first; p < end; p++) {
+      for (const p of pagesIn(first, end)) {
         const pg = lx.pages.get(p);
-        if (!pg) continue;
         pg.write = !!(prot & 2); pg.none = !(prot & 7); changed.push(p);
         if (pg.file && pg.write) pg.file.w = true;
         if (pg.none) clearPte(p); else setPte(p, pg.frame, pg.write);

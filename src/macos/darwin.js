@@ -107,9 +107,18 @@ export function installMacOS(lx, machine, k, opts = {}) {
     strlen: (a) => {
       let n = 0;
       for (;;) {
-        const p = phys(a + n, false), end = p + (PAGE - ((a + n) & 0xfff)), z = u8.indexOf(0, p);
-        if (z >= 0 && z < end) return n + (z - p);
+        const p = phys(a + n, false), end = p + (PAGE - ((a + n) & 0xfff)), z = u8.subarray(p, end).indexOf(0);   // this page only: a search from p goes on through the RAM
+        if (z >= 0) return n + z;
         n += end - p;
+      }
+    },
+    /** Where the byte c is in the C string at `a`, read no further; -1 when the string ends first. */
+    strchr: (a, c) => {
+      for (let at = a; ;) {
+        const p = phys(at, false), b = u8.subarray(p, p + PAGE - (at & 0xfff)), i = b.indexOf(c), z = b.subarray(0, i < 0 ? b.length : i).indexOf(0);
+        if (z >= 0) return -1;
+        if (i >= 0) return at + i;
+        at += b.length;
       }
     },
     /** The C string at `a` as a byte string (one char per byte); at most `max` bytes. */

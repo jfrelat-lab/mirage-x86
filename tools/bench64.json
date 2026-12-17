@@ -26,5 +26,13 @@
  "php": {
   "out": "up\n95901 997 3989 705 de36c64df057723b8757a0cffdb01638\n",
   "from": "docker run php:8.4-cli-alpine (linux/amd64)"
+ },
+ "rust": {
+  "out": "up\nfee7e303ed127f1cf386d77a5fa43acad290a29132e6f0476be2a1dea5ef0b79  -\n  40000   40000  228894\nc136b75c30538c84bf0f3c8659121b32  -\n    113 2\n     55 3\n     31 5\n    113 2\n     55 3\n     31 5\n    113 2\n     55 3\n     31 5\n1850323468 405264\n",
+  "from": "docker run tomcat:11-jre21 (linux/amd64)"
+ },
+ "mac c": {
+  "out": "up\n85590.201096 35723 4294951599 72e7bc7ad2023d95 33 11185 65521\n",
+  "from": "this Mac, the same binary"
  }
 }

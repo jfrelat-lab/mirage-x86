@@ -133,5 +133,16 @@
   "stdout": "8.0999999999999996 0.10000000000000001 9.9999999999999992e+22 123456.789 2.67499999999999982236\n24.299999999999997 2.7182818284590451 2.3025850929940459\n",
   "status": 0,
   "from": "docker run --platform linux/amd64 (OrbStack, Rosetta 2)"
+ },
+ "debian own program": {
+  "argv": [
+   "/bin/sh",
+   "-c",
+   "printf \"#!/usr/bin/perl\nprint readlink(q(/proc/self/exe)), qq(\\n);\n\" > /tmp/p; chmod +x /tmp/p; /tmp/p; stat -c \"%F %N\" /proc/self/exe; stat -L -c %F /proc/self/exe"
+  ],
+  "image": "debian:bookworm-slim",
+  "stdout": "/usr/bin/perl\nsymbolic link '/proc/self/exe' -> '/usr/bin/stat'\nregular file\n",
+  "status": 0,
+  "from": "docker run --platform linux/amd64 (OrbStack, Rosetta 2)"
  }
 }

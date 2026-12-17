@@ -1010,7 +1010,7 @@
   "argv": [
    "/w/signals"
   ],
-  "stdout": "handler: got 30 acc 21 keep 7.59375 fp 220.5\ninline: ret 0 xmm7 4005000000000000 got 40\nsiginfo: 1\nblocked: got 40\nunblocked: got 50\nchild: signaled 1 by 15\nwait4: 1, exit 0\nthrough a pipe\n",
+  "stdout": "handler: got 30 acc 21 keep 7.59375 fp 220.5\ninline: ret 0 xmm7 4005000000000000 got 40\nsiginfo: 1\nSIGILL: at it 1\nSIGFPE: code 1, at it 1\nclflush: 5\nblocked: got 40\nunblocked: got 50\nchild: signaled 1 by 15\nwait4: 1, exit 0\nthrough a pipe\n",
   "status": 3,
   "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)",
   "syscalls": [
@@ -1039,6 +1039,10 @@
    "rt_sigprocmask",
    "tkill",
    "rt_sigprocmask",
+   "rt_sigreturn",
+   "rt_sigaction",
+   "rt_sigaction",
+   "rt_sigreturn",
    "rt_sigreturn",
    "rt_sigprocmask",
    "rt_sigprocmask",
@@ -1906,7 +1910,7 @@
   "argv": [
    "/w/mapspace"
   ],
-  "stdout": "0 mappings failed, 0 bytes wrong\nover a mapping: 1, 4\nwhere nothing is: 1, 0\n",
+  "stdout": "guarded: at 8192\nrooms: 4\n0 mappings failed, 0 bytes wrong\nover a mapping: 1, 4\nwhere nothing is: 1, 0\ngrown in place: 1, 1 2 0\nno room: 1\nmoved: 1, 1 2 0 0\ncut: 1, 1\nwhat was cut is free: 1\n",
   "status": 0,
   "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
  },

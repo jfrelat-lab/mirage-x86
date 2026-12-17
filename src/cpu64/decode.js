@@ -84,6 +84,7 @@ export const SSE = new Map();
   for (const op of [0x2e, 0x2f]) { put(N, op, '4'); put(P, op, '8'); }
   put(N, 0x50, 'r'); put(P, 0x50, 'r');
   for (const op of [0x51, 0x58, 0x59, 0x5c, 0x5d, 0x5e, 0x5f]) { put(N, op, '16a'); put(P, op, '16a'); put(S, op, '4'); put(D, op, '8'); }
+  for (const op of [0x52, 0x53]) { put(N, op, '16a'); put(S, op, '4'); }
   put(N, 0x5a, '8'); put(P, 0x5a, '16a'); put(S, 0x5a, '4'); put(D, 0x5a, '8'); put(S, 0x5b, '16a');
   for (let op = 0x60; op <= 0x6d; op++) put(P, op, '16a');
   put(P, 0x6e, 'g'); put(P, 0x6f, '16a'); put(S, 0x6f, '16');
@@ -339,7 +340,8 @@ export function decode(mem, addr) {
       op.mw = t.mw < 0 ? op.sz >> 3 : t.mw; op.al = t.al; op.mmx = t.mmx;
       if (t.imm) op.imm = f8();
       if ((t.regOnly && op.mem) || (t.memOnly && !op.mem)) op.k = K.UD;
-      if (id === 0xae && !(op.mem ? op.ext <= 3 : op.ext >= 5)) op.k = K.UD;   // FXSAVE FXRSTOR LDMXCSR STMXCSR; fences
+      if (id === 0xae && op.mem && op.ext === 7) { op.k = K.SYSX; op.sub = SYS.CLFLUSH; }   // a user's too (cpu.js)
+      else if (id === 0xae && !(op.mem ? op.ext <= 3 : op.ext >= 5)) op.k = K.UD;   // FXSAVE FXRSTOR LDMXCSR STMXCSR; fences
     };
     b = f8();
     switch (b) {

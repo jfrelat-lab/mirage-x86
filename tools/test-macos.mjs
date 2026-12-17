@@ -32,6 +32,7 @@ const CFLAGS = ['-arch', 'x86_64', '-O2', '-Wno-deprecated-declarations'];
 /** name, source, extra flags, argv. misc-1013 is misc built for macOS 10.13: LC_DYLD_INFO's opcodes and __mod_init_func, not chained fixups. */
 const CASES = [
   { name: 'hello' },
+  { name: 'bench' },                                                      // bench64.mjs times it
   { name: 'args', args: ['one', 'two words', ''] },
   { name: 'printf' },
   { name: 'malloc' },
@@ -96,7 +97,7 @@ for (const c of ACTIVE) for (const engine of ['interp', 'rec']) {
 }
 let blocks = 0;
 if (!flag('--no-lockstep')) {
-  for (const c of ACTIVE) {
+  for (const c of ACTIVE) if (c.name !== 'bench') {                        // its length is for the clock
     const bin = new Uint8Array(readFileSync(binOf(c)));
     const r = lockstepElf64(bin, argvOf(c), { env: ENV, loader: macLoader, files: new Map([[c.name, bin]]) });
     blocks += r.blocks;

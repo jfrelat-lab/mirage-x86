@@ -100,7 +100,7 @@ export const SYSCALL_NAMES = {
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
   128: 'rt_sigtimedwait', 158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
-  228: 'clock_gettime', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
+  228: 'clock_gettime', 229: 'clock_getres', 309: 'getcpu', 230: 'clock_nanosleep', 231: 'exit_group', 234: 'tgkill', 257: 'openat', 258: 'mkdirat', 262: 'newfstatat',
   263: 'unlinkat', 264: 'renameat', 267: 'readlinkat', 269: 'faccessat', 273: 'set_robust_list', 292: 'dup3',
   293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 319: 'memfd_create', 322: 'execveat', 324: 'membarrier', 332: 'statx', 334: 'rseq', 247: 'waitid', 434: 'pidfd_open', 439: 'faccessat2', 157: 'prctl',
   213: 'epoll_create', 291: 'epoll_create1', 233: 'epoll_ctl', 232: 'epoll_wait', 281: 'epoll_pwait', 284: 'eventfd', 290: 'eventfd2',
@@ -149,7 +149,7 @@ export function installLinux64(lx, machine, opts = {}) {
   // Each CPU64 goes by a token, a plain object its processes and threads share: a kept machine (src/snapshot.js)
   // holds data only, and one taken back makes the CPU64s of its waiting threads again (k.adopt: the running one's).
   const cpus = new WeakMap();
-  const newCpu = () => { const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, region: opts.region, vendor: VENDOR }); c.onSyscall = syscall; return c; };
+  const newCpu = () => { const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, region: opts.region, code: opts.code, vendor: VENDOR }); c.onSyscall = syscall; return c; };
   const cpuOf = (tok) => { let c = cpus.get(tok); if (!c) cpus.set(tok, c = newCpu()); return c; };
   k.adopt = () => { cpus.set(k.token, k.cpu); };
   /** A new program's CPU64 (load's here, src/macos's) runs from now on. */
@@ -360,6 +360,11 @@ export function installLinux64(lx, machine, opts = {}) {
     if (q) { const i = q.indexOf(lx.pid); if (i >= 0) q.splice(i, 1); if (!q.length) lx.futexWaiters.delete(w.addr); }
   };
   /** Mapped or unmapped behind the CPU's back (a library's code, MAP_FIXED over code run before): its decoded and translated blocks go. */
+  // A call that looks for free addresses: for an x86-64 process those above the stack too, to 4 GiB. A JVM reserves
+  // 1 GiB for its classes, 240 MiB for its code and its heap: in the 2 GiB below the stack, each malloc of its
+  // threads looked for 128 MiB in vain.
+  const MMAP_TOP = 0xfff00000;
+  const wide = (...args) => { lx.mmapTop = MMAP_TOP; try { return call(...args); } finally { lx.mmapTop = 0; } };
   const dropCode = (a, n) => { const c = k.cpu; if (n > 0 && a < c.codeHi && a + n > c.codeLo) c.smc(a, n); };
   /**
    * waitid (Go's os.Process.Wait asks it first, WNOWAIT, then reaps with wait4): P_ALL or P_PID, WEXITED, with
@@ -502,13 +507,14 @@ export function installLinux64(lx, machine, opts = {}) {
     9: (a, s64) => {                                                            // mmap: a byte offset; mmap2 takes pages
       const off = s64(5);
       if (off % PAGE) return -EINVAL;
-      const r = call(192, a[0], a[1], a[2], a[3], a[4], off / PAGE);
+      const r = wide(192, a[0], a[1], a[2], a[3], a[4], off / PAGE);
       if (r > 0) dropCode(r, a[1]);
       // linux.js maps every page writable; without PROT_WRITE a write must fault (SEGV_ACCERR), as mprotect makes it.
       if (r > 0 && !(a[2] & 2)) call(125, r, a[1], a[2]);
       return r;
     },
     10: (a) => call(125, a[0], a[1], a[2]),                                     // mprotect
+    25: (a) => { dropCode(a[0], a[1]); return wide(163, a[0], a[1], a[2], a[3]); },   // mremap
     11: (a) => {                                                                // munmap
       dropCode(a[0], a[1]);
       const r = call(91, a[0], a[1]);
@@ -552,9 +558,9 @@ export function installLinux64(lx, machine, opts = {}) {
       // zero page). Go's scavenger and glibc's free give memory back this way and count on it. A shared
       // page keeps its contents (it comes back from what backs it). The rest is advice.
       if (a[2] === 4) dropCode(a[0], a[1]);
-      if (a[2] === 4) for (let va = a[0]; va < a[0] + a[1]; va += PAGE) {
-        const pg = lx.pages.get(va >>> 12);
-        if (pg && !pg.phys) u8.fill(0, pg.frame, pg.frame + PAGE);
+      if (a[2] === 4) for (const p of lx.pagesIn(Math.floor(a[0] / PAGE), Math.ceil((a[0] + a[1]) / PAGE))) {
+        const pg = lx.pages.get(p);
+        if (!pg.phys) u8.fill(0, pg.frame, pg.frame + PAGE);
       }
       return 0;
     },
@@ -670,7 +676,9 @@ export function installLinux64(lx, machine, opts = {}) {
     217: (a) => call(220, a[0], a[1], a[2]),                                    // getdents64: struct linux_dirent64, the same
     218: (a) => call(258, a[0]),                                                // set_tid_address
     228: (a) => call(403, a[0], a[1]),                                          // clock_gettime: timespec64
+    229: (a) => { if (a[1]) wr(a[1], le(4, [0, 1, 0, 0])); return 0; },        // clock_getres: 1 ns, as Linux with high resolution timers
     230: (a) => call(407, a[0], a[1], a[2], a[3]),                              // clock_nanosleep
+    309: (a) => { for (const p of [a[0], a[1]]) if (p) wr(p, le(4, [0])); return 0; },   // getcpu: the one CPU, on the one node
     231: (a) => call(252, a[0]),                                                // exit_group
     257: (a) => call(295, a[0], a[1], a[2], a[3]),                             // openat
     258: (a) => call(296, a[0], a[1], a[2]),                                    // mkdirat
@@ -858,7 +866,7 @@ export function installLinux64(lx, machine, opts = {}) {
     lx.prepareSpace();
     // /proc/self/exe, as linux.js's load says it (execve then names the file it opened): Go finds GOROOT by it.
     const a0 = argv[0] || 'a.out';
-    lx.exe = a0.startsWith('/') ? a0 : lx.cwd.replace(/\/$/, '') + '/' + a0;
+    lx.exe = lx.resolve(a0) || a0;
     const { phdr, top } = mapImage(elf, h, bias);
     let start = h.entry + bias, base = 0;
     if (ih) {
@@ -957,8 +965,8 @@ export function installLinux64(lx, machine, opts = {}) {
     // a nil dereference and a division by zero into panics so. Blocked or default, the signal ends the process.
     const h = lx.sigHandlers[sig] || 0;
     if (h > 1 && !blocked(sig) && c === k.cpu) {
-      const addr = e instanceof PageFault ? e.addr ?? 0 : 0;
-      const code = e instanceof PageFault ? (addr >= 0 && addr < TWO32 && lx.phys(addr) >= 0 ? 2 : 1) : sig === 8 ? 1 : sig === 4 ? 2 : 0x80;
+      const addr = e instanceof PageFault ? e.addr ?? 0 : sig === 8 || sig === 4 ? c.rip : 0;   // si_addr: the data's, or the instruction's
+      const code = e instanceof PageFault ? (addr >= 0 && addr < TWO32 && (lx.phys(addr) >= 0 || lx.reservedAt(addr)) ? 2 : 1) : sig === 8 ? 1 : sig === 4 ? 2 : 0x80;
       sigFrame(c, sig, h, [code, addr]);
       return true;
     }

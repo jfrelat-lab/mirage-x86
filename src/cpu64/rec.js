@@ -113,10 +113,14 @@ function flagUse(op) {
 // instruction run). A call to a module function needs none.
 function finish(r, rip, n, b, until) {
   const cpu = r.cpu; cpu.rip = rip; cpu.instret += n;
-  if (b !== null && r.regionAt > 0 && until === -1) { if (++b.samples === r.traceAt && b.plain === null && b.parts.length === 1) r.trace(b); else if (b.samples === r.regionAt) r.region(b); }
+  if (b !== null && r.regionAt > 0 && until === -1) { b.used++; if (++b.samples === r.traceAt && b.plain === null && b.parts.length === 1) r.trace(b); else if (b.samples === r.regionAt) r.region(b); }
   return n;
 }
-const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, src: '', liveOut, pages, samples: 0, plain: null, parts: null });
+const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, size: 0, liveOut, pages, samples: 0, used: 0, plain: null, parts: null });
+// How much code is kept, in characters of source: a block has 2300 and takes some 8 KB of V8's code space, which is
+// 256 MB in Node. Full, V8 collects garbage without end: a JVM starting Tomcat got there with 27,000 blocks.
+const CODE_MAX = 40e6;
+const DEAD = newBlock(NaN, NaN, null, 0, null); DEAD.dead = true;
 
 // Cold code's ops that quick.js has no function for: REP MOVS/STOS a page at a time, as in a block, and the interpreter.
 const strStep = (cpu, op) => { strOp(cpu, op); };
@@ -141,15 +145,40 @@ export class Rec64 {
     this.seen = new Array(SLOTS).fill(newBlock(NaN, NaN, null, 0, null));   // blocks by slot(address); a dead one is looked up again
     this.seenCold = new Array(SLOTS).fill({ at: NaN, heat: 0, ops: null, gen: 0 });   // heat's; `at` is NaN once compiled
     this.pages = new Map();           // page -> blocks with an op in it
+    this.codeMax = opts.code ?? CODE_MAX;                  // what `size` may reach
+    this.size = 0;                    // the source of the live blocks' functions, in characters
     this.cur = null;                  // the running block
     this.stale = false;               // the running block was dropped by a store into its page
     this.n = 0;                       // instructions the last block function retired
-    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0, traces: 0 };
+    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0, traces: 0, aged: 0 };
     // linux64.js's LxMemory: generated code reads and writes aligned dwords through its TLB itself.
     this.fast = cpu.mem.i32 instanceof Int32Array && cpu.mem.tlb instanceof Int32Array && cpu.mem.tlbW instanceof Int32Array;
     if (!this.fast) this.regionAt = 0;
     const smc = cpu.smc.bind(cpu);
     cpu.smc = (a, n) => { smc(a, n); this.drop(a, n); };
+  }
+
+  /** A block no longer to be run: its function given back at once, whoever still holds the block (an exit, a page's list). */
+  kill(b) { if (b.dead) return; b.dead = true; b.fn = null; b.b0 = b.b1 = null; b.t0 = b.t1 = NaN; this.size -= b.size; }
+
+  /**
+   * Too much code: the blocks most often found running at a slice's end stay, to half of codeMax, the others are
+   * interpreted again, and each wait before they are compiled again is twice the last.
+   */
+  age() {
+    const all = [...this.blocks.values()].sort((x, y) => y.used - x.used), kept = [];
+    let size = 0;
+    for (const b of all) {
+      if ((size += b.size) <= this.codeMax / 2) { b.used >>= 1; kept.push(b); continue; }
+      this.kill(b); this.blocks.delete(b.start); this.stats.aged++;
+      const r = this.past.get(b.start);
+      if (r !== undefined) { this.past.delete(b.start); r.at = b.start; r.waits = Math.min(r.waits + 1, 8); r.heat = this.hot * (1 - 2 ** r.waits); this.heat.set(b.start, r); }
+    }
+    this.pages.clear(); this.parts.clear();
+    for (const b of kept) {
+      for (const p of b.pages) { const l = this.pages.get(p); if (l === undefined) this.pages.set(p, [b]); else l.push(b); }
+      for (const x of b.parts) if (!this.parts.has(x.start)) this.parts.set(x.start, x);
+    }
   }
 
   /** A store hit pages with decoded code: drop their blocks. Returns true if the running one went. */
@@ -160,7 +189,7 @@ export class Rec64 {
       if (list === undefined) continue;
       for (const b of list) {
         if (b.dead) continue;
-        b.dead = true; this.stats.dropped++;
+        this.kill(b); this.stats.dropped++;
         if (b.plain !== null) this.lost.set(b.start, (this.lost.get(b.start) ?? 0) + 1);
         if (this.blocks.get(b.start) === b) this.blocks.delete(b.start);
         if (b.parts !== null) for (const x of b.parts) if (this.parts.get(x.start) === x) this.parts.delete(x.start);
@@ -172,7 +201,7 @@ export class Rec64 {
   }
 
   /** Forget every block (cpu.flushCode's counterpart). */
-  reset() { for (const b of this.blocks.values()) b.dead = true; this.blocks.clear(); this.pages.clear(); this.heat.clear(); this.past.clear(); this.parts.clear(); for (let i = 0; i < SLOTS; i++) this.seenCold[i].at = NaN; }
+  reset() { for (const b of this.blocks.values()) this.kill(b); this.blocks.clear(); this.pages.clear(); this.heat.clear(); this.past.clear(); this.parts.clear(); for (let i = 0; i < SLOTS; i++) this.seenCold[i].at = NaN; }
 
   /** Run until RIP reaches `until` or about `max` instructions have retired (a block is not cut). */
   run(until, max = Infinity) {
@@ -213,6 +242,7 @@ export class Rec64 {
       // compiling it (gen, then V8's parse and first run of the new function) costs more than that.
       if (this.hot > 1) { const r = this.heat.get(rip); if (r === undefined || r.heat < this.hot) { this.cold = r; return null; } r.at = NaN; this.past.set(rip, r); }
       this.heat.delete(rip);
+      if (this.size > this.codeMax) this.age();
       b = this.compile(rip, until);
     }
     if (b !== null) this.seen[i] = b;
@@ -232,7 +262,7 @@ export class Rec64 {
     this.n = 0;
     for (;;) {
       if (r === undefined || r.at !== rip) r = this.heat.get(rip);
-      if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0 });
+      if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0, waits: 0 });
       else if (r.gen !== cpu.codeGen) { r.ops = []; r.whole = false; r.gen = cpu.codeGen; r.runs = r.taken = 0; }
       this.stats.interpBlocks++;
       if (r.whole && until === -1 && r.ops.length <= budget - n) {
@@ -322,13 +352,13 @@ export class Rec64 {
     }
     if (parts.length === 1) return;
     const b = newBlock(root.start, root.end, root.ops, root.liveOut, new Set(parts.flatMap((x) => [...x.pages])));
-    b.parts = parts; b.samples = root.samples; root.dead = true;
+    b.parts = parts; b.samples = root.samples; b.used = root.used;
     for (let i = 0; i < parts.length; i++) {
       const x = parts[i]; x.parts = b;                            // the block it is in
       if (i + 1 < parts.length) x.t0 = parts[i + 1].start;
       if (!this.parts.has(x.start)) this.parts.set(x.start, x);
     }
-    this.install(b, parts, true);
+    this.install(b, parts, true); this.kill(root);
     this.stats.traces++;
   }
   basicOf(b) { return newBlock(b.start, b.end, b.ops, b.liveOut, b.pages); }
@@ -350,11 +380,11 @@ export class Rec64 {
   /** Generate `b` from the blocks of `list` (itself, or a region's) and put it at its address. */
   install(b, list, trace = false) {
     const ops = list.length === 1 ? list[0].ops : list.flatMap((x) => x.ops), make = (src, ops, plain) => new Function('cpu', 'R', 'OPS', 'PLAIN', ...HELPER_NAMES, src)(this.cpu, this, ops, plain, ...HELPER_VALUES);
-    b.src = gen(list, this.fast, this.cpu.sys === true, trace);
+    const src = gen(list, this.fast, this.cpu.sys === true, trace); b.size = src.length; this.size += src.length;
     // With an `until`, the block alone: a region's root, a trace's first (made when first asked for).
     let one = null;
     const alone = b.plain !== null ? b.plain.fn : list.length === 1 ? null : (budget, until) => (one ?? (one = make(gen([list[0]], this.fast, this.cpu.sys === true), list[0].ops, null)))(budget, until);
-    b.fn = make(b.src, ops, alone);
+    b.fn = make(src, ops, alone);
     this.blocks.set(b.start, b);
     for (const p of b.pages) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
   }
@@ -397,8 +427,8 @@ export class Rec64 {
       put(a === undefined ? left.values().next().value : found.get(a));
     }
     const r = newBlock(root.start, root.end, root.ops, root.liveOut, new Set(list.flatMap((b) => [...b.pages])));
-    r.plain = root; r.parts = root.parts; root.dead = true;
-    this.install(r, list);
+    r.plain = root; r.parts = root.parts; r.used = root.used;
+    this.install(r, list); this.kill(root); r.plain = DEAD;
     this.stats.regions++;
   }
 

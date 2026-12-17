@@ -325,6 +325,8 @@
 {"n":"SUBPD inf-inf, 1-1 (+0)","regs":{},"xmm":{"0":"fff80000000000000000000000000000"},"flags":0,"mem":[],"stack":[]},
 {"n":"MULPS 0*inf, denormal*2^23","regs":{},"xmm":{"0":"0000000000800000ffc0000000000002"},"flags":0,"mem":[],"stack":[]},
 {"n":"SQRTSD -1, SQRTPD -0 and a denormal","regs":{},"xmm":{"0":"0000000000000000fff8000000000000","2":"80000000000000001e60000000000000"},"flags":0,"mem":[],"stack":[]},
+{"n":"RCPPS of 3, -0, inf, NaN; RSQRTPS of 2, -1, 0, 1e-30","regs":{},"xmm":{"0":"7fe0000100000000ff8000003eaaaaab","2":"58635fa97f800000ffc000003f3504f3"},"flags":0,"mem":[],"stack":[]},
+{"n":"RCPSS of 7, RSQRTSS of 5","regs":{},"xmm":{"0":"0000000100000002000000033e124925","2":"0000000500000006000000073ee4f92e"},"flags":0,"mem":[],"stack":[]},
 {"n":"SQRTSS of 2 (rounding)","regs":{},"xmm":{"0":"0000000000000000000000003fb504f3"},"flags":0,"mem":[],"stack":[]},
 {"n":"MINSS NaN gives the source; +0,-0 gives the source","regs":{},"xmm":{"0":"0000000000000000000000003f800000","2":"00000000000000000000000080000000"},"flags":0,"mem":[],"stack":[]},
 {"n":"MAXPD NaN in the second operand gives it","regs":{},"xmm":{"0":"7ff40000000000003ff0000000000000"},"flags":0,"mem":[],"stack":[]},

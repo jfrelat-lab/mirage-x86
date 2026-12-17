@@ -140,7 +140,7 @@ export function addMem(x, L) {
   };
   const cmp = (a, b) => { for (let i = 0; ; i++) { const p = i < a.length ? a.charCodeAt(i) : 0, q = i < b.length ? b.charCodeAt(i) : 0; if (p !== q || !p) return p - q; } };
   const low = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-  const strchr = (A) => { const a = A.p(0), c = A.i(1) & 0xff, s = S(a); if (!c) return a + s.length; const i = s.indexOf(String.fromCharCode(c)); return i < 0 ? 0 : a + i; };
+  const strchr = (A) => { const a = A.p(0), c = A.i(1) & 0xff; return c ? Math.max(0, x.strchr(a, c)) : a + x.strlen(a); };
   const strrchr = (A) => { const a = A.p(0), c = A.i(1) & 0xff, s = S(a); if (!c) return a + s.length; const i = s.lastIndexOf(String.fromCharCode(c)); return i < 0 ? 0 : a + i; };
   const span = (s, set, inSet) => { let i = 0; while (i < s.length && set.includes(s[i]) === inSet) i++; return i; };
   const dup = (s) => { const a = malloc(s.length + 1); if (a) put(a, s); return a; };

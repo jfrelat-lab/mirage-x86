@@ -97,5 +97,13 @@
   "stdout": "rounding: f567f616 7d201e5e  -0 2232 -2223 -1 652 441\nints: b19732a3 8cfbcefa 4a782808  2022180243 470465741 -59\nwiden: c320e208 cdb10ed4  74790 9673800990\nselects: 05c1a033 05748991  427.429 102\nswaps: 0923a8f7 f53d4962  3099a979\npacks: 64528eac\neq64: 0\ndot: 0x1.82e602p+17\nhsum: -276068968682046208\nany_zero: 0 1\n",
   "status": 0,
   "stdoutFrom": "macOS under Rosetta 2"
+ },
+ "bench": {
+  "argv": [
+   "./bench"
+  ],
+  "stdout": "up\n85590.201096 35723 4294951599 72e7bc7ad2023d95 33 11185 65521\n",
+  "status": 0,
+  "stdoutFrom": "macOS under Rosetta 2"
  }
 }

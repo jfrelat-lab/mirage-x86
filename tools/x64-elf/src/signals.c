@@ -1,6 +1,8 @@
 /* signals.c -- handlers (with the registers they must not disturb), SA_SIGINFO, a blocked signal,
  * a signal's default ending a child, fork, wait4 statuses, a pipe between two processes. */
+#define _GNU_SOURCE
 #include <signal.h>
+#include <ucontext.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -12,6 +14,9 @@ static volatile double fp = 1.5;
 /* Clears XMM7: the interrupted code's must come back. */
 static void on_usr1(int s) { got += s; fp = fp * 3.0 + got; __asm__ volatile ("pxor %%xmm7, %%xmm7" ::: "xmm7"); }
 static void on_info(int s, siginfo_t *si, void *uc) { info_ok = si->si_signo == s && uc != 0; }
+
+static volatile int code; static void *volatile where;
+static void on_fault(int s, siginfo_t *si, void *uc) { (void)s; code = si->si_code; where = si->si_addr; ((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP] += 2; }
 
 int main(void) {
   struct sigaction sa;
@@ -36,6 +41,14 @@ int main(void) {
   sigaction(SIGUSR2, &sa, 0);
   raise(SIGUSR2);
   printf("siginfo: %d\n", info_ok);
+
+  /* #UD and #DE: si_addr is the instruction's (si_code not printed for #UD: ILL_ILLOPN in Linux, ILL_ILLOPC in Rosetta). CLFLUSH is a program's to use. */
+  memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_fault; sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGILL, &sa, 0); sigaction(SIGFPE, &sa, 0);
+  extern char ud_at[], de_at[];
+  __asm__ volatile ("ud_at: ud2\n\tnop" ::: "memory"); printf("SIGILL: at it %d\n", where == (void *)ud_at);
+  int q = 5; __asm__ volatile ("xor %%ecx, %%ecx\n\tcltd\n\tde_at: idivl %%ecx" : "+a"(q) :: "ecx", "edx", "memory"); printf("SIGFPE: code %d, at it %d\n", code, where == (void *)de_at);
+  __asm__ volatile ("clflush %0" :: "m"(q)); printf("clflush: %d\n", q);
 
   sigset_t m; sigemptyset(&m); sigaddset(&m, SIGUSR1);
   sigprocmask(SIG_BLOCK, &m, 0);

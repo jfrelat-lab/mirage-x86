@@ -94,6 +94,13 @@ export function sqrt64(cpu, dn, sn) {
   const r = Math.sqrt(cpu.xf64[sn]);
   if (r !== r) { x[2 * dn] = 0; x[2 * dn + 1] = QNAN64H; } else cpu.xf64[dn] = r;
 }
+/** RSQRT (52) and RCP (53), singles only: as QEMU and src/sse.js, the exact value rounded, within the 1.5 * 2^-12 allowed. */
+function approx32(cpu, root, di, si) {
+  const x = cpu.x32, b = x[si], v = cpu.xf32[si];
+  if (nan32(b)) { x[di] = b | 0x400000; return; }
+  const r = Math.fround(1 / (root ? Math.fround(Math.sqrt(v)) : v));
+  if (r !== r) x[di] = QNAN32; else cpu.xf32[di] = r;
+}
 /** MIN/MAX: the destination only when strictly less (greater); NaN or equal zeros give the source. */
 function minmax32(cpu, max, di, si) { const f = cpu.xf32, p = f[di], q = f[si]; if (!(max ? p > q : p < q)) cpu.x32[di] = cpu.x32[si]; }
 function minmax64(cpu, max, dn, sn) {
@@ -114,6 +121,7 @@ function pred(k, p, q) {
 }
 /** The arithmetic family 51/58-5F on one lane: single (dbl false, indexes into x32) or double. */
 function lane(cpu, b, dbl, d, s) {
+  if (b === 0x52 || b === 0x53) return approx32(cpu, b === 0x52, d, s);
   if (b === 0x51) return dbl ? sqrt64(cpu, d, s) : sqrt32(cpu, d, s);
   if (b === 0x5d || b === 0x5f) return dbl ? minmax64(cpu, b === 0x5f, d, s) : minmax32(cpu, b === 0x5f, d, s);
   return dbl ? arith64(cpu, b - 0x58, d, s) : arith32(cpu, b - 0x58, d, s);
@@ -462,7 +470,7 @@ export function execSSE(cpu, op) {
     }
   }
   // -------- float arithmetic: 51, 58-5F --------
-  if (b === 0x51 || (b >= 0x58 && b <= 0x5f && b !== 0x5a && b !== 0x5b)) {
+  if ((b >= 0x51 && b <= 0x53) || (b >= 0x58 && b <= 0x5f && b !== 0x5a && b !== 0x5b)) {
     const s = src(cpu, op);
     if (pf === 0) for (let i = 0; i < 4; i++) lane(cpu, b, false, d * 4 + i, s * 4 + i);
     else if (pf === 1) for (let i = 0; i < 2; i++) lane(cpu, b, true, d * 2 + i, s * 2 + i);
