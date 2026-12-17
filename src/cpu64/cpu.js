@@ -539,8 +539,13 @@ export class CPU64 {
       case K.RDTSC: { const t = this.tsc(); this.rl[0] = t | 0; this.rl[2] = Math.floor(t / TWO32) | 0; this.rh[0] = this.rh[2] = 0; break; }
       case K.CMPXCHG8B: this.cmpxchg8b(op); break;
       case K.HLT: throw new CpuFault(13, op.addr, 'HLT in user mode');
-      case K.SYSX:                                           // a system instruction is #UD here, but CLFLUSH: it reads the byte, no more
-        if (op.sub === SYS.CLFLUSH) { this.mem.r8(this.ea(op)); break; }
+      case K.SYSX:                                           // a system instruction is #UD here, but two:
+        if (op.sub === SYS.CLFLUSH) { this.mem.r8(this.ea(op)); break; }   // it reads the byte, no more
+        if (op.sub === SYS.MOV_SR_R && op.reg < 6) {                       // Linux's selectors: CS 33h, SS 2Bh, the others 0
+          const v = op.reg === 1 ? 0x33 : op.reg === 2 ? 0x2b : 0;
+          if (op.mem) this.wr(this.ea(op), 16, v, 0); else this.setReg(op.rm, op.sz, v, 0);
+          break;
+        }
         throw new CpuFault(6, op.addr);
       default: throw new CpuFault(6, op.addr);
     }

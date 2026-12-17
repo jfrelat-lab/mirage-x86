@@ -34,5 +34,9 @@
  "mac c": {
   "out": "up\n85590.201096 35723 4294951599 72e7bc7ad2023d95 33 11185 65521\n",
   "from": "this Mac, the same binary"
+ },
+ "dotnet": {
+  "out": "up\n18194 997 10858 335 14112.344805 BB630705B74853F48CE3B916EA83FC6CEF41AFA59B4CC8FDBBDA5EE51A911CF6\n",
+  "from": "docker run mirage-bench-dotnet (linux/amd64)"
  }
 }

@@ -1,4 +1,5 @@
 // files: write, read back, lseek, stat, rename, unlink, a directory listing.
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
@@ -22,6 +23,11 @@ int main(void) {
   f = fopen("t.txt", "a"); fprintf(f, "%d\n", 42); fclose(f);
   fd = open("t.txt", O_RDONLY); fstat(fd, &st); printf("fstat size %lld\n", (long long)st.st_size);
   printf("lseek end %lld\n", (long long)lseek(fd, 0, SEEK_END)); close(fd);
+  fd = open("t.txt", O_RDWR); char b[8] = "";
+  printf("fallocate %d", fallocate(fd, 0, 10, 90)); fstat(fd, &st); printf(" size %lld", (long long)st.st_size);
+  printf(", room %d", fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 5000)); fstat(fd, &st); printf(" size %lld", (long long)st.st_size);
+  printf(", hole %d", fallocate(fd, FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE, 2, 3)); pread(fd, b, 7, 0); printf(" %c%c%d%d%d%c", b[0], b[1], b[2], b[3], b[4], b[5]);
+  printf(", nothing %d %d\n", fallocate(fd, 0, 0, 0), errno); close(fd);
   mkdir("d", 0755); rename("t.txt", "d/u.txt");
   DIR *dp = opendir("d"); struct dirent *e; while ((e = readdir(dp))) if (e->d_name[0] != '.') printf("entry %s\n", e->d_name); closedir(dp);
   int r = stat("t.txt", &st); printf("stat old: %d errno %d\n", r, errno);

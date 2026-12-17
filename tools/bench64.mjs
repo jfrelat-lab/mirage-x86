@@ -7,13 +7,13 @@
 //   node tools/bench64.mjs --capture       # re-record what the programs print, with `docker run` (Docker)
 //
 // What tunes the recompiler for one interpreter may slow another, so each case is another runtime: a shell, Perl,
-// Python, Ruby, PHP, Node, Go, Rust, and C on macOS. Each is timed in two parts: until the program prints its first line (cold code: the
+// Python, Ruby, PHP, Node, Go, Rust, .NET, and C on macOS. Each is timed in two parts: until the program prints its first line (cold code: the
 // loader, the runtime's start) and from there on (its work, hot code). The two sides alternate, one run at a time and
 // each in a process of its own (one machine per process), so that a warming laptop slows both alike.
 //
 // The programs are written here. The images are read where they already are and nothing is fetched: the local Docker's
 // (linux/amd64), or a Docker Hub image OASIS has in ~/.cache/oasis. A case without its image is skipped, and said so.
-// Rust's programs are Ubuntu's coreutils (uutils), in Tomcat's image. The C program is ours, a macOS binary committed
+// Rust's programs are Ubuntu's coreutils (uutils), in Tomcat's image. .NET's is built here, by tools/bench64-dotnet/Dockerfile. The C program is ours, a macOS binary committed
 // with test-macos.mjs's (tools/macos/src/bench.c, on src/macos's libSystem), recorded by this Mac running it.
 // What a program prints must be what Docker printed (tools/bench64.json), on both sides.
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'fs';
@@ -66,6 +66,7 @@ console.log(p.x, u.length, t.length, t.replace(/(\\d)\\1/g, '<$1>').length, u.re
   { n: 'go', image: 'golang:1.25-bookworm', argv: ['/bin/bash', '-c', 'echo up; gofmt -l /usr/local/go/src/fmt; gofmt /usr/local/go/src/fmt/print.go | sha256sum'] },
   { n: 'rust', image: 'tomcat:11-jre21', argv: ['/bin/bash', '-c', `echo up; export LC_ALL=C; seq 1 40000 | sort -r | sha256sum; seq 1 40000 | sort -n | wc; seq 1 3000 | shuf --random-source=/bin/true | sort -R --random-source=/bin/true | md5sum
 for i in 1 2 3; do seq 99990 100100 | factor | tr ' ' '\\n' | sort | uniq -c | sort -rn | head -3; done; head -c 300000 /dev/zero | base64 | cksum`] },
+  { n: 'dotnet', image: 'mirage-bench-dotnet', argv: ['/usr/bin/dotnet', '/app/bench.dll'] },
   { n: 'mac c', mac: 'tools/macos/bin/bench', argv: ['./bench'] },
 ];
 
@@ -134,13 +135,15 @@ try {
   console.log(`${'seconds'.padEnd(8)}${'start'.padStart(8)}${ref.slice(0, 7).padStart(9)}${''.padStart(8)}${'work'.padStart(8)}${ref.slice(0, 7).padStart(9)}`);
   for (const c of active) {
     if (layerOf(c) === null) { console.log(`${c.n.padEnd(8)}  skipped: ${c.mac ?? c.image.docker ?? c.image} is not on this machine`); continue; }
-    const now = { start: Infinity, work: Infinity }, was = { start: Infinity, work: Infinity }; let why = '';
+    const now = { start: Infinity, work: Infinity }, was = { start: Infinity, work: Infinity }; let why = '', first = false;
     for (let i = 0; i < runs; i++) for (const side of i & 1 ? [now, was] : [was, now]) {
       const r = run(c, side === now ? ROOT : base);
+      if (side === was && typeof expected[c.n] === 'object' && r.out !== expected[c.n].out) { first = true; continue; }   // what the commit cannot run is news, not a failure
       if (r.status !== 0 || r.out !== (expected[c.n] ? expected[c.n].out : r.out)) why = `${side === now ? 'the working tree' : ref}: status ${r.status}, printed ${JSON.stringify(r.out.slice(0, 200))}`;
       side.start = Math.min(side.start, r.start); side.work = Math.min(side.work, r.work); side.instr = r.instr;
     }
     if (why) { bad++; console.log(`${c.n.padEnd(8)}  WRONG ${why}`); continue; }
+    if (first) { console.log(`${c.n.padEnd(8)}${now.start.toFixed(2).padStart(8)}${'-'.padStart(9)}${now.work.toFixed(2).padStart(16)}${'-'.padStart(9)}${''.padStart(8)}   ${now.instr} M instructions (${ref} does not run it)`); continue; }
     const cols = ['start', 'work'].map((k) => {
       const q = now[k] / was[k]; ratios.push(q); if (q > ONE) bad++;
       return `${now[k].toFixed(2).padStart(8)}${was[k].toFixed(2).padStart(9)}${((q - 1) * 100).toFixed(0).padStart(6)}%${q > ONE ? '!' : ' '}`;

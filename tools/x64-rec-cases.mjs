@@ -18,6 +18,7 @@ export const REC_CASES = [
   { n: 'CPUID leaf 1: family 6, FPU TSC CX8 CMOV CLFSH MMX FXSR SSE SSE2; SSE3 SSSE3 SSE4.1', code: [0x0f, 0xa2], regs: { [RAX]: [1, 9] }, wants: [[RAX, 0x600, 0], [2, 0x07888111, 0], [3, 0x800, 0], [RCX, 0x80201, 0]] },
   { n: 'CPUID leaf 7: zeros (no SHA-NI)', code: [0x0f, 0xa2], regs: { [RAX]: 7, [RCX]: 0, 3: -1 }, wants: [[3, 0, 0], [RAX, 0, 0]] },
   { n: 'CPUID 80000001h: LM and SYSCALL', code: [0x0f, 0xa2], regs: { [RAX]: [0x80000001 | 0, 3] }, wants: [[2, 0x20000800, 0], [RAX, 0, 0]] },
+  { n: 'MOV EAX,CS; MOV RDX,SS; MOV CX,DS: Linux\'s selectors', code: [0x8c, 0xc8, 0x48, 0x8c, 0xd2, 0x66, 0x8c, 0xd9], regs: { [RAX]: [-1, -1], 2: [-1, -1], [RCX]: [0x12345678, 9] }, wants: [[RAX, 0x33, 0], [2, 0x2b, 0], [RCX, 0x12340000, 9]] },
   // RDTSC (glibc's ld.so reads it first thing): the retired count as of the run's start, 0 here, zero-extended.
   { n: 'RDTSC: EDX:EAX the retired count at the run\'s start', code: [0x90, 0x0f, 0x31], regs: { [RAX]: [5, 5], 2: [5, 5] }, wants: [[RAX, 0, 0], [2, 0, 0]] },
   { n: 'REP STOSQ over three pages, eight different bytes', code: [0xf3, 0x48, 0xab], regs: { [RDI]: D + 0x10, [RCX]: 1500, [RAX]: MIXP } },

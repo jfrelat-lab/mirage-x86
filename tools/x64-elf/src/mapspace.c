@@ -2,11 +2,13 @@
  * the program's touched -- mmap's addresses went ever upwards, over the stack. And MAP_FIXED_NOREPLACE. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #define N 96
 static sigjmp_buf back; static void *volatile where;
@@ -64,5 +66,14 @@ int main(void) {
   printf("cut: %d, %d\n", mremap(v, 8 << 20, 4096, 0) == v, v[0]);
   void *again = mmap(v + 4096, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
   printf("what was cut is free: %d\n", again == v + 4096);
+
+  /* Where the program would like it (.NET: its code near its library): there when that is free, elsewhere when not. */
+  unsigned char *at = mmap(0, 1 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  munmap(at + 65536, 65536);
+  void *in = mmap(at + 65536, 65536, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *out = mmap(at, 65536, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  printf("liked: %d, taken: %d\n", in == at + 65536, out != MAP_FAILED && out != at);
+  cpu_set_t one, none; CPU_ZERO(&one); CPU_ZERO(&none); CPU_SET(0, &one);
+  printf("on the first processor: %d, on none: %d", sched_setaffinity(0, sizeof one, &one), sched_setaffinity(0, sizeof none, &none)); printf(" %d\n", errno);
+  struct stat st; printf("/proc/self: %d, its fd: %d\n", lstat("/proc/self", &st), lstat("/proc/self/fd", &st));
   return 0;
 }

@@ -44,7 +44,7 @@ const ENV = ['PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/root', 'MIRAGE_TEST=yes
  * The programs and how they are run. `hw`: where the oracle is wrong, [what it printed, what silicon
  * prints] and the evidence (`hwWhy`); the gate fails if the oracle's output no longer has it.
  */
-const THREADS = ['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex'];
+const THREADS = ['thr_join', 'thr_cond', 'thr_atomic', 'thr_tls', 'thr_cancel', 'thr_signal', 'thr_futex', 'thr_spawn'];
 // glibc (below): x64-dyn's two, x64-elf's static programs built again against glibc, x64-glibc/src's own.
 const GLIBC_FROM_ELF = ['args', 'floats', 'malloc', 'files', 'sort', 'sha256', 'jmp', 'signals', 'clock', 'auxv', 'mapcode'];
 const GLIBC_PROGS = ['hello', 'dl', ...GLIBC_FROM_ELF, 'stdio', 'strings', 'locale', 'spawn', 'libm', 'faults', 'waitid', 'epoll', 'mman'];
@@ -107,6 +107,7 @@ const CASES = [
   { name: 'malloc' },
   { name: 'files' },
   { name: 'hop' },
+  { name: 'events' },
   { name: 'mapspace', untraced: true },   // 96 times the same three calls
   { name: 'maplock', untraced: true },   // two processes whose calls interleave
   { name: 'sort' },
@@ -120,7 +121,7 @@ const CASES = [
   // joins. `untraced`: their system calls interleave where a quantum ends, which is an instruction for the
   // interpreter and a block for the recompiler, so the sequence is not the same on both engines and is not
   // locked (the lockstep runs them with the same switches on both).
-  ...THREADS.map((name) => ({ name, untraced: true })),
+  ...THREADS.map((name) => ({ name, untraced: true, self: name === 'thr_spawn' })),
   // Dynamic (stage 7): tools/x64-dyn, built without -static. PT_INTERP names musl's ld.so,
   // /lib/ld-musl-x86_64.so.1 (musl 1.2.6, MIT; its libc too), copied from the image into x64-dyn/lib.
   // The container runs each with every file of x64-dyn/bin beside it, as MIRAGE does (dl opens plug.so).
@@ -163,7 +164,7 @@ const filesOf = (c) => {
   if (c.go) return new Map([[fileOf(c), bytes(join(GO, 'bin', fileOf(c)))]]);
   if (c.glibc) return new Map([...walk(ROOT).map(([p, f]) => [p, bytes(f)]), ...readdirSync(join(GLIBC, 'bin')).map((f) => [f, bytes(join(GLIBC, 'bin', f))])]);
   if (c.dyn) return new Map([[LDSO, bytes(join(DYN, 'lib', 'ld-musl-x86_64.so.1'))], ...readdirSync(join(DYN, 'bin')).map((f) => [f, bytes(join(DYN, 'bin', f))])]);
-  return new Map();
+  return new Map(c.self ? [[fileOf(c), elfOf(c)]] : []);                    // one that starts itself
 };
 const flag = (f) => process.argv.includes(f);
 const only = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7);   // a name prefix: those cases alone

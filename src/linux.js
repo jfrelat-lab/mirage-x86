@@ -807,7 +807,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }
     if (lx.pid !== lx.rootPid && lx.procs.length) {                      // not the first process: another runs
       const pid = lx.tgid ?? lx.pid, ppid = lx.ppid, code = signal ? signal & 0x7f : (status & 0xff) << 8;
-      closeAll();
+      const had = watchers.size ? [...new Set(fds)] : []; closeAll(); had.forEach(letGo);
       releasePages(lx.pages);
       const parent = lx.procs.find((q) => q.pid === ppid);
       (parent ? parent.zombies : lx.orphans).set(pid, code);
@@ -1046,7 +1046,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (pg.phys || shareVm) { pages.set(vpn, shareVm ? { ...pg, phys: true, file: undefined } : { ...pg }); if (pg.file && !shareVm) pg.file.refs++; continue; }
       const f = allocFrame();
       mem.u8.copyWithin(f, pg.frame, pg.frame + PAGE);
-      pages.set(vpn, { frame: f, write: pg.write });
+      pages.set(vpn, { frame: f, write: pg.write, none: pg.none });
     }
     releasePages(lx.pages, false);
     lx.procs.push(parent);
@@ -1072,10 +1072,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    */
   const VFORK_WAIT = 0x7f00, vforkOf = new Map(), vforkDone = new Set();   // no system call: a CLONE_VFORK parent's wait; parent -> child; children that have execve'd
   const cloneProcess = (flags, sp, ctid) => {
-    const r = fork(flags, ctid);
+    const caller = lx.pid, r = fork(flags, ctid);                         // a thread's own id: the child's ppid is its process's
     if (r !== 0) return r;
     if (sp) cpu.reg[4] = sp >>> 0;
-    const parent = (flags & 0x4000) && lx.procs.find((q) => q.pid === lx.ppid);
+    const parent = (flags & 0x4000) && lx.procs.find((q) => q.pid === caller);
     if (parent) { vforkOf.set(parent.pid, lx.pid); parent.eip -= 2; parent.reg[0] = VFORK_WAIT; }
     return 0;
   };
@@ -1209,7 +1209,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     releasePages(lx.pages);
     lx.pages = new Map(); lx.sigHandlers = lx.sigHandlers.map((h) => (h === 1 ? 1 : 0)); lx.sigInfo = []; lx.fpuFrames = new Map();
     lx.ptimers = new Map();                                               // POSIX timers end at exec; the alarm does not
-    for (const fd of lx.cloexec) delete fds[fd];                          // close-on-exec
+    for (const fd of lx.cloexec) { const was = fds[fd]; delete fds[fd]; letGo(was); }   // close-on-exec
     lx.cloexec.clear();
     const io = mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1);   // ioperm survives execve
     lx.load(bytes, argv, envp);
@@ -1381,6 +1381,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     loadavg: () => `0.00 0.00 0.00 1/1 ${lx.pid}\n`,
   };
   fs.set('/proc', { dir: true, mtime: 0 });
+  for (const d of ['/proc/self', '/proc/self/fd']) fs.set(d, { dir: true, mtime: 0 });   // musl's realpath reads each name on the way to /proc/self/exe
   for (const k of Object.keys(procGen)) fs.set('/proc/' + k, { data: new Uint8Array(0), size: 0, mtime: 0, mode: 0o444, gen: procGen[k] });
   // A mouse on the first serial port, as SVGAlib assumes one ("Microsoft mouse" on /dev/mouse): it
   // takes the line settings and has nothing to say until lx.mouseIn holds its 3-byte packets.
@@ -1739,9 +1740,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     mapRange(at, at + size, true); cpu.setCR3(cpu.cr3);
     return at;
   };
-  lx.addFile = (path, bytes) => { const p = norm(path, '/'); mkdirs(parent(p)); fs.set(p, { data: Uint8Array.from(bytes), size: bytes.length, mtime: lx.now() }); gone.delete(p); };
+  lx.addFile = (path, bytes) => { const p = norm(path, '/'), old = watchers.size && getNode(p); mkdirs(parent(p)); fs.set(p, { data: Uint8Array.from(bytes), size: bytes.length, mtime: lx.now() }); gone.delete(p); if (watchers.size) { tell(p, old ? IN.MODIFY : IN.CREATE); tell(p, IN.CLOSE_WRITE); } };
   /** A file removed from outside (a page's editor, src/live.js), as unlink would. */
-  lx.removeFile = (path) => { const p = norm(path, '/'); const n = fs.get(p); if (!n || n.dir) return false; fs.delete(p); gone.add(p); return true; };
+  lx.removeFile = (path) => { const p = norm(path, '/'); const n = fs.get(p); if (!n || n.dir) return false; fs.delete(p); gone.add(p); n.nlink = (n.nlink ?? 1) - 1; tellGone(p, n); return true; };
   lx.readFile = (path) => { const r = resolve(path, '/'), n = r && getNode(r); return n && !n.dir && n.link === undefined ? (dataOf(n), sharedIn(n), n.data.subarray(0, n.size)) : null; };
   lx.mkdir = (path) => mkdirs(norm(path, '/'));
   /** The user's name, on uid 0 (everything runs as root here): first in /etc/passwd, so getpwuid(0)
@@ -1850,6 +1851,63 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }
     return r;
   };
+  /*
+   * inotify: what the calls here and the host (lx.addFile, a page's editor) do to the files a program watches -- made,
+   * written, closed, renamed, removed, their mode or times set -- as Linux words it. Reads (IN_ACCESS) are not told.
+   * A watch is the file's (its node), whatever its name becomes; nothing is done while nobody watches.
+   */
+  const IN = { MODIFY: 2, ATTRIB: 4, CLOSE_WRITE: 8, CLOSE_NOWRITE: 16, OPEN: 32, MOVED_FROM: 64, MOVED_TO: 128, CREATE: 256, DELETE: 512, DELETE_SELF: 1024, MOVE_SELF: 2048, IGNORED: 0x8000, ISDIR: 0x40000000, ONESHOT: 0x80000000 };
+  const watchers = new Set(); let cookies = 0;
+  const SELF = IN.DELETE_SELF | IN.MOVE_SELF, NAMED = IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO;   // the watched file's own; its directory's alone
+  const tell = (path, what, dir = false, cookie = 0, node = getNode(path)) => {
+    if (!watchers.size) return;
+    const name = path && path.slice(path.lastIndexOf('/') + 1);
+    if (path && !(what & SELF)) tellNode(getNode(parent(path)), what, dir, cookie, name);      // the directory first, as Linux does
+    if (!(what & NAMED)) tellNode(node, what, dir, cookie, '');
+  };
+  const tellNode = (node, what, dir = false, cookie = 0, name = '') => {
+    if (node) for (const w of watchers) for (const [wd, x] of w.watches) {
+      const mask = what & x.mask;
+      if (x.node !== node || !mask) continue;
+      const e = { wd, mask: mask | (dir ? IN.ISDIR : 0), cookie, name }, last = w.q[w.q.length - 1];
+      if (!last || last.wd !== e.wd || last.mask !== e.mask || last.cookie !== e.cookie || last.name !== e.name) { if (w.q.length < 16384) w.q.push(e); }   // twice the same is told once
+      if (x.mask & IN.ONESHOT) unwatch(w, wd);
+    }
+  };
+  const unwatch = (w, wd) => { w.watches.delete(wd); w.q.push({ wd, mask: IN.IGNORED, cookie: 0, name: '' }); };
+  /** A file with no name left: told, and its watches end. */
+  const tellEnd = (node) => {
+    tellNode(node, IN.DELETE_SELF);
+    for (const w of watchers) for (const [wd, x] of w.watches) if (x.node === node) unwatch(w, wd);
+  };
+  /** The name `path` is no more, of `node`: the file goes with its last one. */
+  const tellGone = (path, node) => {
+    if (!watchers.size) return;
+    if (!node.dir) tellNode(node, IN.ATTRIB);
+    if (node.dir || !node.nlink) tellEnd(node);
+    tell(path, IN.DELETE, !!node.dir);
+  };
+  /** A descriptor let go of `f`: told when it was the last, in any process; a watcher nobody holds is forgotten. */
+  const letGo = (f) => {
+    if (!watchers.size || !f || !(f.ino || (f.node && f.path))) return;
+    const me = lx.tgid ?? lx.pid;
+    if (fds.includes(f) || lx.procs.some((q) => (q.tgid ?? q.pid) !== me && q.fds.includes(f))) return;
+    if (f.ino) watchers.delete(f.ino); else tell(f.path, f.flags & 3 ? IN.CLOSE_WRITE : IN.CLOSE_NOWRITE, !!f.node.dir, 0, f.node);
+  };
+  const inotifyRead = (f, buf, n) => {
+    const q = f.ino.q, bytes = [];
+    if (!q.length) return f.flags & 0x800 ? -E.EAGAIN : BLOCK;
+    while (q.length) {
+      const e = q[0], name = e.name ? new TextEncoder().encode(e.name) : [], len = e.name ? Math.ceil((name.length + 1) / 16) * 16 : 0;
+      if (bytes.length + 16 + len > n) break;
+      const b = new Uint8Array(16 + len), d = new DataView(b.buffer);
+      d.setInt32(0, e.wd, true); d.setUint32(4, e.mask >>> 0, true); d.setUint32(8, e.cookie, true); d.setUint32(12, len, true); b.set(name, 16);
+      bytes.push(...b); q.shift();
+    }
+    if (!bytes.length) return -E.EINVAL;                                    // no room for one
+    wrBytes(buf, Uint8Array.from(bytes)); return bytes.length;
+  };
+  const inotifyOf = (fd) => { const f = fdOf(fd); if (!f.ino) throw E.EINVAL; return f.ino; };
   /** truncate: the file cut, or zeros to its new end. */
   const setLength = (node, n) => {
     if (node.dir) return -E.EISDIR;
@@ -2069,7 +2127,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (f.flags & 0x400) f.pos = f.node.size;                               // O_APPEND
     grow(f.node, f.pos + bytes.length);
     f.node.data.set(bytes, f.pos); sharedOut(f.node, f.pos, f.pos + bytes.length); f.pos += bytes.length;
-    f.node.size = Math.max(f.node.size, f.pos); f.node.mtime = lx.now();
+    f.node.size = Math.max(f.node.size, f.pos); f.node.mtime = lx.now(); tell(f.path, IN.MODIFY, false, 0, f.node);
     return bytes.length;
   };
   const doRead = (fd, buf, n, at) => {
@@ -2097,6 +2155,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       const v = e.sem ? 1 : e.count; e.count -= v;
       wr32(buf, v % 4294967296); wr32(buf + 4, Math.floor(v / 4294967296)); return 8;
     }
+    if (f.ino) return inotifyRead(f, buf, n);
     if (f.hp) return hostRead(f, buf, n);
     if (f.sk) { const r = sockRead(f, n); if (typeof r !== 'object') return r; wrBytes(buf, r); return r.length; }
     // A pipe: what its writer left. Its writer has run to its end already (one process at a time), so an
@@ -2168,13 +2227,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (!dir) return -E.ENOENT;
       if (!dir.dir) return -E.ENOTDIR;
       // The mode asked for, less the umask: ld creates its output 0777 and the program is executable.
-      node = { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: (mode & ~lx.umask) & 0o7777 }; fs.set(p, node); gone.delete(p);   // made again: no longer a removal
+      node = { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: (mode & ~lx.umask) & 0o7777 }; fs.set(p, node); gone.delete(p); tell(p, IN.CREATE);   // made again: no longer a removal
     }
     if (node.dir && (flags & 3)) return -E.EISDIR;
     if (node.gen) { node.data = new TextEncoder().encode(node.gen()); node.size = node.data.length; }
     if (!node.dir && !node.dev) dataOf(node);
     if ((flags & 0x10000) && !node.dir) return -E.ENOTDIR;                  // O_DIRECTORY
-    if ((flags & 0x200) && !node.dir && (flags & 3)) { node.size = 0; sharedCut(node, 0); node.mtime = lx.now(); }   // O_TRUNC
+    let cut = false;
+    if ((flags & 0x200) && !node.dir && (flags & 3)) { cut = node.size > 0; node.size = 0; sharedCut(node, 0); node.mtime = lx.now(); }   // O_TRUNC
+    tell(p, IN.OPEN, !!node.dir); if (cut) tell(p, IN.MODIFY);
     const f = { node, path: p, pos: 0, flags };
     // /dev/tty is the process's controlling terminal: a pty's slave, or the console. An interactive
     // shell opens it to ask whose turn the terminal is (tcgetpgrp): under xterm it asked the console.
@@ -2212,7 +2273,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const type = node.sock || node.sk ? 0o140000 : isPipe ? 0o010000 : node.dev ? 0o020000 : node.dir ? 0o040000 : node.link !== undefined ? 0o120000 : 0o100000;
     const perm = node.link !== undefined ? 0o777 : node.dev === 'tty' ? 0o620 : node.mode !== undefined ? node.mode & 0o7777 : isPipe ? 0o600 : node.dev ? 0o666 : node.dir ? 0o755 : node.link !== undefined ? 0o777 : 0o644;
     d.setUint32(16, type | perm, true);
-    d.setUint32(20, node.nlink || (node.dir ? 2 : 1), true);
+    d.setUint32(20, node.nlink ?? (node.dir ? 2 : 1), true);
     d.setUint32(32, node.rdev || 0, true);                                  // st_rdev
     const size = isPipe || node.dir ? (node.dir ? 4096 : 0) : node.link !== undefined ? node.link.length : node.size;
     d.setUint32(44, size, true);
@@ -2242,6 +2303,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     else { const p = resolve(rdStr(path), atBase(dirfd), !(flags & 0x100)); n = p && getNode(p); }
     if (!n) return -E.ENOENT;
     if (t && t[1] === 0x3ffffffe) return 0;
+    if (path) tell(resolve(rdStr(path), atBase(dirfd), !(flags & 0x100)), IN.ATTRIB, !!n.dir);
     n.mtime = !t || t[1] === 0x3fffffff ? lx.now() : t[0] + t[1] / 1e9;
     return 0;
   };
@@ -2527,14 +2589,18 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   /** The ports something listens on, for the page to offer their preview. */
   lx.listeningPorts = () => [...lx.ports].filter(([, sk]) => sk.st === 'listening' && sockOpen(sk)).map(([p]) => p).sort((a, b) => a - b);
+  /** recv's flags for the reads `fn` makes: MSG_PEEK 2 (what is read stays; `peeked` counts over an iovec), MSG_DONTWAIT 40h. */
+  let recvFlags = 0, peeked = 0;
+  const recvWith = (flags, fn) => { recvFlags = flags; peeked = 0; try { return fn(); } finally { recvFlags = 0; } };
   const sockRead = (f, n) => {
     const sk = f.sk;
     if (sk.st !== 'connected') return -107;
     if (!sk.rx.length) {
       const peer = sk.peer;
       if (sk.shutRd || !peer || peer.shutWr || !sockOpen(peer)) return 0;   // the end
-      return (f.flags & 0x800) ? -E.EAGAIN : BLOCK;
+      return (f.flags & 0x800) || (recvFlags & 0x40) ? -E.EAGAIN : BLOCK;
     }
+    if (recvFlags & 2) { const b = Uint8Array.from(sk.rx.slice(peeked, peeked + n)); peeked += b.length; return b; }
     return Uint8Array.from(sk.rx.splice(0, n));
   };
   const sockWrite = (f, bytes) => {
@@ -2550,19 +2616,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     1: (a) => NET.socket(a[0], a[1], a[2]), 2: (a) => NET.bind(a[0], a[1], a[2]), 3: (a) => NET.connect(a[0], a[1], a[2]),
     4: (a) => NET.listen(a[0], a[1]), 5: (a) => NET.accept(a[0], a[1], a[2]), 6: (a) => NET.getsockname(a[0], a[1], a[2]),
     7: (a) => NET.getpeername(a[0], a[1], a[2]), 8: (a) => NET.socketpair(a[0], a[1], a[2], a[3]),
-    9: (a) => doWrite(a[0], rdBytes(a[1], a[2])), 10: (a) => doRead(a[0], a[1], a[2]),                       // send, recv
-    11: (a) => doWrite(a[0], rdBytes(a[1], a[2])), 12: (a) => { const r = doRead(a[0], a[1], a[2]); if (typeof r === 'number' && r >= 0 && a[4] && a[5]) wr32(a[5], 0); return r; },   // sendto, recvfrom
+    9: (a) => doWrite(a[0], rdBytes(a[1], a[2])), 10: (a) => recvWith(a[3], () => doRead(a[0], a[1], a[2])),                       // send, recv
+    11: (a) => doWrite(a[0], rdBytes(a[1], a[2])), 12: (a) => { const r = recvWith(a[3], () => doRead(a[0], a[1], a[2])); if (typeof r === 'number' && r >= 0 && a[4] && a[5]) wr32(a[5], 0); return r; },   // sendto, recvfrom
     13: (a) => NET.shutdown(a[0], a[1]), 14: (a) => NET.setsockopt(), 15: (a) => NET.getsockopt(a[0], a[1], a[2], a[3], a[4]),
     16: (a) => { const { iov, cnt } = msgIov(a[1]); return SYS[146](a[0], iov, cnt); },                       // sendmsg
-    17: (a) => { const { iov, cnt } = msgIov(a[1]); wr32(a[1] + 20, 0); return SYS[145](a[0], iov, cnt); },   // recvmsg: no ancillary data
+    17: (a) => { const { iov, cnt } = msgIov(a[1]); wr32(a[1] + 20, 0); return recvWith(a[2], () => SYS[145](a[0], iov, cnt)); },   // recvmsg: no ancillary data
     18: (a) => NET.accept(a[0], a[1], a[2], a[3]),                                                            // accept4
   };
   /** Whether a read of `f` would not wait: what poll, select and epoll_wait each ask. */
-  const fdReadable = (f) => (f.hp ? f.hp.chunks.length > 0 || f.hp.done : f.tfd ? tfdReady(f.tfd) : f.efd ? f.efd.count > 0 : f.ep ? epReady(f.ep).length > 0 : f.sk ? sockReady(f) : f.pty ? ptyReady(f)
+  const fdReadable = (f) => (f.hp ? f.hp.chunks.length > 0 || f.hp.done : f.tfd ? tfdReady(f.tfd) : f.efd ? f.efd.count > 0 : f.ino ? f.ino.q.length > 0 : f.ep ? epReady(f.ep).length > 0 : f.sk ? sockReady(f) : f.pty ? ptyReady(f)
     : f.pp ? (!f.rd || f.pp.buf.length > 0 || !writerOpen(f.pp)) : f.pipe === 0 ? true   // what is left, or its end: a read answers at once
       : f.node && f.node.dev === 'tty' ? lx.ttyIn.length > 0 : f.node && f.node.dev === 'mice' ? lx.miceIn.length > 0 : f.node && f.node.dev === 'mouse' ? lx.mouseIn.length > 0 : true);
   /*
-   * epoll (libuv's event loop: node): an interest list per epoll fd, fd -> { events, lo, hi } (the 64-bit
+   * epoll (libuv's event loop: node): an interest list per epoll fd, fd -> { events, lo, hi, file } (the 64-bit
    * data the program gave). Readiness is poll's, level-triggered; EPOLLONESHOT disables an entry once
    * reported, until EPOLL_CTL_MOD. EPOLLET (Go's netpoller): a condition is reported once, then not again
    * until something new comes -- more to read (data, connections) than was left when it was reported or
@@ -2571,11 +2637,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * Taken as level, Go's poller woke for ever on a pipe's write end, always writable.
    * EPOLLIN 1, EPOLLOUT 4, EPOLLERR 8, EPOLLHUP 10h; struct epoll_event is 12 bytes on i386 (packed).
    */
-  const etAvail = (f) => (f.pp ? f.pp.buf.length : f.sk ? (f.sk.st === 'listening' ? f.sk.q.length : f.sk.rx.length) : f.efd ? f.efd.count : 0);
+  const etAvail = (f) => (f.pp ? f.pp.buf.length : f.sk ? (f.sk.st === 'listening' ? f.sk.q.length : f.sk.rx.length) : f.efd ? f.efd.count : f.ino ? f.ino.q.length : 0);
   const epReady = (ep) => {
     const out = [];
     for (const [fd, e] of ep.list) {
-      const f = fds[fd]; if (!f || e.off) continue;
+      const f = e.file; if (e.off || (fds[fd] !== f && !fds.includes(f))) continue;   // the open file's entry, not its number's: gone with its last descriptor
       let rev = 0;
       if ((e.events & 1) && fdReadable(f)) rev |= 1;
       if (e.events & 4) rev |= 4;
@@ -2596,7 +2662,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     ready.forEach(([fd, e, rev], i) => {
       wr32(evs + 12 * i, rev); wr32(evs + 12 * i + 4, e.lo); wr32(evs + 12 * i + 8, e.hi);
       if (e.events & 0x40000000) e.off = true;
-      if (e.events & 0x80000000) { fds[fd].etQuiet |= rev; fds[fd].etLen = etAvail(fds[fd]); }
+      if (e.events & 0x80000000) { e.file.etQuiet |= rev; e.file.etLen = etAvail(e.file); }
     });
     return ready.length;
   };
@@ -2738,19 +2804,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (p === null) return -E.ENOENT;
     if (getNode(p)) return -E.EEXIST;
     if (!getNode(parent(p))) return -E.ENOENT;
-    fs.set(p, { dir: true, mtime: lx.now(), mode: (mode & ~lx.umask) & 0o7777 }); gone.delete(p); return 0;
+    fs.set(p, { dir: true, mtime: lx.now(), mode: (mode & ~lx.umask) & 0o7777 }); gone.delete(p); tell(p, IN.CREATE, true); return 0;
   };
   const rmdirIn = (base, path) => {
     const p = resolve(rdStr(path), base, false), n = p && getNode(p);
     if (!n) return -E.ENOENT; if (!n.dir) return -E.ENOTDIR;
     if ([...fs.keys()].some((k) => k.startsWith(p + '/')) || (n.host && lx.host.list(p).some((c) => !gone.has(join(p, c))))) return -E.ENOTEMPTY;
-    removeNode(p); return 0;
+    removeNode(p); tellGone(p, n); return 0;
   };
   // unlink: the link itself, not what it names.
   const unlinkIn = (base, path) => {
     const p = resolve(rdStr(path), base, false), n = p && getNode(p);
     if (!n) return -E.ENOENT; if (n.dir) return -E.EISDIR;
-    removeNode(p); return 0;
+    removeNode(p); n.nlink = (n.nlink ?? 1) - 1; tellGone(p, n); return 0;
   };
   // rename: a file, or a directory of our own.
   const renameIn = (baseA, from, baseB, to) => {
@@ -2758,19 +2824,27 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (!n || b === null) return -E.ENOENT;
     if (!getNode(parent(b))) return -E.ENOENT;
     if (!n.dir && n.link === undefined) dataOf(n);
+    const over = getNode(b); if (over === n) return 0;                      // two names of one file: nothing is done
     for (const [k, v] of [...fs]) if (k === a || k.startsWith(a + '/')) { removeNode(k); fs.set(b + k.slice(a.length), v); gone.delete(b + k.slice(a.length)); }
+    if (watchers.size) {
+      tell(a, IN.MOVED_FROM, !!n.dir, ++cookies); tell(b, IN.MOVED_TO, !!n.dir, cookies);
+      if (over && !over.dir) tellNode(over, IN.ATTRIB);
+      tellNode(n, IN.MOVE_SELF);
+      if (over && !(over.nlink > 1)) tellEnd(over);
+    }
+    if (over) over.nlink = (over.nlink ?? 1) - 1;
     return 0;
   };
   const linkIn = (baseA, from, baseB, to) => {
     const a = resolve(rdStr(from), baseA, false), b = resolve(rdStr(to), baseB, false), n = a && getNode(a);
     if (!n) return -E.ENOENT; if (b === null || !getNode(parent(b))) return -E.ENOENT;
     if (getNode(b)) return -E.EEXIST; if (n.dir) return -E.EPERM;
-    dataOf(n); n.nlink = (n.nlink || 1) + 1; fs.set(b, n); gone.delete(b); return 0;
+    dataOf(n); n.nlink = (n.nlink ?? 1) + 1; fs.set(b, n); gone.delete(b); if (watchers.size) tellNode(n, IN.ATTRIB); tell(b, IN.CREATE); return 0;
   };
   const symlinkIn = (base, target, path) => {
     const p = resolve(rdStr(path), base, false);
     if (p === null) return -E.ENOENT; if (getNode(p)) return -E.EEXIST;
-    fs.set(p, { link: rdStr(target), mtime: lx.now() }); gone.delete(p); return 0;
+    fs.set(p, { link: rdStr(target), mtime: lx.now() }); gone.delete(p); tell(p, IN.CREATE); return 0;
   };
   // ---- system calls --------------------------------------------------------------------------------
   // i386 numbers (arch/x86/entry/syscalls/syscall_32.tbl). Arguments in EBX ECX EDX ESI EDI EBP.
@@ -2815,9 +2889,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       const f = fdOf(epfd); if (!f.ep) return -E.EINVAL;
       if (!fds[fd]) return -E.EBADF;
       if (fd === epfd) return -E.EINVAL;
-      const list = f.ep.list, has = list.has(fd);
+      const list = f.ep.list, has = list.get(fd)?.file === fds[fd];
       if (op === 2) { if (!has) return -E.ENOENT; list.delete(fd); return 0; }              // EPOLL_CTL_DEL
-      const e = { events: rd32(ev), lo: rd32(ev + 4), hi: rd32(ev + 8), off: false };
+      const e = { events: rd32(ev), lo: rd32(ev + 4), hi: rd32(ev + 8), off: false, file: fds[fd] };
       fds[fd].etQuiet = 0;                                                  // added or modified: every condition is news
       if (op === 1) { if (has) return -E.EEXIST; list.set(fd, e); return 0; }                // EPOLL_CTL_ADD
       if (op === 3) { if (!has) return -E.ENOENT; list.set(fd, e); return 0; }               // EPOLL_CTL_MOD
@@ -2872,7 +2946,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     5: (path, flags, mode) => doOpen(rdStr(path), flags, lx.cwd, mode),    // open
     8: (path, mode) => doOpen(rdStr(path), 0x241, lx.cwd, mode),           // creat: O_CREAT|O_WRONLY|O_TRUNC
     295: (dirfd, path, flags, mode) => doOpen(rdStr(path), flags, atBase(dirfd), mode),   // openat
-    6: (fd) => { const { node } = fdOf(fd), me = lx.tgid ?? lx.pid; if (node && node.locks) node.locks = node.locks.filter((k) => k.who !== me); delete fds[fd]; lx.cloexec.delete(fd); return 0; },   // close
+    6: (fd) => { const { node } = fdOf(fd), me = lx.tgid ?? lx.pid; if (node && node.locks) node.locks = node.locks.filter((k) => k.who !== me); const was = fds[fd]; delete fds[fd]; letGo(was); lx.cloexec.delete(fd); return 0; },   // close
     19: (fd, off, whence) => seek(fd, off | 0, whence),                    // lseek
     140: (fd, hi, lo, res, whence) => {                                    // _llseek
       const r = seek(fd, (hi | 0) * 4294967296 + lo, whence);
@@ -2918,8 +2992,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     141: (fd, buf, cnt) => getdents32(fd, buf, cnt),                       // getdents
     89: (fd, buf) => oldReaddir(fd, buf),                                  // readdir
     41: (fd) => newFd(fdOf(fd)),                                           // dup: the same open file, offset shared
-    63: (fd, to) => { const f = fdOf(fd); fds[to] = f; if (fd !== to) lx.cloexec.delete(to); return to; },   // dup2
-    330: (fd, to, flags) => { const f = fdOf(fd); if (fd === to) return -E.EINVAL; fds[to] = f; if (flags & 0x80000) lx.cloexec.add(to); else lx.cloexec.delete(to); return to; },   // dup3
+    63: (fd, to) => { const f = fdOf(fd), was = fds[to]; fds[to] = f; letGo(was); if (fd !== to) lx.cloexec.delete(to); return to; },   // dup2
+    330: (fd, to, flags) => { const f = fdOf(fd); if (fd === to) return -E.EINVAL; const was = fds[to]; fds[to] = f; letGo(was); if (flags & 0x80000) lx.cloexec.add(to); else lx.cloexec.delete(to); return to; },   // dup3
     221: (fd, cmd, arg) => {                                               // fcntl64
       const f = fdOf(fd);
       if (cmd === 0 || cmd === 1030) return newFd(f, arg, cmd === 1030);    // F_DUPFD, F_DUPFD_CLOEXEC
@@ -2933,7 +3007,31 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // fcntl (55), libc5's: the same commands as fcntl64. Missing, it answered ENOSYS, and libc5's
     // getcwd — which opens ".." and sets it close-on-exec — failed: make stopped at "getcwd".
     55: (fd, cmd, arg) => SYS[221](fd, cmd, arg),
-    194: (fd, lo, hi) => { const f = fdOf(fd); return !f.node || (f.flags & 3) === 0 ? -E.EINVAL : setLength(f.node, lo + hi * 4294967296); },   // ftruncate64
+    194: (fd, lo, hi) => { const f = fdOf(fd); return !f.node || (f.flags & 3) === 0 ? -E.EINVAL : (tell(f.path, IN.MODIFY, false, 0, f.node), setLength(f.node, lo + hi * 4294967296)); },   // ftruncate64
+    // fallocate: the file made long enough (or only room for it: KEEP_SIZE 1), or a hole of zeros (PUNCH_HOLE 2, ZERO_RANGE 16).
+    324: (fd, mode, offLo, offHi, lenLo, lenHi) => {
+      const f = fdOf(fd), off = (offLo >>> 0) + offHi * 4294967296, len = (lenLo >>> 0) + lenHi * 4294967296, n = f.node;
+      if (!f.node || f.node.dir) return -19;                               // ENODEV
+      if ((f.flags & 3) === 0) return -E.EBADF;
+      if (off < 0 || len <= 0) return -E.EINVAL;
+      if ((mode & ~19) || (mode & 18) === 18 || ((mode & 2) && !(mode & 1))) return -95;   // EOPNOTSUPP
+      if (mode & 18) {
+        const end = Math.min(off + len, n.size);
+        if (off < end) { sharedIn(n); grow(n, n.size); n.data.fill(0, off, end); sharedOut(n, off, end); n.mtime = lx.now(); }
+      }
+      return !(mode & 1) && off + len > n.size ? setLength(n, off + len) : 0;
+    },
+    291: () => SYS[332](0),                                                 // inotify_init
+    332: (flags) => { const ino = { watches: new Map(), q: [], next: 1 }; watchers.add(ino); return newFd({ ino, node: { dev: 'inotify' }, flags: flags & 0x800, pos: 0 }, 0, !!(flags & 0x80000)); },   // inotify_init1
+    292: (fd, path, mask) => {                                              // inotify_add_watch: DONT_FOLLOW, ONLYDIR, MASK_ADD
+      const w = inotifyOf(fd), p = resolve(rdStr(path), lx.cwd, !(mask & 0x02000000)), n = p && getNode(p);
+      if (!n) return -E.ENOENT;
+      if ((mask & 0x01000000) && !n.dir) return -E.ENOTDIR;
+      if (!(mask & 0xfff)) return -E.EINVAL;
+      for (const [wd, x] of w.watches) if (x.node === n) { x.mask = (mask & 0x20000000 ? x.mask | mask : mask) >>> 0; return wd; }
+      w.watches.set(w.next, { node: n, mask: mask >>> 0 }); return w.next++;
+    },
+    293: (fd, wd) => { const w = inotifyOf(fd); if (!w.watches.has(wd)) return -E.EINVAL; unwatch(w, wd); return 0; },   // inotify_rm_watch
     93: (fd, n) => SYS[194](fd, n, 0),                                     // ftruncate
     193: (path, lo, hi) => {                                               // truncate64
       const p = resolve(rdStr(path), lx.cwd), n = p && getNode(p);
@@ -2957,7 +3055,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       const size = Math.ceil(len / PAGE) * PAGE;
       const exact = (flags & 0x100000) !== 0;                              // MAP_FIXED_NOREPLACE: there, or not at all
       if (exact && takenIn(addr, addr + size)) return -17;                 // EEXIST
-      const at = (flags & 0x10) || exact ? addr : takeRange(size);         // MAP_FIXED
+      // Where the program would like it, when that is free (x86-64: .NET asks for its code near its library, again and
+      // again until it is there); an i386 program gets the next free range, as it always has here.
+      const liked = lx.mmapTop && addr >= MMAP_BASE && addr % PAGE === 0 && addr + size <= lx.mmapTop && !takenIn(addr, addr + size);
+      const at = (flags & 0x10) || exact || liked ? addr : takeRange(size);         // MAP_FIXED
       if (!at) return -E.ENOMEM;
       unreserve(at, at + size);                                             // MAP_FIXED over a reservation: its rights go too
       let src = null;
@@ -3298,14 +3399,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     359: (a, b, c) => NET.socket(a, b, c), 360: (a, b, c, d) => NET.socketpair(a, b, c, d), 361: (a, b, c) => NET.bind(a, b, c),
     362: (a, b, c) => NET.connect(a, b, c), 363: (a, b) => NET.listen(a, b), 364: (a, b, c, d) => NET.accept(a, b, c, d),
     365: (a, b, c, d, e) => NET.getsockopt(a, b, c, d, e), 366: () => 0, 367: (a, b, c) => NET.getsockname(a, b, c),
-    368: (a, b, c) => NET.getpeername(a, b, c), 369: (fd, buf, n) => doWrite(fd, rdBytes(buf, n)), 371: (fd, buf, n, fl, src, lenp) => { const r = doRead(fd, buf, n); if (typeof r === 'number' && r >= 0 && src && lenp) wr32(lenp, 0); return r; },
+    368: (a, b, c) => NET.getpeername(a, b, c), 369: (fd, buf, n) => doWrite(fd, rdBytes(buf, n)), 371: (fd, buf, n, fl, src, lenp) => { const r = recvWith(fl, () => doRead(fd, buf, n)); if (typeof r === 'number' && r >= 0 && src && lenp) wr32(lenp, 0); return r; },
     370: (fd, msg) => { const { iov, cnt } = msgIov(msg); return SYS[146](fd, iov, cnt); },
-    372: (fd, msg) => { const { iov, cnt } = msgIov(msg); wr32(msg + 20, 0); return SYS[145](fd, iov, cnt); },
+    372: (fd, msg, flags) => NETCALL[17]([fd, msg, flags]),
     373: (a, b) => NET.shutdown(a, b),
     308: (n, inp, outp, exp, ts) => select(n, inp, outp, exp, ts, true),   // pselect6 (readline waits for keys with it): a timespec
     439: (dirfd, path, how) => accessOf(resolve(rdStr(path), atBase(dirfd)), how),   // faccessat2
     // chmod, fchmod, fchmodat: the mode is kept (stat reports it; a.out and ELF run whatever it says).
-    15: (path, mode) => { const p = resolve(rdStr(path)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; return 0; },
+    15: (path, mode) => { const p = resolve(rdStr(path)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; tell(p, IN.ATTRIB, !!n.dir); return 0; },
     // A file's times (touch): utimensat and its 64-bit form, utimes, futimesat, utime. The modification time
     // is kept (the access time is not: none is); a null times pointer, or UTIME_NOW, is now; UTIME_OMIT
     // leaves it. musl's touch calls utimensat first, and stopped at ENOSYS without creating the file.
@@ -3315,7 +3416,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     299: (dirfd, path, tv) => utimeAt(dirfd, path, 0, tv ? [rd32(tv + 8), rd32(tv + 12) * 1000] : null),   // futimesat
     30: (path, buf) => utimeAt(-100, path, 0, buf ? [rd32(buf + 4), 0] : null),   // utime
     94: (fd, mode) => { const f = fdOf(fd); if (f.node) f.node.mode = mode & 0o7777; return 0; },
-    306: (dirfd, path, mode) => { const p = resolve(rdStr(path), atBase(dirfd)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; return 0; },
+    306: (dirfd, path, mode) => { const p = resolve(rdStr(path), atBase(dirfd)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; tell(p, IN.ATTRIB, !!n.dir); return 0; },
     82: (args) => select(rd32(args), rd32(args + 4), rd32(args + 8), rd32(args + 12), rd32(args + 16)),   // select (old: its arguments in a struct)
     // sysinfo: the time since start, the memory in KiB units (mem_unit 1024), no swap. busybox's free
     // and uptime read it; without it they printed what was on their stack.

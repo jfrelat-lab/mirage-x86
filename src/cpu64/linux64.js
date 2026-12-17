@@ -96,7 +96,7 @@ export const SYSCALL_NAMES = {
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
   18: 'pwrite64', 19: 'readv', 20: 'writev', 295: 'preadv', 296: 'pwritev', 327: 'preadv2', 328: 'pwritev2', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise', 34: 'pause', 127: 'rt_sigpending', 130: 'rt_sigsuspend',
   32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 73: 'flock', 74: 'fsync',
-  75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
+  75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 285: 'fallocate', 253: 'inotify_init', 254: 'inotify_add_watch', 255: 'inotify_rm_watch', 294: 'inotify_init1', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
   128: 'rt_sigtimedwait', 158: 'arch_prctl', 186: 'gettid', 200: 'tkill', 201: 'time', 202: 'futex', 217: 'getdents64', 218: 'set_tid_address',
@@ -109,7 +109,7 @@ export const SYSCALL_NAMES = {
   109: 'setpgid', 111: 'getpgrp', 112: 'setsid', 121: 'getpgid', 124: 'getsid', 105: 'setuid', 106: 'setgid', 113: 'setreuid', 114: 'setregid',
   115: 'getgroups', 116: 'setgroups', 117: 'setresuid', 118: 'getresuid', 119: 'setresgid', 120: 'getresgid', 91: 'fchmod', 268: 'fchmodat',
   92: 'chown', 93: 'fchown', 94: 'lchown', 260: 'fchownat', 280: 'utimensat', 98: 'getrusage', 271: 'ppoll', 23: 'select', 270: 'pselect6',
-  99: 'sysinfo', 221: 'fadvise64', 435: 'clone3', 27: 'mincore', 81: 'fchdir', 137: 'statfs', 138: 'fstatfs', 204: 'sched_getaffinity', 326: 'copy_file_range',
+  99: 'sysinfo', 221: 'fadvise64', 435: 'clone3', 27: 'mincore', 81: 'fchdir', 137: 'statfs', 138: 'fstatfs', 203: 'sched_setaffinity', 204: 'sched_getaffinity', 326: 'copy_file_range',
 };
 
 /**
@@ -164,10 +164,12 @@ export function installLinux64(lx, machine, opts = {}) {
     if (k.cpu && c !== k.cpu) { c.instret = k.cpu.instret; k.cpu.rip = STOP; }   // the one that ran leaves its loop
     load(c, x.st); k.cpu = c; mem.code = c.codePages; k.token = x.token; mem.flush();
   };
-  /** After fork: the parent (waiting in the queue) returns the child's id, the child (running) 0. */
-  const forked = (r) => {
+  /** A fork made by `make`: the thread that asked (waiting in the queue; not its process's first one, which is the
+   *  child's getppid) returns the child's id, the child (running) 0. */
+  const forked = (make) => {
+    const caller = lx.pid, r = make();
     if (r !== 0) return r;
-    const parent = lx.procs.find((q) => q.pid === lx.ppid);
+    const parent = lx.procs.find((q) => q.pid === caller);
     if (parent && parent.x64) { parent.x64.st.rl[0] = lx.pid; parent.x64.st.rh[0] = 0; }
     return 0;
   };
@@ -181,12 +183,12 @@ export function installLinux64(lx, machine, opts = {}) {
    */
   k.vfork = new Map(); k.vforkDone = new Set();                                 // parent -> child; children that have execve'd
   const cloneProcess = (a, s64) => {
-    const flags = a[0], vfork = (flags & 0x4000) !== 0;
-    const r = forked(lx.fork(flags, a[3]));                                   // i386 clone's fork, CLONE_VM included
+    const flags = a[0], vfork = (flags & 0x4000) !== 0, caller = lx.pid;
+    const r = forked(() => lx.fork(flags, a[3]));                                   // i386 clone's fork, CLONE_VM included
     if (r !== 0) return r;
     const sp = s64(1);
     if (sp) k.cpu.set64(4, sp);
-    const parent = vfork && lx.procs.find((q) => q.pid === lx.ppid);
+    const parent = vfork && lx.procs.find((q) => q.pid === caller);
     if (parent && parent.x64) {
       const st = parent.x64.st;
       k.vfork.set(parent.pid, lx.pid); st.rip -= 2; st.rl[0] = VFORK_WAIT; st.rh[0] = 0;
@@ -507,7 +509,7 @@ export function installLinux64(lx, machine, opts = {}) {
     9: (a, s64) => {                                                            // mmap: a byte offset; mmap2 takes pages
       const off = s64(5);
       if (off % PAGE) return -EINVAL;
-      const r = wide(192, a[0], a[1], a[2], a[3], a[4], off / PAGE);
+      const r = wide(192, a[0] < TWO32 || (a[3] & 0x10) ? a[0] : 0, a[1], a[2], a[3], a[4], off / PAGE);
       if (r > 0) dropCode(r, a[1]);
       // linux.js maps every page writable; without PROT_WRITE a write must fault (SEGV_ACCERR), as mprotect makes it.
       if (r > 0 && !(a[2] & 2)) call(125, r, a[1], a[2]);
@@ -604,7 +606,7 @@ export function installLinux64(lx, machine, opts = {}) {
       wr(a[0], b); return 0;
     },
     [VFORK_WAIT]: vforkWait,
-    57: () => forked(call(2)), 58: () => forked(call(190)),                     // fork, vfork (a fork, as for i386)
+    57: () => forked(() => call(2)), 58: () => forked(() => call(190)),                     // fork, vfork (a fork, as for i386)
     59: (a) => {                                                                // execve: the 8-byte pointer arrays as i386's
       const pid = lx.pid, r = call(11, a[0], ptrs32(a[1], SCRATCH + 0x100), ptrs32(a[2], SCRATCH + 0x8100));
       if (typeof r !== 'number' || r >= 0) k.vforkDone.add(pid);              // a CLONE_VFORK parent may go on
@@ -633,6 +635,8 @@ export function installLinux64(lx, machine, opts = {}) {
     73: () => 0,                                                                // flock: granted (linux.js keeps no locks; go's lockedfile takes them)
     74: (a) => call(118, a[0]), 75: (a) => call(148, a[0]),                    // fsync, fdatasync
     77: (a, s64) => { const n = s64(1); return n < 0 ? -EINVAL : call(194, a[0], n % TWO32, Math.floor(n / TWO32)); },   // ftruncate
+    253: () => call(291), 294: (a) => call(332, a[0]), 254: (a) => call(292, a[0], a[1], a[2]), 255: (a) => call(293, a[0], a[1]),   // inotify
+    285: (a, s64) => { const o = s64(2), n = s64(3); return o < 0 || n <= 0 ? -EINVAL : call(324, a[0], a[1], o % TWO32, Math.floor(o / TWO32), n % TWO32, Math.floor(n / TWO32)); },   // fallocate
     76: (a, s64) => { const n = s64(1); return n < 0 ? -EINVAL : call(193, a[0], n % TWO32, Math.floor(n / TWO32)); },   // truncate
     79: (a) => call(183, a[0], a[1]),                                           // getcwd
     80: (a) => call(12, a[0]),                                                  // chdir
@@ -687,6 +691,7 @@ export function installLinux64(lx, machine, opts = {}) {
     137: (a) => statfsOut(call(300, -100 >>> 0, a[0], SCRATCH, 0), a[1]),       // statfs: the path must exist; the file system is RAM
     138: (a) => statfsOut(call(197, a[0], SCRATCH), a[1]),                      // fstatfs
     81: (a) => call(133, a[0]),                                                 // fchdir
+    203: (a) => (a[1] && (rd32(a[2]) & 1) ? 0 : -EINVAL),                        // sched_setaffinity: the one CPU
     204: (a) => {                                                               // sched_getaffinity: one CPU, an 8-byte mask
       if (a[1] < 8) return -EINVAL;
       const b = new Uint8Array(a[1]); b[0] = 1; wr(a[2], b); return 8;
@@ -702,7 +707,11 @@ export function installLinux64(lx, machine, opts = {}) {
     269: (a) => call(307, a[0], a[1], a[2]), 439: (a) => call(307, a[0], a[1], a[2]),   // faccessat, faccessat2
     273: () => 0,                                                               // set_robust_list
     292: (a) => call(330, a[0], a[1], a[2]), 293: (a) => call(331, a[0], a[1]),   // dup3, pipe2
-    302: (a) => call(340, a[0], a[1], a[2], a[3]),                             // prlimit64: struct rlimit64, the same
+    302: (a) => {                                                               // prlimit64: struct rlimit64, the same
+      const r = call(340, a[0], a[1], a[2], a[3]);
+      if (r === 0 && a[1] === 9 && a[3]) wr(a[3], le(4, [0xa0000000, 0]));   // RLIMIT_AS, about what there is: .NET reserves a fifth of it for code, half for its heap
+      return r;
+    },
     318: (a) => call(355, a[0], a[1], a[2]),                                    // getrandom
     334: () => -ENOSYS,                                                         // rseq: glibc goes on without it
     // epoll and eventfd (Go's netpoller, its timers' sleeps): struct epoll_event is packed on x86-64, 12 bytes as on i386.
