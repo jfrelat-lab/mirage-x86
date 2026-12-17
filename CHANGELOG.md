@@ -3,6 +3,12 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-17
+
+- Ruby on Rails 8 runs in 64 bits, with its SQLite database (tested locally).
+- 64-bit Linux programs read and print decimal numbers exactly.
+- Linux programs can lock files and share them in memory, and long-running ones no longer run out of addresses.
+
 ## 2026-12-16
 
 - Docker's own 64-bit Node.js 22 (`node:22-alpine`) runs, unmodified, from its shell script of an entry.

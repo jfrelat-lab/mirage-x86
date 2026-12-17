@@ -44,6 +44,8 @@ const CASES = [
   { n: 'alpine sh -c', img: 'alpine', argv: ['/bin/sh', '-c', SH + '; cat /etc/alpine-release; exit 5'] },
   { n: 'alpine busybox applets', img: 'alpine', argv: ['/bin/sh', '-c', 'echo b a c | tr " " "\\n" | sort | uniq -c; printf "%05.1f|%x\\n" 3.14159 255; '
     + 'echo "k=v" | awk -F= "{ print \\$2 \\$1 }"; echo hello | sed "s/l/L/g"; expr 7 \\* 6; basename /a/b/c.txt .txt; find /etc/apk -name "*.list" | head -2'] },
+  // musl reads and prints decimals through long double, the x87 at 64 bits (src/cpu64/x87.js).
+  { n: 'alpine floats', img: 'alpine', argv: ['/bin/sh', '-c', 'printf "%.17g %.17g %.17g %.17g %.20f\\n" 8.1 0.1 1e23 123456.789 2.675; awk \'BEGIN { printf "%.17g %.17g %.17g\\n", 8.1 * 3, exp(1), log(10) }\''] },
   { n: 'alpine apk', img: 'alpine', argv: ['/sbin/apk', 'info', '-e', 'musl'] },
   { n: 'debian bash -c', img: 'debian', argv: ['/bin/bash', '-c', SH + '; echo ${BASH_VERSINFO[0]}; declare -A m=([x]=1 [y]=2); echo ${m[y]} ${#m[@]}; '
     + 'a=(one two three); echo ${a[1]} ${#a[@]}; [[ abc =~ b(c) ]] && echo ${BASH_REMATCH[1]}; cat /etc/debian_version; exit 6'] },

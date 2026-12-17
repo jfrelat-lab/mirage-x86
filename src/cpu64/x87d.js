@@ -1,5 +1,5 @@
-// cpu64/x87d.js — the x87 FPU in JavaScript doubles: cpu64's default (CPU64 option x87: 'double').
-// x87.js is the exact 80-bit model (x87: 'exact'), which the oracle gate runs.
+// cpu64/x87d.js — the x87 FPU in JavaScript doubles (CPU64 option x87: 'double').
+// x87.js is the exact 80-bit model, the default, which the oracle gate runs.
 //
 // As the 32-bit core's FPU does it (src/fpu.js): each register is a float64, so a result is rounded
 // to 53 bits in round-to-nearest whatever the control word asks, except that PC = single rounds the

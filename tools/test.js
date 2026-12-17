@@ -887,6 +887,28 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   both('a store further down its own block, not compiled yet', late, { 3: 0x401808 }, (a) => a.includes(' 0:1 '), 1e9);
 }
 
+// cpu64's x87 as a program gets it: 64 bits of significand (musl reads every decimal number through them: Ruby's 8.1
+// was 8.099999999998545 at 53), the transcendentals modelled, an instruction beside them leaving the flags alone.
+{
+  const { CPU64 } = await import('../src/cpu64/cpu.js'), { LxMemory } = await import('../src/cpu64/linux64.js');
+  const x87 = (engine, code, ...sts) => {                    // the doubles at [rbx], [rbx+8]... in; FSTP qword [rbx] last
+    const u8 = new Uint8Array(0x2000), dv = new DataView(u8.buffer), pages = new Map([0x400, 0x401].map((v, i) => [v, { frame: i * 0x1000, write: true }]));
+    const m = new LxMemory({ phys: (a) => (pages.has(Math.floor(a / 4096)) ? 0 : -1), pages, mapRange: () => {} }, u8);
+    sts.forEach((v, i) => dv.setFloat64(0x1000 + 8 * i, v, true));
+    u8.set([...sts.flatMap((_, i) => [0xdd, 0x43, 8 * i]), ...code, 0xdd, 0x1b]);   // fld qword [rbx+8i]...; code; fstp qword [rbx]
+    const c = new CPU64(m, { engine, hot: 1 }); m.code = c.codePages; c.rl[3] = 0x401000; c.rip = 0x400000;
+    try { c.run(0x400000 + 3 * sts.length + code.length + 2, 1e3); } catch (e) { return e.message; }
+    return dv.getFloat64(0x1000, true) + ' ' + (c.fsw & 0x45).toString(16);
+  };
+  for (const engine of ['interp', 'rec']) {
+    eq('cpu64 x87 (' + engine + '): 2^-60 survives being added to 1', x87(engine, [0xd9, 0xe8, 0xdc, 0xc1, 0xde, 0xe9], 2 ** -60), 2 ** -60 + ' 0');   // fld1; fadd st(1),st; fsubp st(1),st
+    eq('...log2(8), 5 * log2(2^1000), of 0 and of -1', [x87(engine, [0xd9, 0xf1], 1, 8), x87(engine, [0xd9, 0xf1], 5, 2 ** 1000), x87(engine, [0xd9, 0xf1], 1, 0), x87(engine, [0xd9, 0xf1], 1, -1)].join(), '3 0,5000 0,-Infinity 4,NaN 1');
+    eq('...2^.5 - 1, atan2(1, 1), sin(.5)', [[[0xd9, 0xf0], .5], [[0xd9, 0xf3], 1, 1], [[0xd9, 0xfe], .5]].map((a) => x87(engine, ...a)).map((r, i) => Math.abs(parseFloat(r) - [Math.SQRT2 - 1, Math.PI / 4, Math.sin(.5)][i]) < 1e-15 && r.endsWith(' 0')).join(), 'true,true,true');
+    eq('...FXTRACT of -12: its significand, then its exponent', [x87(engine, [0xd9, 0xf4], -12), x87(engine, [0xd9, 0xf4, 0xdd, 0xd8], -12)].join(), '-1.5 0,3 0');
+    eq('...FINCSTP on an empty stack raises nothing', x87(engine, [0xd9, 0xf7, 0xd9, 0xe8]), '1 0');
+  }
+}
+
 // Text that comes without keys (pasted, composed by an input method, a phone's keyboard, a tool's
 // insertText) typed as a US keyboard types it: each character's make and break, Shift around the
 // shifted ones, and its pair on the BIOS path; a character no US key makes, its code alone. The page

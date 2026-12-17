@@ -155,7 +155,7 @@ What the two cores share, and what they do not: the system calls (one table, `li
 |---|---|
 | `cpu64/decode.js`, `cpu64/cpu.js`, `cpu64/alu.js` | The x86-64 decoder, the interpreter over its op records, and 8- to 64-bit arithmetic without BigInt. |
 | `cpu64/rec.js` | The block recompiler for cpu64: the decoder's op records turned into JavaScript. |
-| `cpu64/sse.js`, `sse4.js`, `sse42.js`, `mmx.js`, `x87.js`, `x87d.js` | SSE to SSE4.2 and POPCNT; MMX; the x87 in 80-bit precision (exact) or in doubles (the default). |
+| `cpu64/sse.js`, `sse4.js`, `sse42.js`, `mmx.js`, `x87.js`, `x87d.js` | SSE to SSE4.2 and POPCNT; MMX; the x87 in 80-bit precision (exact, the default) or in doubles. |
 | `cpu64/system.js`, `paging.js`, `pc64.js`, `pclong.js` | System mode for a 64-bit kernel; physical memory and paging; a 64-bit PC; the 32-bit PC handing over at the long-mode jump. |
 | `cpu64/linux64.js` | x86-64 Linux user space: ELF64 loading, SYSCALL onto `linux.js`'s table, threads. |
 | `win64/` | MIRAGE-WIN64: PE32+ loading, 64-bit DLLs made here, the x64 calling convention, SEH, threads. |

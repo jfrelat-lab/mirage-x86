@@ -1,6 +1,8 @@
-// cpu64/x87.js — the x87 FPU in 80-bit extended precision: the exact mode (CPU64 option
-// x87: 'exact'; the default is the double model, x87d.js). The arithmetic is src/f80.js; this is
-// the register stack, the tags, the condition codes and the instruction forms.
+// cpu64/x87.js — the x87 FPU in 80-bit extended precision: cpu64's default (CPU64 option x87:
+// 'exact'; x87d.js is the double model). x86-64 code computes in SSE and keeps the x87 for long
+// double, so what reaches it needs its 64 bits: musl reads and prints every float through them.
+// The arithmetic is src/f80.js; this is the register stack, the tags, the condition codes and the
+// instruction forms.
 //
 // The registers are the physical R0-R7 that MMX aliases (sse.js slots MM0..MM0+7): bytes 0-7 the
 // 64-bit significand with its explicit integer bit, bytes 8-9 sign and exponent. TOP is FSW bits
@@ -10,12 +12,13 @@
 // The executor needs of `c` only: fcw, fsw, ftw, flags, x32 (the register slots), mem.r16/r32,
 // wr(a, bits, lo, hi), ea(op), setReg(0, 16, v) and fault(); src/fpu.js's exact mode gives it an
 // adapter with those over the 32-bit CPU. The exception masks are never cleared by the programs
-// this runs, so an unmasked exception (#MF) is not modelled. FSIN/FCOS/FPTAN/FPATAN/FYL2X and the
-// other transcendentals are not modelled (#UD), nor FBLD/FBSTP; FSQRT is.
+// this runs, so an unmasked exception (#MF) is not modelled, nor are FBLD/FBSTP (#UD). The
+// transcendentals are execX87Full's, to a double's precision: the 32-bit adapter has its own.
 
 import { MM0 } from './sse.js';
 import {
-  BIAS, IE, DE, SF, C0, C1, C2, C3, isNaN80, isInf, isZero, isBad, INDEF, ZERO, quiet, denIn, add, mul, div, cmp, fromInt, toInt, fromFloat, toFloat, konst, rndint, scale, prem, sqrt,
+  BIAS, EMIN, IE, DE, ZE, SF, C0, C1, C2, C3, isNaN80, isInf, isZero, isBad, INDEF, ZERO, quiet, denIn, add, mul, div, cmp, fromInt, toInt, fromFloat, toFloat, konst, rndint, scale, prem, sqrt,
+  norm, INF, invalid, nanOf, f80ToNumber, numberToF80,
 } from '../f80.js';
 
 export function initX87(cpu) { cpu.fcw = 0x37f; cpu.fsw = 0; cpu.ftw = 0; }
@@ -246,6 +249,66 @@ export function execX87(c, op) {
   c.fault(6, op, 'x87 form not modelled');
 }
 
+const num = (v) => f80ToNumber(v.s, v.e, v.hi, v.lo);
+const f80 = (x) => { const [s, e, hi, lo] = numberToF80(x); return { s, e, hi, lo }; };
+const ONE = { s: 0, e: BIAS, hi: 0x80000000, lo: 0 };
+/** v = m * 2^E with 1 <= |m| < 2: { m, E }; v finite and not 0. */
+function split(v) {
+  if (v.e) return { m: { ...v, e: BIAS }, E: v.e - BIAS };
+  const [hi, lo, , n] = norm(v.hi, v.lo, 0);
+  return { m: { s: v.s, e: BIAS, hi, lo }, E: EMIN - n };
+}
+/** log2 of a finite v > 0: its exponent whole, its significand (in [0.7, 1.4]) by log1p of an exact difference. */
+function log2(c, v) {
+  let { m, E } = split(v);
+  if (m.hi >= 0xb504f334) { m = { ...m, e: BIAS - 1 }; E++; }
+  return add(c, fromInt(E, E >> 31), f80(Math.log1p(num(add(c, m, ONE, true))) / Math.LN2), false);
+}
+/** D9 F0-FF's transcendentals and FXTRACT; false if the form is another. Results to 53 bits or better, PE not told. */
+function transcendental(c, n) {
+  if (!((0xca1f >> n) & 1)) return false;
+  const x = st(c, 0);
+  switch (n) {
+    case 0: c.fsw &= ~C1; setST(c, 0, isNaN80(x) ? quiet(x) : isZero(x) ? x : f80(Math.expm1(num(x) * Math.LN2))); return true;   // F2XM1
+    case 1: case 9: {                                           // FYL2X, FYL2XP1
+      const y = st(c, 1);
+      let r;
+      c.fsw &= ~C1;
+      if (isNaN80(x) || isNaN80(y)) r = nanOf(c, y, x);
+      else if (n === 9) r = isZero(x) ? mul(c, y, x) : mul(c, y, f80(Math.log1p(num(x)) / Math.LN2));
+      else if (isZero(x)) { if (!isZero(y) && !isInf(y)) c.fsw |= ZE; r = mul(c, y, INF(1)); }
+      else if (x.s) r = invalid(c);
+      else r = mul(c, y, isInf(x) ? x : log2(c, x));
+      setST(c, 1, r); pop(c); return true;
+    }
+    case 2: case 11: case 14: case 15: {                        // FPTAN, FSINCOS, FSIN, FCOS
+      c.fsw &= ~(C1 | C2);
+      if (!isNaN80(x) && !isInf(x) && x.e >= BIAS + 63) { c.fsw |= C2; return true; }   // out of range: the operand stays
+      const bad = isNaN80(x) ? quiet(x) : isInf(x) ? invalid(c) : null, a = bad ? 0 : num(x);
+      setST(c, 0, bad || (n !== 15 && isZero(x) ? x : f80(n === 2 ? Math.tan(a) : n === 15 ? Math.cos(a) : Math.sin(a))));
+      if (n === 2) push(c, bad || ONE); else if (n === 11) push(c, bad || f80(Math.cos(a)));
+      return true;
+    }
+    case 3: {                                                   // FPATAN
+      const y = st(c, 1);
+      c.fsw &= ~C1;
+      setST(c, 1, isNaN80(x) || isNaN80(y) ? nanOf(c, y, x) : f80(Math.atan2(num(y), num(x)))); pop(c); return true;
+    }
+    case 4: {                                                   // FXTRACT: exact
+      c.fsw &= ~C1;
+      if (isNaN80(x)) { setST(c, 0, quiet(x)); push(c, quiet(x)); } else if (isInf(x)) { setST(c, 0, INF(0)); push(c, x); }
+      else if (isZero(x)) { c.fsw |= ZE; setST(c, 0, INF(1)); push(c, x); }
+      else { const { m, E } = split(x); setST(c, 0, fromInt(E, E >> 31)); push(c, m); }
+      return true;
+    }
+  }
+  return false;
+}
+/** execX87 with the transcendentals: cpu64's. */
+export function execX87Full(c, op) {
+  if (!op.mem && op.sub >= 14 && op.sub < 16 && transcendental(c, ((op.sub & 1) << 3) | (op.rm & 7))) return;
+  execX87(c, op);
+}
 
 /** ST(i) to and from 80 bits at `a`, for FXSAVE and FXRSTOR (cpu.js): the register as it is, empty or not. */
 export const x87Regs = {

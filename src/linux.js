@@ -80,6 +80,51 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // A frame given back is zeroed then, not when it is taken again: what an ended process left is not
   // kept in a snapshot of the machine (src/snapshot.js writes only the pages that are not zeros).
   const freeFrame = (f) => { mem.u8.fill(0, f, f + PAGE); freeFrames.push(f); };
+  // A file's pages mapped MAP_SHARED: node.maps, page number -> { node, i, frame, refs, w }, one frame for every
+  // mapping in every process (its page is `phys`, with `file` that entry). Elsewhere a file is node.data: what
+  // reads it takes the mapped pages first (sharedIn, when one is writable), what writes it puts the bytes there
+  // too (sharedOut), so the two never differ where a program can look. The last mapping gone, the frame is freed.
+  const sharedIn = (node, lo = 0, hi = node.size) => {
+    if (!node.maps) return;
+    hi = Math.min(hi, node.size);
+    for (const sh of node.maps.values()) {
+      const a = Math.max(lo, sh.i * PAGE), b = Math.min(hi, (sh.i + 1) * PAGE);
+      if (!sh.w || a >= b) continue;
+      grow(node, node.size); node.data.set(mem.u8.subarray(sh.frame + a - sh.i * PAGE, sh.frame + b - sh.i * PAGE), a);
+    }
+  };
+  const sharedOut = (node, lo, hi) => {
+    if (node.maps) for (const sh of node.maps.values()) {
+      const a = Math.max(lo, sh.i * PAGE), b = Math.min(hi, (sh.i + 1) * PAGE);
+      if (a < b) mem.u8.set(node.data.subarray(a, b), sh.frame + a - sh.i * PAGE);
+    }
+  };
+  /** The file cut at n: the mapped bytes past it read as zeros. */
+  const sharedCut = (node, n) => {
+    if (node.maps) for (const sh of node.maps.values()) if ((sh.i + 1) * PAGE > n) mem.u8.fill(0, sh.frame + Math.max(0, n - sh.i * PAGE), sh.frame + PAGE);
+  };
+  const mapShared = (at, size, node, first, write) => {
+    const maps = node.maps || (node.maps = new Map());
+    for (let k = 0; k < size / PAGE; k++) {
+      const i = first + k, vpn = (at >>> 12) + k;
+      let sh = maps.get(i);
+      if (!sh) {
+        sh = { node, i, frame: allocFrame(), refs: 0, w: false }; maps.set(i, sh);
+        if (i * PAGE < node.size) mem.u8.set(node.data.subarray(i * PAGE, Math.min((i + 1) * PAGE, node.size)), sh.frame);
+      }
+      sh.refs++; if (write) sh.w = true;
+      lx.pages.set(vpn, { frame: sh.frame, write, phys: true, file: sh }); setPte(vpn, sh.frame, write); mem.refreshPage(vpn);
+    }
+  };
+  /** A page no longer mapped by a process: its frame back, or one mapping less of its file's. */
+  const dropPage = (pg) => {
+    if (!pg.phys) { freeFrame(pg.frame); return; }
+    const sh = pg.file;
+    if (!sh || --sh.refs) return;
+    sharedIn(sh.node, sh.i * PAGE, (sh.i + 1) * PAGE);
+    sh.node.maps.delete(sh.i); if (!sh.node.maps.size) delete sh.node.maps;
+    freeFrame(sh.frame);
+  };
   const allocFrame = () => {
     let f = freeFrames.pop();
     if (f !== undefined) return f;
@@ -136,7 +181,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     for (const [vpn, pg] of pages) {
       const pde = dv.getUint32(PD_BASE + (vpn >>> 10) * 4, true);
       if (pde & 1) dv.setUint32((pde & 0xfffff000) + (vpn & 0x3ff) * 4, 0, true);
-      if (free && !pg.phys) freeFrame(pg.frame);
+      if (free) dropPage(pg);
     }
   };
   const clearPte = (vpn) => { const pde = dv.getUint32(PD_BASE + (vpn >>> 10) * 4, true); if (pde & 1) dv.setUint32((pde & 0xfffff000) + (vpn & 0x3ff) * 4, 0, true); };
@@ -147,7 +192,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       const had = lx.pages.get(p);
       if (!had) continue;
       lx.pages.delete(p); gone.push(p);
-      if (!had.phys) freeFrame(had.frame);
+      dropPage(had);
       const pde = dv.getUint32(PD_BASE + (p >>> 10) * 4, true);
       if (pde & 1) dv.setUint32((pde & 0xfffff000) + (p & 0x3ff) * 4, 0, true);
     }
@@ -171,6 +216,29 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const unreserve = (a, b) => {
     if (!lx.lazy || !lx.lazy.length) return;
     lx.lazy = lx.lazy.flatMap(([x, y]) => (b <= x || a >= y ? [[x, y]] : [...(x < a ? [[x, a]] : []), ...(y > b ? [[b, y]] : [])]));
+  };
+  /** Where [at, end) is taken -- by a page or a reservation -- the end of the last such place in it; else 0. */
+  const takenIn = (at, end) => {
+    let top = 0;
+    for (const [x, y] of lx.lazy || []) if (x < end && y > at) top = Math.max(top, Math.min(y, end));
+    for (let p = end / PAGE - 1, low = Math.max(at, top) / PAGE; p >= low; p--) if (lx.pages.has(p)) return (p + 1) * PAGE;
+    return top;
+  };
+  /**
+   * An address for a mapping of `size` bytes (whole pages): the next free range after the last one given
+   * (lx.mmapNext), then from where mmap starts again, so what was unmapped is used once the top is reached.
+   * 0 when there is none. Given ever upwards, the addresses of a program that maps and unmaps for long ran
+   * into its stack: Ruby's YJIT, which looks for a place for its 128 MiB, got there in seconds.
+   */
+  const takeRange = (size) => {
+    const top = STACK_TOP - STACK_MAX, from = lx.mmapNext;
+    for (let at = from, wrapped = false; ;) {
+      if (at + size > top) { if (wrapped) return 0; wrapped = true; at = MMAP_BASE; continue; }
+      if (wrapped && at >= from) return 0;
+      const past = takenIn(at, at + size);
+      if (!past) { lx.mmapNext = at + size; return at; }
+      at = past;
+    }
   };
   const rd8 = (va) => { const a = phys(va >>> 0); if (a < 0) throw E.EFAULT; return mem.u8[a]; };
   const rd32 = (va) => (rd8(va) | (rd8(va + 1) << 8) | (rd8(va + 2) << 16) | (rd8(va + 3) << 24)) >>> 0;
@@ -960,7 +1028,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     parent.reg[0] = pid;                                                 // what fork returns to it
     const pages = new Map();
     for (const [vpn, pg] of lx.pages) {
-      if (pg.phys || shareVm) { pages.set(vpn, shareVm ? { ...pg, phys: true } : { ...pg }); continue; }
+      if (pg.phys || shareVm) { pages.set(vpn, shareVm ? { ...pg, phys: true, file: undefined } : { ...pg }); if (pg.file && !shareVm) pg.file.refs++; continue; }
       const f = allocFrame();
       mem.u8.copyWithin(f, pg.frame, pg.frame + PAGE);
       pages.set(vpn, { frame: f, write: pg.write });
@@ -1216,7 +1284,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const dataOf = (n) => { if (n.data === null) { n.data = lx.host.read(n.host); n.size = n.data.length; n.image = true; } return n.data; };
   // What exec reads: a file's own bytes. One written here has a larger buffer (a PRISM program checks its
   // length); one that fills its buffer is that buffer itself, the key of the WebAssembly modules compiled.
-  const execBytes = (n) => { const d = dataOf(n); return d.length > n.size ? d.subarray(0, n.size) : d; };
+  const execBytes = (n) => { const d = dataOf(n); sharedIn(n); return d.length > n.size ? d.subarray(0, n.size) : d; };
   // A kept moment holds the image's files by their path, not their bytes (src/snapshot.js snapExternal):
   // the image's tree gives them back.
   snapExternal(machine, 'linux-image', {
@@ -1649,14 +1717,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   /** `n` bytes of zeroed guest memory, as an anonymous mmap gives them: what a JavaScript library hands
    *  its caller (an SDL_Surface, an event, a string). */
   lx.alloc = (n) => {
-    const size = Math.ceil(Math.max(1, n) / PAGE) * PAGE, at = lx.mmapNext;
-    lx.mmapNext += size; mapRange(at, at + size, true); cpu.setCR3(cpu.cr3);
+    const size = Math.ceil(Math.max(1, n) / PAGE) * PAGE, at = takeRange(size);
+    if (!at) throw new Error('mirage-linux: out of address space');
+    mapRange(at, at + size, true); cpu.setCR3(cpu.cr3);
     return at;
   };
   lx.addFile = (path, bytes) => { const p = norm(path, '/'); mkdirs(parent(p)); fs.set(p, { data: Uint8Array.from(bytes), size: bytes.length, mtime: lx.now() }); gone.delete(p); };
   /** A file removed from outside (a page's editor, src/live.js), as unlink would. */
   lx.removeFile = (path) => { const p = norm(path, '/'); const n = fs.get(p); if (!n || n.dir) return false; fs.delete(p); gone.add(p); return true; };
-  lx.readFile = (path) => { const r = resolve(path, '/'), n = r && getNode(r); return n && !n.dir && n.link === undefined ? dataOf(n).subarray(0, n.size) : null; };
+  lx.readFile = (path) => { const r = resolve(path, '/'), n = r && getNode(r); return n && !n.dir && n.link === undefined ? (dataOf(n), sharedIn(n), n.data.subarray(0, n.size)) : null; };
   lx.mkdir = (path) => mkdirs(norm(path, '/'));
   /** The user's name, on uid 0 (everything runs as root here): first in /etc/passwd, so getpwuid(0)
    *  answers it, the image's own entries kept after it. A page sets the visitor's choice, `oasis run`
@@ -1683,6 +1752,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (n.dir) { if (!st || st.type !== 'dir' || !modeSame) dirs.push({ path: p, mode, mtime: n.mtime }); continue; }
       if (n.link !== undefined) { if (!st || st.type !== 'link' || st.target !== n.link) links.push({ path: p, target: n.link }); continue; }
       if (n.data === undefined) continue;
+      sharedIn(n);
       const unchanged = st && st.type === 'file' && n.host === p && modeSame
         && (n.data === null || (n.size === st.size && same(n.data.subarray(0, n.size), lx.host.read(p))));
       if (!unchanged) files.push({ path: p, bytes: dataOf(n).subarray(0, n.size), mode, mtime: n.mtime });
@@ -1712,6 +1782,64 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // lx.cloexec holds those numbers, saved with the process; execve closes them.
   lx.cloexec = new Set();
   const newFd = (f, min = 0, cloexec = false) => { let i = min; while (fds[i]) i++; fds[i] = f; if (cloexec) lx.cloexec.add(i); else lx.cloexec.delete(i); return i; };
+  /*
+   * Record locks (fcntl's F_GETLK, F_SETLK, F_SETLKW; `file`: the open file's own, F_OFD_*): node.locks, { who, wr,
+   * lo, hi } with hi past the last byte (Infinity: to the end, wherever it goes). `who` is the process -- its thread
+   * group -- or the open file. A lock counts while who still has the file open, so a process's end, its exec or a
+   * kill gives its locks back with no more to do; close(2) of any descriptor of the file drops the process's.
+   */
+  const openIn = (table, node, who) => table.some((f) => f && (typeof who === 'object' ? f === who : f.node === node));
+  const lockHeld = (node, { who }) => openIn(fds, node, who) && (typeof who === 'object' || who === (lx.tgid ?? lx.pid))
+    || lx.procs.some((q) => (typeof who === 'object' || who === (q.tgid ?? q.pid)) && openIn(q.fds, node, who));
+  /** op 'get', 'set' or 'wait'; l { type: 0 read, 1 write, 2 unlock; whence, start, len }. 'get' leaves in l what stands in the way, or type 2. */
+  lx.lockFile = (fd, op, file, l) => {
+    const f = fdOf(fd), node = f.node;
+    if (!node || node.dir || node.dev) { if (op === 'get') l.type = 2; return 0; }
+    if (l.type > 2 || l.whence > 2) return -E.EINVAL;
+    if (op !== 'get' && l.type !== 2 && (f.flags & 3) === (l.type ? 0 : 1)) return -E.EBADF;   // a write lock wants the file open for writing
+    let lo = l.start + (l.whence === 1 ? f.pos : l.whence === 2 ? node.size : 0), hi = l.len > 0 ? lo + l.len : l.len < 0 ? lo : Infinity;
+    if (l.len < 0) lo += l.len;
+    if (lo < 0) return -E.EINVAL;
+    const who = file ? f : lx.tgid ?? lx.pid, over = (k) => k.lo < hi && lo < k.hi;
+    const inWay = l.type === 2 ? null : (node.locks || []).find((k) => k.who !== who && over(k) && (k.wr || l.type === 1) && lockHeld(node, k));
+    if (op === 'get') {
+      if (!inWay) { l.type = 2; return 0; }
+      Object.assign(l, { type: inWay.wr ? 1 : 0, whence: 0, start: inWay.lo, len: inWay.hi === Infinity ? 0 : inWay.hi - inWay.lo, pid: typeof inWay.who === 'object' ? -1 : inWay.who });
+      return 0;
+    }
+    if (inWay) return op === 'wait' ? BLOCK : -E.EAGAIN;
+    const left = (node.locks || []).filter((k) => lockHeld(node, k)).flatMap((k) => (k.who !== who || !over(k) ? [k] : [...(k.lo < lo ? [{ ...k, hi: lo }] : []), ...(k.hi > hi ? [{ ...k, lo: hi }] : [])]));
+    if (l.type !== 2) {                                                   // with its own of the same kind it touches: one lock, as Linux keeps them
+      const k = { who, wr: l.type === 1, lo, hi };
+      for (let i = left.length; i--;) { const o = left[i]; if (o.who === who && o.wr === k.wr && o.lo <= k.hi && k.lo <= o.hi) { k.lo = Math.min(k.lo, o.lo); k.hi = Math.max(k.hi, o.hi); left.splice(i, 1); } }
+      left.push(k); left.sort((x, y) => x.lo - y.lo);
+    }
+    if (left.length) node.locks = left; else delete node.locks;
+    return 0;
+  };
+  const LOCKS = { 5: ['get'], 6: ['set'], 7: ['wait'], 36: ['get', true], 37: ['set', true], 38: ['wait', true] };
+  /** fcntl's lock commands by their x86-64 numbers, on a struct flock whose offsets and lengths are `wide` (8 bytes, from `at`) or not; null if it is no lock command. */
+  lx.fcntlLock = (fd, cmd, p, wide, at) => {
+    const c = LOCKS[cmd];
+    if (!c) return null;
+    const n = wide ? 8 : 4, b = rdBytes(p, at + 2 * n + 4), d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const num = (o) => (wide ? Number(d.getBigInt64(o, true)) : d.getInt32(o, true));
+    const l = { type: d.getUint16(0, true), whence: d.getUint16(2, true), start: num(at), len: num(at + n), pid: d.getInt32(at + 2 * n, true) };
+    const r = lx.lockFile(fd, c[0], !!c[1], l);
+    if (c[0] === 'get' && r === 0) {
+      d.setUint16(0, l.type, true);
+      if (l.type !== 2) { d.setUint16(2, l.whence, true); [l.start, l.len].forEach((v, i) => (wide ? d.setBigInt64(at + i * n, BigInt(v), true) : d.setInt32(at + i * n, v, true))); d.setInt32(at + 2 * n, l.pid, true); }
+      wrBytes(p, b);
+    }
+    return r;
+  };
+  /** truncate: the file cut, or zeros to its new end. */
+  const setLength = (node, n) => {
+    if (node.dir) return -E.EISDIR;
+    if (node.dev || n > 0x7fffffff) return -E.EINVAL;
+    dataOf(node); sharedIn(node); grow(node, n);
+    node.data.fill(0, Math.min(n, node.size), n); node.size = n; node.mtime = lx.now(); sharedCut(node, n); return 0;
+  };
   const grow = (node, size) => {
     if (node.image) { const d = new Uint8Array(Math.max(size, node.data.length)); d.set(node.data); node.data = d; delete node.image; return; }
     if (size <= node.data.length) return;
@@ -1753,7 +1881,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (q.wasm && q.wasm.end) q.wasm.end();                              // an HLE node's Worker ends with it
     // Its frames only: the page directory holds the running process's mappings, not q's (clearing
     // q's addresses there took them from the killer — busybox timeout's watcher, after its kill).
-    for (const pg of q.pages.values()) if (!pg.phys) freeFrame(pg.frame);
+    for (const pg of q.pages.values()) dropPage(pg);
     const parent = q.ppid === lx.pid ? lx : lx.procs.find((x) => x.pid === q.ppid);
     ((parent && parent.zombies) || lx.orphans).set(q.pid, sig & 0x7f);
     if (parent) post(parent, 17);
@@ -1923,7 +2051,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if ((f.flags & 3) === 0) return -E.EBADF;                               // O_RDONLY
     if (f.flags & 0x400) f.pos = f.node.size;                               // O_APPEND
     grow(f.node, f.pos + bytes.length);
-    f.node.data.set(bytes, f.pos); f.pos += bytes.length;
+    f.node.data.set(bytes, f.pos); sharedOut(f.node, f.pos, f.pos + bytes.length); f.pos += bytes.length;
     f.node.size = Math.max(f.node.size, f.pos); f.node.mtime = lx.now();
     return bytes.length;
   };
@@ -2001,6 +2129,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (f.node.dir) return -E.EISDIR;
       if ((f.flags & 3) === 1) return -E.EBADF;                             // O_WRONLY
       const pos = at === undefined ? f.pos : at;
+      sharedIn(f.node, pos, pos + n);
       src = f.node.data.subarray(Math.min(pos, f.node.size), Math.min(pos + n, f.node.size));
       if (at === undefined) f.pos += src.length;
     }
@@ -2028,7 +2157,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (node.gen) { node.data = new TextEncoder().encode(node.gen()); node.size = node.data.length; }
     if (!node.dir && !node.dev) dataOf(node);
     if ((flags & 0x10000) && !node.dir) return -E.ENOTDIR;                  // O_DIRECTORY
-    if ((flags & 0x200) && !node.dir && (flags & 3)) { node.size = 0; node.mtime = lx.now(); }   // O_TRUNC
+    if ((flags & 0x200) && !node.dir && (flags & 3)) { node.size = 0; sharedCut(node, 0); node.mtime = lx.now(); }   // O_TRUNC
     const f = { node, path: p, pos: 0, flags };
     // /dev/tty is the process's controlling terminal: a pty's slave, or the console. An interactive
     // shell opens it to ask whose turn the terminal is (tcgetpgrp): under xterm it asked the console.
@@ -2723,7 +2852,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     5: (path, flags, mode) => doOpen(rdStr(path), flags, lx.cwd, mode),    // open
     8: (path, mode) => doOpen(rdStr(path), 0x241, lx.cwd, mode),           // creat: O_CREAT|O_WRONLY|O_TRUNC
     295: (dirfd, path, flags, mode) => doOpen(rdStr(path), flags, atBase(dirfd), mode),   // openat
-    6: (fd) => { fdOf(fd); delete fds[fd]; lx.cloexec.delete(fd); return 0; },   // close
+    6: (fd) => { const { node } = fdOf(fd), me = lx.tgid ?? lx.pid; if (node && node.locks) node.locks = node.locks.filter((k) => k.who !== me); delete fds[fd]; lx.cloexec.delete(fd); return 0; },   // close
     19: (fd, off, whence) => seek(fd, off | 0, whence),                    // lseek
     140: (fd, hi, lo, res, whence) => {                                    // _llseek
       const r = seek(fd, (hi | 0) * 4294967296 + lo, whence);
@@ -2778,12 +2907,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (cmd === 2) { if (arg & 1) lx.cloexec.add(fd); else lx.cloexec.delete(fd); return 0; }   // F_SETFD
       if (cmd === 3) return f.flags !== undefined ? f.flags : (f.pipe === 0 ? 0 : 1);   // F_GETFL
       if (cmd === 4) { f.flags = ((f.flags || 0) & ~0x2c00) | (arg & 0x2c00); return 0; }   // F_SETFL: O_APPEND, O_NONBLOCK, O_ASYNC
-      return 0;
+      const r = cmd >= 12 && cmd <= 14 ? lx.fcntlLock(fd, cmd - 7, arg, true, 4) : lx.fcntlLock(fd, cmd, arg, cmd > 14, 4);   // F_GETLK64...: struct flock64; F_OFD_*: the same
+      return r ?? 0;
     },
     // fcntl (55), libc5's: the same commands as fcntl64. Missing, it answered ENOSYS, and libc5's
     // getcwd — which opens ".." and sets it close-on-exec — failed: make stopped at "getcwd".
     55: (fd, cmd, arg) => SYS[221](fd, cmd, arg),
-    194: (fd, lo, hi) => { const f = fdOf(fd); if (!f.node || f.node.dir) return -E.EINVAL; const n = lo + hi * 4294967296; grow(f.node, n); f.node.data.fill(0, Math.min(n, f.node.size), n); f.node.size = n; return 0; },   // ftruncate64
+    194: (fd, lo, hi) => { const f = fdOf(fd); return !f.node || (f.flags & 3) === 0 ? -E.EINVAL : setLength(f.node, lo + hi * 4294967296); },   // ftruncate64
+    93: (fd, n) => SYS[194](fd, n, 0),                                     // ftruncate
+    193: (path, lo, hi) => {                                               // truncate64
+      const p = resolve(rdStr(path), lx.cwd), n = p && getNode(p);
+      return n ? setLength(n, lo + hi * 4294967296) : -E.ENOENT;
+    },
+    92: (path, n) => SYS[193](path, n, 0),                                 // truncate
     118: () => 0, 148: () => 0,                                            // fsync, fdatasync
     54: (fd, req, arg) => ioctl(fdOf(fd), req, arg, fd),                   // ioctl
     85: (path, buf, size) => readlink(rdStr(path), lx.cwd, buf, size),     // readlink
@@ -2799,8 +2935,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     },
     192: (addr, len, prot, flags, fd, pgoff) => {                          // mmap2
       const size = Math.ceil(len / PAGE) * PAGE;
-      const at = (flags & 0x10) ? addr : lx.mmapNext;                      // MAP_FIXED
-      if (!(flags & 0x10)) lx.mmapNext += size;
+      const exact = (flags & 0x100000) !== 0;                              // MAP_FIXED_NOREPLACE: there, or not at all
+      if (exact && takenIn(addr, addr + size)) return -17;                 // EEXIST
+      const at = (flags & 0x10) || exact ? addr : takeRange(size);         // MAP_FIXED
+      if (!at) return -E.ENOMEM;
       let src = null;
       if (!(flags & 0x20) && fds[fd] && fds[fd].node && fds[fd].node.dev === 'dsp') {   // the card's buffer
         unmapRange(at, at + size); mapRange(at, at + size, true);
@@ -2819,8 +2957,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (!(flags & 0x20) && fds[fd] && fds[fd].node && fds[fd].node.dev === 'mem') {
         unmapRange(at, at + size); mapPhys(at, pgoff * PAGE, size, (prot & 2) !== 0); return at;
       }
-      if (!(flags & 0x20)) {                                                // a file: copied, not shared
+      if (!(flags & 0x20)) {                                                // a file: its pages (MAP_SHARED, MAP_SHARED_VALIDATE), or a copy
         const f = fdOf(fd); if (!f.node || f.node.dir) return -E.EACCES;
+        if ((flags & 3) !== 2 && f.node.data && !f.node.dev) {
+          if ((prot & 2) && (f.flags & 3) !== 2) return -E.EACCES;           // writable, of a file open for reading
+          unmapRange(at, at + size); mapShared(at, size, f.node, pgoff, (prot & 2) !== 0); return at;
+        }
+        sharedIn(f.node, pgoff * PAGE, pgoff * PAGE + len);
         src = f.node.data.subarray(Math.min(pgoff * PAGE, f.node.size), Math.min(pgoff * PAGE + len, f.node.size));
         // An ELF file's head, mapped by the dynamic loader: where its symbols are (lx.symbol).
         if (pgoff === 0 && src[0] === 0x7f && src[1] === 0x45 && src[2] === 0x4c && src[3] === 0x46) lx.elfMaps = [...lx.elfMaps.filter((e) => e.at !== at), { at, data: f.node.data }];
@@ -2843,9 +2986,12 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     91: (addr, len) => { unmapRange(addr, addr + len); unreserve(addr >>> 0, (addr + len) >>> 0); return 0; },   // munmap
     163: (old, oldLen, newLen, flags) => {                                 // mremap: move to fresh pages
       if (!(flags & 1)) return newLen <= oldLen ? old : -E.ENOMEM;          // MREMAP_MAYMOVE
-      const at = lx.mmapNext, size = Math.ceil(newLen / PAGE) * PAGE; lx.mmapNext += size;
-      mapRange(at, at + size, true);
-      wrBytes(at, rdBytes(old, Math.min(oldLen, newLen)));
+      const size = Math.ceil(newLen / PAGE) * PAGE, at = takeRange(size);
+      if (!at) return -E.ENOMEM;
+      const sh = (lx.pages.get(old >>> 12) || {}).file;                       // a file's shared pages: the same ones, and the file's next
+      if (sh) mapShared(at, size, sh.node, sh.i, lx.pages.get(old >>> 12).write);
+      else mapRange(at, at + size, true);
+      if (!sh) wrBytes(at, rdBytes(old, Math.min(oldLen, newLen)));
       unmapRange(old, old + oldLen); unreserve(old >>> 0, (old + oldLen) >>> 0); return at;
     },
     // mprotect: the pages' rights as Linux sets them — writable with PROT_WRITE, absent with PROT_NONE
@@ -2865,12 +3011,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         const pg = lx.pages.get(p);
         if (!pg) continue;
         pg.write = !!(prot & 2); pg.none = !(prot & 7); changed.push(p);
+        if (pg.file && pg.write) pg.file.w = true;
         if (pg.none) clearPte(p); else setPte(p, pg.frame, pg.write);
       }
       flushPages(changed);                                 // the software TLB forgets the old rights
       return 0;
     },
     219: () => 0,                                                          // madvise
+    144: () => 0,                                                          // msync: what reads the file reads its mapped pages
     243: (uinfo) => {                                                      // set_thread_area
       let idx = rd32(uinfo) | 0;
       if (idx === -1) idx = TLS_MIN;
@@ -2965,8 +3113,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       }
       if (call === 21) {                                                   // SHMAT id flags &raddr addr
         const sg = lx.shm.get(first); if (!sg) return -E.EINVAL;
-        const len = sg.frames.length * PAGE, at = ptr ? (ptr & ~0xfff) >>> 0 : lx.mmapNext;
-        if (!ptr) lx.mmapNext += len;
+        const len = sg.frames.length * PAGE, at = ptr ? (ptr & ~0xfff) >>> 0 : takeRange(len);
+        if (!at) return -E.ENOMEM;
         unmapRange(at, at + len);
         sg.frames.forEach((fr, i) => { const vpn = (at >>> 12) + i; lx.pages.set(vpn, { frame: fr, write: !(second & 0o10000), phys: true, shm: first }); setPte(vpn, fr, !(second & 0o10000)); });
         cpu.setCR3(cpu.cr3);

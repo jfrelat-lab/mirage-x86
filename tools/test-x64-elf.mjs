@@ -97,7 +97,7 @@ const CASES = [
     name: 'floats', hw: ['inf -inf nan ', 'inf -inf -nan '],
     // musl formats and parses through long double, the x87 at 64 bits: its printf rounds with
     // `2/LDBL_EPSILON` (2^64) + small, its digit loop multiplies by 1e9 at 64 bits, strtod scales at
-    // 64 bits. The double model (cpu64's default) does those at 53, so the output differs. Run in the
+    // 64 bits. The double model (an option) does those at 53, so the output differs. Run in the
     // exact model it must print what Linux prints; in the double model, what expected.json's
     // `stdoutDouble` locks (--lock), which must still differ from Linux.
     x87exact: true,
@@ -106,6 +106,8 @@ const CASES = [
   },
   { name: 'malloc' },
   { name: 'files' },
+  { name: 'mapspace', untraced: true },   // 96 times the same three calls
+  { name: 'maplock', untraced: true },   // two processes whose calls interleave
   { name: 'sort' },
   { name: 'sha256' },
   { name: 'jmp' },
@@ -230,7 +232,7 @@ const RUNS = ACTIVE.flatMap((c) => (c.x87exact ? [{ c, x87: 'double' }, { c, x87
   .flatMap((r) => [{ ...r, engine: 'interp' }, { ...r, engine: 'rec' }]);
 for (const { c, x87, engine } of RUNS) {
   const elf = elfOf(c);
-  const r = runElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, engine, files: filesOf(c) });
+  const r = runElf64(elf, argvOf(c), { env: ENV, x87, engine, files: filesOf(c) });
   const out = Buffer.from(r.stdout).toString('latin1');
   const label = (c.x87exact ? `${c.name} (${x87})` : c.name) + ` [${engine}]`;
   if (flag('--lock') && engine === 'interp') {
@@ -275,7 +277,7 @@ if (!flag('--no-lockstep')) {
   for (const c of ACTIVE) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
     const elf = elfOf(c);
     for (const stride of x87 === 'exact' ? [0] : [0, 400]) {
-      const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87: x87 === 'exact' ? 'exact' : undefined, files: filesOf(c), stride });
+      const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87, files: filesOf(c), stride });
       lsBlocks += r.blocks; if (stride) lsRegions += r.regions;
       if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}${stride ? ', by runs' : ''}) lockstep: ${r.diff}`); } else pass++;
     }
@@ -289,7 +291,7 @@ const HLE_NOT = new Set(['args', 'auxv', 'debian env']), calls = new Map(); let 
 for (const c of ACTIVE.filter((k) => (k.dyn || k.glibc) && !HLE_NOT.has(k.file || k.name) && expected[k.name])) {
   const r = runElf64(elfOf(c), argvOf(c), { env: ENV, engine: 'rec', files: filesOf(c), libs: [rt64()], calls });
   const out = Buffer.from(r.stdout).toString('latin1'), e = expected[c.name], pairs = c.hw ? (Array.isArray(c.hw[0]) ? c.hw : [c.hw]) : [];
-  const want = c.x87exact ? e.stdoutDouble : pairs.reduce((s, [was, is]) => s.replace(was, is), e.stdout), a = out.split('\n'), b = want.split('\n');
+  const want = pairs.reduce((s, [was, is]) => s.replace(was, is), e.stdout), a = out.split('\n'), b = want.split('\n');
   hleRuns++;
   if (out === want && r.status === e.status) pass++;
   else { fail++; const i = a.findIndex((l, j) => l !== b[j]); console.log(`  x ${c.name} [rt-64]: status ${r.status}, want ${e.status}${r.fault ? ` (${r.fault.what})` : ''}; line ${i + 1}: got ${JSON.stringify(a[i])}, want ${JSON.stringify(b[i])}; stderr ${JSON.stringify(Buffer.from(r.stderr).toString('latin1').slice(0, 200))}`); }

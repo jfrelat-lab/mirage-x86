@@ -1893,5 +1893,21 @@
    "exit_group"
   ],
   "syscallsFrom": "mirage, reviewed by hand"
+ },
+ "maplock": {
+  "argv": [
+   "/w/maplock"
+  ],
+  "stdout": "ftruncate 0, size 8192\nftruncate of a file open for reading: -1 1\nwritable, of a file open for reading: 1\ntwo mappings: one, one\nread: one\nwritten: two, two\na private page: mine, the file 0\nafter the child: child, child\nunmapped, read: kept\ncut: 0, grown: 0, two, 0\nsize 6000, truncate of no file 1\npwritev 7, preadv 7: ab cdef\nlocks: 0 0 0\na write lock on a file open for reading: 1\nin the child, 3+1: 0 write 0+10 its holder\nto read, 20+5: 0 free\nto write, 12+0: 0 read 20+10 its holder\ntaken: 1, shared: 0, beside: 0\n4+2 given back: 0 free\n0+10: 0 write 0+4 its holder\n6+10: 0 write 6+4 its holder\nthe parent closes a descriptor\nwaited: 0\nheld by the child: 0 write 0+10 its holder\nthe child ended: 0 free\nopen files' own: 0 1\nby the other: 0 write 0+5 an open file\nclosed: 0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "mapspace": {
+  "argv": [
+   "/w/mapspace"
+  ],
+  "stdout": "0 mappings failed, 0 bytes wrong\nover a mapping: 1, 4\nwhere nothing is: 1, 0\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
  }
 }

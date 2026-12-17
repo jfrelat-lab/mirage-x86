@@ -92,9 +92,9 @@ export class LxMemory {
 
 /** The x86-64 system call names, for the trace (the ones a static musl program meets, and their kin). */
 export const SYSCALL_NAMES = {
-  0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap',
+  0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap', 26: 'msync', 76: 'truncate',
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
-  18: 'pwrite64', 19: 'readv', 20: 'writev', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise', 34: 'pause', 127: 'rt_sigpending', 130: 'rt_sigsuspend',
+  18: 'pwrite64', 19: 'readv', 20: 'writev', 295: 'preadv', 296: 'pwritev', 327: 'preadv2', 328: 'pwritev2', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise', 34: 'pause', 127: 'rt_sigpending', 130: 'rt_sigsuspend',
   32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 73: 'flock', 74: 'fsync',
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
@@ -116,7 +116,7 @@ export const SYSCALL_NAMES = {
  * A static x86-64 program on MIRAGE-LINUX `lx` (installLinux's) over `machine`'s RAM.
  * Returns { load(elf, argv, envp), run(max) -> 'exit' | 'limit', cpu, trace }.
  */
-/** `opts.x87`: the CPU's x87 model, 'double' (the default) or 'exact'; `opts.engine`: 'interp' or 'rec' (CPU64's options). */
+/** `opts.x87`: the CPU's x87 model, 'exact' (the default) or 'double'; `opts.engine`: 'interp' or 'rec' (CPU64's options). */
 export function installLinux64(lx, machine, opts = {}) {
   const SYS = lx.SYS, u8 = machine.mem.u8;
   const mem = new LxMemory(lx, u8);
@@ -450,6 +450,30 @@ export function installLinux64(lx, machine, opts = {}) {
     wr(SCRATCH, le(4, words)); return 0;
   };
 
+  /**
+   * preadv, pwritev (n 180, 181: pread64's and pwrite64's numbers) and their -2 forms, whose offset -1 is the file's own
+   * and whose flags ask for speed or durability (1, 2, 4), or RWF_NOAPPEND (32), which musl's pwrite asks: at the offset
+   * even with O_APPEND. Another flag is EOPNOTSUPP.
+   */
+  const vecAt = (n, a, off, flags = 0) => {
+    if (flags & ~0x27) return -95;
+    if (a[2] > 1024) return -EINVAL;
+    if (off === -1) return iovIn(a[1], a[2]) || call(n === 180 ? 145 : 146, a[0], SCRATCH, a[2]);
+    if (off < 0) return -EINVAL;
+    const f = lx.fds[a[0]], keep = f && f.flags;
+    if (f && (flags & 32)) f.flags &= ~0x400;
+    let done = 0;
+    try {
+      for (let i = 0; i < a[2]; i++) {
+        const len = rd32(a[1] + 16 * i + 8), o = off + done;
+        if (!len) continue;
+        const r = call(n, a[0], rd32(a[1] + 16 * i), len, o % TWO32, Math.floor(o / TWO32));
+        if (typeof r !== 'number' || r < 0) return done || r;
+        done += r; if (r < len) break;
+      }
+    } finally { if (f) f.flags = keep; }
+    return done;
+  };
   /** An x86-64 timespec or timeval (two longs) at `p` as an i386 one (two ints) in the scratch page; 0 stays 0. */
   const ts32 = (p) => { if (!p) return 0; wr(SCRATCH + 0x90, le(4, [rd32(p), rd32(p + 8)])); return SCRATCH + 0x90; };
   /** An x86-64 struct msghdr (name 8, namelen 4+4, iov 8, iovlen 8, control 8, controllen 8, flags) as an i386 one at SCRATCH + 0x200, its iovecs at SCRATCH. */
@@ -513,6 +537,8 @@ export function installLinux64(lx, machine, opts = {}) {
     16: (a) => call(54, a[0], a[1], a[2]),                                      // ioctl (TIOCGWINSZ, TCGETS: same structs)
     17: (a, s64) => { const o = s64(3); return call(180, a[0], a[1], a[2], o % TWO32 >>> 0, Math.floor(o / TWO32)); },   // pread64
     18: (a, s64) => { const o = s64(3); return call(181, a[0], a[1], a[2], o % TWO32 >>> 0, Math.floor(o / TWO32)); },   // pwrite64
+    295: (a, s64) => vecAt(180, a, s64(3)), 296: (a, s64) => vecAt(181, a, s64(3)),   // preadv, pwritev
+    327: (a, s64) => vecAt(180, a, s64(3), a[5]), 328: (a, s64) => vecAt(181, a, s64(3), a[5]),   // preadv2, pwritev2
     19: (a) => iovIn(a[1], a[2]) || call(145, a[0], SCRATCH, a[2]),            // readv
     20: (a) => iovIn(a[1], a[2]) || call(146, a[0], SCRATCH, a[2]),            // writev
     21: (a) => call(33, a[0], a[1]),                                            // access
@@ -593,10 +619,15 @@ export function installLinux64(lx, machine, opts = {}) {
       const r = call(122, a[0]); if (r < 0) return r;
       const m = new TextEncoder().encode('x86_64\0'); wr(a[0] + 4 * 65, m); return 0;
     },
-    72: (a) => call(221, a[0], a[1], a[2]),                                     // fcntl
+    72: (a) => {                                                                // fcntl: x86-64's struct flock has its offsets at 8
+      let r; try { r = lx.fcntlLock(a[0], a[1], a[2], true, 8); } catch (e) { if (typeof e === 'number') return -e; throw e; }
+      return r ?? call(221, a[0], a[1], a[2]);
+    },
+    26: () => 0,                                                                // msync: what reads the file reads its mapped pages
     73: () => 0,                                                                // flock: granted (linux.js keeps no locks; go's lockedfile takes them)
     74: (a) => call(118, a[0]), 75: (a) => call(148, a[0]),                    // fsync, fdatasync
-    77: (a) => call(93, a[0], a[1]),                                            // ftruncate
+    77: (a, s64) => { const n = s64(1); return n < 0 ? -EINVAL : call(194, a[0], n % TWO32, Math.floor(n / TWO32)); },   // ftruncate
+    76: (a, s64) => { const n = s64(1); return n < 0 ? -EINVAL : call(193, a[0], n % TWO32, Math.floor(n / TWO32)); },   // truncate
     79: (a) => call(183, a[0], a[1]),                                           // getcwd
     80: (a) => call(12, a[0]),                                                  // chdir
     82: (a) => call(38, a[0], a[1]),                                            // rename

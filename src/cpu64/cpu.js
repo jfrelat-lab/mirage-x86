@@ -12,7 +12,7 @@
 import { decode, K, STR } from './decode.js';
 import { initXmm, execSSE } from './sse.js';
 import { execMMX } from './mmx.js';
-import { execX87, x87Regs } from './x87.js';
+import { execX87Full, x87Regs } from './x87.js';
 import { execX87Double, x87Regs as x87RegsDouble } from './x87d.js';
 import { Rec64 } from './rec.js';
 import { CPUID1_ECX } from '../cpuid.js';
@@ -51,16 +51,16 @@ export { CPUID1_ECX } from '../cpuid.js';
 
 export class CPU64 {
   /**
-   * `opts.x87`: 'double' (the default: registers are JavaScript doubles, as the 32-bit core's FPU,
-   * x87d.js) or 'exact' (80-bit extended precision in soft-float, x87.js). Chosen here, once: the
+   * `opts.x87`: 'exact' (the default: 80-bit extended precision in soft-float, x87.js) or 'double'
+   * (registers are JavaScript doubles, as the 32-bit core's FPU, x87d.js). Chosen here, once: the
    * instruction calls whichever `execX87` this CPU was given.
    * `opts.engine`: 'interp' (the default, this file) or 'rec' (rec.js: blocks compiled to JavaScript,
    * the interpreter as their fallback). Chosen here, once: `run` is the one this CPU was given.
    */
   constructor(mem, opts = {}) {
     this.mem = mem;
-    this.x87 = opts.x87 === 'exact' ? 'exact' : 'double';
-    this.execX87 = this.x87 === 'exact' ? execX87 : execX87Double;
+    this.x87 = opts.x87 === 'double' ? 'double' : 'exact';
+    this.execX87 = this.x87 === 'exact' ? execX87Full : execX87Double;
     this.x87Regs = this.x87 === 'exact' ? x87Regs : x87RegsDouble;
     this.vendor = opts.vendor || 'MIRAGE      ';   // CPUID leaf 0's twelve bytes
     this.fpr = new Float64Array(8);      // the double model's registers, physical order (unused when exact)
