@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-17
 
+- 64-bit Linux programs start and run about 13 % faster.
 - Ruby on Rails 8 runs in 64 bits, with its SQLite database (tested locally).
 - 64-bit Linux programs read and print decimal numbers exactly.
 - Linux programs can lock files and share them in memory, and long-running ones no longer run out of addresses.

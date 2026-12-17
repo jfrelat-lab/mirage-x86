@@ -1909,5 +1909,22 @@
   "stdout": "0 mappings failed, 0 bytes wrong\nover a mapping: 1, 4\nwhere nothing is: 1, 0\n",
   "status": 0,
   "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)"
+ },
+ "hop": {
+  "argv": [
+   "/w/hop"
+  ],
+  "stdout": "1007399999\n1007001499\n7000900\n",
+  "status": 0,
+  "stdoutFrom": "linux/amd64 alpine (OrbStack, Rosetta 2)",
+  "syscalls": [
+   "arch_prctl",
+   "set_tid_address",
+   "ioctl",
+   "writev",
+   "writev",
+   "exit_group"
+  ],
+  "syscallsFrom": "mirage, reviewed by hand"
  }
 }

@@ -106,6 +106,7 @@ const CASES = [
   },
   { name: 'malloc' },
   { name: 'files' },
+  { name: 'hop' },
   { name: 'mapspace', untraced: true },   // 96 times the same three calls
   { name: 'maplock', untraced: true },   // two processes whose calls interleave
   { name: 'sort' },
@@ -272,18 +273,19 @@ for (const { c, x87, engine } of RUNS) {
 if (flag('--lock')) writeFileSync(EXPECTED, JSON.stringify(expected, null, 1) + '\n');
 // Lockstep: the recompiler and the interpreter compared after every block the recompiler runs,
 // then after runs of up to 400 instructions, which go through the regions (rec.js) block to block.
-let lsBlocks = 0, lsRegions = 0;
+// The last two with code interpreted first, so that traces are made: after each block of a trace, then by runs.
+let lsBlocks = 0, lsRegions = 0, lsTraces = 0;
 if (!flag('--no-lockstep')) {
   for (const c of ACTIVE) for (const x87 of c.x87exact ? ['double', 'exact'] : ['double']) {
     const elf = elfOf(c);
-    for (const stride of x87 === 'exact' ? [0] : [0, 400]) {
-      const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87, files: filesOf(c), stride });
-      lsBlocks += r.blocks; if (stride) lsRegions += r.regions;
-      if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}${stride ? ', by runs' : ''}) lockstep: ${r.diff}`); } else pass++;
+    for (const [stride, hot] of x87 === 'exact' ? [[0, 1]] : [[0, 1], [400, 1], [0, 60], [400, 60]]) {
+      const r = lockstepElf64(elf, argvOf(c), { env: ENV, x87, files: filesOf(c), stride, hot });
+      lsBlocks += r.blocks; if (stride) lsRegions += r.regions; lsTraces += r.traces;
+      if (r.diff) { fail++; console.log(`  x ${c.name} (${x87}${stride ? ', by runs' : ''}${hot > 1 ? ', traces' : ''}) lockstep: ${r.diff}`); } else pass++;
     }
   }
-  console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter; ${lsRegions} regions`);
-  if (!lsRegions && ACTIVE.length > 20) { fail++; console.log('  x lockstep: no region was made'); }
+  console.log(`  lockstep: ${lsBlocks} block exits compared, recompiler against interpreter; ${lsRegions} regions, ${lsTraces} traces`);
+  if ((!lsRegions || !lsTraces) && ACTIVE.length > 20) { fail++; console.log('  x lockstep: no region or no trace was made'); }
 }
 // The dynamic programs again with the C runtime's leaf functions in JavaScript before their libraries (src/hle/rt64.js):
 // the x86-64 HLE interface held to Linux's outputs. args, auxv and env print their environment or the stack it moves.

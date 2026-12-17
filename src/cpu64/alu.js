@@ -210,8 +210,8 @@ export function mulU32(a, b) {
   a >>>= 0; b >>>= 0;
   const al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
   const ll = al * bl, mid = al * bh + ah * bl, hh = ah * bh;
-  const t = ll + (mid % 65536) * 65536;
-  out.h = (hh + Math.floor(mid / 65536) + (t >= TWO32 ? 1 : 0)) | 0;
+  const m = Math.floor(mid / 65536), t = ll + (mid - m * 65536) * 65536;
+  out.h = (hh + m + (t >= TWO32 ? 1 : 0)) | 0;
   return t | 0;
 }
 

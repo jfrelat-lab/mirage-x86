@@ -154,7 +154,8 @@ What the two cores share, and what they do not: the system calls (one table, `li
 | File | Role |
 |---|---|
 | `cpu64/decode.js`, `cpu64/cpu.js`, `cpu64/alu.js` | The x86-64 decoder, the interpreter over its op records, and 8- to 64-bit arithmetic without BigInt. |
-| `cpu64/rec.js` | The block recompiler for cpu64: the decoder's op records turned into JavaScript. |
+| `cpu64/rec.js` | The recompiler for cpu64: the decoder's op records turned into JavaScript, by blocks, then by traces and loops where the program stays. |
+| `cpu64/quick.js` | The commonest instruction shapes as a function each, for code the recompiler has not compiled yet. |
 | `cpu64/sse.js`, `sse4.js`, `sse42.js`, `mmx.js`, `x87.js`, `x87d.js` | SSE to SSE4.2 and POPCNT; MMX; the x87 in 80-bit precision (exact, the default) or in doubles. |
 | `cpu64/system.js`, `paging.js`, `pc64.js`, `pclong.js` | System mode for a 64-bit kernel; physical memory and paging; a 64-bit PC; the 32-bit PC handing over at the long-mode jump. |
 | `cpu64/linux64.js` | x86-64 Linux user space: ELF64 loading, SYSCALL onto `linux.js`'s table, threads. |

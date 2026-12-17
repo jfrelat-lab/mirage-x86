@@ -660,7 +660,7 @@ function ready(img) {
 }
 
 // ---- command line ---------------------------------------------------------------------------------
-export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, isLocal, dosDir, dockerLayer, ready };
+export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, isLocal, dosDir, dockerLayer, ready, cacheDir };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, name, ...rest] = process.argv.slice(2);
   const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));

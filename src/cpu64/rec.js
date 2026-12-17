@@ -29,12 +29,16 @@
 //     dispatcher), and a block sampled REGION times looks for the loop it is in, along the exits its blocks
 //     took (two remembered per block: an indirect jump's and a RET's too, checked against the address). The
 //     budget is checked at each block's edge, as the dispatcher does: the same stops, the same clock.
+//   - Traces: compiled code is 4 ops a block on average, so a block compiled goes on into the one that follows it:
+//     through a jump, into a call and back out of its RET (the address popped compared), and past a conditional jump
+//     the way the interpreter saw it go nearly every time. The other way out is an exit like any other.
 //   - A store into the decoded range (cpu.codeLo..codeHi) runs cpu.smc, which this recompiler hooks to
 //     drop the blocks of the page; if that was the running block, it exits after the store.
 //   - A fault (a memory access, an interpreter call) leaves RIP at the faulting op and the registers as
 //     they were before it: every op writes its registers after its last access that may fault.
 
 import { K, STR } from './decode.js';
+import { quick } from './quick.js';
 import {
   out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, AF, DF, ARITH, PARITY,
@@ -47,8 +51,15 @@ const REGION = 4;                     // samples in a block before its loop beco
 // What a region may hold. V8 optimizes no function past a size: SHA-256's loop, 579 ops, ran 9 % slower as a region
 // than block by block, and long blocks gain little (their registers are in locals already).
 const REGION_OPS = 100, REGION_BLOCKS = 48;
+const TRACE = 2;                      // samples in a block before it becomes a trace
+// A trace's ops at most, the share of the runs a branch must go one way in to be followed, and the runs that takes to know.
+const TRACE_OPS = 48, TRACE_BIAS = 0.9, TRACE_RUNS = 8;
 const TWO32 = 4294967296;
 const PAGE = 4096;
+// The last block and the last cold code seen at an address, by a hash of it, before the Maps: an address above 2^30
+// is a double in Chrome, and a Map hashes a double out of line. 1 % of the lookups of Ruby's interpreter miss.
+const SLOTS = 16384;
+const slot = (rip) => { const x = rip | 0; return (x ^ (x >>> 14)) & (SLOTS - 1); };
 /** The interpreter's address formula (cpu.ea) from s = the low sums and disp, h = the high sums. */
 const A = (s, h) => ((h + Math.floor(s / TWO32)) | 0) * TWO32 + (s - Math.floor(s / TWO32) * TWO32);
 
@@ -57,6 +68,7 @@ const AX = (p, h, d) => A(((p - d) >>> 0) + d, h);
 
 // The kinds that end a block (after them, RIP is not op.next, or may not be).
 const ENDS = new Set([K.JCC, K.JMP, K.JMP_E, K.CALL, K.CALL_E, K.RET, K.LOOP, K.SYSCALL, K.UD, K.HLT, K.SYS]);   // K.SYS: system.js
+const ENDING = new Uint8Array(256); for (const k of ENDS) ENDING[k] = 1;          // the same for the interpreter's loop: no hashing
 
 /** The arithmetic flags an op writes outright (whatever they held), and those it reads. */
 function flagUse(op) {
@@ -101,10 +113,14 @@ function flagUse(op) {
 // instruction run). A call to a module function needs none.
 function finish(r, rip, n, b, until) {
   const cpu = r.cpu; cpu.rip = rip; cpu.instret += n;
-  if (b !== null && r.regionAt > 0 && until === -1 && ++b.samples === r.regionAt) r.region(b);
+  if (b !== null && r.regionAt > 0 && until === -1) { if (++b.samples === r.traceAt && b.plain === null && b.parts.length === 1) r.trace(b); else if (b.samples === r.regionAt) r.region(b); }
   return n;
 }
-const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, src: '', liveOut, pages, samples: 0, plain: null });
+const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, src: '', liveOut, pages, samples: 0, plain: null, parts: null });
+
+// Cold code's ops that quick.js has no function for: REP MOVS/STOS a page at a time, as in a block, and the interpreter.
+const strStep = (cpu, op) => { strOp(cpu, op); };
+const exec = (cpu, op) => cpu.exec(op);
 
 export class Rec64 {
   /**
@@ -115,15 +131,20 @@ export class Rec64 {
     this.cpu = cpu;
     this.hot = opts.hot ?? HOT;
     this.regionAt = opts.region ?? REGION;
+    this.traceOps = opts.trace ?? TRACE_OPS; this.traceAt = Math.min(TRACE, this.regionAt - 1);
+    this.past = new Map();            // address -> heat's record of a block since compiled: which way its branch went
+    this.parts = new Map();           // address -> the basic block there, of a compiled trace: what a region is made of
     this.lost = new Map();            // address -> regions lost there to a store: a page written again and again
     this.heat = new Map();            // address -> { at, heat: instructions interpreted from there, ops: the block's, gen }, until it is compiled
     this.cold = undefined;            // the one find looked up last
     this.blocks = new Map();          // address -> block
+    this.seen = new Array(SLOTS).fill(newBlock(NaN, NaN, null, 0, null));   // blocks by slot(address); a dead one is looked up again
+    this.seenCold = new Array(SLOTS).fill({ at: NaN, heat: 0, ops: null, gen: 0 });   // heat's; `at` is NaN once compiled
     this.pages = new Map();           // page -> blocks with an op in it
     this.cur = null;                  // the running block
     this.stale = false;               // the running block was dropped by a store into its page
     this.n = 0;                       // instructions the last block function retired
-    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0 };
+    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0, traces: 0 };
     // linux64.js's LxMemory: generated code reads and writes aligned dwords through its TLB itself.
     this.fast = cpu.mem.i32 instanceof Int32Array && cpu.mem.tlb instanceof Int32Array && cpu.mem.tlbW instanceof Int32Array;
     if (!this.fast) this.regionAt = 0;
@@ -142,6 +163,7 @@ export class Rec64 {
         b.dead = true; this.stats.dropped++;
         if (b.plain !== null) this.lost.set(b.start, (this.lost.get(b.start) ?? 0) + 1);
         if (this.blocks.get(b.start) === b) this.blocks.delete(b.start);
+        if (b.parts !== null) for (const x of b.parts) if (this.parts.get(x.start) === x) this.parts.delete(x.start);
         if (b === this.cur) this.stale = true;
       }
       this.pages.delete(p);
@@ -150,7 +172,7 @@ export class Rec64 {
   }
 
   /** Forget every block (cpu.flushCode's counterpart). */
-  reset() { for (const b of this.blocks.values()) b.dead = true; this.blocks.clear(); this.pages.clear(); this.heat.clear(); }
+  reset() { for (const b of this.blocks.values()) b.dead = true; this.blocks.clear(); this.pages.clear(); this.heat.clear(); this.past.clear(); this.parts.clear(); for (let i = 0; i < SLOTS; i++) this.seenCold[i].at = NaN; }
 
   /** Run until RIP reaches `until` or about `max` instructions have retired (a block is not cut). */
   run(until, max = Infinity) {
@@ -182,44 +204,75 @@ export class Rec64 {
 
   /** The block at rip, compiled if need be, remembered as one of prev's two exits; null if none. */
   find(rip, until, prev) {
-    let b = this.blocks.get(rip);
+    const i = slot(rip), c = this.seenCold[i];
+    if (c.at === rip && c.heat < this.hot) { this.cold = c; return null; }
+    let b = this.seen[i];
+    if (b.start !== rip || b.dead) b = this.blocks.get(rip);
     if (b === undefined) {
       // Cold code is interpreted: most of a kernel's start, or of a short process, runs once or twice, and
       // compiling it (gen, then V8's parse and first run of the new function) costs more than that.
-      if (this.hot > 1) { const r = this.heat.get(rip); if (r === undefined || r.heat < this.hot) { this.cold = r; return null; } }
+      if (this.hot > 1) { const r = this.heat.get(rip); if (r === undefined || r.heat < this.hot) { this.cold = r; return null; } r.at = NaN; this.past.set(rip, r); }
       this.heat.delete(rip);
       b = this.compile(rip, until);
     }
+    if (b !== null) this.seen[i] = b;
     if (prev !== null && b !== null) {                      // remember this exit: two per block
       if (prev.b0 === null || prev.b0.dead) { prev.t0 = rip; prev.b0 = b; } else { prev.t1 = rip; prev.b1 = b; }
     }
     return b;
   }
-  /** The interpreter, from rip to the end of a block (an op that ends one), `until`, or `budget` instructions. */
+  /**
+   * The interpreter, from rip through the cold blocks that follow it, up to compiled code, `until` or `budget`
+   * instructions. A block's ops are kept (heat's record): the second time they run one after the other with nothing
+   * to check but that no decoded code was dropped. Leaves the instructions retired in this.n, after a fault too.
+   */
   slow(rip, until, budget) {
     const cpu = this.cpu;
-    let r = this.cold; this.cold = undefined;                 // find's, when it has just looked for rip
-    if (r === undefined || r.at !== rip) r = this.heat.get(rip);
-    if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], gen: cpu.codeGen });
-    else if (r.gen !== cpu.codeGen) { r.ops = []; r.gen = cpu.codeGen; }
-    const ops = r.ops, gen = r.gen;
-    this.n = 0; this.stats.interpBlocks++;
-    for (let k = 0; ;) {
-      cpu.rip = rip;                                         // where a fault leaves it
-      // The ops of the last time, while no decoded code was dropped; they follow each other up to the one that ends the block.
-      let op;
-      if (k < ops.length && gen === cpu.codeGen && ops[k].addr === rip) op = ops[k]; else { op = cpu.fetch(rip); if (gen === cpu.codeGen && k === ops.length) ops.push(op); }
-      if (op.k === K.STR) { strOp(cpu, op); rip = op.next; }  // REP MOVS/STOS a page at a time, as in a block
-      else rip = cpu.exec(op);
-      this.n = ++k;
-      if (k >= budget || rip === until || ENDS.has(op.k)) break;
+    let r = this.cold, n = 0; this.cold = undefined;          // find's, when it has just looked for rip
+    this.n = 0;
+    for (;;) {
+      if (r === undefined || r.at !== rip) r = this.heat.get(rip);
+      if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0 });
+      else if (r.gen !== cpu.codeGen) { r.ops = []; r.whole = false; r.gen = cpu.codeGen; r.runs = r.taken = 0; }
+      this.stats.interpBlocks++;
+      if (r.whole && until === -1 && r.ops.length <= budget - n) {
+        const ops = r.ops, gen = r.gen, len = ops.length;
+        let k = 0, op;
+        try {
+          for (; k < len - 1; k++) { op = ops[k]; op.f(cpu, op); if (cpu.codeGen !== gen) break; }
+          if (k < len - 1) { n += k + 1; rip = op.next; break; }
+          op = ops[k]; rip = op.f(cpu, op); k++;
+        } catch (e) { cpu.rip = op.addr; this.n = n + k; r.heat += k; throw e; }
+        n += k; r.heat += k;
+        if (cpu.codeGen !== gen) break;
+        if (op.k === K.JCC) { r.runs++; if (rip !== op.next) r.taken++; }
+      } else {
+        const ops = r.ops, gen = r.gen;
+        this.seenCold[slot(rip)] = r;
+        let k = 0, end = false;
+        while (!end) {
+          cpu.rip = rip; this.n = n + k;                       // where a fault leaves it
+          let op;
+          if (k < ops.length && gen === cpu.codeGen) op = ops[k]; else { op = cpu.fetch(rip); if (gen === cpu.codeGen && k === ops.length) ops.push(op); }
+          if (op.f === null) op.f = op.k === K.STR ? strStep : this.fast ? quick(op) : exec;
+          end = ENDING[op.k] === 1;
+          const to = op.f(cpu, op); rip = end ? to : op.next; k++;
+          if (end) { if (gen === cpu.codeGen && k === ops.length) r.whole = true; if (op.k === K.JCC) { r.runs++; if (rip !== op.next) r.taken++; } }
+          else if (n + k >= budget || rip === until) break;
+        }
+        n += k; r.heat += k;
+        if (!end) break;
+      }
+      if (n >= budget || rip === until) break;
+      r = this.seenCold[slot(rip)];
+      if (r.at !== rip || r.heat >= this.hot) break;
     }
-    r.heat += this.n;
+    this.n = n; cpu.rip = rip;
     return rip;
   }
 
-  /** Decode a block at `start` (ending before `until`) and compile it; null when its first op cannot be decoded. */
-  compile(start, until) {
+  /** The basic block at `start` (ending before `until`), decoded; null when its first op cannot be. */
+  basic(start, until) {
     const cpu = this.cpu, ops = [];
     let a = start;
     for (;;) {
@@ -239,16 +292,69 @@ export class Rec64 {
     // Its pages, and the pages of the successor code its liveness was read from: a store there drops it.
     const p0 = Math.floor(start / PAGE), p1 = Math.floor((last.next - 1) / PAGE);
     for (let p = p0; p <= p1; p++) pages.add(p);
-    const b = newBlock(start, last.next, ops, liveOut, pages);
-    this.install(b, [b]);
+    return newBlock(start, last.next, ops, liveOut, pages);
+  }
+
+  /** Decode a block at `start` (ending before `until`) and compile it; null when its first op cannot be decoded. */
+  compile(start, until) {
+    const b = this.basic(start, until);
+    if (b === null) return null;
+    const x = this.basicOf(b); x.parts = b; b.parts = [x];
+    if (!this.parts.has(start)) this.parts.set(start, x);
+    this.install(b, b.parts);
     this.stats.compiled++;
     return b;
   }
+  /**
+   * The trace `root` begins, as one function in its place. Not at once when a block is compiled: V8 runs new code in
+   * its slow tier first, and longer code stays there longer, so traces made while a program starts cost what they
+   * gain. A block sampled traceAt times is one the program stays in.
+   */
+  trace(root) {
+    if (root.dead || this.traceOps === 0) return;
+    const parts = [root.parts[0]], calls = [];
+    for (let n = root.ops.length, x = parts[0]; ;) {
+      const to = this.follow(x, calls);
+      if (to === -1 || parts.some((y) => y.start === to) || (!this.heat.has(to) && !this.past.has(to))) break;
+      x = this.basic(to, -1);
+      if (x === null || (n += x.ops.length) > this.traceOps) break;
+      parts.push(x);
+    }
+    if (parts.length === 1) return;
+    const b = newBlock(root.start, root.end, root.ops, root.liveOut, new Set(parts.flatMap((x) => [...x.pages])));
+    b.parts = parts; b.samples = root.samples; root.dead = true;
+    for (let i = 0; i < parts.length; i++) {
+      const x = parts[i]; x.parts = b;                            // the block it is in
+      if (i + 1 < parts.length) x.t0 = parts[i + 1].start;
+      if (!this.parts.has(x.start)) this.parts.set(x.start, x);
+    }
+    this.install(b, parts, true);
+    this.stats.traces++;
+  }
+  basicOf(b) { return newBlock(b.start, b.end, b.ops, b.liveOut, b.pages); }
+  /** Where a trace goes on after the basic block x, `calls` the return addresses of those it went into; -1: nowhere. */
+  follow(x, calls) {
+    const op = x.ops[x.ops.length - 1];
+    switch (op.k) {
+      case K.JMP: return op.target;
+      case K.CALL: calls.push(op.next); return op.target;
+      case K.RET: return calls.length ? calls.pop() : -1;
+      case K.JCC: {
+        const r = this.heat.get(x.start) ?? this.past.get(x.start);
+        if (r === undefined || r.runs < TRACE_RUNS) return -1;
+        return r.taken >= r.runs * TRACE_BIAS ? op.target : r.taken <= r.runs * (1 - TRACE_BIAS) ? op.next : -1;
+      }
+      default: return -1;
+    }
+  }
   /** Generate `b` from the blocks of `list` (itself, or a region's) and put it at its address. */
-  install(b, list) {
-    const ops = list.length === 1 ? list[0].ops : list.flatMap((x) => x.ops);
-    b.src = gen(list, this.fast, this.cpu.sys === true);
-    b.fn = new Function('cpu', 'R', 'OPS', 'PLAIN', ...HELPER_NAMES, b.src)(this.cpu, this, ops, b.plain && b.plain.fn, ...HELPER_VALUES);
+  install(b, list, trace = false) {
+    const ops = list.length === 1 ? list[0].ops : list.flatMap((x) => x.ops), make = (src, ops, plain) => new Function('cpu', 'R', 'OPS', 'PLAIN', ...HELPER_NAMES, src)(this.cpu, this, ops, plain, ...HELPER_VALUES);
+    b.src = gen(list, this.fast, this.cpu.sys === true, trace);
+    // With an `until`, the block alone: a region's root, a trace's first (made when first asked for).
+    let one = null;
+    const alone = b.plain !== null ? b.plain.fn : list.length === 1 ? null : (budget, until) => (one ?? (one = make(gen([list[0]], this.fast, this.cpu.sys === true), list[0].ops, null)))(budget, until);
+    b.fn = make(b.src, ops, alone);
     this.blocks.set(b.start, b);
     for (const p of b.pages) { let l = this.pages.get(p); if (!l) this.pages.set(p, l = []); l.push(b); }
   }
@@ -260,9 +366,17 @@ export class Rec64 {
    */
   region(root) {
     if (root.plain !== null || root.dead || (this.lost.get(root.start) ?? 0) > 3) return;
-    const plain = (a) => { const b = this.blocks.get(a); return b === undefined ? null : b.plain ?? b; };
-    const outs = (b) => { const l = []; for (const a of [b.t0, b.t1]) if (a === a) l.push(a); const e = b.ops[b.ops.length - 1]; if ((e.k === K.JCC || e.k === K.JMP) && e.target === b.start) l.push(b.start); return l; };
-    const found = new Map([[root.start, root]]), queue = [root]; let n = root.ops.length;
+    // Its blocks are basic ones, the parts of the traces: where each leads, by its branch's record and its trace's exits.
+    const plain = (a) => this.parts.get(a) ?? null;
+    const outs = (x) => {
+      const e = x.ops[x.ops.length - 1], l = [];
+      if (e.k === K.JCC) { const h = this.heat.get(x.start) ?? this.past.get(x.start), seen = h !== undefined && h.runs > 0; if (!seen || h.taken > 0) l.push(e.target); if (!seen || h.taken < h.runs) l.push(e.next); }
+      else if (e.k === K.JMP || e.k === K.CALL) l.push(e.target);
+      else { if (x.t0 !== x.t0) { x.t0 = x.parts.t0; x.t1 = x.parts.t1; } for (const a of [x.t0, x.t1]) if (a === a) l.push(a); }
+      return l;
+    };
+    const first = plain(root.start); if (first === null) return;
+    const found = new Map([[root.start, first]]), queue = [first]; let n = first.ops.length;
     for (let i = 0; i < queue.length; i++) for (const a of outs(queue[i])) {
       const b = found.has(a) ? null : plain(a);
       if (b === null || found.size >= REGION_BLOCKS || n + b.ops.length > REGION_OPS) continue;
@@ -271,18 +385,19 @@ export class Rec64 {
     // Those that lead back to the root.
     const back = new Set([root.start]);
     for (let more = true; more;) { more = false; for (const b of queue) if (!back.has(b.start) && outs(b).some((a) => back.has(a))) { back.add(b.start); more = true; } }
-    if (back.size < 2) { root.samples = -64; return; }           // no loop seen, or its own: asked again later, its exits better known
+    // No loop seen, or one its trace makes already: asked again later, its exits better known.
+    if (back.size < 2 || [...back].every((a) => root.parts.some((x) => x.start === a))) { root.samples = -64; return; }
     // In the order they run where it can be: each followed by its successor, which is then fallen into.
     const list = [], left = new Set(queue.filter((b) => back.has(b.start)));
     const put = (b) => { list.push(b); left.delete(b); };
-    for (put(root); left.size;) {
+    for (put(first); left.size;) {
       const b = list[list.length - 1], e = b.ops[b.ops.length - 1];
       const want = e.k === K.JCC ? [e.next, e.target] : e.k === K.JMP || e.k === K.CALL ? [e.target] : outs(b);
       const a = want.find((x) => found.has(x) && left.has(found.get(x)));
       put(a === undefined ? left.values().next().value : found.get(a));
     }
     const r = newBlock(root.start, root.end, root.ops, root.liveOut, new Set(list.flatMap((b) => [...b.pages])));
-    r.plain = root; root.dead = true;
+    r.plain = root; r.parts = root.parts; root.dead = true;
     this.install(r, list);
     this.stats.regions++;
   }
@@ -375,9 +490,11 @@ function strOp(cpu, op) {
  * it retired. `list`: the block ({ ops, start, liveOut }), or a region's, the first its entry. OPS[i] is the
  * i-th op of them all (for the interpreter calls); idx counts in its block, `c` what retired before it.
  */
-export function gen(list, fast = false, sys = false) {
-  const region = list.length > 1, at = new Map(list.map((b, k) => [b.start, k]));
-  let faults = false, cur = 0, base = 0, ops, start, live, last, loops, fuse, fused;
+export function gen(list, fast = false, sys = false, trace = false) {
+  const many = list.length > 1, region = many && !trace, next = (k) => (trace && k + 1 < list.length ? list[k + 1].start : NaN);
+  let looped = false;                                          // a jump back to the start was made
+  const at = new Map(list.map((b, k) => [b.start, k]));
+  let faults = false, cur = 0, base = 0, ops, start, live, last, fuse, fused;
   const used = new Set();
   // Dword accesses: with `fast` (linux64.js's LxMemory: a TLB of frame + 1 per page, the RAM as Int32Array),
   // an aligned access to a page in the TLB is done here; anything else calls the memory.
@@ -395,7 +512,6 @@ export function gen(list, fast = false, sys = false) {
       lv = (lv & ~t.kill) | t.read;
     }
     last = ops[ops.length - 1];
-    loops = (last.k === K.JCC || last.k === K.JMP) && last.target === start;
     fuse = planFusion(ops, live);
     fused = new Map();                                        // reader idx -> its condition, from operands
   };
@@ -527,13 +643,14 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   /** The block's end going to address `a`: on to its block if the region has it (the next one generated is fallen
    *  into when `fall`), the budget checked first; else out. */
   const go = (a, fall = false) => {
-    const k = region ? at.get(a) : loops && a === start ? 0 : undefined;
+    const k = region ? at.get(a) : fall && a === next(cur) ? cur + 1 : a === list[0].start ? 0 : undefined;
     if (k === undefined) return exit(String(a));
+    if (k === 0) looped = true;
     if (fall && k === cur + 1) return `c += ${ops.length}; if (c >= budget) { nx = ${a}; break out; }`;
     return `{ e = ${ops.length}; ${region ? `b = ${k}; ` : ''}nx = ${a}; break edge; }`;
   };
   /** The same for an address in a variable: the region's blocks this one went to so far, compared. */
-  const goVar = (v) => `${region ? [list[cur].t0, list[cur].t1].filter((a) => at.has(a)).map((a) => `if (${v} === ${a}) { ${go(a)} } `).join('') : ''}${exit(v)}`;
+  const goVar = (v) => (cur + 1 < list.length && trace) ? `if (${v} !== ${next(cur)}) ${exit(v)} ${go(next(cur), true)}` : `${region ? [list[cur].t0, list[cur].t1].filter((a) => at.has(a)).map((a) => `if (${v} === ${a}) { ${go(a)} } `).join('') : ''}${exit(v)}`;
   const cond = (cc) => {
     if (fused.has(idx)) return fused.get(idx);
     const r = ['(F & 0x800)', '(F & 0x1)', '(F & 0x40)', '(F & 0x41)', '(F & 0x80)', '(F & 0x4)',
@@ -867,7 +984,7 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   for (let k = 0; k < list.length; k++) {
   enter(k);
   if (region) body.push(`case ${k}: {`);
-  high0.clear();
+  if (!trace) high0.clear();
   for (idx = 0; idx < ops.length; idx++) {
     const op = ops[idx], sz = op.sz;
     // Any flag read before it is written again (by an op other than the readers a fusion serves).
@@ -1196,7 +1313,7 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
       }
       case K.NOP: break;
       case K.JCC: {
-        if (region && at.get(op.target) === k + 1) { body.push(`if (!(${cond(op.cc)})) { ${go(op.next)} }`, go(op.target, true)); break; }
+        if (region ? at.get(op.target) === k + 1 : op.target === next(k)) { body.push(`if (!(${cond(op.cc)})) { ${go(op.next)} }`, go(op.target, true)); break; }
         body.push(`if (${cond(op.cc)}) { ${go(op.target)} }`, go(op.next, true));
         break;
       }
@@ -1239,12 +1356,12 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   const set = new Set(Array.from(body.join('\n').matchAll(/\b([LH]\d+|F) [-+|&^]?= /g), (x) => x[1]));
   const wb = regs.map((n) => `${set.has(`L${n}`) ? `rl[${n}] = L${n}; ` : ''}${set.has(`H${n}`) ? `rh[${n}] = H${n}; ` : ''}`).join('') + (set.has('F') ? 'cpu.flags = F;' : '');
   const rl = regs.map((n) => `L${n} = rl[${n}]; H${n} = rh[${n}];`).join(' ') + ' F = cpu.flags;';
-  const edges = region || loops;
+  const edges = region || looped;
   // A fault inside a call (the interpreter, strOp) leaves the registers and flags as the call left them (a REP op
   // advanced RCX/RDI before it): the locals were written back before it, and are stale (`calls`, in the catch below).
   const code = body.join('\n').replace(/\bWB;/g, wb).replace(/\bRL;/g, rl);
   return `const rl = cpu.rl, rh = cpu.rh, m = cpu.mem, X = cpu.x32, XU8 = cpu.xu8, XF32 = cpu.xf32, XF64 = cpu.xf64, TLB = m.tlb, TLBW = m.tlbW, I32 = m.i32, U8 = m.u8;
-return function ${region ? 'region' : 'block'}(budget, until) {${region ? '\n  if (until !== -1) return PLAIN(budget, until);' : ''}
+return function ${region ? 'region' : 'block'}(budget, until) {${many ? '\n  if (until !== -1) return PLAIN(budget, until);' : ''}
   ${decl}
   let F = cpu.flags, i = 0, c = 0, e = 0, q = 0, nx = 0${region ? ', b = 0' : ''};
   ${faults ? 'try {' : '{'}
@@ -1253,13 +1370,13 @@ return function ${region ? 'region' : 'block'}(budget, until) {${region ? '\n  i
 ${edges ? `edge: {${region ? ' switch (b) {' : ''}
 ${code}
 ${region ? '} ' : ''}}
-      c += e; e = 0; if (c < budget${region ? '' : ` && ${start} !== until`}) continue;` : code}
+      c += e; e = 0; if (c < budget${many ? '' : ` && ${start} !== until`}) continue;` : code}
       }
       ${wb} R.n = c + e; return nx;
     }
   }${faults ? ` catch (x) {
     ${wb ? `${calls.size ? `if (!${JSON.stringify([...calls])}.includes(i)) ` : ''}{ ${wb} }` : ''}
-    if (!x.rec64) { cpu.rip = OPS[i].addr; R.n = c + ${region ? `${JSON.stringify(list.flatMap((b) => b.ops.map((o, i) => i)))}[i]` : 'i'}; x.rec64 = true; }
+    if (!x.rec64) { cpu.rip = OPS[i].addr; R.n = c + ${many ? `${JSON.stringify(list.flatMap((b) => b.ops.map((o, i) => i)))}[i]` : 'i'}; x.rec64 = true; }
     throw x;
   }` : ''}
 };`;

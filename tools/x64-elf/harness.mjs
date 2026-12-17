@@ -62,7 +62,7 @@ const SCRATCH_LANE = (i) => (i >> 2) === 16 || (i >> 2) === 17 || (i >> 2) === 2
 
 export function lockstepElf64(elf, argv, opts = {}) {
   // The recompiler compiles every block at its first run (hot 1): cold code is compared too.
-  const A = boot(elf, argv, { ...opts, engine: 'rec', hot: 1, region: 2 }), B = boot(elf, argv, { ...opts, engine: 'interp' });
+  const A = boot(elf, argv, { ...opts, engine: 'rec', hot: opts.hot ?? 1, region: 2 }), B = boot(elf, argv, { ...opts, engine: 'interp' });
   let a = A.k.cpu, b = B.k.cpu;
   const max = opts.max ?? 2e9;
   const hx = (v) => (v >>> 0).toString(16);
@@ -106,5 +106,5 @@ export function lockstepElf64(elf, argv, opts = {}) {
   }
   if (!diff && !A.lx.done) diff = `not ended after ${a.instret} instructions`;
   if (!diff && Buffer.compare(Buffer.from(A.out[1]), Buffer.from(B.out[1]))) diff = 'stdout differs';
-  return { blocks, regions: A.k.cpu.rec.stats.regions, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
+  return { blocks, regions: A.k.cpu.rec.stats.regions, traces: A.k.cpu.rec.stats.traces, instret: a.instret, diff, stdout: Uint8Array.from(A.out[1]) };
 }

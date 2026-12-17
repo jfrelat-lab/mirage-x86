@@ -1,0 +1,30 @@
+{
+ "shell": {
+  "out": "up\n15000 50\n168761250 97\n67235281ebbe500c400cb9fd79407125d547975f9fffe671917e0a8000df7dd3  -\n",
+  "from": "docker run alpine:latest (linux/amd64)"
+ },
+ "perl": {
+  "out": "up\n5003 5985 <1000>,<1001>,<1002>,<1003>,<1004>,<1005> 77.362782\n",
+  "from": "docker run debian:bookworm-slim (linux/amd64)"
+ },
+ "python": {
+  "out": "up\n4371 997 27198 667 1124887502500\n",
+  "from": "docker run python:3-alpine (linux/amd64)"
+ },
+ "ruby": {
+  "out": "up\n10946\n499\n48931\n188890\n54365\n",
+  "from": "docker run ruby:3.4-alpine (linux/amd64)"
+ },
+ "go": {
+  "out": "up\n50f53c45b639c12f8c01fb7ecb8937d4dd3d02c02d3cc25b85afa778da2a1198  -\n",
+  "from": "docker run golang:1.25-bookworm (linux/amd64)"
+ },
+ "node": {
+  "out": "up\n30589 997 9861 10183 363428.533146\n",
+  "from": "the same program in Node 26 on macOS"
+ },
+ "php": {
+  "out": "up\n95901 997 3989 705 de36c64df057723b8757a0cffdb01638\n",
+  "from": "docker run php:8.4-cli-alpine (linux/amd64)"
+ }
+}

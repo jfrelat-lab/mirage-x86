@@ -44,13 +44,17 @@ export const STR = { MOVS: 0, CMPS: 1, STOS: 2, LODS: 3, SCAS: 4 };
 
 class Op {
   constructor(addr) {
-    this.addr = addr; this.len = 0; this.next = 0;
-    this.k = K.UD; this.sub = 0; this.sz = 32;
-    this.mem = false; this.rm = 0; this.reg = 0;            // ModRM operands
-    this.base = -1; this.idx = -1; this.sc = 0; this.disp = 0; this.rip = false; this.abs = false;
-    this.a32 = false; this.seg = 0;                         // 0x67; segment override: 0 none, 4 FS, 5 GS
+    // First what running an op reads most, so that it shares a cache line or two.
+    this.f = null;                                          // rec.js's, for cold code: quick.js's function of this shape
+    this.next = 0; this.reg = 0; this.rm = 0;               // ModRM operands
+    this.base = -1; this.disp = 0;
     this.imm = 0; this.immHi = 0; this.cnt = 0;             // immediate (pair), shift count (-1 = CL)
-    this.cc = 0; this.target = 0; this.rep = 0;             // condition, branch target, 1 = F3, 2 = F2
+    this.target = 0;                                        // branch target
+    this.k = K.UD; this.sub = 0; this.sz = 32; this.mem = false;
+    this.idx = -1; this.sc = 0; this.rip = false; this.abs = false;
+    this.a32 = false; this.seg = 0;                         // 0x67; segment override: 0 none, 4 FS, 5 GS
+    this.addr = addr; this.len = 0;
+    this.cc = 0; this.rep = 0;                              // condition, 1 = F3, 2 = F2
     this.ssz = 0;                                           // source size (MOVZX/MOVSX)
     this.ext = 0; this.mw = 0; this.al = false;             // SSE: ModRM /digit, memory width, 16-byte alignment
     this.mmx = false;                                       // an MMX form (mmx.js): MM registers, x87 state

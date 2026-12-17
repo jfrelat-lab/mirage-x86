@@ -127,6 +127,8 @@ export class CPU64 {
   }
   wr(a, sz, lo, hi) {
     const m = this.mem;
+    // A page with decoded code has no slot in linux64.js's write TLB: with one, an aligned dword or qword needs no look at the code.
+    if (m.tlbW !== undefined && sz >= 32 && (a & 7) === 0 && a >= 0 && a < TWO32 && m.tlbW[a >>> 12] !== 0) { m.w32(a, lo); if (sz === 64) m.w32(a + 4, hi); return; }
     if (a < this.codeHi && a + 8 > this.codeLo) this.smc(a, sz >> 3);
     switch (sz) {
       case 64: m.w32(a, lo); m.w32(a + 4, hi); return;
@@ -144,8 +146,8 @@ export class CPU64 {
       let s = op.disp >>> 0, h = op.disp >> 31;
       if (op.base >= 0) { s += this.rl[op.base] >>> 0; h += this.rh[op.base]; }
       if (op.idx >= 0) { const m = 1 << op.sc; s += (this.rl[op.idx] >>> 0) * m; h += this.rh[op.idx] * m; }
-      if (op.a32) a = s % TWO32;
-      else a = ((h + Math.floor(s / TWO32)) | 0) * TWO32 + (s % TWO32);
+      const c = Math.floor(s / TWO32), l = s - c * TWO32;      // not %, which is fmod's call on doubles
+      a = op.a32 ? l : ((h + c) | 0) * TWO32 + l;
     }
     if (op.seg) a += op.seg === 4 ? this.fsBase : this.gsBase;
     return a;
