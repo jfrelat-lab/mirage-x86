@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-19
+
+- ISOLINUX boot menus start on their own instead of stopping at "boot:" (CachyOS's CD).
+
 ## 2026-12-18
 
 - 64-bit Linux programs start faster: .NET about 8 % less time.

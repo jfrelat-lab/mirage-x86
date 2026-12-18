@@ -888,7 +888,12 @@ export function installBIOS(machine, opts = {}) {
       if (machine.keyQueue.length === 0) cpu.flags |= ZF;
       else { cpu.flags &= ~ZF; const k = machine.keyQueue[0]; cpu.ax = ((k.scan & 0xff) << 8) | (k.ascii & 0xff); }
     } else if (ah === 0x02 || ah === 0x12) {
-      cpu.al = 0; // shift flags
+      // The shift flags (0040:0017); AH=12h adds the extended ones in AH (0040:0018, the right Ctrl and Alt at
+      // 0040:0096). AH left as 12h read as "left Alt and Scroll Lock held": ISOLINUX 6 took it for a request
+      // for its prompt and stopped at "boot:" (CachyOS, whose top-level config has no prompt and no timeout).
+      const u8 = machine.mem.u8, b418 = u8[0x418];
+      cpu.al = u8[0x417];
+      if (ah === 0x12) cpu.ah = (b418 & 0x73) | ((b418 & 0x04) << 5) | (u8[0x496] & 0x0c);
     }
   });
 

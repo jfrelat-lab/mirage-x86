@@ -1841,6 +1841,19 @@ await (async () => { const run = (latched) => {
   eq('a tick that arrived while IF=0 is kept, not dropped, and gets in through INT 16h', b.ticks, 1);
   eq('...still handing IF=0 back', b.ifBack, 0); })();
 
+// ---- INT 16h AH=02h/12h: the shift flags from the BIOS data area ------------------------------
+// AH=12h returned AL only, AH still 12h: "left Alt and Scroll Lock held". ISOLINUX 6 then forces its
+// prompt, and CachyOS's CD stopped at "boot:" instead of starting its menu.
+await (async () => {
+  const mc = new Machine({ memSize: 1 << 20 }); const cpu = mc.cpu;
+  installBIOS(mc);
+  const call = (ah) => { cpu.ax = ah << 8; mc.intHandlers[0x16](cpu); return cpu.ax.toString(16); };
+  mc.mem.u8[0x417] = 0; mc.mem.u8[0x418] = 0; mc.mem.u8[0x496] = 0;
+  eq('INT 16h AH=12h with no key held: AX 0', call(0x12), '0');
+  mc.mem.u8[0x417] = 0x22; mc.mem.u8[0x418] = 0x01; mc.mem.u8[0x496] = 0x08;   // NumLock on, left Shift; left Ctrl; right Alt
+  eq('...the flags of 0040:0017, 0018 and 0096', [call(0x02), call(0x12)].join(), '222,922');
+})();
+
 // ---- the BIOS timer protects the interrupted program from its INT 1Ch hook --------------------
 // tools/i1cprobe.asm: under QEMU a 1Ch hook that zeroes AX..BP and ES without saving them leaves the
 // interrupted loop's registers intact; here all eight were lost. "Exploring the IBM PC" stalled on
