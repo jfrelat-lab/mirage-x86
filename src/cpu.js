@@ -366,7 +366,7 @@ export class CPU {
   cpuid() {
     const leaf = this.reg[0] >>> 0, P = this.profile || {};
     if (P.longMode) {                                    // one CPU, two engines: the 64-bit one's answers
-      const r = sysCpuid(leaf, P.vendor || 'MIRAGE      ', false);
+      const r = sysCpuid(leaf, P.vendor || 'MIRAGE      ', !!this.lapic);
       this.reg[0] = r[0]; this.reg[3] = r[1]; this.reg[1] = r[2]; this.reg[2] = r[3];
       return;
     }
@@ -435,6 +435,8 @@ export class CPU {
     if (n === 0x17 || n === 0x1b || n === 0x2a || n === 0x8b) { this.reg[0] = 0; this.reg[2] = 0; return true; }
     if (this.p6Perf(n)) { const v = (this.perfMsr && this.perfMsr[n]) || [0, 0]; this.reg[0] = v[0]; this.reg[2] = v[1]; return true; }
     if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.reg[0] = this.efer | (this.lma ? 0x400 : 0); this.reg[2] = 0; return true; }
+    // IA32_PAT (x86-64 profile, whose CPUID says PAT): kept as written, its reset value first; cpu64 takes it over.
+    if (n === 0x277 && this.profile && this.profile.longMode) { const v = this.pat || [0x00070406, 0x00070406]; this.reg[0] = v[0] >>> 0; this.reg[2] = v[1] >>> 0; return true; }
     this.raise(13, 0); return false;
   }
   /** The P6's performance-monitoring MSRs: PerfEvtSel0/1 (186h/187h) and PerfCtr0/1 (C1h/C2h, 40 bits).
@@ -449,6 +451,7 @@ export class CPU {
     if (this.p6Perf(n)) { (this.perfMsr ||= {})[n] = [this.reg[0] >>> 0, n < 0x186 ? this.reg[2] & 0xff : 0]; return true; }
     // EFER (x86-64 profile): SCE, LME, NXE kept; LMA is the processor's, read-only.
     if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.efer = this.reg[0] & 0x901; return true; }
+    if (n === 0x277 && this.profile && this.profile.longMode) { this.pat = [this.reg[0] | 0, this.reg[2] | 0]; return true; }
     this.raise(13, 0); return false;
   }
 

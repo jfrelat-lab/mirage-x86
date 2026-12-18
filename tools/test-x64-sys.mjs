@@ -303,6 +303,17 @@ const expectPF = (fn, code, name) => {
   ok(gets <= 2 && cpu.rl[0] === 101 && cpu.rl[1] === 899, 'a cold block whose slot was taken is found by it again', `${gets} heat lookups, eax ${cpu.rl[0]}, ecx ${cpu.rl[1]}`);
 }
 
+// ---- the cold blocks watched are bounded ----
+// Each keeps its decoded ops: FreeBSD's processes, each at new random addresses, filled 4 GB of heap with them.
+{
+  const fm = new FlatMemory(0x400000, 0x2000), X = 0x400000;
+  for (let i = 0; i < 64; i++) fm.write(X + i * 16, [0xff, 0xc0, 0xeb, 0x0c]);   // inc eax; jmp the next 16 bytes on
+  fm.write(X + 64 * 16, [0x90]);
+  const cpu = new CPU64(fm, { engine: 'rec', hot: 1e9, heat: 8 }), rec = cpu.rec;
+  cpu.rip = X; cpu.run(X + 64 * 16, 1000);
+  ok(rec.heat.size <= 8 && rec.stats.forgot > 0 && cpu.rl[0] === 64, 'the cold blocks watched stay under their bound', `${rec.heat.size} watched, eax ${cpu.rl[0]}`);
+}
+
 // ---- a locked read-modify-write that takes a write fault restarts with its registers intact ----
 // LOCK XADD [rsi], eax on a read-only page: the #PF (copy-on-write, a zero page) comes before
 // EAX changes, so the retry once the page is writable adds the same amount (musl's a_fetch_add;
@@ -365,6 +376,21 @@ for (const engine of ['interp', 'rec']) {
   let f = ''; try { cpu.run(0x400105, 100); } catch (e) { f = e.message; }
   ok(!f && cpu.cpl === 3 && cpu.sreg[1] === 0x47 && cpu.sreg[2] === 0x3f && cpu.rl[0] === 7 && cpu.rl[4] === 0x402f00,
     `IRETQ to user segments in the LDT on ${engine}`, `${f} cpl ${cpu.cpl} cs ${hex(cpu.sreg[1])} ss ${hex(cpu.sreg[2])} eax ${cpu.rl[0]} rsp ${hex(cpu.rl[4])}`);
+}
+
+// ---- RDTSC counts the instructions retired so far, in the middle of a run too ----
+// FreeBSD calibrates its local APIC with RDTSC around 1000 reads of the ICR: within one run the count stood
+// still, the difference was zero, and lapic_init divided by it.
+for (const [engine, hot] of [['interp', 1], ['rec', 1], ['rec', undefined]]) {
+  const m = new PagedMemory(4 << 20), t = new Tables(m, 0x100000);
+  t.map(0x400000, 0x200000, 3);
+  m.cr3 = t.root; m.paging = true;
+  [0x0f, 0x31, 0x89, 0xc6, 0xb9, 100, 0, 0, 0, 0xe2, 0xfe,              // rdtsc; mov esi, eax; mov ecx, 100; loop $: 103 between
+    0x0f, 0x31, 0x29, 0xf0, 0x90].forEach((b, i) => m.pw(0x200000 + i, 1, b));   // rdtsc; sub eax, esi; nop
+  const cpu = new SysCPU64(m, { engine, hot });
+  cpu.cr3 = t.root; cpu.rip = 0x400000;
+  let f = ''; try { cpu.run(0x40000f, 1000); } catch (e) { f = e.message; }
+  ok(!f && cpu.rl[0] === 103, `RDTSC mid-run on ${engine}${hot ? '' : ' (cold code)'}`, `${f} delta ${cpu.rl[0]}`);
 }
 
 // ---- the test kernel, against QEMU ----

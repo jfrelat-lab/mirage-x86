@@ -16,11 +16,12 @@ export const CPUID1_ECX = (1 << 0) | (1 << 9) | (1 << 19);
 export const SYS_CPUID1_ECX = CPUID1_ECX | (1 << 13) | (1 << 20) | (1 << 23);
 
 /**
- * CPUID.1:EDX in system mode: FPU PSE TSC MSR PAE CX8 PGE CMOV MMX FXSR SSE SSE2 -- what an x86-64
- * Linux kernel requires (arch/x86/include/asm/required-features.h) and cpu64 implements; APIC (9) is
- * added when the machine has a local APIC.
+ * CPUID.1:EDX in system mode: FPU PSE TSC MSR PAE CX8 PGE CMOV PAT MMX FXSR SSE SSE2 -- what an x86-64
+ * Linux kernel requires (arch/x86/include/asm/required-features.h) and cpu64 implements, and PAT (16),
+ * whose MSR (277h) both cores keep (FreeBSD panics "no PAT??" without it); APIC (9) is added when the
+ * machine has a local APIC.
  */
-export const SYS_CPUID1_EDX = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 13) | (1 << 15) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26);
+export const SYS_CPUID1_EDX = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 13) | (1 << 15) | (1 << 16) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26);
 
 const BRAND = 'MIRAGE x86-64 system CPU'.padEnd(48, '\0');
 const w = (s, i) => s.charCodeAt(i) | (s.charCodeAt(i + 1) << 8) | (s.charCodeAt(i + 2) << 16) | (s.charCodeAt(i + 3) << 24);

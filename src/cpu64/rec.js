@@ -112,7 +112,7 @@ function flagUse(op) {
 // feedback there, and the cached OSR code was thrown away at every exit (254 deoptimizations in a 300 M
 // instruction run). A call to a module function needs none.
 function finish(r, rip, n, b, until) {
-  const cpu = r.cpu; cpu.rip = rip; cpu.instret += n;
+  const cpu = r.cpu; cpu.rip = rip; cpu.instret += n; cpu.ran = 0;
   if (b !== null && r.regionAt > 0 && until === -1) { b.used++; if (++b.samples === r.traceAt && b.plain === null && b.parts.length === 1) r.trace(b); else if (b.samples === r.regionAt) r.region(b); }
   return n;
 }
@@ -120,6 +120,10 @@ const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, d
 // How much code is kept, in characters of source: a block has 2300 and takes some 8 KB of V8's code space, which is
 // 256 MB in Node. Full, V8 collects garbage without end: a JVM starting Tomcat got there with 27,000 blocks.
 const CODE_MAX = 40e6;
+// How many cold blocks are watched at once (heat), and how many compiled ones' records kept (past). Each holds its
+// decoded ops: an OS with address-space randomization starts every process at new addresses, and FreeBSD's
+// installer filled 4 GB of heap with the records of processes long gone.
+const HEAT_MAX = 1 << 18;
 const DEAD = newBlock(NaN, NaN, null, 0, null); DEAD.dead = true;
 
 // Cold code's ops that quick.js has no function for: REP MOVS/STOS a page at a time, as in a block, and the interpreter.
@@ -146,11 +150,12 @@ export class Rec64 {
     this.seenCold = new Array(SLOTS).fill({ at: NaN, heat: 0, ops: null, gen: 0 });   // heat's; `at` is NaN once compiled
     this.pages = new Map();           // page -> blocks with an op in it
     this.codeMax = opts.code ?? CODE_MAX;                  // what `size` may reach
+    this.heatMax = opts.heat ?? HEAT_MAX;                  // what heat's size may reach
     this.size = 0;                    // the source of the live blocks' functions, in characters
     this.cur = null;                  // the running block
     this.stale = false;               // the running block was dropped by a store into its page
     this.n = 0;                       // instructions the last block function retired
-    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0, traces: 0, aged: 0 };
+    this.stats = { compiled: 0, dropped: 0, interpBlocks: 0, regions: 0, traces: 0, aged: 0, forgot: 0 };
     // linux64.js's LxMemory: generated code reads and writes aligned dwords through its TLB itself.
     this.fast = cpu.mem.i32 instanceof Int32Array && cpu.mem.tlb instanceof Int32Array && cpu.mem.tlbW instanceof Int32Array;
     if (!this.fast) this.regionAt = 0;
@@ -200,6 +205,13 @@ export class Rec64 {
     return this.stale;
   }
 
+  /** Too many cold blocks watched: all start again from nothing, and the records of blocks no longer compiled go. */
+  forget() {
+    this.heat.clear(); for (let i = 0; i < SLOTS; i++) this.seenCold[i].at = NaN;
+    for (const a of this.past.keys()) if (!this.blocks.has(a)) this.past.delete(a);
+    this.stats.forgot++;
+  }
+
   /** Forget every block (cpu.flushCode's counterpart). */
   reset() { for (const b of this.blocks.values()) this.kill(b); this.blocks.clear(); this.pages.clear(); this.heat.clear(); this.past.clear(); this.parts.clear(); for (let i = 0; i < SLOTS; i++) this.seenCold[i].at = NaN; }
 
@@ -217,6 +229,7 @@ export class Rec64 {
         else if (prev !== null && prev.t1 === rip && !prev.b1.dead) b = prev.b1;
         else b = this.find(rip, until, prev);
         // No block (cold code, nothing decodable), or `until` inside it: the interpreter, up to a block's end.
+        cpu.ran = n;                                          // system mode's RDTSC counts from here
         if (b === null || (until > rip && until < b.end)) {
           rip = this.slow(rip, until, max - n);
           n += this.n; prev = null;
@@ -227,7 +240,7 @@ export class Rec64 {
         n += this.n;
         prev = b;
       }
-    } catch (e) { cpu.instret += n + this.n; this.cur = null; throw e; }
+    } catch (e) { cpu.instret += n + this.n; cpu.ran = 0; this.cur = null; throw e; }
     return finish(this, rip, n, prev, until);
   }
 
@@ -260,14 +273,17 @@ export class Rec64 {
     const cpu = this.cpu;
     let r = this.cold, n = 0; this.cold = undefined;          // find's, when it has just looked for rip
     this.n = 0;
+    const ran = cpu.ran;
     for (;;) {
       if (r === undefined || r.at !== rip) r = this.heat.get(rip);
+      if (r === undefined && this.heat.size >= this.heatMax) this.forget();
       if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0, waits: 0 });
       else if (r.gen !== cpu.codeGen) { r.ops = []; r.whole = false; r.gen = cpu.codeGen; r.runs = r.taken = 0; }
       this.stats.interpBlocks++;
       if (r.whole && until === -1 && r.ops.length <= budget - n) {
         const ops = r.ops, gen = r.gen, len = ops.length;
         let k = 0, op;
+        cpu.ran = ran + n;                                     // RDTSC in a whole cold block: as of its start
         try {
           for (; k < len - 1; k++) { op = ops[k]; op.f(cpu, op); if (cpu.codeGen !== gen) break; }
           if (k < len - 1) { n += k + 1; rip = op.next; break; }
@@ -281,7 +297,7 @@ export class Rec64 {
         this.seenCold[slot(rip)] = r;
         let k = 0, end = false;
         while (!end) {
-          cpu.rip = rip; this.n = n + k;                       // where a fault leaves it
+          cpu.rip = rip; this.n = n + k; cpu.ran = ran + n + k;  // where a fault leaves it, and RDTSC's count
           let op;
           if (k < ops.length && gen === cpu.codeGen) op = ops[k]; else { op = cpu.fetch(rip); if (gen === cpu.codeGen && k === ops.length) ops.push(op); }
           if (op.f === null) op.f = op.k === K.STR ? strStep : this.fast ? quick(op) : exec;
@@ -776,6 +792,8 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
   const calls = new Set();                                    // ops run by a call that writes cpu.rl/rh itself
   const interp = (op) => {
     calls.add(base + idx);
+    // RDTSC (system mode) counts the instructions this call has retired before it, as the run loop does.
+    if (op.k === K.RDTSC) { body.push(`WB; cpu.ran += c + ${idx}; cpu.exec(OPS[${base + idx}]); cpu.ran -= c + ${idx}; RL;`); return; }
     body.push(`WB; ${ENDS.has(op.k) ? `R.n = c + ${idx + 1}; return cpu.exec(OPS[${base + idx}]);` : `cpu.exec(OPS[${base + idx}]); RL; if (R.stale) { ${exit(String(op.next))} }`}`);
   };
 

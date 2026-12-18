@@ -12,8 +12,10 @@
 // What the machine's devices see does not change: the CPU's port accesses go to the same tables
 // (Machine.portRead/portWrite), the 8259 is the same, the PIT and the RTC still run off cpu.cycles,
 // which this loop keeps moving. Interrupts are what changes: in long mode every line a device raises
-// (IRQ0 from the PIT schedule, IRQ1/IRQ12 from the 8042, raiseIRQ's lines) goes to the 8259, and what
-// the 8259 presents is delivered through the 64-bit IDT. The Machine's own delivery paths (protInt,
+// (IRQ0 from the PIT schedule, IRQ1/IRQ12 from the 8042, raiseIRQ's lines) goes to the I/O APIC when
+// the machine has one (src/apic.js) and the OS has unmasked its pin, to the 8259 otherwise; what the
+// local APIC or (unless LINT0 cuts it off) the 8259 presents is delivered through the 64-bit IDT.
+// The APICs' registers are the same objects in both modes. The Machine's own delivery paths (protInt,
 // the real-mode IVT, DPMI) are 32-bit and replaced on this machine instance, never patched in the
 // class: the 32-bit machine's code and speed are untouched.
 //
@@ -84,6 +86,15 @@ export function enterLongMode(machine, opts = {}) {
   cpu.gdt = { base: c.gdtr.base >>> 0, limit: c.gdtr.limit };
   cpu.idt = { base: c.idtr.base >>> 0, limit: c.idtr.limit };
   cpu.tr = { sel: c.tr.sel, base: c.tr.base >>> 0, limit: c.tr.limit };
+  if (c.pat) cpu.msr.set(0x277, c.pat);
+  // Long mode cannot call INT 10h: an OS that changes the VGA's mode writes its registers, and the A000
+  // window's routing follows them from now on, as with a real VGA BIOS (src/vga.js hwRoute).
+  if (machine.vga && machine.vga.hwRoute) { machine.vga.hw = true; machine.vga.hwRoute(); }
+  if (machine.lapic) {                                 // the APICs: CPUID's bit, MSR 1Bh and their two pages
+    const w = machine.mem.mmio;
+    cpu.apic = true; cpu.lapicMsr = c.lapic;
+    for (const base of machine.apicPages) mem.map(base, 0x1000, (o, n) => w.read(base + o, n), (o, n, v) => w.write(base + o, n, v));
+  }
   cpu.ldtSel = c.ldtr.sel || 0; cpu.ldt = c.ldtr.sel & 0xfffc ? { base: c.ldtr.base >>> 0, limit: c.ldtr.limit } : { base: 0, limit: -1 };
   cpu.sreg = [c.seg[ES], c.seg[CS], c.seg[SS], c.seg[DS], c.seg[FS], c.seg[GS]];
   cpu.fsBase = c.base[FS] >>> 0; cpu.gsBase = c.base[GS] >>> 0;
@@ -104,7 +115,7 @@ function installLongPaths(machine, lm) {
   const c = machine.cpu, cpu = lm.cpu, pic = machine.pic;
   // The TSC counts guest time at the starting scale's rate: the instruction count while the scale stays.
   const scale0 = lm.scale;
-  cpu.tsc = () => lm.tsc0 + Math.floor((cpu.instret + cpu.idle - lm.i0) * lm.tscRate);
+  cpu.tsc = () => lm.tsc0 + Math.floor((cpu.instret + cpu.ran + cpu.idle - lm.i0) * lm.tscRate);   // exact, mid-run too
   /** Re-anchor at the present moment with `s` instructions per cycle (the auto clock's rate). */
   lm.setScale = (s) => {
     sync();
@@ -116,18 +127,27 @@ function installLongPaths(machine, lm) {
     c.flags = (c.flags & ~IF) | (cpu.flags & IF);
   };
   lm.sync = sync;
-  // Every device line goes to the 8259; what it presents is taken between slices (below).
+  // Every device line goes to the I/O APIC's pin if the OS unmasked it, else to the 8259; what they
+  // present is taken between slices (below).
+  const lapic = machine.lapic || null, ioapic = machine.ioapic || null;
+  const line = ioapic ? (n) => { if (!ioapic.take(n)) pic.raise(n); } : (n) => pic.raise(n);
   const latch = () => {
     machine.hwIrqPending = false;
-    if (machine.kbIrqPending) { machine.kbIrqPending = false; pic.raise(1); }
-    if (machine.mouseIrqPending) { machine.mouseIrqPending = false; pic.raise(12); }
-    if (machine.irqPendingMask) { for (let n = 0; n < 16; n++) if (machine.irqPendingMask & (1 << n)) pic.raise(n); machine.irqPendingMask = 0; }
-    if (machine.timerLatched) { machine.timerLatched = false; pic.raise(0); }
+    if (machine.kbIrqPending) { machine.kbIrqPending = false; line(1); }
+    if (machine.mouseIrqPending) { machine.mouseIrqPending = false; line(12); }
+    if (machine.irqPendingMask) { for (let n = 0; n < 16; n++) if (machine.irqPendingMask & (1 << n)) line(n); machine.irqPendingMask = 0; }
+    if (machine.timerLatched) { machine.timerLatched = false; line(0); }
   };
-  machine.tickTimer = () => { pic.raise(0); };          // the browser's wall-clock tick
-  machine.raiseKeyboardIRQ = () => { pic.raise(1); return true; };
-  machine.raiseMouseIRQ = () => { machine.mouseIrqPending = false; pic.raise(12); return true; };
-  machine.deliverIRQ = (n) => { pic.raise(n); return true; };
+  /** The vector to deliver now (IF is set): the local APIC's first, then the 8259's unless LINT0 cuts it off. */
+  const pending = () => {
+    const v = lapic !== null ? lapic.claim() : -1;
+    if (v >= 0) return v;
+    return !machine.picCut && pic.pending() >= 0 ? pic.acknowledge() : -1;
+  };
+  machine.tickTimer = () => { line(0); };              // the browser's wall-clock tick
+  machine.raiseKeyboardIRQ = () => { line(1); return true; };
+  machine.raiseMouseIRQ = () => { machine.mouseIrqPending = false; line(12); return true; };
+  machine.deliverIRQ = (n) => { line(n); return true; };
   machine.serviceHwInts = latch;
   machine.drainPIC = () => {};
   machine.protInt = () => { throw new Error('protInt in long mode'); };
@@ -151,13 +171,13 @@ function installLongPaths(machine, lm) {
       if (machine.timerAuto && c.cycles >= machine.nextTimerCycle) {
         if (c.cycles - machine.nextTimerCycle > 8 * machine.pitReload) machine.nextTimerCycle = c.cycles;
         machine.nextTimerCycle += machine.pitReload;
-        pic.raise(0);
+        line(0);
       }
       if (c.cycles >= machine.devDeadline) machine.serviceDevices();
       if (machine.rtcPoll) machine.rtcPoll();
       latch();
-      if ((cpu.flags & IF) && pic.pending() >= 0) {
-        const v = pic.acknowledge();
+      const v = cpu.flags & IF ? pending() : -1;
+      if (v >= 0) {
         c.halted = false; lm.stats.irqs++;
         try { cpu.interrupt(v); } catch (e) { if (e instanceof MachineStop) { stop(e); return cpu.instret + cpu.idle - i0; } throw e; }
       }

@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - 64-bit Linux programs start faster: .NET about 8 % less time.
 - NetBSD 11.1 (64-bit) boots to its installer.
+- FreeBSD 15.2 (64-bit) boots to its installer.
 
 ## 2026-12-17
 

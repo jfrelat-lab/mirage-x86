@@ -137,8 +137,8 @@ export class SysCPU64 extends CPU64 {
 
   // ---- time ----
 
-  /** The TSC: retired instructions plus the ticks spent halted. */
-  tsc() { return this.instret + this.idle; }
+  /** The TSC: retired instructions, those of the current run included, plus the ticks spent halted. */
+  tsc() { return this.instret + this.ran + this.idle; }
 
   /** The interpreter's run, counting retired instructions even when a fault or HLT ends it. */
   run(until, max = Infinity) {
@@ -146,10 +146,11 @@ export class SysCPU64 extends CPU64 {
     try {
       while (this.rip !== until && n < max) {
         const op = this.fetch(this.rip);
+        this.ran = n;
         this.rip = this.exec(op);
         n++;
       }
-    } finally { this.instret += n; }
+    } finally { this.instret += n; this.ran = 0; }
     return n;
   }
 
@@ -389,7 +390,7 @@ export class SysCPU64 extends CPU64 {
     const pair = (v) => [v | 0, Math.floor(v / TWO32) | 0];
     switch (id) {
       case 0x10: return pair(this.tsc());
-      case 0x1b: return [(this.apicBase | 0x900) | 0, 0];             // BSP, enabled
+      case 0x1b: return this.lapicMsr ? [this.lapicMsr.msr() | 0, 0] : [(this.apicBase | 0x900) | 0, 0];   // BSP, enabled
       case 0xc0000080: return [this.efer, 0];
       case 0xc0000081: return this.star;
       case 0xc0000082: return pair(this.lstar);
@@ -410,7 +411,7 @@ export class SysCPU64 extends CPU64 {
     const v = hi * TWO32 + (lo >>> 0), canon = hi * TWO32 + (lo >>> 0);
     switch (id) {
       case 0x10: return;                                                // the TSC is the instruction count
-      case 0x1b: if (this.apic) return; break;
+      case 0x1b: if (this.lapicMsr) { this.lapicMsr.setMsr(lo); return; } if (this.apic) return; break;
       case 0xc0000080: {
         if (!(lo & EFER_LME)) throw new MachineStop('EFER.LME cleared');
         this.efer = (lo & (EFER_SCE | EFER_LME | EFER_NXE)) | EFER_LMA;

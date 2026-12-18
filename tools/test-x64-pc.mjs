@@ -127,6 +127,40 @@ async function main() {
     else { fail++; console.log(`FAIL ${name}${detail ? ': ' + detail : ''}`); }
   };
 
+  // 0. What the hand-over brings into long mode (FreeBSD's amd64 kernel needs each): the PAT the 32-bit core
+  //    kept, CPUID's PAT and APIC bits, the APICs' MSR and registers, an ISA IRQ the OS routed through the
+  //    I/O APIC delivered through the 64-bit IDT, and the A000 window routed by the VGA's registers.
+  for (const engine of ['interp', 'rec']) {
+    const mc = new Machine({ memSize: 8 << 20, cpu: 'x86-64', longMode: (m) => enterLongMode(m, { engine }) });
+    installBIOS(mc, { ems: false, serial: true, acpi: true });
+    const c = mc.cpu, w32 = (a, v) => { mc.mem.u8.set([v, v >> 8, v >> 16, v >>> 24], a); };
+    c.reg[0] = 1; c.cpuid();
+    ok((c.reg[2] & 0x10200) === 0x10200, `CPUID.1:EDX says PAT and APIC (32-bit core, ${engine})`, (c.reg[2] >>> 0).toString(16));
+    c.reg[1] = 0x277; c.reg[0] = 0x00010406; c.reg[2] = 0x00070106;
+    ok(c.wrmsr() === true, `WRMSR IA32_PAT on the 32-bit core (${engine})`);
+    w32(0x10000, 0x11003); w32(0x11000, 0x12003); w32(0x12000, 0x83); w32(0x12008, 0x200083);   // 4 MiB identity, 2 MiB pages
+    w32(0x20000 + 0x41 * 16, 0x00080000); w32(0x20000 + 0x41 * 16 + 4, 0x00038e00);           // IDT 41h: 08h:30000h
+    w32(0x21008, 0x0000ffff); w32(0x2100c, 0x00af9a00); w32(0x21010, 0x0000ffff); w32(0x21014, 0x00cf9200);
+    mc.mem.u8.set([0xc6, 0x04, 0x25, 0x00, 0x00, 0x04, 0x00, 0x41, 0xeb, 0xfe], 0x30000);   // mov byte [40000h], 41h; jmp $
+    mc.mem.u8.set([0xfb, 0xeb, 0xfe], 0x31000);                                                // sti; jmp $
+    c.ioWrite(0x21, 1, 0xff); c.ioWrite(0xa1, 1, 0xff);                                        // the 8259 masked
+    mc.vga.gc[6] = 0x05; mc.vga.memMode = 0x06; mc.vga.gc[5] = 0;                               // mode 12h's routing, set by its registers
+    c.cr0Long = 0x80000011; c.cr3 = 0x10000; c.cr4 = 0x20; c.efer = 0x500;
+    c.gdtr = { base: 0x21000, limit: 0x17 }; c.idtr = { base: 0x20000, limit: 0xfff };
+    c.seg[1] = 0x08; c.seg[2] = 0x10; c.eip = 0x31000; c.reg[4] = 0x50000; c.flags = 2;
+    enterLongMode(mc, { engine });
+    const x = mc.cpu64;
+    ok(String(x.msr.get(0x277)) === String([0x00010406, 0x00070106]), `the PAT carried into long mode (${engine})`, String(x.msr.get(0x277)));
+    x.rl[0] = 1; x.sysCpuid();
+    ok((x.rl[2] & 0x10200) === 0x10200, `CPUID.1:EDX in long mode says PAT and APIC (${engine})`);
+    ok(x.mem.pr(0xfee00030, 4) === 0x00050014 && (x.rdmsr(null, 0x1b)[0] >>> 0) === 0xfee00900, `the local APIC's registers and MSR in long mode (${engine})`);
+    ok(mc.mem.planar === true, `the A000 window follows the VGA's registers in long mode (${engine})`);
+    x.mem.pw(0xfec00000, 4, 0x12); x.mem.pw(0xfec00010, 4, 0x41);                              // I/O APIC pin 1: vector 41h
+    mc.raiseIRQ(1);
+    for (let i = 0; i < 5 && mc.mem.u8[0x40000] !== 0x41; i++) mc.runSlice(1000);
+    ok(mc.mem.u8[0x40000] === 0x41 && !mc.long.stopped, `IRQ 1 through the I/O APIC and the 64-bit IDT (${engine})`, `${mc.mem.u8[0x40000]} ${mc.long.stopped}`);
+  }
+
   // 1. The boot test floppy, on both engines.
   const expected = readFileSync(join(DIR, 'expected.txt'), 'latin1');
   for (const engine of ['interp', 'rec']) {

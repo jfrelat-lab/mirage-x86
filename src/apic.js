@@ -71,15 +71,23 @@ export function installAPIC(machine) {
     /** The run loop, at a block boundary with IF set: the highest pending vector above the
      *  processor priority goes in service and through the IDT. */
     deliver() {
-      if (!swOn() || !(cpu.flags & 0x200)) return false;
-      const v = top(irr);
-      if (v < 0 || (v & 0xf0) <= (ppr() & 0xf0)) return false;
-      irr[v >> 5] &= ~(1 << (v & 31));
-      isr[v >> 5] |= 1 << (v & 31);
+      if (!(cpu.flags & 0x200)) return false;
+      const v = lapic.claim();
+      if (v < 0) return false;
       cpu.halted = false;
       machine.protInt(v);
       if (top(irr) >= 0) machine.hwIrqPending = true;
       return true;
+    },
+    /** The highest pending vector above the processor priority, moved from IRR to ISR, or -1; the
+     *  caller has checked IF and delivers it (src/cpu64/pclong.js in long mode). */
+    claim() {
+      if (!swOn()) return -1;
+      const v = top(irr);
+      if (v < 0 || (v & 0xf0) <= (ppr() & 0xf0)) return -1;
+      irr[v >> 5] &= ~(1 << (v & 31));
+      isr[v >> 5] |= 1 << (v & 31);
+      return v;
     },
     pendingVector: () => top(irr),
   };
@@ -274,5 +282,6 @@ export function installAPIC(machine) {
   ioapic.entry = (p) => [red[2 * p], red[2 * p + 1]];
   machine.lapic = lapic;
   machine.ioapic = ioapic;
+  machine.apicPages = [LAPIC_BASE, IOAPIC_BASE];   // the two windows, for the long-mode memory (src/cpu64/pclong.js)
   return { lapic, ioapic };
 }

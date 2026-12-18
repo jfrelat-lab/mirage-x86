@@ -71,6 +71,7 @@ export class CPU64 {
     this.fsBase = 0; this.gsBase = 0;
     this.h = 0;                          // high half of the last 64-bit read (getReg/getE/rd)
     this.instret = 0;
+    this.ran = 0;                        // retired in the current run, not yet in instret: system mode's RDTSC
     this.onSyscall = null;               // (cpu) => void; SYSCALL is #UD without it
     this.cache = new Map();              // decoded ops by address
     this.useCache = true;
@@ -82,7 +83,7 @@ export class CPU64 {
     initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
     this.engine = opts.engine === 'rec' ? 'rec' : 'interp';
     this.rec = null;
-    if (this.engine === 'rec') { this.rec = new Rec64(this, { hot: opts.hot, region: opts.region, code: opts.code }); this.run = (until, max) => this.rec.run(until, max); }
+    if (this.engine === 'rec') { this.rec = new Rec64(this, { hot: opts.hot, region: opts.region, code: opts.code, heat: opts.heat }); this.run = (until, max) => this.rec.run(until, max); }
   }
 
   /** Raise an exception (used by sse.js). */
@@ -247,10 +248,11 @@ export class CPU64 {
     let n = 0;
     while (this.rip !== until && n < max) {
       const op = this.fetch(this.rip);
+      this.ran = n;
       this.rip = this.exec(op);
       n++;
     }
-    this.instret += n;
+    this.instret += n; this.ran = 0;
     return n;
   }
 
