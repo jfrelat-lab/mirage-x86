@@ -15,6 +15,7 @@ import { installFPU } from './fpu.js';
 import { installSSE } from './sse.js';
 import { installMMX } from './mmx.js';
 import { resolveProfile } from './cpu-profile.js';
+import { LONG_SCALE } from './cpuid.js';
 import { resolveMemStrategy } from './mem-strategy.js';
 import { EMS_SEG } from './ems.js';
 
@@ -158,6 +159,8 @@ export class Machine {
     // stays the reference above, which the DOS corpus and every oracle comparison are timed by.
     const env = typeof process !== 'undefined' && process.env ? process.env : {};
     this.mips = +opts.mips || +env.MIRAGE_MIPS || 0;
+    // The x86-64 PC's TSC ticks at long mode's instruction rate in every mode (src/cpuid.js LONG_SCALE).
+    if (this.cpu.profile && this.cpu.profile.longMode && !this.mips) this.cpu.tscScale = LONG_SCALE;
     this.pitReload = +env.MIRAGE_PITRELOAD || (this.mips ? Math.round(this.mips * 1e6 / PIT_HZ) : 182584);
     this.nextTimerCycle = this.pitReload;           // cpu.cycles threshold for the next INT 8
     this.devDeadline = Infinity;                    // the next device event, in cycles (armDevice)

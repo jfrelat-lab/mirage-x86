@@ -3096,7 +3096,7 @@ export class Recompiler {
         // PREFETCH hints, NOPs too as far as a guest can tell.
         case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e:
         case 0x1f: modrm(); return;                                                     // multi-byte NOP and hints
-        case 0x31: P('cpu.reg[0]=(cpu.cycles>>>0);cpu.reg[2]=(Math.floor(cpu.cycles/4294967296))>>>0;'); return; // RDTSC → EDX:EAX
+        case 0x31: P('{const t=Math.floor(cpu.cycles*cpu.tscScale);cpu.reg[0]=t>>>0;cpu.reg[2]=Math.floor(t/4294967296)>>>0;}'); return; // RDTSC → EDX:EAX (cpu.tscScale: the x86-64 PC's)
         // RDMSR / WRMSR: ring 0 only, #GP(0) for a register the part does not have (cpu.rdmsr).
         case 0x32: P(`cpu.eip=${curIpStart};if(!cpu.rdmsr())return;`); return;
         case 0x30: P(`cpu.eip=${curIpStart};if(!cpu.wrmsr())return;`); return;

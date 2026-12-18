@@ -6,6 +6,11 @@
 // processor. It sits outside cpu64/ and imports nothing, so a 32-bit machine never loads the 64-bit CPU
 // (tools/test-fpu-exact.mjs checks it).
 
+/** 64-bit instructions per cpu.cycles tick in long mode, by default (src/cpu64/pclong.js). The x86-64 PC's TSC
+ *  counts cycles x this in its 32-bit modes too, so that it ticks at one rate in every mode: Haiku's loader
+ *  measures its frequency in 32-bit code for a 64-bit kernel, which saw a clock 30 times too fast. */
+export const LONG_SCALE = 30;
+
 /** CPUID.1:ECX: SSE3 (0), SSSE3 (9), SSE4.1 (19) -- what cpu64 implements whole (src/cpu64/sse4.js). */
 export const CPUID1_ECX = (1 << 0) | (1 << 9) | (1 << 19);
 

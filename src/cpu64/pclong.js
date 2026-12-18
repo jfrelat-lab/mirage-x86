@@ -32,7 +32,8 @@ import { CpuFault } from './cpu.js';
 import { PageFault } from './memory.js';
 import { ES, CS, SS, DS, FS, GS, IF } from '../cpu.js';
 
-export const LONG_SCALE = 30;               // 64-bit instructions per cpu.cycles tick, by default
+import { LONG_SCALE } from '../cpuid.js';   // 64-bit instructions per cpu.cycles tick, by default
+export { LONG_SCALE };
 
 /** Long mode's instructions per cpu.cycles tick: LONG_SCALE, or 1 when the machine was given a speed
  *  (machine.mips: its pitBase is then that many instructions a guest second in every mode). */
@@ -90,21 +91,24 @@ export function enterLongMode(machine, opts = {}) {
   // Long mode cannot call INT 10h: an OS that changes the VGA's mode writes its registers, and the A000
   // window's routing follows them from now on, as with a real VGA BIOS (src/vga.js hwRoute).
   if (machine.vga && machine.vga.hwRoute) { machine.vga.hw = true; machine.vga.hwRoute(); }
+  // A device read or written sees the time of that instruction, not of the slice's start: Haiku calibrates the
+  // local APIC's timer against the PIT within one slice, and a count that stood still made every timeout zero.
+  const now = () => { c.cycles = lm.base + Math.floor((cpu.instret + cpu.ran + cpu.idle - lm.i0) / lm.scale); };
   if (machine.lapic) {                                 // the APICs: CPUID's bit, MSR 1Bh and their two pages
     const w = machine.mem.mmio;
     cpu.apic = true; cpu.lapicMsr = c.lapic;
-    for (const base of machine.apicPages) mem.map(base, 0x1000, (o, n) => w.read(base + o, n), (o, n, v) => w.write(base + o, n, v));
+    for (const base of machine.apicPages) mem.map(base, 0x1000, (o, n) => { now(); return w.read(base + o, n); }, (o, n, v) => { now(); w.write(base + o, n, v); });
   }
   cpu.ldtSel = c.ldtr.sel || 0; cpu.ldt = c.ldtr.sel & 0xfffc ? { base: c.ldtr.base >>> 0, limit: c.ldtr.limit } : { base: 0, limit: -1 };
   cpu.sreg = [c.seg[ES], c.seg[CS], c.seg[SS], c.seg[DS], c.seg[FS], c.seg[GS]];
   cpu.fsBase = c.base[FS] >>> 0; cpu.gsBase = c.base[GS] >>> 0;
   cpu.setCpl(c.seg[CS] & 3);
-  cpu.io = { in: (p, n) => { lm.io++; return c.ioRead(p & 0xffff, n); }, out: (p, n, v) => { lm.io++; c.ioWrite(p & 0xffff, n, n === 4 ? v >>> 0 : v); } };
+  cpu.io = { in: (p, n) => { lm.io++; now(); return c.ioRead(p & 0xffff, n); }, out: (p, n, v) => { lm.io++; now(); c.ioWrite(p & 0xffff, n, n === 4 ? v >>> 0 : v); } };
   if (typeof process !== 'undefined' && process.env && process.env.MIRAGE_LONG_LOG) cpu.log = (m) => console.error('[long] ' + m);
   // Time anchors: cpu.cycles = base + (instret + idle - i0) / scale. The scale moves only at an anchor
   // (setScale: the auto clock), so guest time never jumps; the TSC keeps the rate it started with.
   const scale = longScale(machine);
-  const lm = { cpu, base: c.cycles, i0: 0, scale, tsc0: 0, tscRate: 1, io: 0, stats: { irqs: 0, faults: 0, halts: 0, slices: 0 }, stopped: null };
+  const lm = { cpu, base: c.cycles, i0: 0, scale, tsc0: Math.floor(c.cycles * c.tscScale), tscRate: 1, io: 0, stats: { irqs: 0, faults: 0, halts: 0, slices: 0 }, stopped: null };
   machine.cpu64 = cpu;
   machine.long = lm;
   c.halted = false;

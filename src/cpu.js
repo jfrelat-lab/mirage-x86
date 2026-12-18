@@ -34,6 +34,7 @@ export class CPU {
     this.eip = 0;
     this.flags = 0x0002 | IF;        // reserved bit 1 = 1, interrupts enabled
     this.halted = false;
+    this.tscScale = 1;               // RDTSC: cycles x this (the x86-64 PC's long-mode rate: src/cpuid.js LONG_SCALE)
     // Code-segment default size (CS descriptor D bit): 0 = 16-bit operands/addresses, 1 = 32-bit.
     // Always 0 in real mode. It selects the DEFAULT that 0x66/0x67 invert, so translated code is
     // only valid for one value of it — the block cache is keyed by it (recompiler.js).
@@ -430,7 +431,7 @@ export class CPU {
   rdmsr() {
     if (this.cpl !== 0 || (this.flags & 0x20000)) { this.raise(13, 0); return false; }
     const n = this.reg[1] >>> 0;
-    if (n === 0x10) { this.reg[0] = this.cycles >>> 0; this.reg[2] = Math.floor(this.cycles / 4294967296) >>> 0; return true; }
+    if (n === 0x10) { const t = Math.floor(this.cycles * this.tscScale); this.reg[0] = t >>> 0; this.reg[2] = Math.floor(t / 4294967296) >>> 0; return true; }
     if (n === 0x1b && this.lapic) { this.reg[0] = this.lapic.msr(); this.reg[2] = 0; return true; }   // src/apic.js
     if (n === 0x17 || n === 0x1b || n === 0x2a || n === 0x8b) { this.reg[0] = 0; this.reg[2] = 0; return true; }
     if (this.p6Perf(n)) { const v = (this.perfMsr && this.perfMsr[n]) || [0, 0]; this.reg[0] = v[0]; this.reg[2] = v[1]; return true; }

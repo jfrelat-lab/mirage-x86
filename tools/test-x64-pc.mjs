@@ -148,8 +148,16 @@ async function main() {
     c.cr0Long = 0x80000011; c.cr3 = 0x10000; c.cr4 = 0x20; c.efer = 0x500;
     c.gdtr = { base: 0x21000, limit: 0x17 }; c.idtr = { base: 0x20000, limit: 0xfff };
     c.seg[1] = 0x08; c.seg[2] = 0x10; c.eip = 0x31000; c.reg[4] = 0x50000; c.flags = 2;
+    // The TSC ticks at one guest rate in both modes (Haiku's loader measures it in 32-bit code for its 64-bit kernel).
+    c.cycles = 1e6; c.reg[1] = 0x10; c.rdmsr();
+    const tsc32 = c.reg[0];
     enterLongMode(mc, { engine });
     const x = mc.cpu64;
+    ok(tsc32 === 30e6 && x.tsc() === 30e6, `the TSC at long mode's rate in 32-bit code, and no jump at the hand-over (${engine})`, `${tsc32} ${x.tsc()}`);
+    // A device read in the middle of a run sees that instruction's time (Haiku calibrates the APIC timer so).
+    x.mem.pw(0xfee003e0, 4, 0xb); x.mem.pw(0xfee00380, 4, 1e6);                                // divide by 1, count from 1,000,000
+    x.ran = 3000; const cur = x.mem.pr(0xfee00390, 4); x.ran = 0;                              // 3000 instructions later: 100 cycles
+    ok(cur === 1e6 - 100, `the APIC timer read mid-run counts the instructions run so far (${engine})`, String(cur));
     ok(String(x.msr.get(0x277)) === String([0x00010406, 0x00070106]), `the PAT carried into long mode (${engine})`, String(x.msr.get(0x277)));
     x.rl[0] = 1; x.sysCpuid();
     ok((x.rl[2] & 0x10200) === 0x10200, `CPUID.1:EDX in long mode says PAT and APIC (${engine})`);
