@@ -61,7 +61,7 @@ export class SysCPU64 extends CPU64 {
     this.dr = [0, 0, 0, 0, 0xffff0ff0 | 0, 0x400, 0xffff0ff0 | 0, 0x400];
     this.sreg = [0, 0x08, 0x10, 0x10, 0, 0];             // ES CS SS DS FS GS selectors
     this.gdt = { base: 0, limit: 0xffff }; this.idt = { base: 0, limit: 0xffff };
-    this.tr = { sel: 0, base: 0, limit: 0 }; this.ldtSel = 0;
+    this.tr = { sel: 0, base: 0, limit: 0 }; this.ldtSel = 0; this.ldt = { base: 0, limit: -1 };   // a null LDT: every LDT selector faults
     this.msr = new Map();                                // MSRs kept as they were written: [lo, hi]
     this.star = [0, 0]; this.lstar = 0; this.cstar = 0; this.fmask = 0; this.kernelGsBase = 0; this.tscAux = 0;
     this.apic = !!opts.apic; this.apicBase = 0xfee00000;
@@ -284,13 +284,28 @@ export class SysCPU64 extends CPU64 {
         const sel = this.getE(op, op.mem ? this.ea(op) : 0, 16) & 0xffff;
         const d = this.desc(op, sel);
         const type = (d[1] >> 8) & 0xf;
-        if (type !== 9) this.gp(op, sel & 0xfffc);
+        if (type !== 9 || (sel & 4)) this.gp(op, sel & 0xfffc);
         const hi = this.mem.r32(this.gdt.base + (sel & ~7) + 8);
         this.tr = { sel, base: hi * TWO32 + (((d[1] & 0xff000000) | ((d[1] & 0xff) << 16) | (d[0] >>> 16)) >>> 0), limit: (d[0] & 0xffff) | (d[1] & 0xf0000) };
         this.wr(this.gdt.base + (sel & ~7) + 4, 32, d[1] | 0x200, 0);   // busy
         return next;
       }
-      case SYS.LLDT: this.needCpl0(op); this.ldtSel = this.getE(op, op.mem ? this.ea(op) : 0, 16) & 0xffff; return next;
+      case SYS.LLDT: {
+        // The LDT's 16-byte system descriptor in the GDT (type 2); NetBSD keeps its user code and data selectors there.
+        this.needCpl0(op);
+        const sel = this.getE(op, op.mem ? this.ea(op) : 0, 16) & 0xffff;
+        if ((sel & 0xfffc) === 0) { this.ldtSel = sel; this.ldt = { base: 0, limit: -1 }; return next; }
+        if (sel & 4) this.gp(op, sel & 0xfffc);
+        const d = this.desc(op, sel);
+        if (((d[1] >> 8) & 0x1f) !== 2) this.gp(op, sel & 0xfffc);
+        if (!(d[1] & 0x8000)) { const f = new CpuFault(11, op.addr); f.err = sel & 0xfffc; throw f; }
+        const hi = this.sr32(this.gdt.base + (sel & ~7) + 8);
+        let limit = (d[0] & 0xffff) | (d[1] & 0xf0000);
+        if (d[1] & 0x800000) limit = limit * 4096 + 0xfff;
+        this.ldt = { base: hi * TWO32 + (((d[1] & 0xff000000) | ((d[1] & 0xff) << 16) | (d[0] >>> 16)) >>> 0), limit };
+        this.ldtSel = sel;
+        return next;
+      }
       case SYS.STR: case SYS.SLDT: {
         const v = op.sub === SYS.STR ? this.tr.sel : this.ldtSel;
         this.setE(op, op.mem ? this.ea(op) : 0, op.sz, v, 0);
@@ -317,7 +332,7 @@ export class SysCPU64 extends CPU64 {
       }
       case SYS.VERR: case SYS.VERW: case SYS.LAR: case SYS.LSL: {
         const sel = this.getE(op, op.mem ? this.ea(op) : 0, 16) & 0xffff;
-        const d = (sel & 0xfffc) && !(sel & 4) && (sel | 7) <= this.gdt.limit ? this.desc(op, sel) : null;
+        const d = (sel & 0xfffc) && (sel | 7) <= (sel & 4 ? this.ldt : this.gdt).limit ? this.desc(op, sel) : null;
         if (!d || !(d[1] & 0x8000)) { this.flags &= ~ZF; return next; }
         this.flags |= ZF;
         if (op.sub === SYS.LAR) this.setReg(op.reg, op.sz, d[1] & 0xf0ff00, 0);
@@ -436,8 +451,9 @@ export class SysCPU64 extends CPU64 {
   }
   /** The GDT descriptor of `sel`, [lo, hi]; #GP(sel) past the limit or for an LDT selector. */
   desc(op, sel) {
-    if ((sel & 4) || (sel | 7) > this.gdt.limit) { const f = new CpuFault(13, op ? op.addr : this.rip); f.err = sel & 0xfffc; throw f; }
-    const a = this.gdt.base + (sel & ~7);
+    const t = sel & 4 ? this.ldt : this.gdt;
+    if ((sel | 7) > t.limit) { const f = new CpuFault(13, op ? op.addr : this.rip); f.err = sel & 0xfffc; throw f; }
+    const a = t.base + (sel & ~7);
     return [this.sr32(a), this.sr32(a + 4)];
   }
   /** MOV Sreg / POP: a data segment (SS too). FS and GS take the descriptor's base. */

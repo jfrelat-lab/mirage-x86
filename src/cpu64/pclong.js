@@ -84,7 +84,7 @@ export function enterLongMode(machine, opts = {}) {
   cpu.gdt = { base: c.gdtr.base >>> 0, limit: c.gdtr.limit };
   cpu.idt = { base: c.idtr.base >>> 0, limit: c.idtr.limit };
   cpu.tr = { sel: c.tr.sel, base: c.tr.base >>> 0, limit: c.tr.limit };
-  cpu.ldtSel = c.ldtr.sel || 0;
+  cpu.ldtSel = c.ldtr.sel || 0; cpu.ldt = c.ldtr.sel & 0xfffc ? { base: c.ldtr.base >>> 0, limit: c.ldtr.limit } : { base: 0, limit: -1 };
   cpu.sreg = [c.seg[ES], c.seg[CS], c.seg[SS], c.seg[DS], c.seg[FS], c.seg[GS]];
   cpu.fsBase = c.base[FS] >>> 0; cpu.gsBase = c.base[GS] >>> 0;
   cpu.setCpl(c.seg[CS] & 3);

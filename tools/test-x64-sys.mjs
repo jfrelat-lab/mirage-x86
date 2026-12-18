@@ -345,6 +345,28 @@ for (const engine of ['interp', 'rec']) {
   ok(cpu.rl[0] === 2 && cpu.rl[1] === 1, `kernel code from another frame after a CR3 load on ${engine}`, `eax ${cpu.rl[0]}, ecx ${cpu.rl[1]}`);
 }
 
+// ---- user segments in the LDT ----
+// NetBSD/amd64 returns to user mode with CS 0x47 and SS 0x3f, selectors in the LDT that LLDT loaded
+// from a 16-byte system descriptor in the GDT; a #GP there was turned into a signal, again and again.
+for (const engine of ['interp', 'rec']) {
+  const m = new PagedMemory(4 << 20), t = new Tables(m, 0x100000);
+  t.map(0x400000, 0x200000, 7); t.map(0x401000, 0x201000, 3); t.map(0x402000, 0x202000, 7);
+  m.cr3 = t.root; m.paging = true;
+  const put = (pa, bytes) => bytes.forEach((b, i) => m.pw(pa + i, 1, b));
+  put(0x200000, [0x66, 0xb8, 0x20, 0x00, 0x0f, 0x00, 0xd0,          // mov ax, 20h; lldt ax
+    0x6a, 0x3f, 0x48, 0xc7, 0xc3, 0x00, 0x2f, 0x40, 0x00, 0x53,       // push 3fh (SS); mov rbx, 402f00h; push rbx (RSP)
+    0x6a, 0x02, 0x6a, 0x47, 0x68, 0x00, 0x01, 0x40, 0x00, 0x48, 0xcf]); // push 2 (RFLAGS); push 47h (CS); push 400100h; iretq
+  put(0x200100, [0xb8, 7, 0, 0, 0, 0x90]);                          // mov eax, 7; nop -- at CPL 3
+  m.pw32(0x201020, 0x18000047); m.pw32(0x201024, 0x00008240);       // GDT 20h: the LDT, 401800h, limit 47h
+  m.pw32(0x201838, 0x0000ffff); m.pw32(0x20183c, 0x00cff200);       // LDT 38h: user data
+  m.pw32(0x201840, 0x0000ffff); m.pw32(0x201844, 0x00affa00);       // LDT 40h: user 64-bit code
+  const cpu = new SysCPU64(m, { engine, hot: 1 });
+  cpu.cr3 = t.root; cpu.gdt = { base: 0x401000, limit: 0x2f }; cpu.rip = 0x400000; cpu.set64(4, 0x400800);
+  let f = ''; try { cpu.run(0x400105, 100); } catch (e) { f = e.message; }
+  ok(!f && cpu.cpl === 3 && cpu.sreg[1] === 0x47 && cpu.sreg[2] === 0x3f && cpu.rl[0] === 7 && cpu.rl[4] === 0x402f00,
+    `IRETQ to user segments in the LDT on ${engine}`, `${f} cpl ${cpu.cpl} cs ${hex(cpu.sreg[1])} ss ${hex(cpu.sreg[2])} eax ${cpu.rl[0]} rsp ${hex(cpu.rl[4])}`);
+}
+
 // ---- the test kernel, against QEMU ----
 {
   const bin = new Uint8Array(readFileSync(join(KDIR, 'kernel.bin')));
