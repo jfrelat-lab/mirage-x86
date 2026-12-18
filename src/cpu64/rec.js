@@ -240,7 +240,7 @@ export class Rec64 {
     if (b === undefined) {
       // Cold code is interpreted: most of a kernel's start, or of a short process, runs once or twice, and
       // compiling it (gen, then V8's parse and first run of the new function) costs more than that.
-      if (this.hot > 1) { const r = this.heat.get(rip); if (r === undefined || r.heat < this.hot) { this.cold = r; return null; } r.at = NaN; this.past.set(rip, r); }
+      if (this.hot > 1) { const r = this.heat.get(rip); if (r === undefined || r.heat < this.hot) { if (r !== undefined) this.seenCold[i] = r; this.cold = r; return null; } r.at = NaN; this.past.set(rip, r); }
       this.heat.delete(rip);
       if (this.size > this.codeMax) this.age();
       b = this.compile(rip, until);

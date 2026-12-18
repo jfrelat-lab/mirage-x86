@@ -287,6 +287,22 @@ const expectPF = (fn, code, name) => {
   }
 }
 
+// ---- cold code found again without the recompiler's maps ----
+// A cold block (still interpreted) whose slot in Rec64's direct-mapped table another block took
+// (0x400000 and 0x404001 share one) is looked up in the heat map once, then found by its slot again:
+// .NET's start entered whole cold blocks 16 million times through two map lookups each.
+{
+  const fm = new FlatMemory(0x400000, 0x8000), X = 0x400000, Y = 0x404001;
+  fm.write(X, [0xff, 0xc0, 0xff, 0xc9, 0x75, 0xfa]);                    // inc eax; dec ecx; jnz X
+  fm.write(Y, [0xff, 0xc2, 0x90]);                                      // inc edx; nop
+  const cpu = new CPU64(fm, { engine: 'rec', hot: 1e9 }), rec = cpu.rec;
+  cpu.rl[1] = 1000; cpu.rip = X; cpu.run(-1, 3);                        // X, whole once
+  cpu.rip = Y; cpu.run(Y + 2, 1);                                       // Y takes the slot
+  let gets = 0; const get = rec.heat.get.bind(rec.heat); rec.heat.get = (k) => { gets++; return get(k); };
+  cpu.rip = X; for (let i = 0; i < 100; i++) cpu.run(-1, 3);
+  ok(gets <= 2 && cpu.rl[0] === 101 && cpu.rl[1] === 899, 'a cold block whose slot was taken is found by it again', `${gets} heat lookups, eax ${cpu.rl[0]}, ecx ${cpu.rl[1]}`);
+}
+
 // ---- a locked read-modify-write that takes a write fault restarts with its registers intact ----
 // LOCK XADD [rsi], eax on a read-only page: the #PF (copy-on-write, a zero page) comes before
 // EAX changes, so the retry once the page is writable adds the same amount (musl's a_fetch_add;
