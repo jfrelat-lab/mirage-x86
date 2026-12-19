@@ -17,8 +17,11 @@ export { RT };
 // (United States), any English, the first -- Flash Player 8 keeps its menu in a dozen languages, the first
 // Chinese, and showed that.
 export const resourceLang = { id: 0x409 };
+/** The RVA of the .rsrc of the module at `base` (0: none): its data directory 2, after the optional header's
+ *  fixed fields -- 96 bytes in a PE32, 112 in a PE32+ (magic 20Bh), whose image base and stack sizes are 8 bytes. */
+export const resourceRVA = (x, base) => { const pe = base + x.r32(base + 0x3c); return x.r32(pe + 24 + (x.r16(pe + 24) === 0x20b ? 112 : 96) + 8 * 2); };
 export function findResource(x, base, type, name, lang = null) {
-  const pe = base + x.r32(base + 0x3c), rva = x.r32(pe + 24 + 96 + 8 * 2);
+  const rva = resourceRVA(x, base);
   if (!rva) return null;
   const root = base + rva;
   const entry = (dir, key) => {

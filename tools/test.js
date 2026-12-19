@@ -8320,6 +8320,38 @@ await (async () => { let got;
     got = String(await runPE(exe, undefined, {}, { fonts: { alpha: ttf('Alpha'), beta: ttf('Beta'), 'beta:bold': ttf('Beta') } }));
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: EnumFontsA calls back for each face, by its family name', got, '35'); })();
+// A PE32+'s resources are found: its data directories start 16 bytes later than a PE32's (the image base and
+// stack sizes are 8 bytes), so .rsrc is directory 2 at optional header + 112 + 16. Bunker Era 64k (x64) read
+// none, then said "Shader resource missing". A synthetic image: RCDATA (10), id 2, language 1033, 5 bytes.
+await (async () => { let got;
+  try {
+    const { findResource } = await import('../src/win32/classic.js'), m = new Uint8Array(0x3000), dv = new DataView(m.buffer);
+    const x = { r32: (a) => dv.getUint32(a, true), r16: (a) => dv.getUint16(a, true) };
+    dv.setUint16(0, 0x5a4d, true); dv.setUint32(0x3c, 0x80, true); dv.setUint32(0x80, 0x4550, true);
+    dv.setUint16(0x80 + 24, 0x20b, true); dv.setUint32(0x80 + 24 + 112 + 16, 0x1000, true);
+    const dir = (at, id, child) => { dv.setUint16(at + 14, 1, true); dv.setUint32(at + 16, id, true); dv.setUint32(at + 20, child, true); };
+    dir(0x1000, 10, 0x80000018); dir(0x1018, 2, 0x80000030); dir(0x1030, 1033, 0x48);
+    dv.setUint32(0x1048, 0x2000, true); dv.setUint32(0x104c, 5, true);
+    const r = findResource(x, 0, 10, 2);
+    got = r ? `${r.at.toString(16)}:${r.size}` : 'none';
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win64: a PE32+ image\'s resources are found', got, '2000:5'); })();
+// glShaderSource at x64: the strings are 8-byte pointers, which PRISM's GL reads as 4-byte ones; opengl32 narrows
+// them first. Bunker Era 64k gives each shader as two strings, "#version 130" then the body: the body was lost.
+await (async () => { let got;
+  try {
+    const { opengl32Part } = await import('../src/win32/opengl32.js'), m = new Uint8Array(0x10000), dv = new DataView(m.buffer);
+    const str = (a) => { let s = ''; while (m[a]) s += String.fromCharCode(m[a++]); return s; };
+    let heap = 0x8000, seen = null;
+    const shared = { gdi32: {}, st: {}, glu: { }, gl: { glShaderSource: ['uipp', (x, sh, n, strings) => { seen = Array.from({ length: n }, (_, i) => str(x.r32(strings + 4 * i))).join(''); }] } };
+    opengl32Part(shared);
+    const x = { abi: { slot: 8 }, r32: (a) => dv.getUint32(a, true), w32: (a, v) => dv.setUint32(a, v, true), win: { heapAlloc: (n) => { const p = heap; heap += n; return p; }, heapFree: () => {} } };
+    m.set(new TextEncoder().encode('#version 130\n\0'), 0x100); m.set(new TextEncoder().encode('void main(){}\0'), 0x200);
+    dv.setUint32(0x40, 0x100, true); dv.setUint32(0x48, 0x200, true);   // char *strings[2], 8 bytes each
+    shared.opengl32.glShaderSource[1](x, 3, 2, 0x40, 0);
+    got = JSON.stringify(seen);
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win64: glShaderSource reads 8-byte string pointers', got, JSON.stringify('#version 130\nvoid main(){}')); })();
 // A thread's end destroys the windows it made, as Windows does: a second thread makes a top-level window and
 // returns; once it has ended (its handle signalled) the main thread finds the window gone (IsWindow 0): exit 1,
 // 2 when it is still there. Unreal Tournament's splash thread, told WM_QUIT, left its picture on the screen.

@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-20
+
+- 64-bit Windows programs start in the page; their resources and OpenGL shaders are read as on Windows.
+
 ## 2026-12-19
 
 - Windows programs: fonts can be listed; dialog bitmaps, multi-line buttons and long drop-down texts show as on Windows.

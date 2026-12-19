@@ -110,11 +110,13 @@ export function gl() {
     const p = a.pop(); return x.backend.gl(name, [...a, x.floats(p, 4)]);
   }];
   fns.glFogfv = ['up', (x, pname, p) => x.backend.gl('glFogfv', [pname, x.floats(p, 4)])];
-  // glShaderSource(shader, count, strings, lengths): the source, joined
+  // glShaderSource(shader, count, strings, lengths): the source, joined. The strings are pointers of the
+  // program's width -- 8 bytes for a 64-bit Windows one (x.abi.slot), its pointers below 4 GB; the lengths GLints.
   const source = (x, sh, count, strings, lengths) => {
     let s = '';
+    const w = (x.abi && x.abi.slot) || 4;
     for (let i = 0; i < count; i++) {
-      const p = x.r32(strings + 4 * i), len = lengths ? x.r32(lengths + 4 * i) | 0 : -1;
+      const p = x.r32(strings + w * i), len = lengths ? x.r32(lengths + 4 * i) | 0 : -1;
       s += len >= 0 ? x.strN(p, len) : x.str(p);
     }
     return x.backend.gl('glShaderSource', [sh, s]);

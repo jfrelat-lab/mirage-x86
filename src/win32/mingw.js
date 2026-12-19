@@ -7,6 +7,7 @@
 // Waiting: a call that must wait answers x.waitUntil (src/hle/index.js) and is made again, the program's
 // other threads running meanwhile; a thread's place in a wait is kept here, by its id (x.lx.pid).
 import { wstr } from './modern.js';
+import { resourceRVA } from './classic.js';
 
 /** The tables, merged by api.js under the names no other table answers. */
 export function mingwApis({ st, kernel32, send }) {
@@ -93,7 +94,7 @@ export function mingwApis({ st, kernel32, send }) {
      * ERROR_RESOURCE_TYPE_NOT_FOUND (1813).
      */
     EnumResourceNamesW: ['pppp', (x, mod, type, fn, lp) => {
-      const base = mod || x.win.base, pe = base + x.r32(base + 0x3c), rva = x.r32(pe + 24 + 96 + 16);
+      const base = mod || x.win.base, rva = resourceRVA(x, base);
       const root = base + rva, key = type < 0x10000 ? type : wstr(x, type).toUpperCase();
       const nameAt = (p) => { let s = ''; for (let i = 0, n = x.r16(p); i < n; i++) s += String.fromCharCode(x.r16(p + 2 + 2 * i)); return s; };
       const entries = (dir) => Array.from({ length: x.r16(dir + 12) + x.r16(dir + 14) }, (_, i) => [x.r32(dir + 16 + 8 * i), x.r32(dir + 20 + 8 * i)]);

@@ -75,7 +75,10 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const win32 = img.world === 'win32' && !isHlePrism(exe);
   if (win32 && !exe) throw new Error(`${(img.entry || {}).run}: not in the image`);
   const win32Mod = win32 ? await import('./win32/index.js') : null;
-  const ram = win32 ? win32Mod.win32Memory(exe, m.mem || 0) : (m.mem || 64) << 20;
+  // A 64-bit program (PE32+, x86-64): MIRAGE-WIN64 (src/win64), the same Windows APIs on cpu64, in a
+  // MIRAGE-LINUX address space -- 256 MiB, as its tests give it (tools/win64).
+  const win64 = win32 && (await import('./win64/pe64.js')).peHeader64(new Uint8Array(exe)) !== null, win64Mod = win64 ? await import('./win64/index.js') : null;
+  const ram = win64 ? Math.max(256, m.mem || 0) << 20 : win32 ? win32Mod.win32Memory(exe, m.mem || 0) : (m.mem || 64) << 20;
   // A Cirrus has its 32 MiB aperture above the RAM, as on a PCI bus (src/bios.js): the address space
   // twice the RAM (a power of two).
   // `machine.x87: "exact"`: the x87 in 80-bit precision (src/fpu-exact.js), as a musl program's arithmetic needs it.
@@ -132,7 +135,12 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     const w32hle = m.hle ? await (await import('./win32/sdl2.js')).win32HleDlls(m.hle, lx, mc.mem) : [];
     const apis = win32Apis({ gl: glLib.fns, glu: gluLib.fns, fonts, files, env: img.entry.env || {}, codepage: m.codepage, desk: m.desktop, lang, hle: w32hle });
     w32in = apis.input; w32wm = apis.wm;
-    w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: 'C:\\' + (root ? img.entry.run.slice(root === '/' ? 1 : root.length + 1).split('/').join('\\') : img.entry.run.split('/').pop()), args: (img.entry.args || []).join(' '), apis, backend: hle.backend });
+    const w32path = 'C:\\' + (root ? img.entry.run.slice(root === '/' ? 1 : root.length + 1).split('/').join('\\') : img.entry.run.split('/').pop()), w32args = (img.entry.args || []).join(' ');
+    if (win64) {
+      // cpu64 runs it: the page's slices (mc.runSlice, below) are its run's, by instructions.
+      w32loaded = win64Mod.loadPE64(lx, mc, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend, engine: 'rec' });
+      mc.runSlice = (blocks = 20000) => { w32loaded.run(blocks * 10); };
+    } else w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend });
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
     // machine.glExtensions: PRISM's optional GL extensions the program is told of (Neverball requires three);

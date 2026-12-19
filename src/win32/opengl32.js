@@ -75,6 +75,19 @@ export function opengl32Part(shared) {
   // ---- opengl32 and glu32: src/hle/gl.js's GL, stdcall; wgl ------------------------------------------
   const opengl32 = { ...(gl || glTable().fns) };
   delete opengl32.glXGetProcAddress; delete opengl32.glXGetProcAddressARB;
+  // A 64-bit program's arrays of strings (glShaderSource's char**, its second argument the count) hold 8-byte
+  // pointers, which PRISM's GL reads as 4-byte ones: narrowed into a 4-byte array on the heap first, as
+  // src/hle/gl64.js does for Linux (a program's pointers are below 4 GB). Bunker Era 64k gives its shaders
+  // as two strings, "#version 130" then the body.
+  for (const name of ['glShaderSource', 'glShaderSourceARB', 'glCreateShaderProgramv']) {
+    const f = opengl32[name]; if (!f) continue;
+    opengl32[name] = [f[0], (x, ...a) => {
+      if (x.abi.slot !== 8 || !a[2]) return f[1](x, ...a);
+      const n = a[1] | 0, arr = x.win.heapAlloc(4 * Math.max(n, 1));
+      for (let i = 0; i < n; i++) x.w32(arr + 4 * i, x.r32(a[2] + 8 * i));
+      try { return f[1](x, a[0], a[1], arr, ...a.slice(3)); } finally { x.win.heapFree(arr); }
+    }, f[2]];
+  }
   Object.assign(opengl32, {
     // opengl32's own pixel-format calls, as a standalone driver's (a 3Dfx MiniGL) are: gdi32's answers.
     wglChoosePixelFormat: gdi32.ChoosePixelFormat, wglSetPixelFormat: gdi32.SetPixelFormat, wglGetPixelFormat: gdi32.GetPixelFormat,
