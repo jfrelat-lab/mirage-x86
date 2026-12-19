@@ -158,6 +158,29 @@ export function assemblePart(shared) {
     DrawEdge: ['ppuu', () => 1], CreateCursor: ['piiiipp', () => st.newHandle('cursor', {})], DestroyCursor: ['p', () => 1],
     GetClassLongA: ['pi', () => 0], SetClassLongA: ['pii', () => 0],
   })) if (!(k in user32)) user32[k] = v;
+  // The callback (stdcall: LOGFONT, NEWTEXTMETRIC, font type, lParam) for each face, or for the one named.
+  const enumFonts = (x, face, fn, lp) => {
+    const only = face ? x.str(face, 32).toLowerCase() : '';
+    const faces = st.fontFaces().filter((f) => !only || f.family.toLowerCase() === only || f.key === only);
+    const lf = x.win.heapAlloc(156), tm = x.win.heapAlloc(72);
+    const next = (i, last) => {
+      if (i >= faces.length) { x.win.heapFree(lf); x.win.heapFree(tm); return last; }
+      const { family, font } = faces[i], em = font.em, h = 16, ppem = Math.max(1, Math.round(h * em / (font.winAscent + font.winDescent)));
+      const asc = Math.round(font.winAscent * ppem / em), desc = h - asc, adv = (c) => font.glyph(c, ppem).cellIncX;
+      const fixed = adv(0x69) === adv(0x57), pf = fixed ? 0x30 : 0x20;     // FF_MODERN, FF_SWISS; LOGFONT's FIXED_PITCH 1, VARIABLE_PITCH 2
+      const avg = adv(0x78), name = (p, s, n) => { const b = new Uint8Array(n); for (let k = 0; k < Math.min(s.length, n - 1); k++) b[k] = s.charCodeAt(k) & 255; x.write(p, b); };
+      x.write(lf, new Uint8Array(156)); x.write(tm, new Uint8Array(72));
+      [h, avg, 0, 0, 400].forEach((v, k) => x.w32(lf + 4 * k, v));
+      x.w8(lf + 23, 0); x.w8(lf + 24, 3); x.w8(lf + 25, 2); x.w8(lf + 26, 1); x.w8(lf + 27, pf | (fixed ? 1 : 2));   // ANSI_CHARSET, OUT_STROKE, CLIP_STROKE, DRAFT
+      name(lf + 28, family, 32); name(lf + 60, family, 64); name(lf + 124, 'Regular', 32);   // ENUMLOGFONT's full name and style
+      [h, asc, desc, h - ppem, 0, avg, Math.max(avg, adv(0x57)), 400, 0, 96, 96].forEach((v, k) => x.w32(tm + 4 * k, v));
+      x.w8(tm + 44, 0x20); x.w8(tm + 45, 0xff); x.w8(tm + 46, 0x1f); x.w8(tm + 47, 0x20);
+      x.w8(tm + 51, pf | (fixed ? 0 : 1) | 2 | 4);                       // TMPF_FIXED_PITCH (set: variable), TMPF_VECTOR, TMPF_TRUETYPE
+      x.w32(tm + 56, 0x40); x.w32(tm + 60, em); x.w32(tm + 64, font.winAscent + font.winDescent); x.w32(tm + 68, Math.round(avg * em / ppem));   // NTM_REGULAR
+      return send(x, [{ fn, args: [lf, tm, 4, lp] }], (r) => (r ? next(i + 1, r) : (x.win.heapFree(lf), x.win.heapFree(tm), r)), 16);
+    };
+    return next(0, 1);
+  };
   const extent = (x, hdc, str, n) => { const sz = x.win.heapAlloc(8); gdi32.GetTextExtentPoint32A[1](x, hdc, str, n, sz); const w = x.r32(sz), h = x.r32(sz + 4); x.win.heapFree(sz); return { w, h }; };
   for (const [k, v] of Object.entries({
     // How many characters fit in `max` pixels, and each one's right edge.
@@ -181,9 +204,10 @@ export function assemblePart(shared) {
     PolyBezierTo: ['ppu', () => 1],
     // ExtCreatePen(style, width, LOGBRUSH, ...): a pen of the brush's colour, as CreatePen.
     ExtCreatePen: ['uupup', (x, style, width, lb) => gdi32.CreatePen[1](x, style & 0xf, width, lb ? x.r32(lb + 4) : 0)],
-    // EnumFontFamiliesA, EnumFontsA: no family listed (the callback is not called); the program keeps its defaults.
-    // Irrlicht's old IrrFontTool lists the fonts with EnumFontsA.
-    EnumFontFamiliesA: ['pppp', () => 1], EnumFontsA: ['pppp', () => 1],
+    // EnumFontsA, EnumFontFamiliesA(hdc, face, callback, lParam): the faces this machine has (or the one named),
+    // each a TrueType font -- its LOGFONT, its NEWTEXTMETRIC at 16 pixels, TRUETYPE_FONTTYPE -- until the
+    // callback answers 0. Irrlicht's IrrFontTool lists them to choose from; it showed none.
+    EnumFontFamiliesA: ['pppp', (x, hdc, face, fn, lp) => enumFonts(x, face, fn, lp)], EnumFontsA: ['pppp', (x, hdc, face, fn, lp) => enumFonts(x, face, fn, lp)],
     // ExtTextOutW: its characters in the A one's (Latin-1; others '?').
     ExtTextOutW: ['piiuppip', (x, hdc, X, Y, opts, rect, str, n, dx) => {
       const p = x.win.heapAlloc(Math.max(1, n) + 1); for (let i = 0; i < n; i++) { const c = x.r16(str + 2 * i); x.w8(p + i, c < 256 ? c : 0x3f); }

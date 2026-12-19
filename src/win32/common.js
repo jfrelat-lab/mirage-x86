@@ -43,6 +43,11 @@ function windowState(fonts = {}) {
     if (!parsed.has(key)) parsed.set(key, parseTrueType(fonts[key]));
     return parsed.get(key);
   };
+  // The faces this machine has, as EnumFonts lists them: each regular .ttf, its family name from its 'name' table.
+  st.fontFaces = () => Object.keys(fonts).filter((k) => !k.includes(':')).map((k) => {
+    if (!parsed.has(k)) parsed.set(k, parseTrueType(fonts[k]));
+    const font = parsed.get(k); return { key: k, family: font.family || k, font };
+  });
   // The face the window manager writes captions and menus in: Tahoma's (MS Sans Serif's) stand-in, Arial's.
   st.uiFont = (bold) => {
     const key = [...(bold ? ['tahoma:bold', 'arial:bold'] : []), 'tahoma', 'arial'].find((k) => fonts[k]);

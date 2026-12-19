@@ -927,10 +927,11 @@ export function windowsPart(shared) {
     const fh = (w.fieldH = Math.min(t.h, m.height + 8));
     sunken(0, 0, t.w, fh);
     const bx = t.w - 2 - 16;                                              // the button: raised, a black arrow down
+    // The selection's text first, the button over it: a text wider than the field ends under the button.
+    if (w.sel >= 0) row(w.sel, (fh - rowH) >> 1, 3, bx - 1);
     fillRect(t, bx, 2, t.w - 2, fh - 2, 0xd4d0c8);
     fillRect(t, bx, 2, t.w - 2, 3, 0xffffff); fillRect(t, bx, 2, bx + 1, fh - 2, 0xffffff); fillRect(t, bx, fh - 3, t.w - 2, fh - 2, 0x404040); fillRect(t, t.w - 3, 2, t.w - 2, fh - 2, 0x404040);
     const ax = bx + 4, ay = (fh >> 1) - 2; for (let k = 0; k < 4; k++) fillRect(t, ax + k, ay + k, ax + 7 - k, ay + k + 1, 0);
-    if (w.sel >= 0) row(w.sel, (fh - rowH) >> 1, 3, bx - 1);
     if (w.dropped) {
       const lh = Math.min(t.h - fh, items.length * rowH + 2);
       fillRect(t, 0, fh, t.w, fh + lh, 0); fillRect(t, 1, fh + 1, t.w - 1, fh + lh - 1, 0xffffff);
@@ -979,6 +980,8 @@ export function windowsPart(shared) {
       // An icon named in the template by its resource id (Spider's cards beside its difficulties): loaded
       // from the program's RT_GROUP_ICON, its first image, its transparent pixels left as they are.
       if (type === 3 && w.image && !st.gdi.get(w.imageHandle)) w.imageHandle = loadIcon(x, x.win.base, w.image);
+      // ...and a bitmap so, from RT_BITMAP: IrrFontTool's logo.
+      if (type === 14 && w.image && !st.gdi.get(w.imageHandle)) w.imageHandle = user32.LoadBitmapA[1](x, x.win.base, w.image);
       const bm = st.gdi.get(w.imageHandle);
       if (bm && bm.px) for (let j = 0; j < Math.min(bm.h, t.h); j++) for (let i = 0; i < Math.min(bm.w, t.w); i++) { const c = bm.px[j * bm.w + i]; if (!bm.mask || !bm.mask[j * bm.w + i]) t.px[j * t.w + i] = c; }
       t.done(); return;
@@ -1047,10 +1050,13 @@ export function windowsPart(shared) {
       // ...and a multi-line edit control's (ES_MULTILINE, 4) to its width, from its first line shown (`top`),
       // its tabs as spaces: Quake III's setup shows its licence so.
       const multi = w.cls === 'edit' && (w.style & 4);
-      if ((w.cls === 'static' && (w.style & 15) <= 2) || multi) {
+      // ...and a button's with BS_MULTILINE (2000h), inside its edges or beside its box: IrrFontTool's
+      // "create bitmap font and copy to clipboard", cut at both ends.
+      const wrapB = w.cls === 'button' && (w.style & 0x2000) && !group, room = t.w - (editBar ? 24 : 0) - (wrapB ? (box ? 18 : 8) : 0);
+      if ((w.cls === 'static' && (w.style & 15) <= 2) || multi || wrapB) {
         for (const para of (multi ? text.replace(/\t/g, '    ') : text).split(/\r?\n/)) {
           let line = '';
-          for (const word of para.split(' ')) { const next = line ? line + ' ' + word : word; if (line && widthOf(next) > t.w - (editBar ? 24 : 0)) { lines.push(line); line = word; } else line = next; }
+          for (const word of para.split(' ')) { const next = line ? line + ' ' + word : word; if (line && widthOf(next) > room) { lines.push(line); line = word; } else line = next; }
           lines.push(line);
         }
       } else lines.push(text);
@@ -1059,7 +1065,7 @@ export function windowsPart(shared) {
         const width = widthOf(ln);
         if (multi && k < (w.top | 0)) return;
         const X = w.cls === 'edit' ? 4 : group ? 8 : w.cls === 'button' ? (type <= 1 ? (t.w - width) >> 1 : 16) : (w.style & 3) === 1 ? (t.w - width) >> 1 : (w.style & 3) === 2 ? t.w - width : 0;
-        const Y = group ? 0 : multi ? 3 + (k - (w.top | 0)) * m.height : w.cls === 'button' || w.cls === 'edit' ? (t.h - m.height) >> 1 : k * m.height;
+        const Y = group ? 0 : multi ? 3 + (k - (w.top | 0)) * m.height : w.cls === 'button' || w.cls === 'edit' ? ((t.h - lines.length * m.height) >> 1) + k * m.height : k * m.height;
         if (Y >= t.h) return;
         if (group) fillRect(t, X - 2, 0, X + width + 2, m.height, face);
         // An edit control with the focus and its text all selected: white on the selection's blue.

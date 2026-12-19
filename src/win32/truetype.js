@@ -134,7 +134,17 @@ export function parseTrueType(bytes) {
       Math.floor(Math.min(...all.map((q) => q[1]))), Math.ceil(Math.max(...all.map((q) => q[1])))] : [0, 0, 0, 0];
     return { contours: out, cellIncX: Math.round(advance(g) * s), blackBoxX: x1 - x0, blackBoxY: y1 - y0, originX: x0, originY: y1 };
   };
-  return { em, winAscent, winDescent, glyph };
+  // The family name (name ID 1): Windows' (platform 3, UTF-16BE) first, else Macintosh's (platform 1, Roman).
+  let family = '';
+  if (tables.name !== undefined) {
+    const base = tables.name, n = dv.getUint16(base + 2), strs = base + dv.getUint16(base + 4);
+    for (const want of [3, 1]) for (let i = 0; i < n && !family; i++) {
+      const r = base + 6 + 12 * i, plat = dv.getUint16(r), id = dv.getUint16(r + 6), len = dv.getUint16(r + 8), at = strs + dv.getUint16(r + 10);
+      if (plat !== want || id !== 1) continue;
+      for (let k = 0; k < len; k += plat === 3 ? 2 : 1) family += String.fromCharCode(plat === 3 ? dv.getUint16(at + k) : bytes[at + k]);
+    }
+  }
+  return { em, winAscent, winDescent, glyph, family };
 }
 
 /** GDI's pixels an em for a LOGFONT height `h` > 0, the cell height (Wine's calc_ppem_for_height). */

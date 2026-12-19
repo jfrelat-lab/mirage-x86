@@ -7735,10 +7735,10 @@ const mkPE = ({ base = 0x400000, dll = false, entry = 0, imports = [], exports =
   return b;
 };
 const le = (n) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
-const runPE = async (exe, readFile, files = {}) => {
+const runPE = async (exe, readFile, files = {}, opts = {}) => {
   const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
   const mc = new Machine({ memSize: 64 << 20, cpu: '686' }); installBIOS(mc); const lx = installLinux(mc);
-  loadPE(lx, mc.mem, mc.cpu, exe, { apis: win32Apis({ files }), readFile, backend: traceBackend() });
+  loadPE(lx, mc.mem, mc.cpu, exe, { apis: win32Apis({ files, ...opts }), readFile, backend: traceBackend() });
   for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000);
   return lx.done ? lx.status : 'running';
 };
@@ -8292,6 +8292,34 @@ await (async () => { let got;
     got = String(await runPE(exe));
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: EnumChildWindows calls back for every descendant', got, '3'); })();
+// EnumFontsA calls back for each face the machine has, its LOGFONT's face the family name its .ttf gives
+// (IrrFontTool lists them; it showed none): two fonts, "Alpha" and "Beta", the callback counting them and
+// adding their faces' first letters. Exit code (a byte): count * 16 + 'A' + 'B' - 128 = 35.
+await (async () => { let got;
+  try {
+    const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
+    const ttf = (family) => {
+      const head = new Array(54).fill(0); head.splice(18, 2, ...be16(1000));
+      const os2 = new Array(78).fill(0); os2.splice(74, 4, ...be16(900, 300));
+      const hhea = new Array(36).fill(0); hhea.splice(34, 2, ...be16(1));
+      const name = [...be16(0, 1, 18, 3, 1, 0x409, 1, family.length * 2, 0), ...be16(...[...family].map((c) => c.charCodeAt(0)))];
+      const tables = { head, maxp: [0, 0, 0x50, 0, ...be16(1)], hhea, 'OS/2': os2, hmtx: be16(500, 0), cmap: [...be16(0, 1, 3, 1, 0, 12), ...be16(4, 24, 0, 2, 2, 0, 0, 0xffff, 0xffff, 0, 1, 0)], loca: be16(0, 0), glyf: [], name };
+      const names = Object.keys(tables), out = [...be16(1, 0, names.length, 0, 0, 0)];
+      let at = 12 + 16 * names.length;
+      for (const n of names) { out.push(...[...n.padEnd(4)].map((c) => c.charCodeAt(0)), 0, 0, 0, 0, ...be16(at >>> 16, at & 0xffff, 0, tables[n].length)); at += tables[n].length; }
+      for (const n of names) out.push(...tables[n]);
+      return Uint8Array.from(out);
+    };
+    const exe = mkPE({ imports: [{ dll: 'gdi32.dll', names: ['EnumFontsA'] }, { dll: 'kernel32.dll', names: ['ExitProcess'] }], code: (at) => {
+      const I = (n) => [0xff, 0x15, ...le(at.iat[n])], D = (o) => le(at.d(o)), CNT = 0x300, SUM = 0x304;
+      const main = [0x6a, 0, 0x68, ...D(0x100), 0x6a, 0, 0x6a, 0, ...I('gdi32.dll!EnumFontsA'),
+        0xa1, ...D(CNT), 0xc1, 0xe0, 4, 0x03, 0x05, ...D(SUM), 0x2d, 0x80, 0, 0, 0, 0x50, ...I('kernel32.dll!ExitProcess'), 0xf4];
+      const cb = [0x8b, 0x44, 0x24, 4, 0x0f, 0xb6, 0x40, 28, 0x01, 0x05, ...D(SUM), 0xff, 0x05, ...D(CNT), 0xb8, 1, 0, 0, 0, 0xc2, 16, 0];
+      const img = new Uint8Array(0x400); img.set(main); img.set(cb, 0x100); return img;
+    } });
+    got = String(await runPE(exe, undefined, {}, { fonts: { alpha: ttf('Alpha'), beta: ttf('Beta'), 'beta:bold': ttf('Beta') } }));
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: EnumFontsA calls back for each face, by its family name', got, '35'); })();
 // A thread's end destroys the windows it made, as Windows does: a second thread makes a top-level window and
 // returns; once it has ended (its handle signalled) the main thread finds the window gone (IsWindow 0): exit 1,
 // 2 when it is still there. Unreal Tournament's splash thread, told WM_QUIT, left its picture on the screen.
