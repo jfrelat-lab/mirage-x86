@@ -419,7 +419,8 @@ export class Recompiler {
   }
   /** A block translated before the last CR3 load (ROADMAP D8): still valid if its first and last
    *  pages map to the frames it was translated from. Bytes changed through the same linear pages are
-   *  already caught by the SMC path; a REMAP is what a CR3 load can bring, and this is the check. */
+   *  already caught by the SMC path; a REMAP is what a CR3 load can bring, and this is the check.
+   *  src/cpu64/system.js (lowOk) does the same for the 64-bit core, page by page. */
   _revalidate(blk, lin) {
     const framesOk = blk.ph0 === -1 || (this._frame(blk.linStart) === blk.ph0 && this._frame(blk.linEnd - 1) === blk.ph1);
     let bytesOk = blk.epoch >= this.restoreEpoch;               // no swap since it was last checked

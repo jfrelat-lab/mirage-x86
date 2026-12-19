@@ -356,6 +356,71 @@ for (const engine of ['interp', 'rec']) {
   ok(cpu.rl[0] === 2 && cpu.rl[1] === 1, `kernel code from another frame after a CR3 load on ${engine}`, `eax ${cpu.rl[0]}, ecx ${cpu.rl[1]}`);
 }
 
+// ---- user code kept across CR3 loads, as long as its frames are ----
+// src/cpu64/system.js lowOk, src/recompiler.js _revalidate's counterpart. U (0x400000) is the user page the roots
+// map, S (0x500000) a page all of them map from one frame: S swaps RBX and RSI, loads CR3 from RBX and jumps to U,
+// U adds its EAX to EDX and jumps back, ECX times. Roots A and B map U from frames holding `mov eax, 1` and
+// `mov eax, 2`, root C from A's. CachyOS's udev reloaded CR3 some 2,000 times a second, its processes' code was
+// dropped at each load and never got hot.
+{
+  const le32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  const U = 0x400000, S = 0x500000;
+  const build = () => {
+    const m = new PagedMemory(4 << 20), put = (pa, bytes) => bytes.forEach((b, i) => m.pw(pa + i, 1, b));
+    const ta = new Tables(m, 0x100000), tb = new Tables(m, 0x180000), tc = new Tables(m, 0x1c0000);
+    ta.map(U, 0x200000, 7); tb.map(U, 0x201000, 7); tc.map(U, 0x200000, 7);
+    for (const t of [ta, tb, tc]) t.map(S, 0x202000, 7);
+    put(0x200000, [0xb8, ...le32(1), 0x01, 0xc2, 0xe9, ...le32(S - (U + 12))]);   // mov eax, 1; add edx, eax; jmp S
+    put(0x201000, [0xb8, ...le32(2), 0x01, 0xc2, 0xe9, ...le32(S - (U + 12))]);   // mov eax, 2; ...
+    // dec ecx; jz end; xchg rsi, rbx; mov cr3, rbx; jmp U; end: hlt
+    put(0x202000, [0xff, 0xc9, 0x74, 0x0b, 0x48, 0x87, 0xde, 0x0f, 0x22, 0xdb, 0xe9, ...le32(U - (S + 15)), 0xf4]);
+    m.paging = true;
+    return { m, ta, tb, tc };
+  };
+  const go = (opts, other, n) => {
+    const { m, ta, tb, tc } = build();
+    m.cr3 = ta.root;
+    const cpu = new SysCPU64(m, opts);
+    cpu.cr3 = ta.root; cpu.rip = U; cpu.set64(3, ta.root); cpu.set64(6, ({ b: tb, c: tc })[other].root); cpu.rl[1] = n;
+    const gen = cpu.codeGen;
+    cpu.run(S + 15, 10000);
+    return { cpu, edx: cpu.rl[2], gens: cpu.codeGen - gen, compiled: cpu.rec ? cpu.rec.stats.compiled : 0 };
+  };
+  for (const [engine, opts] of [['interp', { engine: 'interp' }], ['rec', { engine: 'rec', hot: 1 }], ['rec, cold', { engine: 'rec' }]]) {
+    const ab = go(opts, 'b', 9);
+    ok(ab.edx === 13 && ab.cpu.rip === S + 15, `code of another frame at the same user address after a CR3 load, on ${engine}`, `edx ${ab.edx}, rip ${hex(ab.cpu.rip)}`);
+    const ac = go(opts, 'c', 9);
+    ok(ac.edx === 9 && ac.gens === 0, `user code from the same frame kept across CR3 loads, on ${engine}`, `edx ${ac.edx}, decoded code dropped ${ac.gens} times`);
+    if (engine === 'rec') ok(ac.compiled === go(opts, 'c', 3).compiled, '...its blocks compiled once, however many loads', `${ac.compiled} blocks`);
+  }
+  // Code decoded under B where A had decoded none, on a page A had: A's later run there is A's code. U's entry comes
+  // from RDI, swapped with RBP at each load; A's code at U sets its next entry to U+20h, where B starts too.
+  // A: 1 + 4, B: 2. TinyCore's udev workers crashed when B's op joined the ops of A's page, checked by A's frame.
+  for (const [engine, opts] of [['interp', { engine: 'interp' }], ['rec', { engine: 'rec', hot: 1 }], ['rec, cold', { engine: 'rec' }]]) {
+    const m = new PagedMemory(4 << 20), put = (pa, bytes) => bytes.forEach((b, i) => m.pw(pa + i, 1, b));
+    const ta = new Tables(m, 0x100000), tb = new Tables(m, 0x180000);
+    ta.map(U, 0x200000, 7); tb.map(U, 0x201000, 7); ta.map(S, 0x202000, 7); tb.map(S, 0x202000, 7);
+    put(0x200000, [0xb8, ...le32(1), 0x01, 0xc2, 0xbf, ...le32(U + 0x20), 0xe9, ...le32(S - (U + 17))]);   // mov eax, 1; add edx, eax; mov edi, U+20h; jmp S
+    put(0x200020, [0xb8, ...le32(4), 0x01, 0xc2, 0xe9, ...le32(S - (U + 0x2c))]);
+    put(0x201020, [0xb8, ...le32(2), 0x01, 0xc2, 0xe9, ...le32(S - (U + 0x2c))]);
+    // dec ecx; jz end; xchg rsi, rbx; mov cr3, rbx; xchg rdi, rbp; jmp rdi; end: hlt
+    put(0x202000, [0xff, 0xc9, 0x74, 0x0b, 0x48, 0x87, 0xde, 0x0f, 0x22, 0xdb, 0x48, 0x87, 0xef, 0xff, 0xe7, 0xf4]);
+    m.paging = true; m.cr3 = ta.root;
+    const cpu = new SysCPU64(m, opts);
+    cpu.cr3 = ta.root; cpu.rip = U; cpu.set64(3, ta.root); cpu.set64(6, tb.root); cpu.set64(7, U); cpu.set64(5, U + 0x20); cpu.rl[1] = 3;
+    cpu.run(S + 15, 10000);
+    ok(cpu.rl[2] === 7, `code decoded on a page under another root does not join this root's, on ${engine}`, `edx ${cpu.rl[2]}`);
+  }
+  // A page no longer mapped faults, though its code was decoded under the root before.
+  const { m, ta, tb } = build(), cpu = new SysCPU64(m, { engine: 'interp' });
+  const t2 = new Tables(m, 0x300000); t2.map(S, 0x202000, 7);
+  m.cr3 = ta.root; cpu.cr3 = ta.root; cpu.fetch(U);
+  cpu.writeCr(null, 3, t2.root, 0);
+  let fault = null; try { cpu.fetch(U); } catch (e) { fault = e; }
+  ok(fault instanceof PageFault, 'user code decoded under the old root, unmapped under the new: a page fault', String(fault));
+  void tb;
+}
+
 // ---- user segments in the LDT ----
 // NetBSD/amd64 returns to user mode with CS 0x47 and SS 0x3f, selectors in the LDT that LLDT loaded
 // from a 16-byte system descriptor in the GDT; a #GP there was turned into a signal, again and again.

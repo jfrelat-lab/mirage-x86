@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-19
 
+- 64-bit systems start much faster where they run many short programs (Linux's udev, boot scripts).
 - ISOLINUX boot menus start on their own instead of stopping at "boot:" (CachyOS's CD).
 
 ## 2026-12-18

@@ -116,7 +116,8 @@ function finish(r, rip, n, b, until) {
   if (b !== null && r.regionAt > 0 && until === -1) { b.used++; if (++b.samples === r.traceAt && b.plain === null && b.parts.length === 1) r.trace(b); else if (b.samples === r.regionAt) r.region(b); }
   return n;
 }
-const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, size: 0, liveOut, pages, samples: 0, used: 0, plain: null, parts: null });
+// ep: the epoch (cpu.epoch) its pages were last found mapped as decoded; -1 for a new block, checked as it first runs.
+const newBlock = (start, end, ops, liveOut, pages) => ({ start, end, ep: -1, fn: null, dead: false, t0: NaN, b0: null, t1: NaN, b1: null, ops, size: 0, liveOut, pages, samples: 0, used: 0, plain: null, parts: null });
 // How much code is kept, in characters of source: a block has 2300 and takes some 8 KB of V8's code space, which is
 // 256 MB in Node. Full, V8 collects garbage without end: a JVM starting Tomcat got there with 27,000 blocks.
 const CODE_MAX = 40e6;
@@ -147,7 +148,7 @@ export class Rec64 {
     this.cold = undefined;            // the one find looked up last
     this.blocks = new Map();          // address -> block
     this.seen = new Array(SLOTS).fill(newBlock(NaN, NaN, null, 0, null));   // blocks by slot(address); a dead one is looked up again
-    this.seenCold = new Array(SLOTS).fill({ at: NaN, heat: 0, ops: null, gen: 0 });   // heat's; `at` is NaN once compiled
+    this.seenCold = new Array(SLOTS).fill({ at: NaN, heat: 0, ops: null, gen: 0, ep: 0 });   // heat's; `at` is NaN once compiled
     this.pages = new Map();           // page -> blocks with an op in it
     this.codeMax = opts.code ?? CODE_MAX;                  // what `size` may reach
     this.heatMax = opts.heat ?? HEAT_MAX;                  // what heat's size may reach
@@ -228,6 +229,7 @@ export class Rec64 {
         if (prev !== null && prev.t0 === rip && !prev.b0.dead) b = prev.b0;
         else if (prev !== null && prev.t1 === rip && !prev.b1.dead) b = prev.b1;
         else b = this.find(rip, until, prev);
+        if (b !== null && b.ep !== cpu.epoch) b = this.recheck(b, rip, until, prev);
         // No block (cold code, nothing decodable), or `until` inside it: the interpreter, up to a block's end.
         cpu.ran = n;                                          // system mode's RDTSC counts from here
         if (b === null || (until > rip && until < b.end)) {
@@ -244,6 +246,16 @@ export class Rec64 {
     return finish(this, rip, n, prev, until);
   }
 
+  /** A block from before the last CR3 load: kept if its lower-half pages still map the frames it was decoded from
+   *  (cpu.lowOk drops a page's blocks otherwise, and then the code at rip is looked up again). */
+  recheck(b, rip, until, prev) {
+    const cpu = this.cpu;
+    for (const p of b.pages) if (p >= 0 && !cpu.lowOk(p)) break;
+    if (!b.dead) { b.ep = cpu.epoch; return b; }
+    b = this.find(rip, until, prev);
+    if (b !== null) b.ep = cpu.epoch;                        // compiled now, or kept by the check just made
+    return b;
+  }
   /** The block at rip, compiled if need be, remembered as one of prev's two exits; null if none. */
   find(rip, until, prev) {
     const i = slot(rip), c = this.seenCold[i];
@@ -277,8 +289,9 @@ export class Rec64 {
     for (;;) {
       if (r === undefined || r.at !== rip) r = this.heat.get(rip);
       if (r === undefined && this.heat.size >= this.heatMax) this.forget();
-      if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0, waits: 0 });
-      else if (r.gen !== cpu.codeGen) { r.ops = []; r.whole = false; r.gen = cpu.codeGen; r.runs = r.taken = 0; }
+      if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0, waits: 0, ep: cpu.epoch });
+      else if (r.ep !== cpu.epoch) this.recheckCold(r, rip);
+      if (r.gen !== cpu.codeGen) { r.ops = []; r.whole = false; r.gen = cpu.codeGen; r.runs = r.taken = 0; }
       this.stats.interpBlocks++;
       if (r.whole && until === -1 && r.ops.length <= budget - n) {
         const ops = r.ops, gen = r.gen, len = ops.length;
@@ -315,6 +328,16 @@ export class Rec64 {
     }
     this.n = n; cpu.rip = rip;
     return rip;
+  }
+
+  /** A cold block's ops from before the last CR3 load: their pages checked as a compiled block's are (recheck); a page
+   *  dropped bumps codeGen, and slow decodes the ops again. */
+  recheckCold(r, rip) {
+    const cpu = this.cpu;
+    r.ep = cpu.epoch;
+    if (rip < 0 || r.ops.length === 0 || r.gen !== cpu.codeGen) return;
+    const p1 = Math.floor((r.ops[r.ops.length - 1].next - 1) / PAGE);
+    for (let p = Math.floor(rip / PAGE); p <= p1; p++) if (!cpu.lowOk(p)) return;
   }
 
   /** The basic block at `start` (ending before `until`), decoded; null when its first op cannot be. */

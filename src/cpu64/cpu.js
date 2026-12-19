@@ -78,6 +78,7 @@ export class CPU64 {
     // Self-modifying code: the pages holding decoded instructions, and the range they span, so a
     // store outside it costs two comparisons; a store inside a decoded page drops that page's ops.
     this.codeGen = 0;                    // counts the times decoded ops were dropped (rec.js slow)
+    this.epoch = 0;                      // system.js: bumped by each CR3 load; see lowOk
     this.codePages = new Map();          // page number -> addresses of the ops decoded in it
     this.codeLo = Infinity; this.codeHi = -Infinity;
     initXmm(this);                       // XMM0-15 and MXCSR (sse.js)
@@ -205,6 +206,10 @@ export class CPU64 {
 
   /** Forget every decoded instruction (after a loader writes code behind the CPU's back: the
    *  CPU's own stores are seen by smc()). */
+  /** A lower-half page's code still the code of the frame it was decoded from (system.js's); in user mode the
+   *  address space never changes and `epoch` stays 0. */
+  lowOk(p) { return true; }
+
   flushCode() { this.codeGen++; this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; if (this.rec) this.rec.reset(); }
 
   /** A store of n bytes at a hit the decoded range: drop the ops of the page(s) it touches. */

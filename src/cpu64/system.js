@@ -49,6 +49,9 @@ export class MachineStop extends Error {}
 
 export { SYS_CPUID1_EDX };
 
+// The lower-half pages of decoded code kept across CR3 loads (lowOk): a few hundred processes' worth.
+const LOW_PAGES = 2048;
+
 export class SysCPU64 extends CPU64 {
   /** `opts`: CPU64's (engine, x87) and `apic` (a local APIC answers at 0xfee00000: CPUID says so). */
   constructor(mem, opts = {}) {
@@ -73,6 +76,8 @@ export class SysCPU64 extends CPU64 {
     this.upperFrame = new Map();                         // an upper-half page decoded -> the frame it came from
     this.upperLog = [];                                  // the upper-half pages, in the order they were decoded
     this.rootsChecked = new Map();                       // a CR3 -> how much of upperLog it was checked against
+    this.lowFrame = new Map();                           // a lower-half page decoded -> { f: its frame, ep: the epoch it was last found mapped there }
+    this.okPage = NaN; this.okEp = -1;                   // fetch's last lower-half page found mapped as decoded, and when
     mem.onCodeWrite = (f) => this.codeFrameWritten(f);
     this.flags = 0x2;
   }
@@ -83,9 +88,15 @@ export class SysCPU64 extends CPU64 {
    *  keeping a linear range: a store into any mapping of the frame drops the code. */
   fetch(a) {
     if (!this.useCache) return decode(this.mem, a);
+    // A lower-half page checked before its code is looked up, found or not: what is decoded now joins the page's
+    // ops, which must all come from the frame lowFrame names.
+    const low = a >= 0, p = low ? Math.floor(a / 4096) : 0;
+    if (low && (p !== this.okPage || this.okEp !== this.epoch)) { this.lowOk(p); this.okPage = p; this.okEp = this.epoch; }
     let op = this.cache.get(a);
+    if (op !== undefined && low && a - p * 4096 + op.len > 4096 && !this.lowOk(p + 1)) op = undefined;
     if (op === undefined) {
       op = decode(this.mem, a);
+      if (low && a - p * 4096 + op.len > 4096) this.lowOk(p + 1);
       this.cache.set(a, op);
       const p0 = Math.floor(a / 4096), p1 = Math.floor((a + op.len - 1) / 4096);
       for (let p = p0; p <= p1; p++) {
@@ -94,7 +105,7 @@ export class SysCPU64 extends CPU64 {
           list = []; this.codePages.set(p, list);
           const f = this.mem.codePage(p === p0 ? a : p * 4096);
           if (f >= 0) { let s = this.frames.get(f); if (s === undefined) this.frames.set(f, s = new Set()); s.add(p); }
-          if (p < 0) { this.upperFrame.set(p, f); this.upperLog.push(p); }
+          if (p < 0) { this.upperFrame.set(p, f); this.upperLog.push(p); } else this.lowFrame.set(p, { f, ep: this.epoch });
         }
         list.push(a);
       }
@@ -107,9 +118,26 @@ export class SysCPU64 extends CPU64 {
     this.frames.delete(f);
     for (const p of s) this.smc(p * 4096, 1);
   }
-  /** A new CR3: the lower half's decoded code belonged to the old address space. */
+  /**
+   * The lower half's decoded code is kept across CR3 loads, as src/recompiler.js keeps its blocks (_revalidate):
+   * a CR3 load starts an epoch, and a page's code is checked once in each epoch it runs in, when it runs (fetch, a
+   * cold block's ops, a compiled block's pages): still mapped from the frame it was decoded from, it stays; else
+   * its code goes. Stores are caught by frame (codeFrameWritten), whatever the mapping. Processes forked share
+   * their code's frames, and udev's start reloads CR3 some 2,000 times a second: dropping the lower half at each
+   * load left every process's code cold, interpreted, CachyOS's udev at a twentieth of the speed.
+   */
+  lowOk(p) {
+    const r = this.lowFrame.get(p);
+    if (r === undefined || r.ep === this.epoch) return true;
+    if (!this.codePages.has(p)) { this.lowFrame.delete(p); return true; }
+    if (this.mem.peekFrame(p * 4096) === r.f) { r.ep = this.epoch; return true; }
+    this.lowFrame.delete(p); this.smc(p * 4096, 1);
+    return false;
+  }
+  /** All the lower half's code dropped: when too many pages of it are kept (processes come and go). */
   dropUserCode() {
     for (const p of [...this.codePages.keys()]) if (p >= 0) this.smc(p * 4096, 1);
+    this.lowFrame.clear();
   }
   /** The upper half is kept across CR3 loads, as every kernel maps itself alike in each address space;
    *  but not always at the same frames: OpenBSD's Meltdown tables map an unpatched copy of its entry
@@ -373,13 +401,14 @@ export class SysCPU64 extends CPU64 {
       case 3: {
         const v = (hi & 0xfffff) * TWO32 + ((lo & ~0xfff) >>> 0);
         this.cr3 = v; m.cr3 = v; m.flush();
-        this.dropUserCode();
+        this.epoch++;
+        if (this.lowFrame.size > LOW_PAGES) this.dropUserCode();
         this.checkUpperCode(v);
         return;
       }
       case 4:
         if (!(lo & 0x20)) throw new MachineStop('CR4.PAE cleared in long mode');
-        this.cr4 = lo; m.flush();
+        this.cr4 = lo; m.flush(); this.epoch++;                      // a TLB flush too (PGE toggled): the mappings rechecked
         return;
       case 8: this.cr8 = lo & 0xf; return;
     }
