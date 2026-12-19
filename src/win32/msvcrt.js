@@ -71,6 +71,11 @@ export function msvcrtPart(shared) {
     _controlfp: ['uu', () => 0x0009001f, cd], _exit: ub._exit,
     // _control87: the x87's control word as _controlfp keeps it; _clearfp: its status word cleared (none raised).
     _control87: ['uu', () => 0x0009001f, cd], _clearfp: ['', () => 0, cd],
+    // _fpreset: the floating-point package reinitialized (nothing kept to reset: the control word is _controlfp's).
+    // The character macros' functions: ASCII (below 80h), C symbols (letters, digits, _; not a digit first), the low 7 bits.
+    _fpreset: ['', () => 0, cd], __isascii: ['i', (x, c) => ((c >>> 0) < 0x80 ? 1 : 0), cd], __toascii: ['i', (x, c) => c & 0x7f, cd],
+    __iscsym: ['i', (x, c) => (/^[A-Za-z0-9_]$/.test(String.fromCharCode(c & 0xff)) && c < 0x80 ? 1 : 0), cd],
+    __iscsymf: ['i', (x, c) => (/^[A-Za-z_]$/.test(String.fromCharCode(c & 0xff)) && c < 0x80 ? 1 : 0), cd],
     _HUGE: ['', () => ({ f64: Infinity }), { data: true }],             // HUGE_VAL, a double
     _ismbcspace: ['u', (x, c) => (c === 0x20 || (c >= 9 && c <= 13) ? 8 : 0), cd], iswspace: ['u', (x, c) => (/\s/.test(String.fromCharCode(c & 0xffff)) ? 8 : 0), cd],
     putc: ['ip', (x, c, F) => ucrt.find((t) => t.fns.fputc).fns.fputc[1](x, c, F), cd],

@@ -7435,6 +7435,29 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [n, x.str(buf), m].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: LoadStringA reads the module\'s RT_STRING table', got, '5 Hello 0');
+  // Directories a program makes are there (Irrlicht's doxygen.exe made its output directory, was told it was not
+  // there, and wrote its HTML into C:\); a second make fails (ERROR_ALREADY_EXISTS, EEXIST); FindFirstFile lists it.
+  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320);
+    const made = k('CreateDirectoryA')(str('C:\\out'), 0), attr = k('GetFileAttributesA')(str('C:\\\\out')) >>> 0;
+    const again = k('CreateDirectoryA')(str('out'), 0), err = k('GetLastError')(), mk = fn('msvcrt.dll', '_mkdir')(str('out'));
+    const h = k('FindFirstFileA')(str('C:\\*'), fd), name = h !== -1 ? x.str(fd + 44) : '';
+    got = [made, attr.toString(16), again, err, mk, name].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a directory made is there, once; FindFirstFile finds it', got, '1 10 0 183 -1 out');
+  // GNU sed -i (UnxUtils' 4.0.7): _open(O_RDWR|O_CREAT|O_EXCL) a temporary file, _fdopen its descriptor, write,
+  // rename it over the input. _fdopen took only handles, and sed said "couldn't write 3 items".
+  try { const { fn, x, str } = await w32(), c = (n) => fn('msvcrt.dll', n);
+    const fdn = c('_open')(str('sedtmp'), 0x502, 0x180), excl = c('_open')(str('sedtmp'), 0x502, 0x180), F = c('_fdopen')(fdn, str('w'));
+    const wrote = c('fwrite')(str('hi\n'), 1, 3, F); c('fclose')(F);
+    const ren = c('rename')(str('sedtmp'), str('in.txt')), G = c('fopen')(str('in.txt'), str('rb')), buf = x.win.heapAlloc(8), n = c('fread')(buf, 1, 8, G);
+    got = [fdn > 2, excl, F !== 0, wrote, ren, n, JSON.stringify(x.str(buf).slice(0, n))].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: _open O_EXCL, _fdopen over a descriptor, rename', got, 'true -1 true 3 0 3 "hi\\n"');
+  // msvcrt's _fpreset and character functions (GNU sed calls _fpreset first), and gdi32's EnumFontsA (IrrFontTool).
+  try { const { fn } = await w32(), c = (n) => fn('msvcrt.dll', n);
+    got = [c('_fpreset')(), c('__isascii')(0x41), c('__isascii')(0xc8), c('__iscsym')(0x5f), c('__iscsym')(0x2d), c('__iscsymf')(0x31), c('__toascii')(0xc1), fn('gdi32.dll', 'EnumFontsA')(0, 0, 0, 0)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: _fpreset, __isascii, __iscsym, __iscsymf, __toascii; EnumFontsA', got, '0 1 0 1 0 0 65 1');
   // DirectDraw (src/win32/ddraw.js): an 8-bit display mode, a palette, a primary surface with a back
   // buffer; a pixel drawn into the back buffer reaches the screen at Flip, in the palette's colour; a
   // copy with a source colour key leaves the key's pixels alone; a palette changed shows at once.

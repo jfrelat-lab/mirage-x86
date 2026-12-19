@@ -396,7 +396,7 @@ export function kernel32Part(shared) {
       if (!dir && !f) { setError(x, 2); return 0; }
       x.write(out, new Uint8Array(36)); x.w32(out, dir ? 0x10 : 0x20); x.w32(out + 32, f ? f.size : 0); return 1;
     }],
-    CreateDirectoryA: ['pp', () => 1],
+    CreateDirectoryA: ['pp', (x, p) => { if (st.makeDir(x.str(p))) return 1; setError(x, 183); return 0; }],   // ERROR_ALREADY_EXISTS
     GetCurrentDirectoryA: ['up', (x, n, buf) => { if (n >= 4) x.write(buf, new TextEncoder().encode('C:\\\0')); return 3; }],
     GetSystemDirectoryA: ['pu', (x, buf, n) => { const s = 'C:\\WINDOWS\\system32'; if (n > s.length) x.write(buf, new TextEncoder().encode(s + '\0')); return s.length; }],
     // FindFirstFileA over the disk: '*' and '?' in the base name; WIN32_FIND_DATAA's attributes at 0,
@@ -408,7 +408,8 @@ export function kernel32Part(shared) {
       const inDir = [...st.disk.keys()].filter((n) => n.replace(/\/?[^/]*$/, '') === dir);
       // ...and the directories in it, which the disk holds as the paths of the files under them.
       const pre = dir ? dir + '/' : '';
-      for (const n of new Set([...st.disk.keys()].filter((k) => k.startsWith(pre) && k.indexOf('/', pre.length) > 0).map((k) => k.slice(0, k.indexOf('/', pre.length))))) inDir.push(n);
+      for (const n of new Set([...st.disk.keys(), ...st.disk.dirs].filter((k) => k.startsWith(pre) && k.indexOf('/', pre.length) > 0).map((k) => k.slice(0, k.indexOf('/', pre.length))))) inDir.push(n);
+      for (const n of st.disk.dirs) if (n.startsWith(pre) && n.indexOf('/', pre.length) < 0 && !inDir.includes(n)) inDir.push(n);
       // ...but a wildcard in a directory that is not there finds nothing (ERROR_PATH_NOT_FOUND): Warcraft III's
       // installer looks in its destination with *.* first, and was told it held the whole disk.
       if (!inDir.length && /[*?]/.test(pat) && /[\\/]/.test(full) && !diskDir(full.replace(/[^\\/]*$/, ''))) { setError(x, 3); return -1; }

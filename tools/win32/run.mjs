@@ -301,7 +301,10 @@ if (process.env.MIRAGE_W32STUBS) {
 // there (the Java 2 Runtime's java.exe finds its lib\ from bin\java.exe, C:\jre\bin\java.exe).
 const inDir = process.env.MIRAGE_W32DIR && relative(process.env.MIRAGE_W32DIR, prog);
 const winPath = inDir && !inDir.startsWith('..') ? `C:\\${inDir.replace(/\//g, '\\')}` : `C:\\${basename(prog)}`;
-const loaded = loadPE(lx, mc.mem, mc.cpu, exe, { path: winPath, args: args.join(' '), apis, backend });
+// The arguments as one command line, quoted as the Microsoft C runtime splits it back: an argument with a space, a tab
+// or a quote in quotes, its quotes escaped and the backslashes before them doubled (sed's "s/^/> /" was two arguments).
+const quoteArg = (s) => (s !== '' && !/[ \t"]/.test(s) ? s : '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"');
+const loaded = loadPE(lx, mc.mem, mc.cpu, exe, { path: winPath, args: args.map(quoteArg).join(' '), apis, backend });
 const SEC = mc.cyclesPerSecond || 1e8, SECS = Number(process.env.MIRAGE_W32SECS) || 0;
 const LIMIT = SECS ? SECS * SEC : 2e10;
 // MIRAGE_W32WAV=<file.wav>: what waveOut played, recorded.

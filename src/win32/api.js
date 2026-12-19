@@ -133,7 +133,7 @@ export function assemblePart(shared) {
     // done at once); Windows' directory; a short name the long one (8.3 names are not kept here).
     MoveFileExA: ['ppu', (x, a, b) => (b ? kernel32.MoveFileA[1](x, a, b) : kernel32.DeleteFileA[1](x, a))],
     GetWindowsDirectoryA: ['pu', (x, buf, n) => { const w = 'C:\\WINDOWS'; if (n > w.length) x.write(buf, new TextEncoder().encode(w + '\0')); return w.length; }],
-    SetVolumeLabelA: ['pp', () => 1], RemoveDirectoryA: ['p', () => 1],
+    SetVolumeLabelA: ['pp', () => 1], RemoveDirectoryA: ['p', (x, p) => { st.disk.dirs.delete(st.relPath(x.str(p))); return 1; }],
     GetShortPathNameA: ['ppu', (x, a, b, n) => { const t = x.str(a); if (n > t.length) x.write(b, new TextEncoder().encode(t + '\0')); return t.length; }],
     GetTempFileNameA: ['ppup', (x, path, pre, u, buf) => { const k = u || 1; x.write(buf, new TextEncoder().encode(`${x.str(path).replace(/\\?$/, '\\')}${x.str(pre, 3)}${k.toString(16).toUpperCase()}.TMP\0`)); return k; }],
   });
@@ -181,8 +181,9 @@ export function assemblePart(shared) {
     PolyBezierTo: ['ppu', () => 1],
     // ExtCreatePen(style, width, LOGBRUSH, ...): a pen of the brush's colour, as CreatePen.
     ExtCreatePen: ['uupup', (x, style, width, lb) => gdi32.CreatePen[1](x, style & 0xf, width, lb ? x.r32(lb + 4) : 0)],
-    // EnumFontFamiliesA: no family listed (the callback is not called); the program keeps its defaults.
-    EnumFontFamiliesA: ['pppp', () => 1],
+    // EnumFontFamiliesA, EnumFontsA: no family listed (the callback is not called); the program keeps its defaults.
+    // Irrlicht's old IrrFontTool lists the fonts with EnumFontsA.
+    EnumFontFamiliesA: ['pppp', () => 1], EnumFontsA: ['pppp', () => 1],
     // ExtTextOutW: its characters in the A one's (Latin-1; others '?').
     ExtTextOutW: ['piiuppip', (x, hdc, X, Y, opts, rect, str, n, dx) => {
       const p = x.win.heapAlloc(Math.max(1, n) + 1); for (let i = 0; i < n; i++) { const c = x.r16(str + 2 * i); x.w8(p + i, c < 256 ? c : 0x3f); }

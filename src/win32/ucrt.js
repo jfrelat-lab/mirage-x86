@@ -521,8 +521,10 @@ export function ucrtApis({ st, send }) {
     _ftelli64: ['p', (x, F) => ({ eax: stdio.ftell[1](x, F), edx: 0 }), cd],
     rewind: ['p', (x, F) => { stdio.fseek[1](x, F, 0, 0); return 0; }, cd],
     _fileno: ['p', (x, F) => { const r = fileOf(x, F); return r ? (r.cons ?? (st.crtFds.push(r.h), st.crtFds.length + 2)) : -1; }, cd],
-    // fds over the same disk: _open(name, flags): O_WRONLY 1, O_RDWR 2, O_APPEND 8, O_CREAT 100h, O_TRUNC 200h.
+    // fds over the same disk: _open(name, flags): O_WRONLY 1, O_RDWR 2, O_APPEND 8, O_CREAT 100h, O_TRUNC 200h,
+    // O_EXCL 400h (with O_CREAT: EEXIST when the file is there -- GNU sed's temporary file for -i).
     _open: ['pii', (x, name, fl) => {
+      if ((fl & 0x500) === 0x500 && st.diskFile(x.str(name))) { x.w32(errnoP(x), 17); return -1; }
       const mode = fl & 0x200 ? 'w' : fl & 8 ? 'a' : fl & 0x100 && !st.diskFile(x.str(name)) ? 'w' : fl & 3 ? 'r+' : 'r';
       const h = open(x, x.str(name), mode); if (!h) { x.w32(errnoP(x), 2); return -1; }
       st.crtFds.push(h); return st.crtFds.length + 2;
@@ -547,6 +549,15 @@ export function ucrtApis({ st, send }) {
       o.pos = Math.max(0, (how === 1 ? o.pos : how === 2 ? o.f.size : 0) + (hi | 0) * 4294967296 + (lo >>> 0)); return { eax: o.pos >>> 0, edx: Math.floor(o.pos / 4294967296) }; }, cd],
     _close: ['i', (x, fd) => (fdH(fd) ? 0 : -1), cd],
     _getcwd: ['pi', (x, buf, n) => { const s = 'C:\\'; if (!buf) return putStr(x, s); if (n <= s.length) return 0; setStr(x, buf, s); return buf; }, cd],
+    // rename: a file of the disk under another name (EEXIST when one is there: the CRT's, as MoveFile's).
+    rename: ['pp', (x, a, b) => {
+      const f = st.diskFile(x.str(a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0], to = st.relPath(x.str(b));
+      if (!k) { x.w32(errnoP(x), 2); return -1; }
+      if (st.disk.has(to) && to !== k) { x.w32(errnoP(x), 17); return -1; }
+      st.disk.delete(k); st.disk.set(to, f); return 0;
+    }, cd],
+    // No shell to run a command in: _popen fails (ENOENT), as it does when cmd.exe cannot be found.
+    _popen: ['pp', (x) => { x.w32(errnoP(x), 2); return 0; }, cd], _pclose: ['p', () => -1, cd],
     remove: ['p', (x, p) => { const f = st.diskFile(x.str(p)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; return k ? (st.disk.delete(k), 0) : -1; }, cd],
   };
   const str = {
@@ -660,7 +671,7 @@ export function ucrtApis({ st, send }) {
     _putenv: ['p', () => 0, cd],
   };
   const fs = {
-    _mkdir: ['p', () => 0, cd], _chdir: ['p', (x, p) => (st.diskDir(x.str(p)) ? 0 : -1), cd],
+    _mkdir: ['p', (x, p) => { if (st.makeDir(x.str(p))) return 0; x.w32(errnoP(x), 17); return -1; }, cd],   // EEXIST _chdir: ['p', (x, p) => (st.diskDir(x.str(p)) ? 0 : -1), cd],
     _unlink: ['p', (x, p) => stdio.remove[1](x, p), cd],
     _access: ['pi', (x, p) => (st.diskFile(x.str(p)) || st.diskDir(x.str(p)) ? 0 : -1), cd],
     _waccess: ['pi', (x, p) => (st.diskFile(wstr(x, p)) || st.diskDir(wstr(x, p)) ? 0 : -1), cd],
@@ -727,6 +738,9 @@ export function ucrtApis({ st, send }) {
   const statOf = (x, name, buf) => {
     const f = st.diskFile(name), dir = !f && st.diskDir && st.diskDir(name);
     if (!f && !dir) { x.w32(errnoP(x), 2); return -1; }
+    return stat32(x, f, dir, buf);
+  };
+  const stat32 = (x, f, dir, buf) => {
     x.write(buf, new Uint8Array(36)); x.w16(buf + 6, dir ? 0x41ff : 0x81b6); x.w16(buf + 8, 1);
     x.w32(buf + 20, dir ? 0 : f.size); for (const o of [24, 28, 32]) x.w32(buf + o, 946684800);   // 2000-01-01
     return 0;
@@ -784,8 +798,11 @@ export function ucrtApis({ st, send }) {
     _snwprintf: ['pup', (x, buf, n, fmt) => wn(x, buf, n, cprintf(x, wstr(x, fmt), va(x, 3), true)), cd],
     _fsopen: ['ppi', (x, name, mode) => { const m = x.str(mode), h = open(x, x.str(name), m); return h ? fileBlock(x, { h, text: !m.includes('b') }) : 0; }, cd],
     _wfsopen: ['ppi', (x, name, mode) => { const h = open(x, wstr(x, name), wstr(x, mode)); return h ? fileBlock(x, { h }) : 0; }, cd],
-    _fdopen: ['ip', (x, fd) => (fd >= 0x4000 ? fileBlock(x, { h: fd }) : 0), cd],
+    // _fdopen: a stream over a descriptor of _open's (or a handle, as the Java VM passes them); GNU sed -i writes its output so.
+    _fdopen: ['ip', (x, fd) => { const h = fd >= 0x4000 ? fd : fd >= 3 ? fdH(fd) : 0; if (!h) { x.w32(errnoP(x), 9); return 0; } return fileBlock(x, { h }); }, cd],
     _stat: ['pp', (x, name, buf) => statOf(x, x.str(name), buf), cd],
+    // ...and by descriptor: GNU sed 4.0.7 (UnxUtils) asks _fstat of each file it reads.
+    _fstat: ['ip', (x, fd, buf) => { const o = fdH(fd) && st.files[fdH(fd) - 0x4000]; if (!o) { x.w32(errnoP(x), 9); return -1; } return stat32(x, o.f, false, buf); }, cd],
     // The 64-bit forms (the Java VM's): by name, by wide name, by descriptor (an open file of the disk's).
     _stati64: ['pp', (x, name, buf) => stat64Of(x, x.str(name), buf), cd], _wstati64: ['pp', (x, name, buf) => stat64Of(x, wstr(x, name), buf), cd],
     _fstati64: ['ip', (x, fd, buf) => { const o = fdH(fd) && st.files[fdH(fd) - 0x4000]; if (!o) { x.w32(errnoP(x), 9); return -1; } return stat64(x, o.f, false, buf); }, cd],
@@ -836,7 +853,7 @@ export function ucrtApis({ st, send }) {
     putchar: ['i', (x, c) => { out(x, fileOf(x, stdFile(x, 1)), Uint8Array.of(c & 0xff)); return c & 0xff; }, cd],
     _wfopen: ['pp', (x, name, mode) => { const m = wstr(x, mode), h = open(x, wstr(x, name), m); if (!h) { x.w32(errnoP(x), 2); return 0; } return fileBlock(x, { h, text: !m.includes('b') }); }, cd],
     _wgetenv: ['p', () => 0, cd],
-    _wmkdir: ['p', () => 0, cd],
+    _wmkdir: ['p', (x, p) => { if (st.makeDir(wstr(x, p))) return 0; x.w32(errnoP(x), 17); return -1; }, cd],
     _wremove: ['p', (x, p) => { const f = st.diskFile(wstr(x, p)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; return k ? (st.disk.delete(k), 0) : -1; }, cd],
     _wunlink: ['p', (x, p) => classic._wremove[1](x, p), cd],
     _wchmod: ['pi', () => 0, cd],

@@ -236,8 +236,13 @@ export function windowStatePart(shared) {
   st.stdin = { f: { bytes: stdin || new Uint8Array(0), size: stdin ? stdin.length : 0 }, pos: 0 };
   const diskFile = (p) => st.disk.get(relPath(p)) || [...st.disk].find(([k]) => baseName(k) === baseName(p))?.[1]
     || (baseName(p) === 'gm.dls' ? { bytes: null, size: GM_DLS_SIZE } : null);
-  // A directory of the disk: its root, or a path some file lies under.
-  const diskDir = (p) => { const k = relPath(p); return !k || [...st.disk.keys()].some((n) => n.startsWith(k + '/')); };
+  // A directory of the disk: its root, one the program made (CreateDirectory, _mkdir: st.disk.dirs, with the disk, so
+  // a child process sees it), or a path some file lies under. Doxygen makes its output directory, then asks whether
+  // it is there: told no, it wrote its whole HTML tree into C:\ instead.
+  st.disk.dirs ||= new Set();
+  const diskDir = (p) => { const k = relPath(p); return !k || st.disk.dirs.has(k) || [...st.disk.keys()].some((n) => n.startsWith(k + '/')); };
+  /** Make the directory p: 1, or 0 when something is there already. */
+  st.makeDir = (p) => { const k = relPath(p); if (!k || st.disk.has(k) || diskDir(p)) return 0; st.disk.dirs.add(k); return 1; };
   st.relPath = relPath; st.diskFile = diskFile; st.diskDir = diskDir;
   // A name in the system directory (system32, or 95's SYSTEM) of a DLL made here, with no wildcard.
   const sysDll = (x, p) => /^windows\/system(32)?\/[^/*?]+$/.test(relPath(p)) && !!x.win.made && x.win.made(baseName(p));
