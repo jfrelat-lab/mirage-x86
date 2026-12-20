@@ -359,7 +359,9 @@ async function linux(world = 'linux') {
   fbSel.hidden = false; openBtn.hidden = !isLinux;
   if (!isLinux) fbSel.title = 'The Windows desktop\'s size: a change starts the program again';
   try { const f = localStorage.getItem(fbKey); if (f && [...fbSel.options].some((o) => o.value === f)) fbSel.value = f; } catch { /* storage refused */ }
+  let chosenSize = fbSel.value;                                     // the user's own choice; an image may show a larger one
   fbSel.onchange = () => {
+    chosenSize = fbSel.value;
     try { localStorage.setItem(fbKey, fbSel.value); } catch { /* storage refused */ }
     if (!isLinux && new URLSearchParams(location.search).get('run')) location.reload();
   };
@@ -540,7 +542,13 @@ async function linux(world = 'linux') {
     forgetBtn.hidden = !moment;
     try {
       const user = isLinux ? linuxUser(img) : null;              // a Linux account; Win32 has none
-      if (!isLinux) img = { ...img, machine: { ...img.machine, desktop: (await import('./linux.js')).desktopFor(fbSel.value, (img.machine || {}).desktop) } };
+      if (!isLinux) {
+        // The list shows the desktop the program gets: the image's own when it asks more (a size not in the list joins it).
+        const desk = (await import('./linux.js')).desktopFor(chosenSize, (img.machine || {}).desktop);
+        if (![...fbSel.options].some((o) => o.value === desk)) fbSel.add(new Option(desk));
+        fbSel.value = desk;
+        img = { ...img, machine: { ...img.machine, desktop: desk } };
+      }
       if (user) log(`user: ${user}`);
       try {
         s = await startLinux({ canvas, img, host, user, moment,
@@ -559,6 +567,7 @@ async function linux(world = 'linux') {
       session = { pause: s.pause, audio: s.audio };
       syncSound();                                                    // chosen from the list: the click came before
       window.mirage = s;
+      if (s.win64) $('vmSpec').textContent = 'x86-64 · PE32+ · user32 · gdi32 · opengl32 on WebGL2';   // MIRAGE-WIN64
       setState('running');
       canvas.focus();
       if (isLinux) watchPorts(s);

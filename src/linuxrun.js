@@ -417,7 +417,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   };
   draw();
   return {
-    mc, lx, audio, hle, resumed,
+    mc, lx, audio, hle, resumed, win64,
     /** This moment as bytes to keep (src/snapshot.js packSnapshot), `meta` with it. */
     async keep(meta = {}) {
       if (win32 || hle) throw new Error('a Windows program or HLE libraries cannot be kept yet');
