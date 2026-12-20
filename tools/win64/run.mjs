@@ -15,18 +15,18 @@ import { loadPE64 } from '../../src/win64/index.js';
 import { loadPE } from '../../src/win32/index.js';
 
 /** Run `exe` (bytes); returns { status, ended, out, err, instret, calls }. */
-export function runWin64(exe, { path = 'C:\\hello.exe', args = '', files = {}, stdin = null, engine = 'interp', max = 2e10, trace = false, echo = false } = {}) {
+export function runWin64(exe, { path = 'C:\\hello.exe', args = '', files = {}, stdin = null, engine = 'interp', max = 2e10, trace = false, echo = false, realTime = false } = {}) {
   const mc = new Machine({ memSize: 128 << 20, cpu: '686' });
   installBIOS(mc);
   const out = [], err = [];
-  const lx = installLinux(mc, { onOutput: (fd, b) => { (fd === 2 ? err : out).push(...b); if (echo) (fd === 2 ? process.stderr : process.stdout).write(Buffer.from(b)); } });
+  const lx = installLinux(mc, { onOutput: (fd, b) => { (fd === 2 ? err : out).push(...b); if (echo) (fd === 2 ? process.stderr : process.stdout).write(Buffer.from(b)); }, realTime });
   lx.epoch = 0;
   const backend = traceBackend(), calls = new Map();
   backend.trace = (name, a) => { calls.set(name, (calls.get(name) || 0) + 1); if (trace) process.stderr.write(`${name}(${a.map((v) => (typeof v === 'number' ? '0x' + (v >>> 0).toString(16) : v)).join(', ')})\n`); };
   const p = loadPE64(lx, mc, exe, { path, args, apis: win32Apis({ files, stdin }), backend, engine });
   const ended = p.run(max);
   const dec = (b) => new TextDecoder().decode(Uint8Array.from(b));
-  return { status: lx.status, ended, out: dec(out), err: dec(err), instret: p.cpu.instret, calls, modules: p.modules, cpu: p.cpu };
+  return { status: lx.status, ended, out: dec(out), err: dec(err), instret: p.cpu.instret, calls, modules: p.modules, cpu: p.cpu, blocked: mc.blocked };
 }
 
 /** The same for an i386 `exe` on MIRAGE-WIN32 (src/win32): the reference a 64-bit build of the same source meets. */

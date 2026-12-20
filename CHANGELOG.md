@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-20
 
 - 64-bit Windows programs start in the page; their resources and OpenGL shaders are read as on Windows.
+- 64-bit Windows programs that wait for their next frame no longer slow the page down.
 
 ## 2026-12-19
 

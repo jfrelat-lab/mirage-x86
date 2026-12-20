@@ -89,6 +89,14 @@ for (const engine of ['interp', 'rec']) {
   }
 }
 
+// On the wall clock (the page's), a run whose threads all wait gives the time back: gui.exe's Sleep(10), its two
+// workers on a semaphore, ends the run ('wait', machine.blocked) instead of retrying the call to its limit --
+// Bunker Era 64k's SwapBuffers did that, one frame a second in the page.
+{
+  const r = runWin64(exe('gui'), { path: 'C:\gui.exe', files: disk('', PROGRAMS.find((q) => q.name === 'gui')), engine: 'rec', max: 1e7, realTime: true });
+  eq('win64: every thread waiting on the wall clock ends the run', [r.ended, r.blocked, r.instret < 1e6], ['wait', true, true]);
+}
+
 // The same sources built for i386 (tools/win64/x86, by the same compilers) on MIRAGE-WIN32: the reference.
 // What the 64-bit build prints, the 32-bit one must print too (and both what the test expects).
 for (const p of PROGRAMS.filter((q) => !q.x64only)) {

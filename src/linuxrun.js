@@ -139,7 +139,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (win64) {
       // cpu64 runs it: the page's slices (mc.runSlice, below) are its run's, by instructions.
       w32loaded = win64Mod.loadPE64(lx, mc, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend, engine: 'rec' });
-      mc.runSlice = (blocks = 20000) => { w32loaded.run(blocks * 10); };
+      mc.runSlice = (blocks = 20000) => { mc.blocked = false; w32loaded.run(blocks * 10); };
     } else w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend });
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);

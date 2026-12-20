@@ -45,7 +45,7 @@ export const isWin64 = (b) => peHeader64(b) !== null;
  * Load the PE32+ `exe` into `lx` (installLinux's, on `machine`) with the API tables `apis` (win32Apis()'s, or
  * [{ dll, fns: { name: [sig, fn, opts?] } }]). `opts`: path, args, backend, engine ('interp' | 'rec'), x87.
  * Returns { cpu, x, win, modules, run(max) }: run executes until the process ends or `max` instructions retire,
- * and answers 'exit' or 'limit'.
+ * and answers 'exit' or 'limit' -- or 'wait' on the wall clock (lx.realTime) when every thread waits.
  */
 export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', apis = [], backend = {}, engine = 'interp', x87, readFile = null } = {}) {
   const h = peHeader64(exe);
@@ -244,6 +244,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
 
   let skew = 0;                                                        // guest time moved on while the thread waited
   let blockRun = 0;                                                    // waits in a row: all the threads wait when it passes their count
+  let paused = null;                                                   // the SYSCALL a wait on the wall clock stopped the run at
   const tick = () => { machine.cpu.cycles = c.instret + skew; };
   const ARG_REGS = [10, 2, 8, 9];                                     // RCX (moved to R10 by the stub), RDX, R8, R9
   c.onSyscall = (cpu) => {
@@ -278,8 +279,12 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     if (r === lx.BLOCK) {                                              // it waits: the SYSCALL again on its next turn
       cpu.rip -= 2;
       if (lx.procs.length && ++blockRun <= lx.procs.length) { lx.yieldTo(); return; }   // another thread runs meanwhile
-      blockRun = 0;                                                    // every thread waits: the clock on to the first deadline
-      const w = lx.firstWake();
+      blockRun = 0;                                                    // every thread waits
+      // On the wall clock (the page's): the run stops at the SYSCALL and the machine's loop gives the time back
+      // (machine.blocked), as linux64.js does -- SwapBuffers' wait for the next frame retried the call without
+      // end, reading the clock each time, and Bunker Era 64k drew one frame a second.
+      if (lx.realTime) { paused = cpu.rip; cpu.rip = STOP; machine.blocked = true; return; }
+      const w = lx.firstWake();                                        // else the clock on to the first deadline
       if (w !== Infinity && w > lx.mono()) skew += Math.ceil((w - lx.mono()) * (machine.cyclesPerSecond || 1e8));
       return;
     }
@@ -371,6 +376,7 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
         throw e;
       }
       tick();
+      if (paused !== null) { c.rip = paused; paused = null; return 'wait'; }   // every thread waits on the wall clock: run again later
       // The clock's preemption (linux.js's): a thread that computes without waiting gives way after its quantum.
       if (lx.procs.length && !lx.done && c.rip !== STOP) { const s = lx.switches; machine.preempt(); if (lx.switches !== s) blockRun = 0; }
     }
