@@ -102,10 +102,36 @@ export function opengl32Part(shared) {
     wglDeleteContext: ['p', () => 1],
     wglGetCurrentDC: ['', () => (st.mode ? st.hdc : 0)], wglGetCurrentContext: ['', () => (st.mode ? st.hglrc : 0)],   // after wglMakeCurrent
     wglGetProcAddress: ['p', (x, name) => x.win.proc(x.win.modules.get('opengl32.dll'), x.str(name))],
-    wglUseFontBitmapsA: ['puuu', () => 1],
+    // wglUseFontBitmaps(hdc, first, count, listBase): display list listBase + i draws character first + i of the
+    // DC's font as a glBitmap -- its cell, ascent over descent, the origin on the baseline -- and moves the
+    // raster position on by the character's advance, as Windows' lists do. glCallLists then writes a string
+    // (Bunker Era 64k's captions; the 2000s' demos and tools' text over OpenGL). The glyphs are GDI's own
+    // (common.js fillGlyph), one bit a pixel; with no font, each list only advances.
+    wglUseFontBitmapsA: ['puuu', (x, hdc, first, count, base) => fontLists(x, hdc, first, count, base)],
+    wglUseFontBitmapsW: ['puuu', (x, hdc, first, count, base) => fontLists(x, hdc, first, count, base)],
     wglSwapLayerBuffers: ['pu', (x) => gdi32.SwapBuffers[1](x)],
     wglSwapBuffers: ['p', (x) => gdi32.SwapBuffers[1](x)],              // opengl32's own name for it (Quake II's ref_gl asks it by GetProcAddress)
   });
+  const fontLists = (x, hdc, first, count, base) => {
+    const gl = opengl32;
+    if (!gl.glNewList || !gl.glEndList || !gl.glBitmap) return 0;
+    const m = shared.textMetrics(hdc);
+    for (let i = 0; i < count; i++) {
+      const g = m.font ? m.font.glyph(first + i, m.ppem) : null, adv = g ? g.cellIncX : m.avg;
+      gl.glNewList[1](x, base + i, 0x1300);                            // GL_COMPILE
+      const w = g ? Math.max(1, adv, Math.ceil(g.originX + g.blackBoxX)) : 0, h = g ? m.height : 0;
+      if (!w || !h) { gl.glBitmap[1](x, 0, 0, 0, 0, adv, 0, 0); gl.glEndList[1](x); continue; }
+      const bm = { w, h, px: new Uint32Array(w * h) };
+      shared.fillGlyph(bm, g, 0, m.ascent, 1);
+      const stride = ((w + 31) >> 5) << 2, bits = new Uint8Array(stride * h);   // GL_UNPACK_ALIGNMENT 4, rows bottom up
+      for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (bm.px[(h - 1 - r) * w + c]) bits[r * stride + (c >> 3)] |= 0x80 >> (c & 7);
+      const p = x.win.heapAlloc(bits.length);
+      x.write(p, bits);
+      try { gl.glBitmap[1](x, w, h, 0, m.descent, adv, 0, p); } finally { x.win.heapFree(p); }
+      gl.glEndList[1](x);
+    }
+    return 1;
+  };
   const glu32 = { ...(glu || gluTable().fns) };
   Object.assign(shared, { opengl32, glu32 });
 }

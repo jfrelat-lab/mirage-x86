@@ -7168,6 +7168,29 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = rows.join(' ') || 'none';
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a hyphen thinner than a pixel, between two rows, drawn on the nearest (dropout)', got, '6:5');
+  // wglUseFontBitmapsA makes a display list per character: a glBitmap of the DC's font's glyph, its cell over
+  // the baseline (yorig the descent), moving the raster position by the advance -- Bunker Era 64k's help line,
+  // which the stub that answered 1 left out. A font with one glyph, 'A': a square x 100..600, y 0..700 of 1000;
+  // at 10 pixels an em (ascent 9, descent 3), a 7x12 cell with 5x7 pixels set, the advance 7.
+  try { const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
+    const head = new Array(54).fill(0); head.splice(18, 2, ...be16(1000));
+    const os2 = new Array(78).fill(0); os2.splice(74, 4, ...be16(900, 300));
+    const hhea = new Array(36).fill(0); hhea.splice(34, 2, ...be16(2));
+    const sq = [...be16(1, 100, 0, 600, 700, 3, 0), 1, 1, 1, 1, ...be16(100, 0, 500, 0), ...be16(0, 700, 0, (-700) & 0xffff)];
+    const cmap = [...be16(0, 1, 3, 1, 0, 12), ...be16(4, 32, 0, 4, 4, 1, 0, 0x41, 0xffff, 0, 0x41, 0xffff, (1 - 0x41) & 0xffff, 1, 0, 0)];
+    const tables = { head, maxp: [0, 0, 0x50, 0, ...be16(2)], hhea, 'OS/2': os2, hmtx: be16(700, 0, 700, 0), cmap, loca: be16(0, 0, sq.length / 2), glyf: sq };
+    const names = Object.keys(tables), ttf = [...be16(1, 0, names.length, 0, 0, 0)];
+    let at = 12 + 16 * names.length;
+    for (const n of names) { ttf.push(...[...n].map((c) => c.charCodeAt(0)), 0, 0, 0, 0, ...be16(at >>> 16, at & 0xffff, 0, tables[n].length)); at += tables[n].length; }
+    for (const n of names) ttf.push(...tables[n]);
+    const calls = [], gl = { glNewList: ['uu', (x, n) => { calls.push(`list ${n}`); }], glEndList: ['', () => { calls.push('end'); }],
+      glBitmap: ['iiffffp', (x, w, h, xo, yo, xm, ym, p) => { let set = 0; for (const b of x.bytes(p, (((w + 31) >> 5) << 2) * h)) for (let k = b; k; k &= k - 1) set++; calls.push(`bitmap ${w}x${h} ${xo},${yo} +${xm},${ym} ${set}`); }] };
+    const { fn, x, str } = await w32('', { fonts: { 'times new roman': Uint8Array.from(ttf) }, gl }), g = (n) => fn('gdi32.dll', n), dc = g('CreateCompatibleDC')(0);
+    const lf = x.win.heapAlloc(60); x.write(lf, new Uint8Array(60)); x.w32(lf, -10); x.write(lf + 28, new TextEncoder().encode('Times\0')); g('SelectObject')(dc, g('CreateFontIndirectA')(lf));
+    fn('opengl32.dll', 'wglUseFontBitmapsA')(dc, 0x41, 1, 1000);
+    got = calls.join(' ') || 'none';
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: wglUseFontBitmapsA makes a glBitmap list per character', got, 'list 1000 bitmap 7x12 0,3 +7,0 35 end');
   // Winamp 2: its built-in skin is RLE8 bitmaps; skins shape windows with polygons; its playlist is read in
   // text mode (CR LF as LF) and names "demo.mp3 " (Win32 drops trailing spaces); its frameless windows
   // draw their own title bars through GetWindowDC.
