@@ -7199,6 +7199,35 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       cardFor({ world: 'linux', machine: { fb: '1920x1080' } })].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: an image\'s desktop is the least it gets, on a card that holds it', got, '1280x768 1024x768 1920x1080 16 0 16');
+  // fatfs.js: an OASIS image's files as a PC's FAT16 hard disk (D: under FreeDOS, pc/freedos-jumpnbump) -- read back
+  // here as DOS reads it: the MBR's partition, the BPB, a folder's entries (Windows 95's long names before their short
+  // alias, the checksum tying them; an 8.3 name in lower case by NT's case bit) and a file through its FAT chain.
+  // (Checked once against fsck_msdos and macOS's msdos driver, and FreeDOS 1.4 booted on MIRAGE's PC: DIR D:, a game.)
+  try { const { fatDisk } = await import('../src/fatfs.js'), t = (x) => new TextEncoder().encode(x), big = new Uint8Array(70000).map((_, i) => i * 13);
+    const { bytes: b, geom } = fatDisk([{ path: '/GAMES/Jump Bump.exe', type: 'file', data: big }, { path: '/readme.txt', type: 'file', data: t('hi') },
+      { path: '/games/x.lnk', type: 'link' }], { label: 'test' });
+    const v = new DataView(b.buffer), P = v.getUint32(0x1be + 8, true) * 512, spc = b[P + 13], nf = b[P + 16], ents = v.getUint16(P + 17, true), fs = v.getUint16(P + 22, true);
+    const fat = P + 512, root = fat + nf * fs * 512, data = root + ents * 32, cl = (c) => data + (c - 2) * spc * 512;
+    const list = (at, n) => { const out = []; let long = ''; for (let i = 0; i < n; i++) { const e = at + 32 * i; if (!b[e]) break;
+      if (b[e + 11] === 0x0f) { const u = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].map((k) => v.getUint16(e + k, true)).filter((c) => c && c !== 0xffff); long = String.fromCharCode(...u) + long; continue; }
+      const raw = String.fromCharCode(...b.subarray(e, e + 11)); out.push({ raw, long, attr: b[e + 11], nt: b[e + 12], c: v.getUint16(e + 26, true), size: v.getUint32(e + 28, true) }); long = ''; } return out; };
+    const top = list(root, ents), games = top.find((e) => e.raw === 'GAMES      '), sub = list(cl(games.c), 16), exe = sub.find((e) => e.long);
+    let c = exe.c, read = []; while (c < 0xfff8) { read.push(...b.subarray(cl(c), cl(c) + spc * 512)); c = v.getUint16(fat + 2 * c, true); }
+    got = [b[0x1c2].toString(16), String.fromCharCode(...b.subarray(P + 54, P + 62)), `${geom.heads}x${geom.spt}`, top.map((e) => e.raw.trim() + ':' + e.attr.toString(16) + ':' + e.nt).join(' '),
+      sub.map((e) => `${e.raw.trim()}=${e.long}`).join(' '), String(read.slice(0, exe.size).every((x, i) => x === big[i]) && read.length >= exe.size)].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('fatfs: a FAT16 disk of files, long names and lower-case 8.3, read back as DOS reads it', got,
+    '6 | FAT16    | 16x63 | TEST:8:0 GAMES:10:0 README  TXT:20:24 | .= ..= JUMPBU~1EXE=Jump Bump.exe | true');
+  // A PC image's `from`: the base's system (the disk it boots, the machine) with the base's layers under its own --
+  // pc/freedos-jumpnbump is pc/freedos-1.4 and a layer. Another world's `from` keeps its own machine, as before.
+  try { const { imageFrom } = await import('../src/oasis-components.js');
+    const bases = { 'pc/base': { oasis: 1, world: 'pc', boot: { hdd: 'fd.img.gz' }, machine: { cpu: '586', mem: 64 }, layers: [{ file: 'a', to: '/A' }] },
+      'linux/base': { oasis: 1, world: 'linux', machine: { cpu: '686' }, layers: [] } };
+    const pc = imageFrom({ oasis: 1, name: 'pc/kid', world: 'pc', from: 'pc/base', layers: [{ file: 'b', to: '/B' }] }, (n) => bases[n]);
+    const lx = imageFrom({ oasis: 1, name: 'linux/kid', world: 'linux', from: 'linux/base', layers: [] }, (n) => bases[n]);
+    got = [pc.boot && pc.boot.hdd, pc.machine && pc.machine.mem, pc.layers.map((l) => l.to).join(','), String(lx.machine)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('oasis: a PC image\'s from gives the base\'s boot disk and machine', got, 'fd.img.gz 64 /A,/B undefined');
   // Winamp 2: its built-in skin is RLE8 bitmaps; skins shape windows with polygons; its playlist is read in
   // text mode (CR LF as LF) and names "demo.mp3 " (Win32 drops trailing spaces); its frameless windows
   // draw their own title bars through GetWindowDC.

@@ -241,14 +241,19 @@ async function dos() {
 const TICK_MS = 1000 / 18.2065;
 async function pc() {
   const list = (await examples()).filter((e) => e.kind === 'boot').sort((a, b) => (b.year || 0) - (a.year || 0));   // newest first, as the home page
-  const boot = async (e) => {
+  // `given`: an OASIS image's system, its boot disk's bytes and its second disk (D:) made from its layers (runOasis).
+  const boot = async (e, given = null) => {
     if (session) { go({ m: 'pc', run: e.id }); return; }
     over.hidden = true;
-    status.textContent = `loading ${e.file.split('/').pop()}…`;
-    log(`loading ${e.file}`);
-    const res = await fetchWhole(e.file);   // in parts on a static host (src/fetch-whole.js)
-    const body = /\.gz$/i.test(e.file) ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body;
-    const raw = new Uint8Array(await new Response(body).arrayBuffer());
+    let raw;
+    if (given) raw = given.raw;
+    else {
+      status.textContent = `loading ${e.file.split('/').pop()}…`;
+      log(`loading ${e.file}`);
+      const res = await fetchWhole(e.file);   // in parts on a static host (src/fetch-whole.js)
+      const body = /\.gz$/i.test(e.file) ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body;
+      raw = new Uint8Array(await new Response(body).arrayBuffer());
+    }
     const mc = new Machine({ memSize: (e.mem || 4) << 20, cpu: String(e.cpu || 386) });
     installBIOS(mc, { ems: false });
     installMouse(mc);
@@ -263,6 +268,7 @@ async function pc() {
     const video = new Video(mc, canvas); video.font = mc.font;
     let fault = null; mc.onError = (err) => { fault = err; console.error(err); };
     const { bytes, drive } = attachImage(mc, raw);
+    if (given && given.d) mc.disk.attach(0x81, given.d.bytes, { ...given.d.geom, type: 3 });   // the second hard disk: D: under DOS
     bootSector(mc, bytes, { drive });
     new Keyboard(mc).attach(window);
     let paused = false, lastTick = performance.now(), last = performance.now(), c0 = 0;
@@ -297,9 +303,44 @@ async function pc() {
     setState('running');
     canvas.focus();
   };
-  shelf('Boot images', list.map((e) => ({ ...e, thumb: `examples/thumbs/${e.id}.png`, note: e.file.split('/').pop(), open: () => boot(e) })), params.get('run'));
+  /*
+   * An OASIS image of the PC world (pc/freedos-1.4, the roadmap's bootable image): `boot` the system's disk,
+   * fetched from its publisher through the relay -- { "hdd": url } (".gz": gzip) or { "floppy": url } -- and its
+   * layers, built here as any image's (src/oasis-layers.js), a FAT16 disk of their files (src/fatfs.js), the PC's
+   * second hard disk: D: under DOS. `from` gives a base's system (oasis-components.js imageFrom): an image is
+   * its base and a layer, a Dockerfile's FROM and ADD.
+   */
+  let listed = [];
+  try { listed = (await (await fetch('oasis/index.json')).json()).filter((m) => m.world === 'pc'); } catch { /* none */ }
+  const runOasis = async (name) => {
+    if (session) { go({ m: 'pc', run: name }); return; }
+    over.hidden = true; setState('building', ''); showLog();
+    const [{ imagePath, imageFrom }, { buildTree, gunzip }, { webIO }, { fatDiskOfTree }] = await Promise.all([import('./oasis-components.js'),
+      import('./oasis-layers.js'), import('./oasis-web.js'), import('./fatfs.js')]);
+    const manifest = async (n) => { const r = await fetch('oasis/images/' + imagePath(n)); if (!r.ok) throw new Error(`${n}: no such image`); return r.json(); };
+    try {
+      const img = await imageFrom({ ...(await manifest(name)), name }, manifest), io = webIO({ onProgress: (t) => { status.textContent = `${img.title}: ${t}…`; log(t); } });
+      const b = img.boot || {}, src = b.hdd || b.floppy;
+      if (!src) throw new Error(`${name}: no "boot" disk (hdd or floppy)${b.cd ? '; a CD does not boot here yet' : ''}`);
+      // A publisher's URL through the relay (and kept in the browser), or a file of this site's, whole (fetch-whole.js)
+      let raw = /^https?:\/\//.test(src) ? await io.fetchBytes(src) : new Uint8Array(await (await fetchWhole(src)).arrayBuffer());
+      if (/\.gz$/i.test(src)) raw = await gunzip(raw);
+      let d = null;
+      if ((img.layers || []).some((l) => !l.build)) {
+        const tree = await buildTree(img, io);
+        d = fatDiskOfTree(tree, { label: name.split('/').pop().replace(/[:.].*/, '') });
+        for (const why of d.skipped) log(`D: leaves out ${why}`);
+        log(`D: ${tree.nodes.size - 1} paths, a ${d.bytes.length >> 20} MiB FAT16 disk`);
+      }
+      const m = img.machine || {};
+      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64 }, { raw, d });
+    } catch (err) { log(String(err.message || err)); setState('failed', 'err'); status.textContent = String(err.message || err); }
+  };
+  shelf('Boot images', [...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runOasis(m.name) })),
+    ...list.map((e) => ({ ...e, thumb: `examples/thumbs/${e.id}.png`, note: e.file.split('/').pop(), open: () => boot(e) }))], params.get('run'));
   const wanted = list.find((e) => e.id === params.get('run'));
   if (wanted) { boot(wanted); return; }
+  if (/^pc\//.test(params.get('run') || '')) { runOasis(params.get('run')); return; }
   // The machine's own chooser: a BIOS boot menu.
   setState('BIOS', '');
   let sel = 0;

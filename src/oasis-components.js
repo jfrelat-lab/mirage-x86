@@ -49,7 +49,10 @@ export function imageName(rel) {
  * manifest, or a promise of one (a page fetches it); the image comes back the same way, its components laid.
  */
 export function imageFrom(img, load = null, seen = []) {
-  const done = (base) => ({ ...img, layers: withComponents([...(base ? base.layers : []), ...(img.layers || [])]) });
+  // A booted PC's image (world "pc") takes its base's system too: the disk it boots and the machine it boots on,
+  // as a Dockerfile's FROM gives the base's file system -- pc/freedos-doom is pc/freedos-1.4 and a layer.
+  const sys = (base) => (base && img.world === 'pc' ? { boot: img.boot || base.boot, machine: img.machine || base.machine } : {});
+  const done = (base) => ({ ...img, ...sys(base), layers: withComponents([...(base ? base.layers : []), ...(img.layers || [])]) });
   if (!img.from) return done(null);
   const name = img.name || 'this image';
   if (!load) throw new Error(`oasis: ${name} is from ${img.from}, and nothing here loads it`);

@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - 64-bit Windows programs that wait for their next frame no longer slow the page down.
 - OpenGL text drawn from Windows fonts shows, after shaders too.
 - Windows images can ask for a larger desktop; a 1920x1080 desktop no longer stays black.
+- The PC boots OASIS images: FreeDOS from its own disk, the image's files on a second disk, D:.
 
 ## 2026-12-19
 
