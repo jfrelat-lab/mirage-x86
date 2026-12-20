@@ -137,13 +137,18 @@ export function installPIC(machine) {
     c.imr = v;
   };
 
-  machine.onPortWrite(0x20, (_p, _s, v) => writeCommand(master, v));
-  machine.onPortWrite(0x21, (_p, _s, v) => writeData(master, v));
+  // An EOI or an unmasking can leave a request that the chip now presents: the real 8259 raises INTR again,
+  // so the run loop is told (machine.drainPIC takes it in protected mode). An IRQ raised while its line was
+  // masked or a lower one in service sat in the IRR until some other interrupt came: Linux masks IRQ1 while
+  // its handler runs, a key typed then was never read, and the 8042 stayed full -- the keyboard dead.
+  const recheck = () => { if (pic.pending() >= 0) machine.hwIrqPending = true; };
+  machine.onPortWrite(0x20, (_p, _s, v) => { writeCommand(master, v); recheck(); });
+  machine.onPortWrite(0x21, (_p, _s, v) => { writeData(master, v); recheck(); });
   machine.onPortRead(0x20, () => (master.readISR ? master.isr : master.irr));
   machine.onPortRead(0x21, () => master.imr);
 
-  machine.onPortWrite(0xa0, (_p, _s, v) => writeCommand(slave, v));
-  machine.onPortWrite(0xa1, (_p, _s, v) => writeData(slave, v));
+  machine.onPortWrite(0xa0, (_p, _s, v) => { writeCommand(slave, v); recheck(); });
+  machine.onPortWrite(0xa1, (_p, _s, v) => { writeData(slave, v); recheck(); });
   machine.onPortRead(0xa0, () => (slave.readISR ? slave.isr : slave.irr));
   machine.onPortRead(0xa1, () => slave.imr);
 

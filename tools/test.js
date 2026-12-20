@@ -7255,6 +7255,42 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   } catch (e) { got = e.message.slice(0, 80); }
   eq('fatfs: files installed beside a system\'s, its folder grown; entry typed at the prompt', got,
     '71 | refused | 2 | 73 | 5000:true | OASIS,FDCONFIGSYS,GAMES,JUMPBUMP | "C:\\rCD \\\\JUMPBUMP\\rJUMPBUMP -fs\\r" | true:false | 2e 27 2b 1c');
+  // A Linux booted on the PC (pc world, "boot": { "kernel" }): its bzImage placed by the boot protocol as a boot loader
+  // does; a key typed while the 8042's interrupt had come and gone asked again, not left in the port (Linux sat on the
+  // first key); a request held by a masked line or an open ISR presented once the guest unmasks or ends it; the 8042's
+  // port enables (A7h, ADh) in its command byte, which Linux reads back; a Unix shell's prompt under the CRTC's cursor,
+  // and Shift pressed around ':' on the scan-code path.
+  try { const { bootKernel, atPrompt, typeKeys } = await import('../src/boot.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }); installBIOS(mc, { ems: false });
+    const img = new Uint8Array(1024 + 4096), dv = new DataView(img.buffer);
+    img[0x1f1] = 1; dv.setUint32(0x202, 0x53726448, true); dv.setUint16(0x206, 0x20f, true); img[0x211] = 1; dv.setUint32(0x22c, 0x7fffffff, true);
+    img.fill(0xab, 1024); img[1024] = 0x5a;
+    const initrd = new Uint8Array(3000).fill(0xcd);
+    const r = bootKernel(mc, img, { cmdline: 'console=tty0 quiet', initrd }), u = mc.mem.u8, h = new DataView(u.buffer, u.byteOffset + 0x90000);
+    const at = h.getUint32(0x218, true), cl = new TextDecoder().decode(u.subarray(h.getUint32(0x228, true), h.getUint32(0x228, true) + 18));
+    const kern = `${r.version.toString(16)} ${u[0x90202] === 0x48} ${u[0x100000].toString(16)} ${mc.cpu.seg[1].toString(16)}:${mc.cpu.eip} ${cl} ${h.getUint8(0x210).toString(16)} ${(h.getUint8(0x211) & 0x81).toString(16)} ${(at & 0xfff) === 0 && at + 3000 <= (16 << 20) && u[at] === 0xcd}:${h.getUint32(0x21c, true)}`;
+    let zimage = 'loaded'; img[0x211] = 0; try { bootKernel(mc, img); } catch (e) { zimage = /bzImage/.test(e.message) ? 'refused' : e.message; }
+    // The keyboard of a protected-mode OS (IDT gate present): a staged byte whose interrupt was lost.
+    mc.cpu.cr0 |= 1; mc.idtGatePresent = () => true; mc.pic.master.imr = 0;
+    mc.pushScancodes([0x1e, 0x9e]); mc.pumpKeyboard();
+    const first = mc.kbIrqPending; mc.kbIrqPending = false; mc.hwIrqPending = false;
+    mc.pumpKeyboard(); const soon = mc.kbIrqPending;
+    mc.cpu.cycles += 200000; mc.pumpKeyboard(); const later = mc.kbIrqPending;
+    // The PIC: IRQ 3 raised while masked, presented once unmasked through port 21h.
+    mc.hwIrqPending = false; mc.ioWrite(0x21, 1, 0x08); mc.pic.raise(3); mc.ioWrite(0x21, 1, 0x00);
+    const unmasked = mc.hwIrqPending;
+    // The 8042: A7h then 20h reads the command byte back with the aux port's disable bit; A8h clears it.
+    mc.kb.obf = false; mc.kb.resp.length = 0; mc.ioWrite(0x64, 1, 0xa7); mc.ioWrite(0x64, 1, 0x20); const ccbOff = mc.ioRead(0x60, 1) & 0x30;
+    mc.ioWrite(0x64, 1, 0xa8); mc.ioWrite(0x64, 1, 0xad); mc.ioWrite(0x64, 1, 0x20); const ccbKbd = mc.ioRead(0x60, 1) & 0x30;
+    // A shell's prompt: the cursor is the CRTC's, the screen scrolled by its start address (row 1 of the text).
+    const vga = mc.vga; vga.crtc[0x0c] = 0; vga.crtc[0x0d] = 80; u[0x449] = 3; u[0x44a] = 80;
+    [...'tc@box:~$ '].forEach((c, i) => { u[0xb8000 + (160 + i) * 2] = c.charCodeAt(0); });
+    vga.crtc[0x0e] = 0; vga.crtc[0x0f] = 170; const shell = atPrompt(mc); vga.crtc[0x0f] = 169; const mid = atPrompt(mc);
+    mc.kb.scans.length = 0; mc.keyQueue.length = 0; typeKeys(mc, 'a:');
+    got = [kern, zimage, `${first}:${soon}:${later}`, unmasked, ccbOff.toString(16), ccbKbd.toString(16), `${shell}:${mid}`, mc.kb.scans.map((x) => x.toString(16)).join(' '), mc.keyQueue.map((k) => k.ascii).join(',')].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('pc: a Linux kernel booted by the boot protocol; its keyboard, its PIC and its prompt', got,
+    '20f true 5a 9020:0 console=tty0 quiet ff 81 true:3000 | refused | true:false:true | true | 20 | 10 | true:false | 1e 9e 2a 27 a7 aa | 97,58');
   // Winamp 2: its built-in skin is RLE8 bitmaps; skins shape windows with polygons; its playlist is read in
   // text mode (CR LF as LF) and names "demo.mp3 " (Win32 drops trailing spaces); its frameless windows
   // draw their own title bars through GetWindowDC.

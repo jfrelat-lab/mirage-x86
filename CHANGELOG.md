@@ -11,6 +11,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Windows images can ask for a larger desktop; a 1920x1080 desktop no longer stays black.
 - The PC boots OASIS images: FreeDOS from its own disk, the image's files on a second disk, D:.
 - A booted image can install its files on the system's own disk and start its program by itself.
+- PC images can boot a CD or a Linux kernel on its own, and a booted Linux no longer loses its first key.
 
 ## 2026-12-19
 

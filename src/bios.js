@@ -1304,7 +1304,12 @@ export function installBIOS(machine, opts = {}) {
     if (c === 0xab) { kb.cmd = 0; kb.kbdResp = false; respond(0x00); return; }    // keyboard interface test: OK
     if (c === 0x20) { kb.cmd = 0; kb.kbdResp = false; respond(kb.ccb); return; }  // read command byte
     if (c === 0x60) { kb.cmd = 0x60; return; }                // next byte on 0x60 is the command byte
-    kb.cmd = 0;                                               // A8h/A7h (aux on/off) need no state here
+    // The ports' enables are bits of the command byte, as the 8042 keeps them: A7h/A8h the aux (mouse) port's
+    // disable bit 5, ADh/AEh the keyboard's bit 4. Linux reads the byte back after A7h ("i8042: Failed to
+    // disable AUX port, but continuing anyway... Is this a SiS?" when bit 5 stayed clear).
+    if (c === 0xa7) kb.ccb |= 0x20; else if (c === 0xa8) kb.ccb &= ~0x20;
+    else if (c === 0xad) kb.ccb |= 0x10; else if (c === 0xae) kb.ccb &= ~0x10;
+    kb.cmd = 0;
   });
 
   // ---- 8255 PPI port B (0x61) + PIT channel 2 (0x42) ----------------------
@@ -1395,7 +1400,19 @@ export function installBIOS(machine, opts = {}) {
   // Deliver the next pending scancode to the guest's INT 9h handler (if one is installed) via
   // port 0x60 + IRQ1. No guest ISR -> drop them; the BIOS INT 16h / keyQueue path serves those.
   machine.pumpKeyboard = () => {
-    if (kb.obf || kb.scans.length === 0) return;
+    // The 8042 holds IRQ1 up for as long as its output buffer is full. A protected-mode OS of its own
+    // (Linux) whose interrupt came and went without the byte being read -- taken while the buffer was still
+    // empty -- is asked again once some guest time has passed (a scan code's worth, ~1 ms at 100 M a second),
+    // rather than leaving the first key in the port for ever and every later one behind it.
+    if (kb.obf) {
+      const cpu = machine.cpu, pic = machine.pic;
+      if (kb.staged !== undefined && cpu.cycles - kb.staged > 100000 && (kb.ccb & 1) && (cpu.cr0 & 1) && !(machine.dpmi && machine.dpmi.active) &&
+          !machine.kbIrqPending && pic && !((pic.master.irr | pic.master.isr) & 2) && machine.idtGatePresent(pic.vector(1))) {
+        kb.staged = cpu.cycles; machine.kbIrqPending = true; machine.hwIrqPending = true;
+      }
+      return;
+    }
+    if (kb.scans.length === 0) return;
     // "No guest ISR" has to mean BOTH tables. A DPMI client installs its keyboard handler with
     // INT 31h AX=0205, in the PROTECTED-mode vector — the real-mode IVT keeps the BIOS stub — so
     // testing only the IVT threw away every scancode meant for it. Quake sat on "Press a key" with
@@ -1406,7 +1423,7 @@ export function installBIOS(machine, opts = {}) {
     const cpu = machine.cpu, ownPM = (cpu.cr0 & 1) && !(machine.dpmi && machine.dpmi.active) &&
       machine.idtGatePresent(machine.pic ? machine.pic.vector(1) : 9);
     if (!pmVec9 && !ownPM && machine.getVector(9).seg === 0xf000) { kb.scans.length = 0; return; }   // no guest INT 9h ISR
-    kb.data = kb.scans.shift(); kb.obf = true;                 // stage the scancode into port 0x60
+    kb.data = kb.scans.shift(); kb.obf = true; kb.staged = machine.cpu.cycles;   // stage the scancode into port 0x60
     machine.kbIrqPending = true;
     machine.hwIrqPending = true;                               // fire IRQ1 as soon as the guest sets IF
   };

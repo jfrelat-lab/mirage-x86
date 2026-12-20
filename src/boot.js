@@ -55,6 +55,52 @@ export function bootSector(machine, bytes, opts = {}) {
 }
 
 /**
+ * Boot a Linux kernel (a bzImage) as a boot loader does, through Linux's x86 boot protocol
+ * (Documentation/arch/x86/boot.rst), as `qemu -kernel` does: no disk, no boot loader of the guest's.
+ * The real-mode setup (its 512-byte boot sector and `setup_sects` sectors, the header "HdrS" at 202h)
+ * goes to 9000:0000, the protected-mode kernel to 1 MiB (a zImage, without LOADED_HIGH, is refused),
+ * the command line to 9000:E000, the initrd (optional) under `initrd_addr_max` and the top of memory.
+ * The header is told the loader (FFh, "undefined"), the heap's end and where both are; setup is
+ * entered at 9020:0000 with every data segment 9000h and SP at the heap's end. The kernel's setup then
+ * asks the BIOS for the memory map and the video mode itself.
+ */
+export function bootKernel(machine, image, { cmdline = '', initrd = null } = {}) {
+  if (machine.bios && machine.bios.setA20) machine.bios.setA20(true);
+  const dv = new DataView(image.buffer, image.byteOffset, image.byteLength), mem = machine.mem, cpu = machine.cpu;
+  if (image.length < 0x260 || dv.getUint32(0x202, true) !== 0x53726448) throw new Error('not a Linux kernel (no HdrS header at 202h)');
+  const version = dv.getUint16(0x206, true);
+  if (version < 0x202) throw new Error(`Linux boot protocol ${(version >> 8)}.${version & 0xff}: too old (2.02 and later are booted)`);
+  if (!(image[0x211] & 1)) throw new Error('a zImage (loaded low): only a bzImage boots here');
+  const setupSize = ((image[0x1f1] || 4) + 1) * 512, X = 0x90000, HEAP_END = 0xe000, CMDLINE = X + HEAP_END;
+  const kernel = image.subarray(setupSize), top = mem.u8.length;
+  if (0x100000 + kernel.length > top) throw new Error(`the kernel (${kernel.length >> 10} KiB) does not fit in ${top >> 20} MiB`);
+  mem.u8.set(image.subarray(0, setupSize), X);
+  mem.u8.set(kernel, 0x100000);
+  const cl = new TextEncoder().encode(cmdline).subarray(0, 0x7ff);
+  mem.u8.set(cl, CMDLINE); mem.u8[CMDLINE + cl.length] = 0;
+  const h = new DataView(mem.u8.buffer, mem.u8.byteOffset + X);
+  h.setUint16(0x1fa, 0xffff, true);                          // vid_mode: "normal" (80x25)
+  h.setUint8(0x210, 0xff);                                   // type_of_loader: undefined
+  h.setUint8(0x211, h.getUint8(0x211) | 0x80);               // loadflags: CAN_USE_HEAP
+  h.setUint16(0x224, HEAP_END - 0x200, true);                // heap_end_ptr (from the setup's start)
+  h.setUint32(0x228, CMDLINE, true);                         // cmd_line_ptr
+  if (initrd && initrd.length) {
+    const max = version >= 0x203 ? h.getUint32(0x22c, true) : 0x37ffffff;
+    const at = (Math.min(top, max + 1) - initrd.length) & ~0xfff;
+    if (at < 0x100000 + kernel.length) throw new Error(`the initrd (${initrd.length >> 20} MiB) does not fit beside the kernel`);
+    mem.u8.set(initrd, at);
+    h.setUint32(0x218, at, true); h.setUint32(0x21c, initrd.length, true);
+  }
+  cpu.reg.fill(0);
+  for (const sg of [DS, ES, SS]) cpu.setSeg(sg, X >> 4);
+  cpu.setSeg(CS, (X >> 4) + 0x20); cpu.eip = 0;
+  cpu.sp = HEAP_END;
+  cpu.flags = 0x0002;                                        // IF clear: setup sets up its own
+  cpu.halted = false;
+  return { version, setup: setupSize, kernel: kernel.length };
+}
+
+/**
  * Boot an ISO 9660 image the El Torito way (El Torito 1.0, as SeaBIOS's cdrom_boot does it).
  * The Boot Record Volume Descriptor at sector 17 points at the boot catalog; its validation entry
  * must checksum to 0 and end in 55 AA, and the initial entry (88h = bootable) gives the emulation,
@@ -129,22 +175,41 @@ export function attachImage(mc, bytes) {
   return { bytes, drive: 0x80 };
 }
 
-// Set-1 make codes (US layout) of what a command line holds, for the BIOS's keyboard buffer: a booted DOS
-// reads it through INT 16h, the character and its scan code.
-const MAKE = { ...Object.fromEntries([...'1234567890'].map((c, i) => [c, 0x02 + i])), ...Object.fromEntries([...'QWERTYUIOP'].map((c, i) => [c, 0x10 + i])),
-  ...Object.fromEntries([...'ASDFGHJKL'].map((c, i) => [c, 0x1e + i])), ...Object.fromEntries([...'ZXCVBNM'].map((c, i) => [c, 0x2c + i])),
-  '-': 0x0c, _: 0x0c, '=': 0x0d, '+': 0x0d, ':': 0x27, ';': 0x27, '\\': 0x2b, '|': 0x2b, ',': 0x33, '.': 0x34, '/': 0x35, '?': 0x35, ' ': 0x39, '\r': 0x1c, '*': 0x09, '!': 0x02, '"': 0x28, "'": 0x28 };
-/** The BIOS keyboard buffer's entries ({ ascii, scan }) that type `text` ("\r" is Enter). */
-export const keysOf = (text) => [...text].map((c) => ({ ascii: c.charCodeAt(0), scan: MAKE[c.toUpperCase()] || 0 }));
+// Set-1 make codes (US layout) of what a command line holds, and the characters typed with Shift.
+const MAKE = { ...Object.fromEntries([...'1234567890'].map((c, i) => [c, 0x02 + i])), ...Object.fromEntries([...'qwertyuiop'].map((c, i) => [c, 0x10 + i])),
+  ...Object.fromEntries([...'asdfghjkl'].map((c, i) => [c, 0x1e + i])), ...Object.fromEntries([...'zxcvbnm'].map((c, i) => [c, 0x2c + i])),
+  '-': 0x0c, '=': 0x0d, '[': 0x1a, ']': 0x1b, ';': 0x27, "'": 0x28, '`': 0x29, '\\': 0x2b, ',': 0x33, '.': 0x34, '/': 0x35, ' ': 0x39, '\r': 0x1c };
+const SHIFTED = { '!': '1', '@': '2', '#': '3', $: '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0', _: '-', '+': '=',
+  '{': '[', '}': ']', ':': ';', '"': "'", '~': '`', '|': '\\', '<': ',', '>': '.', '?': '/' };
+/** The keys that type `text` ("\r" is Enter): { ascii, scan, shift }. */
+export const keysOf = (text) => [...text].map((c) => {
+  const base = SHIFTED[c] ?? c.toLowerCase();
+  return { ascii: c.charCodeAt(0), scan: MAKE[base] || 0, shift: SHIFTED[c] !== undefined || c !== c.toLowerCase() };
+});
+/** `text` typed on both of the PC's keyboard paths, as keyboard.js types a real key: the 8042's scan codes
+ *  (Linux's keyboard driver; Shift pressed around a shifted character) and the BIOS buffer (a DOS's INT 16h). */
+export function typeKeys(mc, text) {
+  for (const k of keysOf(text)) {
+    if (mc.pushScancodes && k.scan) mc.pushScancodes([...(k.shift ? [0x2a] : []), k.scan, k.scan | 0x80, ...(k.shift ? [0xaa] : [])]);
+    mc.keyQueue.push({ ascii: k.ascii, scan: k.scan });
+  }
+}
 
-/** Whether a text screen ends at a DOS prompt (C:\>, D:\GAMES>) where the cursor stands: a command can be typed. */
+/**
+ * Whether a text screen ends at a prompt where the cursor stands, so a command can be typed: a DOS's
+ * (C:\>, D:\GAMES>) or a Unix shell's ($, # or % and a space: tc@box:~$, ~%). The cursor is the CRTC's (Linux's
+ * vgacon moves it there, and scrolls by the start address, never telling the BIOS), else the BIOS's.
+ */
 export function atPrompt(mc) {
-  const m = mc.mem.u8, mode = m[0x449] & 0x7f, cols = m[0x44a] || 80, col = m[0x450], row = m[0x451];
+  const m = mc.mem.u8, mode = m[0x449] & 0x7f, cols = m[0x44a] || 80, v = mc.vga;
   if (mode > 3 && mode !== 7) return false;
   const base = mode === 7 ? 0xb0000 : 0xb8000;
+  let at, from;
+  if (v && v.crtc) { const start = v.startAddr(); at = (v.crtc[0x0e] << 8) | v.crtc[0x0f]; from = at - (((at - start) % cols) + cols) % cols; }
+  else { at = m[0x451] * cols + m[0x450]; from = at - m[0x450]; }
   let line = '';
-  for (let i = 0; i < col; i++) line += String.fromCharCode(m[base + (row * cols + i) * 2]);
-  return /[A-Z]:\\[^>]*>$/.test(line);
+  for (let i = from; i < at; i++) line += String.fromCharCode(m[base + ((i * 2) & 0x7fff)]);
+  return /([A-Z]:\\[^>]*>|[$#%] )$/.test(line);
 }
 
 /** The lines an image's `entry` types at the prompt: its drive and folder (`cwd`, C:\JUMPBUMP), then the command. */

@@ -14,11 +14,12 @@ import { VFS } from './vfs.js';
 import { fetchWhole } from './fetch-whole.js';
 import { RENAMED } from './oasis-components.js';
 import { Machine } from './machine.js';
+import { GuestClock } from './clock.js';
 import { installBIOS } from './bios.js';
 import { installMouse } from './mouse.js';
 import { Video } from './video.js';
 import { Keyboard } from './keyboard.js';
-import { bootSector, attachImage, keysOf, atPrompt, entryLines } from './boot.js';
+import { bootSector, bootCD, bootKernel, attachImage, typeKeys, atPrompt, entryLines } from './boot.js';
 import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
 import { installFullscreen } from './fullscreen.js';
@@ -99,7 +100,7 @@ $('pause').onclick = () => {
   setState(session.paused ? 'paused' : 'running', session.paused ? '' : 'on');
 };
 let soundOn = params.get('mute') !== '1';
-const syncSound = () => { $('sound').setAttribute('aria-pressed', String(soundOn)); if (session && session.audio) { session.audio.setMuted(!soundOn); if (soundOn) session.audio.start(); } };
+const syncSound = () => { $('sound').setAttribute('aria-pressed', String(soundOn)); if (session && session.audio) { session.audio.setMuted(!soundOn || !!session.turbo); if (soundOn) session.audio.start(); } };
 $('sound').onclick = () => { soundOn = !soundOn; syncSound(); };
 // Record: the screen and its sound, in real time, to a file the visitor keeps (src/recorder.js).
 let recording = null;
@@ -254,25 +255,39 @@ async function pc() {
       const body = /\.gz$/i.test(e.file) ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body;
       raw = new Uint8Array(await new Response(body).arrayBuffer());
     }
-    const mc = new Machine({ memSize: (e.mem || 4) << 20, cpu: String(e.cpu || 386) });
-    installBIOS(mc, { ems: false });
+    // x86-64: long mode on cpu64 from the guest's far jump (src/cpu64/pclong.js), as boot.html; PCI and ACPI as
+    // an image's machine asks (Alpine's CD is on the PCI IDE).
+    const cpu = String(e.cpu || 386), longMode = cpu === 'x86-64' ? (await import('./cpu64/pclong.js')).enterLongMode : null;
+    const mc = new Machine({ memSize: (e.mem || 4) << 20, cpu, longMode });
+    installBIOS(mc, { ems: false, pci: !!(e.pci || e.acpi), acpi: !!e.acpi });
     installMouse(mc);
     for (const [prop, file] of [['font', 'vga-rom-8x16.bin'], ['font8x8', 'vga-rom-8x8.bin'], ['font8x14', 'vga-rom-8x14.bin']]) {
       try { mc[prop] = new Uint8Array(await (await fetch('assets/' + file)).arrayBuffer()); } catch { /* optional */ }
     }
     installAudio(mc);
     const audio = new AudioOut(mc);
-    mc.timerAuto = false;
-    mc.wallClockMs = () => performance.now();
+    // The clock. Real time by default (a DOS game's speed is the wall clock's). An image's machine may ask for
+    // "auto", boot.html's (src/clock.js): guest time is the instructions run, so a guest that only waits --
+    // a kernel's probe timeouts, udev settling -- has its waits pass at once, and long mode's guest second
+    // follows the host's speed. Sound stays muted there: the listener's clock is no longer the guest's.
+    const clock = e.clock === 'auto' ? new GuestClock(mc, 'auto') : null;
+    mc.timerAuto = !!clock;
+    if (!clock) mc.wallClockMs = () => performance.now();
     if (mc.rtc) mc.rtc.useHostClock();
     const video = new Video(mc, canvas); video.font = mc.font;
     let fault = null; mc.onError = (err) => { fault = err; console.error(err); };
-    const { bytes, drive } = attachImage(mc, raw);
-    if (given && given.d) mc.disk.attach(0x81, given.d.bytes, { ...given.d.geom, type: 3 });   // the second hard disk: D: under DOS
-    bootSector(mc, bytes, { drive });
+    // A CD boots the El Torito way from the ATAPI drive, the image's disk then the first hard disk (Linux's sda);
+    // after a hard disk it is the second (D: under DOS).
+    // A kernel is booted as a boot loader does (boot.js bootKernel), with no disk of its own: the image's disk is then
+    // the first hard disk (Linux's sda), as after a CD.
+    const kind = given ? given.kind : 'disk', diskless = kind === 'cd' || kind === 'kernel';
+    if (kind === 'cd') bootCD(mc, raw);
+    else if (kind === 'kernel') bootKernel(mc, raw, { cmdline: given.cmdline, initrd: given.initrd });
+    else { const { bytes, drive } = attachImage(mc, raw); bootSector(mc, bytes, { drive }); }
+    if (given && given.d) mc.disk.attach(diskless ? 0x80 : 0x81, given.d.bytes, { ...given.d.geom, type: 3 });
     new Keyboard(mc).attach(window);
     let paused = false, lastTick = performance.now(), last = performance.now(), c0 = 0;
-    session = { audio, pause: (on) => { paused = on; } };
+    session = { audio, turbo: !!clock, pause: (on) => { paused = on; } };
     syncSound();
     window.mirage = { mc };
     // As boot.html: the CPU in 12 ms chunks chained through a MessageChannel, the timer at the guest's
@@ -282,23 +297,29 @@ async function pc() {
       const t0 = performance.now();
       let w = t0;
       while (!paused && !fault && w - t0 < 12) {
-        const tickMs = Math.max(0.8, TICK_MS * (mc.pitReload / (mc.pitBase || 0x10000)));
-        if (w - lastTick > 250) lastTick = w;
-        if (w - lastTick >= tickMs) { mc.tickTimer(); lastTick += tickMs; }
+        if (!clock) {
+          const tickMs = Math.max(0.8, TICK_MS * (mc.pitReload / (mc.pitBase || 0x10000)));
+          if (w - lastTick > 250) lastTick = w;
+          if (w - lastTick >= tickMs) { mc.tickTimer(); lastTick += tickMs; }
+        } else if (mc.cpu.cycles >= clock.limit(w)) break;
         mc.pumpKeyboard();
         mc.runSlice(20000);
-        if (mc.cpu.halted) break;
-        w = performance.now();
+        if (!clock && mc.cpu.halted) break;
+        const w1 = performance.now();
+        if (clock) clock.ran(w1 - w);
+        w = w1;
       }
       if (fault) { status.textContent = String(fault.message || fault).split('\n')[0]; setState('stopped', 'err'); return; }
-      if (paused || mc.cpu.halted) setTimeout(() => tick.port2.postMessage(0), paused ? 50 : 1); else tick.port2.postMessage(0);
+      if (clock) clock.adapt(performance.now());
+      if (paused || (!clock && mc.cpu.halted) || (clock && mc.cpu.cycles >= clock.limit(performance.now()))) setTimeout(() => tick.port2.postMessage(0), paused ? 50 : 1);
+      else tick.port2.postMessage(0);
     };
     tick.port2.postMessage(0);
     // An image's `entry`, typed once the system shows its prompt (boot.js atPrompt): its folder, its command.
     let toType = given && given.type ? given.type : '';
     (function draw() {
       video.render(); audio.pump();
-      if (toType && atPrompt(mc)) { mc.keyQueue.push(...keysOf(toType)); log(`typed at the prompt: ${toType.trim().replace(/\r/g, ' · ')}`); toType = ''; }
+      if (toType && atPrompt(mc)) { typeKeys(mc, toType); log(`typed at the prompt: ${toType.trim().replace(/\r/g, ' · ')}`); toType = ''; }
       const now = performance.now();
       if (now - last > 1000 && !fault) { status.textContent = `${((mc.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s · ${e.title}`; last = now; c0 = mc.cpu.cycles; }
       requestAnimationFrame(draw);
@@ -323,11 +344,15 @@ async function pc() {
     const manifest = async (n) => { const r = await fetch('oasis/images/' + imagePath(n)); if (!r.ok) throw new Error(`${n}: no such image`); return r.json(); };
     try {
       const img = await imageFrom({ ...(await manifest(name)), name }, manifest), io = webIO({ onProgress: (t) => { status.textContent = `${img.title}: ${t}…`; log(t); } });
-      const b = img.boot || {}, src = b.hdd || b.floppy;
-      if (!src) throw new Error(`${name}: no "boot" disk (hdd or floppy)${b.cd ? '; a CD does not boot here yet' : ''}`);
+      const b = img.boot || {}, kind = ['hdd', 'floppy', 'cd', 'kernel'].find((k) => b[k]), src = kind && b[kind];
+      if (!src) throw new Error(`${name}: nothing to boot ("boot": hdd, floppy, cd or kernel)`);
       // A publisher's URL through the relay (and kept in the browser), or a file of this site's, whole (fetch-whole.js)
-      let raw = /^https?:\/\//.test(src) ? await io.fetchBytes(src) : new Uint8Array(await (await fetchWhole(src)).arrayBuffer());
-      if (/\.gz$/i.test(src)) raw = await gunzip(raw);
+      const bytesOf = async (u) => {
+        const r = /^https?:\/\//.test(u) ? await io.fetchBytes(u) : new Uint8Array(await (await fetchWhole(u)).arrayBuffer());
+        return /\.gz$/i.test(u) ? gunzip(r) : r;
+      };
+      let raw = await bytesOf(src);
+      const initrd = kind === 'kernel' && b.initrd ? await bytesOf(b.initrd) : null;
       // A layer's `drive`: "C" installs its files on the system's own disk (fatfs.js fatInstall: beside the system's,
       // none overwritten); the others, D: as before.
       const onC = (l) => String(l.drive || '').toUpperCase() === 'C', cLayers = (img.layers || []).filter(onC), dLayers = (img.layers || []).filter((l) => !onC(l));
@@ -344,7 +369,7 @@ async function pc() {
         log(`D: ${tree.nodes.size - 1} paths, a ${d.bytes.length >> 20} MiB FAT16 disk`);
       }
       const m = img.machine || {};
-      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64 }, { raw, d, type: entryLines(img.entry) });
+      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64, pci: m.pci, acpi: m.acpi, clock: m.clock }, { raw, d, kind: kind === 'cd' || kind === 'kernel' ? kind : 'disk', cmdline: b.cmdline || '', initrd, type: entryLines(img.entry) });
     } catch (err) { log(String(err.message || err)); setState('failed', 'err'); status.textContent = String(err.message || err); }
   };
   shelf('Boot images', [...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runOasis(m.name) })),
