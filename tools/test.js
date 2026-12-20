@@ -7228,6 +7228,33 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [pc.boot && pc.boot.hdd, pc.machine && pc.machine.mem, pc.layers.map((l) => l.to).join(','), String(lx.machine)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: a PC image\'s from gives the base\'s boot disk and machine', got, 'fd.img.gz 64 /A,/B undefined');
+  // fatInstall: an image's files on the system's own disk (a layer's "drive": "C", pc/freedos-jumpnbump on C:\JUMPBUMP),
+  // beside its files: a folder made, an existing one filled until it grows by a cluster, a long name; a file already
+  // there refused, not overwritten. Read back as DOS reads it. (Checked once with fsck_msdos and macOS's driver on
+  // FreeDOS 1.4's disk, and FreeDOS booting it and running the game.) Then the prompt: `entry` typed once a text
+  // screen ends at C:\> under the cursor.
+  try { const { fatDisk, fatInstall } = await import('../src/fatfs.js'), { entryLines, atPrompt, keysOf } = await import('../src/boot.js');
+    const t = (x) => new TextEncoder().encode(x), { bytes: b } = fatDisk([{ path: '/FDCONFIG.SYS', type: 'file', data: t('x') }, { path: '/GAMES/OLD.EXE', type: 'file', data: t('old') }]);
+    const files = [{ path: '/JUMPBUMP/Read Me.txt', type: 'file', data: new Uint8Array(5000).fill(7) }];
+    for (let i = 0; i < 70; i++) files.push({ path: `/GAMES/F${i}.TXT`, type: 'file', data: t('n' + i) });   // 72 entries: past the folder's 64
+    const r = fatInstall(b, files);
+    let refused = 'no'; try { fatInstall(b, [{ path: '/fdconfig.sys', type: 'file', data: t('y') }]); } catch (e) { refused = /already/.test(e.message) ? 'refused' : e.message; }
+    const v = new DataView(b.buffer), P = v.getUint32(0x1be + 8, true) * 512, spc = b[P + 13], fs = v.getUint16(P + 22, true), fat = P + 512, root = fat + 2 * fs * 512, data = root + 512 * 32;
+    const cl = (c) => data + (c - 2) * spc * 512, chain = (c) => { const o = []; while (c < 0xfff8) { o.push(c); c = v.getUint16(fat + 2 * c, true); } return o; };
+    const names = (offs) => { const out = []; let long = ''; for (const e of offs) { if (!b[e]) break; if (b[e + 11] === 0x0f) { long = String.fromCharCode(...[1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].map((k) => v.getUint16(e + k, true)).filter((c) => c && c !== 0xffff)) + long; continue; }
+      out.push({ n: long || String.fromCharCode(...b.subarray(e, e + 11)).trim(), c: v.getUint16(e + 26, true), size: v.getUint32(e + 28, true) }); long = ''; } return out; };
+    const slots = (c) => chain(c).flatMap((k) => Array.from({ length: spc * 16 }, (_, i) => cl(k) + 32 * i));
+    const top = names(Array.from({ length: 512 }, (_, i) => root + 32 * i)), games = top.find((e) => e.n === 'GAMES'), jb = top.find((e) => e.n === 'JUMPBUMP');
+    const g = names(slots(games.c)), readme = names(slots(jb.c)).find((e) => e.n === 'Read Me.txt');
+    const ok = chain(readme.c).flatMap((k) => [...b.subarray(cl(k), cl(k) + spc * 512)]).slice(0, readme.size).every((x) => x === 7);
+    const mc = { mem: { u8: new Uint8Array(0xc0000) } }, line = 'C:\\>'; mc.mem.u8[0x449] = 3; mc.mem.u8[0x44a] = 80; mc.mem.u8[0x450] = line.length; mc.mem.u8[0x451] = 2;
+    [...line].forEach((c, i) => { mc.mem.u8[0xb8000 + (2 * 80 + i) * 2] = c.charCodeAt(0); });
+    const prompt = atPrompt(mc); mc.mem.u8[0x450] = 2;
+    got = [r.added, refused, chain(games.c).length, g.length, `${readme.size}:${ok}`, top.map((e) => e.n).join(','), JSON.stringify(entryLines({ cwd: 'C:\\JUMPBUMP', run: 'JUMPBUMP', args: ['-fs'] })),
+      `${prompt}:${atPrompt(mc)}`, keysOf('C:\\\r').map((k) => k.scan.toString(16)).join(' ')].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('fatfs: files installed beside a system\'s, its folder grown; entry typed at the prompt', got,
+    '71 | refused | 2 | 73 | 5000:true | OASIS,FDCONFIGSYS,GAMES,JUMPBUMP | "C:\\rCD \\\\JUMPBUMP\\rJUMPBUMP -fs\\r" | true:false | 2e 27 2b 1c');
   // Winamp 2: its built-in skin is RLE8 bitmaps; skins shape windows with polygons; its playlist is read in
   // text mode (CR LF as LF) and names "demo.mp3 " (Win32 drops trailing spaces); its frameless windows
   // draw their own title bars through GetWindowDC.

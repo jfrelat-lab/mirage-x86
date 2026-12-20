@@ -128,3 +128,30 @@ export function attachImage(mc, bytes) {
   mc.disk.attach(0x80, bytes, { cyl: Math.floor(bytes.length / (g.heads * g.spt * 512)), heads: g.heads, spt: g.spt, type: 3 });
   return { bytes, drive: 0x80 };
 }
+
+// Set-1 make codes (US layout) of what a command line holds, for the BIOS's keyboard buffer: a booted DOS
+// reads it through INT 16h, the character and its scan code.
+const MAKE = { ...Object.fromEntries([...'1234567890'].map((c, i) => [c, 0x02 + i])), ...Object.fromEntries([...'QWERTYUIOP'].map((c, i) => [c, 0x10 + i])),
+  ...Object.fromEntries([...'ASDFGHJKL'].map((c, i) => [c, 0x1e + i])), ...Object.fromEntries([...'ZXCVBNM'].map((c, i) => [c, 0x2c + i])),
+  '-': 0x0c, _: 0x0c, '=': 0x0d, '+': 0x0d, ':': 0x27, ';': 0x27, '\\': 0x2b, '|': 0x2b, ',': 0x33, '.': 0x34, '/': 0x35, '?': 0x35, ' ': 0x39, '\r': 0x1c, '*': 0x09, '!': 0x02, '"': 0x28, "'": 0x28 };
+/** The BIOS keyboard buffer's entries ({ ascii, scan }) that type `text` ("\r" is Enter). */
+export const keysOf = (text) => [...text].map((c) => ({ ascii: c.charCodeAt(0), scan: MAKE[c.toUpperCase()] || 0 }));
+
+/** Whether a text screen ends at a DOS prompt (C:\>, D:\GAMES>) where the cursor stands: a command can be typed. */
+export function atPrompt(mc) {
+  const m = mc.mem.u8, mode = m[0x449] & 0x7f, cols = m[0x44a] || 80, col = m[0x450], row = m[0x451];
+  if (mode > 3 && mode !== 7) return false;
+  const base = mode === 7 ? 0xb0000 : 0xb8000;
+  let line = '';
+  for (let i = 0; i < col; i++) line += String.fromCharCode(m[base + (row * cols + i) * 2]);
+  return /[A-Z]:\\[^>]*>$/.test(line);
+}
+
+/** The lines an image's `entry` types at the prompt: its drive and folder (`cwd`, C:\JUMPBUMP), then the command. */
+export function entryLines(entry = {}) {
+  const out = [], cwd = entry.cwd || '', run = [entry.run, ...(entry.args || [])].filter(Boolean).join(' ');
+  const d = /^([A-Za-z]):(.*)$/.exec(cwd);
+  if (d) { out.push(`${d[1].toUpperCase()}:`); if (d[2]) out.push(`CD ${d[2]}`); } else if (cwd) out.push(`CD ${cwd}`);
+  if (run) out.push(run);
+  return out.map((l) => l + '\r').join('');
+}

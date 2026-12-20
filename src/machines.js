@@ -18,7 +18,7 @@ import { installBIOS } from './bios.js';
 import { installMouse } from './mouse.js';
 import { Video } from './video.js';
 import { Keyboard } from './keyboard.js';
-import { bootSector, attachImage } from './boot.js';
+import { bootSector, attachImage, keysOf, atPrompt, entryLines } from './boot.js';
 import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
 import { installFullscreen } from './fullscreen.js';
@@ -294,8 +294,11 @@ async function pc() {
       if (paused || mc.cpu.halted) setTimeout(() => tick.port2.postMessage(0), paused ? 50 : 1); else tick.port2.postMessage(0);
     };
     tick.port2.postMessage(0);
+    // An image's `entry`, typed once the system shows its prompt (boot.js atPrompt): its folder, its command.
+    let toType = given && given.type ? given.type : '';
     (function draw() {
       video.render(); audio.pump();
+      if (toType && atPrompt(mc)) { mc.keyQueue.push(...keysOf(toType)); log(`typed at the prompt: ${toType.trim().replace(/\r/g, ' · ')}`); toType = ''; }
       const now = performance.now();
       if (now - last > 1000 && !fault) { status.textContent = `${((mc.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s · ${e.title}`; last = now; c0 = mc.cpu.cycles; }
       requestAnimationFrame(draw);
@@ -315,7 +318,7 @@ async function pc() {
   const runOasis = async (name) => {
     if (session) { go({ m: 'pc', run: name }); return; }
     over.hidden = true; setState('building', ''); showLog();
-    const [{ imagePath, imageFrom }, { buildTree, gunzip }, { webIO }, { fatDiskOfTree }] = await Promise.all([import('./oasis-components.js'),
+    const [{ imagePath, imageFrom }, { buildTree, gunzip }, { webIO }, { fatDiskOfTree, fatInstallTree }] = await Promise.all([import('./oasis-components.js'),
       import('./oasis-layers.js'), import('./oasis-web.js'), import('./fatfs.js')]);
     const manifest = async (n) => { const r = await fetch('oasis/images/' + imagePath(n)); if (!r.ok) throw new Error(`${n}: no such image`); return r.json(); };
     try {
@@ -325,15 +328,23 @@ async function pc() {
       // A publisher's URL through the relay (and kept in the browser), or a file of this site's, whole (fetch-whole.js)
       let raw = /^https?:\/\//.test(src) ? await io.fetchBytes(src) : new Uint8Array(await (await fetchWhole(src)).arrayBuffer());
       if (/\.gz$/i.test(src)) raw = await gunzip(raw);
+      // A layer's `drive`: "C" installs its files on the system's own disk (fatfs.js fatInstall: beside the system's,
+      // none overwritten); the others, D: as before.
+      const onC = (l) => String(l.drive || '').toUpperCase() === 'C', cLayers = (img.layers || []).filter(onC), dLayers = (img.layers || []).filter((l) => !onC(l));
+      if (cLayers.length) {
+        const r = fatInstallTree(raw, await buildTree({ ...img, layers: cLayers }, io));
+        for (const why of r.skipped) log(`C: leaves out ${why}`);
+        log(`C: ${r.added} files installed beside the system's`);
+      }
       let d = null;
-      if ((img.layers || []).some((l) => !l.build)) {
-        const tree = await buildTree(img, io);
+      if (dLayers.some((l) => !l.build)) {
+        const tree = await buildTree({ ...img, layers: dLayers }, io);
         d = fatDiskOfTree(tree, { label: name.split('/').pop().replace(/[:.].*/, '') });
         for (const why of d.skipped) log(`D: leaves out ${why}`);
         log(`D: ${tree.nodes.size - 1} paths, a ${d.bytes.length >> 20} MiB FAT16 disk`);
       }
       const m = img.machine || {};
-      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64 }, { raw, d });
+      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64 }, { raw, d, type: entryLines(img.entry) });
     } catch (err) { log(String(err.message || err)); setState('failed', 'err'); status.textContent = String(err.message || err); }
   };
   shelf('Boot images', [...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runOasis(m.name) })),

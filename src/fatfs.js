@@ -192,3 +192,109 @@ export function fatDiskOfTree(tree, opts) {
   for (const [path, n] of tree.nodes) if (path !== '/') files.push({ path, type: n.type, mtime: n.mtime, get data() { return n.data; } });
   return fatDisk(files, opts);
 }
+
+/**
+ * Files added to a FAT12 or FAT16 volume that exists -- a system's own disk, its first partition (or a floppy,
+ * the whole image): an OASIS image's layers installed on C:, beside the system's files. Its folders are found
+ * by their long or short names, made when missing (their `.` and `..`, a cluster of their own); each file
+ * takes free clusters wherever the FAT has them, a folder grows by a cluster when its entries are full (the
+ * root cannot: FAT's fixed root). A file already there is an error, not overwritten: a system's FDCONFIG.SYS
+ * replaced unasked would not boot. Both FATs written. `bytes` is changed in place; returns { added, skipped }.
+ */
+export function fatInstall(bytes, files) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), te = new TextEncoder(), skipped = [];
+  const mbr = bytes[510] === 0x55 && bytes[511] === 0xaa && [0x01, 0x04, 0x06, 0x0e].includes(bytes[0x1c2]) && dv.getUint32(0x1c6, true);
+  const P = mbr ? dv.getUint32(0x1c6, true) * 512 : 0;
+  if (dv.getUint16(P + 11, true) !== 512) throw new Error('fatfs: not a FAT volume of 512-byte sectors');
+  const spc = bytes[P + 13], res = dv.getUint16(P + 14, true), nf = bytes[P + 16], rootEnt = dv.getUint16(P + 17, true);
+  const tot = dv.getUint16(P + 19, true) || dv.getUint32(P + 32, true), fsz = dv.getUint16(P + 22, true);
+  if (!spc || !nf || !fsz) throw new Error('fatfs: no FAT12/16 BIOS parameter block (FAT32 is not written here)');
+  const fat0 = P + res * 512, rootAt = fat0 + nf * fsz * 512, data0 = rootAt + rootEnt * 32, csize = spc * 512;
+  const clusters = Math.floor((tot - res - nf * fsz - rootEnt / 16) / spc), fat12 = clusters < 4085, EOC = fat12 ? 0xfff : 0xffff;
+  if (clusters >= 65525) throw new Error('fatfs: a FAT32 volume is not written here');
+  const get = (c) => { if (!fat12) return dv.getUint16(fat0 + 2 * c, true); const o = fat0 + ((c * 3) >> 1), v = dv.getUint16(o, true); return c & 1 ? v >> 4 : v & 0xfff; };
+  const set = (c, v) => {
+    for (let k = 0; k < nf; k++) {
+      const base = fat0 + k * fsz * 512;
+      if (!fat12) { dv.setUint16(base + 2 * c, v, true); continue; }
+      const o = base + ((c * 3) >> 1), w = dv.getUint16(o, true);
+      dv.setUint16(o, c & 1 ? (w & 0x000f) | (v << 4) : (w & 0xf000) | v, true);
+    }
+  };
+  const end = (v) => v >= (fat12 ? 0xff8 : 0xfff8);
+  let hint = 2;
+  const alloc = (n) => {               // n free clusters, chained, wherever they are
+    const got = [];
+    for (let c = hint; got.length < n && c < clusters + 2; c++) if (!get(c)) got.push(c);
+    if (got.length < n) throw new Error('fatfs: the disk is full');
+    got.forEach((c, i) => set(c, i + 1 < n ? got[i + 1] : EOC));
+    hint = got[n - 1] + 1;
+    return got;
+  };
+  const at = (c) => data0 + (c - 2) * csize;
+  // A folder: its slots' byte offsets (the root's fixed region, or its chain's clusters).
+  const slotsOf = (c) => { const out = []; if (!c) { for (let i = 0; i < rootEnt; i++) out.push(rootAt + 32 * i); return out; }
+    for (let k = c, n = 0; !end(k) && k >= 2 && n < 65536; k = get(k), n++) for (let i = 0; i < csize; i += 32) out.push(at(k) + i); return out; };
+  const listOf = (c) => {
+    const out = []; let long = '';
+    for (const o of slotsOf(c)) {
+      if (!bytes[o]) break;
+      if (bytes[o] === 0xe5) { long = ''; continue; }
+      if (bytes[o + 11] === 0x0f) { const u = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].map((k) => dv.getUint16(o + k, true)).filter((x) => x && x !== 0xffff); long = String.fromCharCode(...u) + long; continue; }
+      const raw = String.fromCharCode(...bytes.subarray(o, o + 11)), b = raw.slice(0, 8).trimEnd(), e = raw.slice(8).trimEnd();
+      out.push({ raw, name: long || (e ? `${b}.${e}` : b), attr: bytes[o + 11], cluster: dv.getUint16(o + 26, true) }); long = '';
+    }
+    return out;
+  };
+  const find = (c, name) => listOf(c).find((e) => e.name.toUpperCase() === name.toUpperCase() && !(e.attr & 0x08));
+  // Room for n entries in a row, the folder grown by a cluster when it has none.
+  const room = (c, n) => {
+    for (;;) {
+      const s = slotsOf(c);
+      for (let i = 0, run = 0; i < s.length; i++) {
+        run = bytes[s[i]] === 0 || bytes[s[i]] === 0xe5 ? run + 1 : 0;
+        if (run === n) return s.slice(i - n + 1, i + 1);
+      }
+      if (!c) throw new Error('fatfs: the root folder is full');
+      let last = c; while (!end(get(last))) last = get(last);
+      const [more] = alloc(1); set(last, more); bytes.fill(0, at(more), at(more) + csize);
+    }
+  };
+  const put = (c, name, attr, cluster, size, mtime) => {
+    const taken = new Set(listOf(c).map((e) => e.raw)), rows = entriesFor(name, taken, attr, cluster, size, mtime);
+    room(c, rows.length).forEach((o, i) => bytes.set(rows[i], o));
+  };
+  const dirOf = (parts, mtime) => {
+    let c = 0;
+    for (const p of parts) {
+      const e = find(c, p);
+      if (e) { if (!(e.attr & 0x10)) throw new Error(`fatfs: ${p} is a file, not a folder`); c = e.cluster; continue; }
+      const [n] = alloc(1); bytes.fill(0, at(n), at(n) + csize);
+      for (const [dot, to] of [['.', n], ['..', c]]) { const r = entriesFor('X', new Set(), 0x10, to, 0, mtime).pop(); r.set(te.encode(dot.padEnd(11)), 0); r[12] = 0; bytes.set(r, at(n) + (dot === '.' ? 0 : 32)); }
+      put(c, p, 0x10, n, 0, mtime);
+      c = n;
+    }
+    return c;
+  };
+  let added = 0;
+  for (const f of files) {
+    const parts = f.path.split('/').filter(Boolean);
+    if (!parts.length) continue;
+    if (f.type === 'dir') { dirOf(parts, f.mtime); continue; }
+    if (f.type !== 'file') { skipped.push(`${f.path}: a ${f.type || 'node'} (FAT has files and folders only)`); continue; }
+    const c = dirOf(parts.slice(0, -1), f.mtime), name = parts[parts.length - 1];
+    if (find(c, name)) throw new Error(`fatfs: ${f.path} is on the disk already (not overwritten)`);
+    const data = f.data || new Uint8Array(0), chain = data.length ? alloc(Math.ceil(data.length / csize)) : [];
+    chain.forEach((k, i) => bytes.set(data.subarray(i * csize, (i + 1) * csize), at(k)));
+    put(c, name, 0x20, chain[0] || 0, data.length, f.mtime);
+    added++;
+  }
+  return { added, skipped };
+}
+
+/** fatInstall of an OASIS tree's files and folders. */
+export function fatInstallTree(bytes, tree) {
+  const files = [];
+  for (const [path, n] of tree.nodes) if (path !== '/') files.push({ path, type: n.type, mtime: n.mtime, get data() { return n.data; } });
+  return fatInstall(bytes, files);
+}
