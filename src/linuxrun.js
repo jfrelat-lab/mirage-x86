@@ -6,7 +6,7 @@
 // linux.html (one image) and machines.html (the Linux machine).
 import { Machine } from './machine.js';
 import { installBIOS } from './bios.js';
-import { installLinux, vramFor } from './linux.js';
+import { installLinux, cardFor } from './linux.js';
 import { Video } from './video.js';
 import { Keyboard } from './keyboard.js';
 import { VtConsole } from './vtconsole.js';
@@ -84,7 +84,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // `machine.x87: "exact"`: the x87 in 80-bit precision (src/fpu-exact.js), as a musl program's arithmetic needs it.
   const x87 = m.x87 === 'exact' ? { x87: 'exact', fpuExact: (await import('./fpu-exact.js')).installFPUExact } : {};
   const mc = new Machine({ memSize: m.vga === 'cirrus' ? Math.max(ram * 2, 64 << 20) : ram, ramSize: ram, cpu: m.cpu || '686', ...x87 });
-  installBIOS(mc, { ...(m.vga ? { vga: m.vga } : {}), ...(vramFor(m.fb) ? { vram: vramFor(m.fb) } : {}) });   // a large framebuffer: more card (vramFor)   // `machine.vga: "cirrus"`: a CL-GD5446 (src/cirrus.js)
+  const vram = cardFor(img);   // a large framebuffer or Windows desktop: more card (linux.js vramFor)
+  installBIOS(mc, { ...(m.vga ? { vga: m.vga } : {}), ...(vram ? { vram } : {}) });   // `machine.vga: "cirrus"`: a CL-GD5446 (src/cirrus.js)
   for (const [prop, file] of [['font', 'vga-rom-8x16.bin'], ['font8x8', 'vga-rom-8x8.bin'], ['font8x14', 'vga-rom-8x14.bin']]) {
     try { mc[prop] = new Uint8Array(await (await fetch('assets/' + file)).arrayBuffer()); } catch { /* optional */ }
   }

@@ -540,7 +540,7 @@ async function linux(world = 'linux') {
     forgetBtn.hidden = !moment;
     try {
       const user = isLinux ? linuxUser(img) : null;              // a Linux account; Win32 has none
-      if (!isLinux) img = { ...img, machine: { ...img.machine, desktop: fbSel.value } };
+      if (!isLinux) img = { ...img, machine: { ...img.machine, desktop: (await import('./linux.js')).desktopFor(fbSel.value, (img.machine || {}).desktop) } };
       if (user) log(`user: ${user}`);
       try {
         s = await startLinux({ canvas, img, host, user, moment,

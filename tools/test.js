@@ -7191,6 +7191,14 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = calls.join(' ') || 'none';
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: wglUseFontBitmapsA makes a glBitmap list per character', got, 'list 1000 bitmap 7x12 0,3 +7,0 35 end');
+  // A Windows image's desktop: at least its own `machine.desktop`, side by side with the page's list (Bunker Era's
+  // 1280x720 window overflowed 1024x768), and on a card that holds it (1920x1080 asked 8 MiB of 4: a black screen).
+  try { const { desktopFor, cardFor } = await import('../src/linux.js');
+    got = [desktopFor('1024x768', '1280x720'), desktopFor('1024x768', undefined), desktopFor('1920x1080', '1280x720'),
+      cardFor({ world: 'win32', machine: { desktop: '1920x1080' } }), cardFor({ world: 'win32', machine: { desktop: '1024x768', fb: '1920x1080' } }),
+      cardFor({ world: 'linux', machine: { fb: '1920x1080' } })].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: an image\'s desktop is the least it gets, on a card that holds it', got, '1280x768 1024x768 1920x1080 16 0 16');
   // Winamp 2: its built-in skin is RLE8 bitmaps; skins shape windows with polygons; its playlist is read in
   // text mode (CR LF as LF) and names "demo.mp3 " (Win32 drops trailing spaces); its frameless windows
   // draw their own title bars through GetWindowDC.

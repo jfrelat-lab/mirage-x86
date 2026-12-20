@@ -21,6 +21,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'github.com/opentyrian/opentyrian/releases/download/', 'www.camanis.net/tyrian/',
   // CPython built for WASI (wasm32-wasip1), the builds the CPython project links to: a release of its GitHub repository.
   'github.com/brettcannon/cpython-wasi-build/releases/download/',
+  // Bunker Era 64k (MIT, 2026): a 64-bit Windows intro, its exe a release of its GitHub repository.
+  'github.com/Smcculloch/bunker-era-64k/releases/download/',
   // npm's registry, a package's tarballs only (a path per package: the whole registry would serve any code):
   // TypeScript, the last tsc in JavaScript (linux/oasis-typescript-6.0); npm itself (linux/oasis-npm-11.20).
   'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/',
@@ -40,7 +42,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
  *  storage, under the repository's number (Xenoveritas/abuse: 21053782, brettcannon/cpython-wasi-build: 618564477). */
 export const OASIS_REDIRECTS = ['release-assets.githubusercontent.com/github-production-release-asset/21053782/',
   'release-assets.githubusercontent.com/github-production-release-asset/242391791/',   // opentyrian/opentyrian
-  'release-assets.githubusercontent.com/github-production-release-asset/618564477/'];
+  'release-assets.githubusercontent.com/github-production-release-asset/618564477/',
+  'release-assets.githubusercontent.com/github-production-release-asset/1474700647/'];   // Smcculloch/bunker-era-64k
 
 /**
  * An archive.org item's file where the archive serves it from, for an item OASIS_HOSTS names

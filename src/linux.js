@@ -58,6 +58,17 @@ export const vramFor = (fb) => {
   return b <= 4 << 20 ? 0 : 16;
 };
 
+/** The card an image's machine needs (vramFor): a Windows image's desktop is on the card as a Linux image's
+ *  /dev/fb0 is -- a 1920x1080 desktop needs 8 MiB, and SwapBuffers found 4. */
+export const cardFor = (img) => vramFor(img.world === 'win32' ? (img.machine || {}).desktop : (img.machine || {}).fb);
+
+/** A Windows desktop: the size the page's list chose, made at least as large, side by side, as the image's own
+ *  `machine.desktop` -- the least it needs (Bunker Era's 1280x720 window, made for a 1920x1080 screen). */
+export const desktopFor = (chosen, wanted) => {
+  const [w, h] = String(chosen).split('x').map(Number), [iw, ih] = String(wanted || '').split('x').map(Number);
+  return iw && ih ? `${Math.max(w, iw)}x${Math.max(h, ih)}` : chosen;
+};
+
 export function installLinux(machine, { onOutput, realTime } = {}) {
   const cpu = machine.cpu, mem = machine.mem;
   const lx = {
