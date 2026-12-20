@@ -51,3 +51,7 @@ tools/x64-gl/bin32/
 tools/x64-gl/glibc/
 tools/x64-gl/oracle/
 tools/x64-gl/root/
+
+# MIRAGE's own small 32-bit Linux (tools/i386-linux/build.sh): sources and build, never committed
+tools/i386-linux/work/
+tools/i386-linux/out/
