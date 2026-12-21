@@ -7168,6 +7168,28 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = rows.join(' ') || 'none';
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a hyphen thinner than a pixel, between two rows, drawn on the nearest (dropout)', got, '6:5');
+  // A Direct3D surface's DC as PRISM's d3d9 makes it (Wine's d3d9 test_getdc): a 16-bit DIB section in
+  // BI_BITFIELDS 5-6-5 drawn and read through its own bits; GetObjectA's whole DIBSECTION (its depth, row
+  // size, creation header and masks); GetObjectType of the memory DC, its bitmap and a stock brush;
+  // GetCursorInfo and GetMonitorInfoA.
+  await (async () => { let got;
+    try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), u = (n) => fn('user32.dll', n);
+      const bmi = x.win.heapAlloc(52); x.write(bmi, new Uint8Array(52)); x.w32(bmi, 40); x.w32(bmi + 4, 3); x.w32(bmi + 8, 2); x.w16(bmi + 12, 1); x.w16(bmi + 14, 16); x.w32(bmi + 16, 3);
+      [0xf800, 0x7e0, 0x1f].forEach((m, i) => x.w32(bmi + 40 + 4 * i, m));
+      const pb = x.win.heapAlloc(4), hbm = g('CreateDIBSection')(0, bmi, 0, pb, 0, 0), bits = x.r32(pb), dc = g('CreateCompatibleDC')(0); g('SelectObject')(dc, hbm);
+      x.w16(bits + 8, 0xf800);                                    // bottom-up, 8 bytes a row: the top row's first pixel, red
+      const px = [g('GetPixel')(dc, 0, 0).toString(16)]; g('SetPixel')(dc, 2, 1, 0x00ff00); px.push(x.r16(bits + 4).toString(16));
+      const ds = x.win.heapAlloc(84), n = g('GetObjectA')(hbm, 84, ds);
+      const dsf = [n, x.r32(ds + 12), x.r16(ds + 18), x.r32(ds + 24), x.r32(ds + 32), x.r32(ds + 40), x.r32(ds + 64).toString(16), x.r32(ds + 68).toString(16), x.r32(ds + 76)].join(',');
+      const b24 = x.win.heapAlloc(40); x.write(b24, x.bytes(bmi, 40)); x.w32(b24 + 8, -2); x.w16(b24 + 14, 24); x.w32(b24 + 16, 0);
+      const h24 = g('CreateDIBSection')(0, b24, 0, pb, 0, 0), d24 = x.win.heapAlloc(84), n24 = g('GetObjectA')(h24, 84, d24), n24s = g('GetObjectA')(h24, 24, d24);
+      const types = [g('GetObjectType')(dc), g('GetObjectType')(g('GetCurrentObject')(dc, 7)), g('GetObjectType')(g('GetStockObject')(0)), g('GetObjectType')(0)].join(',');
+      const ci = x.win.heapAlloc(20); x.w32(ci, 20); const cur = u('GetCursorInfo')(ci) + ':' + x.r32(ci + 4);
+      const mi = x.win.heapAlloc(72); x.w32(mi, 72); u('GetMonitorInfoA')(0x10001, mi); const dev = new TextDecoder().decode(x.bytes(mi + 40, 12));
+      got = [hbm ? 'dib16' : 'refused', px.join(','), dsf, `${n24}:${x.r32(d24 + 12)}:${x.r16(d24 + 18)}:${x.r32(d24 + 32)}:${n24s}`, types, cur, dev].join(' | ');
+    } catch (e) { got = e.message.slice(0, 80); }
+    eq('win32: a 5-6-5 DIB section, its DIBSECTION, the types of a memory DC and its objects, the cursor and the monitor', got,
+      'dib16 | ff,7e0 | 84,8,16,40,2,3,f800,7e0,0 | 84:12:24:2:24 | 10,7,2,0 | 1:1 | \\\\.\\DISPLAY1'); })();
   // wglUseFontBitmapsA makes a display list per character: a glBitmap of the DC's font's glyph, its cell over
   // the baseline (yorig the descent), moving the raster position by the advance -- Bunker Era 64k's help line,
   // which the stub that answered 1 left out. A font with one glyph, 'A': a square x 100..600, y 0..700 of 1000;

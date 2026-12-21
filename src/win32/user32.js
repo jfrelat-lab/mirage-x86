@@ -156,6 +156,12 @@ export function user32Part(shared) {
     }],
     GetAsyncKeyState: ['i', (x, vk) => (st.keys.has(vk) ? 0x8001 : 0)],
     GetCursorPos: ['p', (x, p) => { x.w32(p, st.mouseX ?? (st.w >> 1)); x.w32(p + 4, st.mouseY ?? (st.h >> 1)); return 1; }],
+    // CURSORINFO: CURSOR_SHOWING (1) while ShowCursor's count is not below zero, the cursor set, where it is.
+    GetCursorInfo: ['p', (x, p) => {
+      if (x.r32(p) !== 20) return 0;
+      x.w32(p + 4, (st.cursorCount | 0) >= 0 ? 1 : 0); x.w32(p + 8, st.cursor || 0);
+      x.w32(p + 12, st.mouseX ?? (st.w >> 1)); x.w32(p + 16, st.mouseY ?? (st.h >> 1)); return 1;
+    }],
     PostQuitMessage: ['i', (x, code) => { st.msgs.push({ msg: 0x12, wp: code >>> 0, lp: 0 }); return 0; }],   // WM_QUIT, which GetMessage ends on
     GetKeyState: ['i', (x, vk) => (st.keys.has(vk) ? 0x8000 : 0)],
     // The message queue: what the visitor's keys and mouse put there (win32Apis(...).input). MSG is

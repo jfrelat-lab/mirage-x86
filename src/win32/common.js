@@ -203,11 +203,29 @@ export function windowStatePart(shared) {
     return true;
   };
   wm.uiWidth = (str, bold) => { const f = st.uiFont(bold); if (!f) return null; let n = 0; for (const ch of str) n += f.glyph(ch.charCodeAt(0) & 255, UI_PPEM).cellIncX; return n; };
-  // A DIB to or from a bitmap: BITMAPINFOHEADER's height > 0 bottom-up, < 0 top-down; 24 or 32 bits.
+  // A DIB to or from a bitmap: BITMAPINFOHEADER's height > 0 bottom-up, < 0 top-down; 16, 24 or 32 bits.
+  // 16 bits: BI_RGB is 5-5-5; BI_BITFIELDS (3) gives the red, green and blue masks after the header (5-6-5).
   const dibCopy = (x, bm, start, lines, bits, bmi, toBitmap) => {
     const w = x.r32(bmi + 4) | 0, h = x.r32(bmi + 8) | 0, bpp = x.r16(bmi + 14), stride = ((w * bpp + 31) >> 5) << 2;
-    if ((bpp !== 24 && bpp !== 32) || w !== bm.w) return 0;
+    if ((bpp !== 16 && bpp !== 24 && bpp !== 32) || w !== bm.w) return 0;
     const n = Math.min(lines, Math.abs(h) - start);
+    if (bpp === 16) {
+      const masks = x.r32(bmi + 16) === 3 ? [0, 1, 2].map((i) => x.r32(bmi + 40 + 4 * i)) : [0x7c00, 0x3e0, 0x1f];
+      const ch = masks.map((m) => { const sh = m ? 31 - Math.clz32(m & -m) : 0, max = m >>> sh; return { m, sh, max: max || 1 }; });
+      for (let r = 0; r < n; r++) {
+        const line = start + r, y = h > 0 ? bm.h - 1 - line : line, at = bits + r * stride;
+        if (y < 0 || y >= bm.h) continue;
+        if (toBitmap) {
+          const b = x.bytes(at, w * 2);
+          for (let i = 0; i < w; i++) { const v = b[2 * i] | b[2 * i + 1] << 8; bm.px[y * w + i] = ch.reduce((a, c, k) => a | Math.round(((v & c.m) >>> c.sh) * 255 / c.max) << (16 - 8 * k), 0); }
+        } else {
+          const b = new Uint8Array(w * 2);
+          for (let i = 0; i < w; i++) { const p = bm.px[y * w + i], v = ch.reduce((a, c, k) => a | (Math.round(((p >> (16 - 8 * k)) & 255) * c.max / 255) << c.sh) & c.m, 0); b[2 * i] = v & 255; b[2 * i + 1] = v >> 8; }
+          x.write(at, b);
+        }
+      }
+      return n;
+    }
     for (let r = 0; r < n; r++) {
       const line = start + r, y = h > 0 ? bm.h - 1 - line : line, at = bits + r * stride;
       if (y < 0 || y >= bm.h) continue;

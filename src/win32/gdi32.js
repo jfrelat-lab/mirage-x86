@@ -236,8 +236,9 @@ export function gdi32Part(shared) {
     TextOutA: ['piipi', (x, hdc, X, Y, str, n) => gdi32.ExtTextOutA[1](x, hdc, X, Y, 0, 0, str, n)],
     /*
      * CreateDIBSection: a bitmap whose pixels are in the program's memory, where it reads the text drawn
-     * into it (Polystreptikum's letters, made a texture). 24 and 32 bits; the drawing goes through the
-     * bitmap's own pixels, loaded from that memory before and stored back after.
+     * into it (Polystreptikum's letters, made a texture). 16 (5-5-5, or BI_BITFIELDS with its three masks:
+     * a 5-6-5 Direct3D surface's DC), 24 and 32 bits; the drawing goes through the bitmap's own pixels,
+     * loaded from that memory before and stored back after.
      */
     CreateDIBSection: ['ppuppu', (x, hdc, bmi, usage, ppBits) => {
       const w = x.r32(bmi + 4) | 0, h = x.r32(bmi + 8) | 0, bpp = x.r16(bmi + 14);
@@ -255,10 +256,10 @@ export function gdi32Part(shared) {
         if (ppBits) x.w32(ppBits, bits);
         return st.newHandle('bitmap', { w, h: Math.abs(h), up: h > 0, px: null, dib8: { bits, stride }, colors });
       }
-      if (w <= 0 || !h || (bpp !== 24 && bpp !== 32)) { if (ppBits) x.w32(ppBits, 0); return 0; }
-      const stride = ((w * bpp + 31) >> 5) << 2, bits = x.win.heapAlloc(stride * Math.abs(h)), copy = x.win.heapAlloc(40);
+      if (w <= 0 || !h || (bpp !== 16 && bpp !== 24 && bpp !== 32)) { if (ppBits) x.w32(ppBits, 0); return 0; }
+      const stride = ((w * bpp + 31) >> 5) << 2, bits = x.win.heapAlloc(stride * Math.abs(h)), copy = x.win.heapAlloc(52);
       x.write(bits, new Uint8Array(stride * Math.abs(h)));
-      x.write(copy, x.bytes(bmi, 40));
+      x.write(copy, x.bytes(bmi, x.r32(bmi + 16) === 3 ? 52 : 40));
       if (ppBits) x.w32(ppBits, bits);
       return st.newHandle('bitmap', { w, h: Math.abs(h), px: new Uint32Array(w * Math.abs(h)), dib: { bits, bmi: copy } });
     }],
@@ -451,8 +452,15 @@ export function gdi32MorePart(shared) {
     SetPolyFillMode: ['pi', (x, hdc, mode) => { const d = dcState(hdc), prev = d.fillMode || 1; if (mode === 1 || mode === 2) d.fillMode = mode; return prev; }],
     GetPolyFillMode: ['p', (x, hdc) => dcState(hdc).fillMode || 1],
     PolyPolyline: ['pppu', (x, hdc, pts, counts, n) => { let p = pts; for (let i = 0; i < n; i++) { const k = x.r32(counts + 4 * i); gdi32.Polyline[1](x, hdc, p, k); p += 8 * k; } return 1; }],
-    // GetObjectType: OBJ_PEN 1, BRUSH 2, DC 3, PAL 5, FONT 6, BITMAP 7, REGION 8.
-    GetObjectType: ['p', (x, h) => { const o = st.gdi.get(h); return o ? ({ pen: 1, brush: 2, palette: 5, font: 6, bitmap: 7, region: 8 })[o.kind] || 0 : 3; }],
+    // GetObjectType: OBJ_PEN 1, BRUSH 2, DC 3, PAL 5, FONT 6, BITMAP 7, REGION 8, MEMDC 10 (CreateCompatibleDC's);
+    // the stock objects by their handles (GetStockObject's brushes 0-5, pens 6-8, fonts 10-17; the DC's first
+    // pen, font and bitmap, as GetCurrentObject gives them); a window's DC, 3; no handle, 0.
+    GetObjectType: ['p', (x, h) => {
+      const o = st.gdi.get(h);
+      if (o) return ({ pen: 1, brush: 2, palette: 5, font: 6, bitmap: 7, region: 8, dc: 10 })[o.kind] || 0;
+      if (h >= 0x01900010 && h < 0x01900030) { const i = h - 0x01900010; return i <= 5 || i === 18 ? 2 : i <= 8 || i === 19 ? 1 : i === 15 ? 5 : 6; }
+      return h === 0x0185000f ? 7 : h === 0x01b00017 ? 1 : h === 0x018a0021 ? 6 : h ? 3 : 0;
+    }],
     SetWindowOrgEx: ['piip', (x, dc, X, Y, p) => { if (p) { x.w32(p, 0); x.w32(p + 4, 0); } return 1; }],
     GetWindowOrgEx: ['pp', (x, dc, p) => { x.w32(p, 0); x.w32(p + 4, 0); return 1; }],
     GetViewportOrgEx: ['pp', (x, dc, p) => { x.w32(p, 0); x.w32(p + 4, 0); return 1; }],
@@ -518,12 +526,26 @@ export function gdi32MorePart(shared) {
       if (pen.style !== 5) { fillRect(t, l, tp, r, tp + 1, pc); fillRect(t, l, b - 1, r, b, pc); fillRect(t, l, tp, l + 1, b, pc); fillRect(t, r - 1, tp, r, b, pc); }
       t.done(); return 1;
     }],
-    // BITMAP (bmType, bmWidth, bmHeight, bmWidthBytes, bmPlanes, bmBitsPixel, bmBits) for a bitmap;
-    // LOGBRUSH for a brush; LOGPEN for a pen.
+    // BITMAP (bmType, bmWidth, bmHeight, bmWidthBytes, bmPlanes, bmBitsPixel, bmBits) for a bitmap -- a DIB
+    // section's with its own depth and row size, and given room for one (84 bytes), the whole DIBSECTION:
+    // its creation header (the height positive, sizes and resolutions zero), the masks of BI_BITFIELDS,
+    // no section handle or offset (Wine's d3d9 test_getdc); LOGBRUSH for a brush; LOGPEN for a pen.
     GetObjectA: ['pip', (x, h, n, p) => {
       const o = st.gdi.get(h);
       if (!o) return 0;
-      if (o.kind === 'bitmap') { if (!p) return 24; x.write(p, new Uint8Array(Math.min(n, 24))); x.w32(p + 4, o.w); x.w32(p + 8, o.h); x.w32(p + 12, o.w * 4); x.w16(p + 16, 1); x.w16(p + 18, 32); if (n >= 24) x.w32(p + 20, o.dib ? o.dib.bits : 0); return Math.min(n, 24); }
+      if (o.kind === 'bitmap') {
+        const dib = o.dib || o.dib8, bpp = o.dib ? x.r16(o.dib.bmi + 14) : o.dib8 ? 8 : 32, whole = dib && n >= 84;
+        if (!p) return dib ? 84 : 24;
+        x.write(p, new Uint8Array(Math.min(n, whole ? 84 : 24)));
+        x.w32(p + 4, o.w); x.w32(p + 8, o.h); x.w32(p + 12, dib ? ((o.w * bpp + 31) >> 3) & ~3 : o.w * 4); x.w16(p + 16, 1); x.w16(p + 18, bpp);
+        if (n >= 24) x.w32(p + 20, dib ? dib.bits : 0);
+        if (!whole) return Math.min(n, 24);
+        const comp = o.dib ? x.r32(o.dib.bmi + 16) : 0;
+        x.w32(p + 24, 40); x.w32(p + 28, o.w); x.w32(p + 32, o.h); x.w16(p + 36, 1); x.w16(p + 38, bpp); x.w32(p + 40, comp);
+        if (o.dib) { x.w32(p + 56, x.r32(o.dib.bmi + 32)); x.w32(p + 60, x.r32(o.dib.bmi + 36)); }
+        if (comp === 3) for (let i = 0; i < 3; i++) x.w32(p + 64 + 4 * i, x.r32(o.dib.bmi + 40 + 4 * i));
+        return 84;
+      }
       if (o.kind === 'brush') { if (!p) return 12; x.w32(p, 0); x.w32(p + 4, rgb(o.color)); x.w32(p + 8, 0); return 12; }
       if (o.kind === 'pen') { if (!p) return 16; x.w32(p, o.style); x.w32(p + 4, o.width); x.w32(p + 8, 0); x.w32(p + 12, rgb(o.color)); return 16; }
       return 0;

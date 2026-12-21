@@ -342,6 +342,13 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
       if (size >= 104) x.write(mi + 40, wbytes(DISPLAY));
       return 1;
     }],
+    // MONITORINFOEXA's device name as bytes (CHAR[32]).
+    GetMonitorInfoA: ['pp', (x, h, mi) => {
+      const d = desk(), size = x.r32(mi);
+      [0, 0, d.w, d.h, 0, 0, d.w, d.h].forEach((v, i) => x.w32(mi + 4 + 4 * i, v)); x.w32(mi + 36, 1);
+      if (size >= 72) { x.write(mi + 40, new Uint8Array(32)); x.write(mi + 40, new TextEncoder().encode(DISPLAY)); }
+      return 1;
+    }],
     EnumDisplayMonitors: ['pppp', (x, hdc, clip, fn, data) => {
       const d = desk(), r = st.monRect ||= x.win.heapAlloc(16);
       [0, 0, d.w, d.h].forEach((v, i) => x.w32(r + 4 * i, v));
