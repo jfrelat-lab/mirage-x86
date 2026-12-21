@@ -27,6 +27,8 @@
 // IO), as ATA/ATAPI-4 §9.8 lays out and QEMU's hw/ide/atapi.c behaves; tools/atapiprobe.asm compares
 // the two. No DMA: IDENTIFY PACKET does not offer it, and a PACKET asking for it is aborted.
 
+import { markWritten } from './disk.js';
+
 const BSY = 0x80, DRDY = 0x40, DSC = 0x10, DRQ = 0x08, ERR = 0x01;
 const ABRT = 0x04;
 const SECTOR = 512, CDSECTOR = 2048;
@@ -123,7 +125,7 @@ function channel(machine, cfg) {
   const commitWriteBlock = () => {
     const d = drive(), n = ide.bufLen / SECTOR, off = ide.lba * SECTOR;
     if (!d || off + n * SECTOR > d.data.length) { abort(); return; }
-    d.data.set(ide.buf.subarray(0, n * SECTOR), off);
+    d.data.set(ide.buf.subarray(0, n * SECTOR), off); markWritten(d, off, n * SECTOR);
     ide.lba += n; ide.remaining -= n; setAddress(ide.lba - 1);
     if (ide.remaining > 0) { beginWriteBlock(); irq(); } else done();
   };

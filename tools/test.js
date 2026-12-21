@@ -2206,6 +2206,28 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   eq('the absent slave reads status 00h', inb(0x1f7), 0);
   outb(0x1f6, 0xa0);
   eq('...and the master keeps its own status (a slave probe cleared it: "drive not ready")', inb(0x1f7) & 0x40, 0x40); })();
+// What a guest writes on its disks is kept between visits (src/disk-keep.js, the PC world's images): the
+// sectors it wrote, through INT 13h AH=03h/43h or the IDE port alike, laid over the same disk at the next
+// start -- and over no other: a disk the image now makes differently takes none of them.
+await (async () => { let got;
+  try { const K = await import('../src/disk-keep.js');
+    const visit = async (kept, fill = 0) => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc); const cpu = mc.cpu;
+      const hd = new Uint8Array(2 * 16 * 63 * 512).fill(fill), fd = new Uint8Array(1474560);
+      mc.disk.attach(0x80, hd, { cyl: 2, heads: 16, spt: 63, type: 3 }); mc.disk.attach(0x00, fd);
+      const disks = await Promise.all([...mc.disk.drives].map(async ([drive, d]) => ({ drive, data: d.data, written: d.written, id: await K.diskId(d.data) })));
+      return { mc, cpu, hd, fd, disks, r: K.applyDelta(disks, kept) }; };
+    const a = await visit(null), outb = (p, v) => a.mc.portWrite[p](p, 1, v);
+    outb(0x1f2, 1); outb(0x1f3, 9); outb(0x1f6, 0xe0); outb(0x1f7, 0x30);                // IDE: WRITE 1 sector at LBA 9
+    for (let k = 0; k < 256; k++) a.mc.portWrite[0x1f0](0x1f0, 2, 0xa55a);
+    a.mc.mem.w8(0x2000, 0x42); a.cpu.setSeg(ES, 0); a.cpu.bx = 0x2000; a.cpu.ax = 0x0301; a.cpu.cx = 0x0002; a.cpu.dx = 0x0000;
+    a.mc.intHandlers[0x13](a.cpu, a.mc);                                                  // INT 13h: write A:'s sector 2 (LBA 1)
+    const delta = K.diskDelta(a.disks), b = await visit(delta), c = await visit(delta, 1);
+    got = [[...a.mc.disk.drives.get(0x80).written].join(), [...a.mc.disk.drives.get(0).written].join(),
+      b.r.applied.map((x) => `${x.drive}:${x.sectors}`).join(), b.hd[9 * 512], b.fd[512], [...b.mc.disk.drives.get(0x80).written].join(),
+      c.r.refused.join(), c.hd[9 * 512], K.applyDelta(b.disks, new Uint8Array(12)).applied.length].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('disk-keep: the sectors a guest wrote (IDE, INT 13h) laid over the same disks at the next visit, not over another', got,
+    '9 | 1 | 128:1,0:1 | 90 | 66 | 9 | 128 | 1 | 0'); })();
 // A BIOS geometry ATA cannot express (Windows 2000's v86 image is partitioned with 128 heads): the
 // drive reports and translates 16 heads, 63 sectors, as QEMU's and a real drive do. atapi.sys
 // addresses by CHS with the heads IDENTIFY gives; with 128 it wrote head 72 as A0h|48h (the LBA bit),

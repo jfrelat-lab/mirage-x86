@@ -38,6 +38,16 @@ const DPT_SEG = 0xf000, DPT_OFF = 0xefc7;
 const FDPT_SEG = 0xf000, FDPT_OFF = 0x3f00;   // the two Fixed Disk Parameter Tables (INT 41h / 46h)
 const DPT = [0xaf, 0x02, 0x25, 0x02, 18, 0x1b, 0xff, 0x6c, 0xf6, 0x0f, 0x08];
 
+/**
+ * A guest's write to a drive: its sectors noted in `written` (src/disk-keep.js keeps them between visits,
+ * the PC world's images), and `writes` counted, which tells a saver something changed.
+ */
+export function markWritten(d, off, len) {
+  if (!d.written) return;
+  for (let s = Math.floor(off / SECTOR), e = Math.ceil((off + len) / SECTOR); s < e; s++) d.written.add(s);
+  d.writes = (d.writes || 0) + 1;
+}
+
 export function installDisk(machine) {
   const mem = machine.mem, cpu = machine.cpu;
   for (let i = 0; i < DPT.length; i++) mem.w8((DPT_SEG << 4) + DPT_OFF + i, DPT[i]);
@@ -55,7 +65,7 @@ export function installDisk(machine) {
     attach(drive, data, geom) {
       const g = geom || GEOMETRY.get(data.length);
       if (!g) throw new Error(`no standard geometry for a ${data.length}-byte image — pass one explicitly`);
-      disk.drives.set(drive & 0xff, { data, geom: g });
+      disk.drives.set(drive & 0xff, { data, geom: g, written: new Set(), writes: 0 });
       // A hard disk's parameters also live in the Fixed Disk Parameter Table that INT 41h (drive 80h)
       // and INT 46h (81h) point at (RBIL #03196): cylinders, heads, precompensation, control, landing
       // zone, sectors per track. Linux reads it in its setup code; without it, "hd0: C/H/S=207/0/0
@@ -179,7 +189,7 @@ export function installDisk(machine) {
         if (off < 0 || off + count * SECTOR > d.data.length) { c.al = 0; fail(0x04); return; }  // sector not found
         const lin = (c.seg[ES] << 4) + (c.bx & 0xffff);
         if (ah === 0x02) mem.blit(lin, d.data.subarray(off, off + count * SECTOR));
-        else if (ah === 0x03) for (let i = 0; i < count * SECTOR; i++) d.data[off + i] = mem.r8(lin + i);
+        else if (ah === 0x03) { for (let i = 0; i < count * SECTOR; i++) d.data[off + i] = mem.r8(lin + i); markWritten(d, off, count * SECTOR); }
         c.al = count; ok(); return;                             // AH=04 verify: geometry check only
       }
       case 0x08: {                                              // get drive parameters
@@ -236,7 +246,7 @@ export function installDisk(machine) {
         if (lba * SECTOR + count * SECTOR > d.data.length) { mem.w16(pkt + 2, 0); fail(0x04); return; }   // sector not found
         const off = lba * SECTOR;
         if (ah === 0x42) mem.blit(buf, d.data.subarray(off, off + count * SECTOR));
-        else if (ah === 0x43) for (let i = 0; i < count * SECTOR; i++) d.data[off + i] = mem.r8(buf + i);
+        else if (ah === 0x43) { for (let i = 0; i < count * SECTOR; i++) d.data[off + i] = mem.r8(buf + i); markWritten(d, off, count * SECTOR); }
         ok(); return;                                           // the packet's count stays: all of it moved
       }
       case 0x48: {                                              // get drive parameters (result buffer at DS:SI)

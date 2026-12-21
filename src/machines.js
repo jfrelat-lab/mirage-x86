@@ -243,6 +243,32 @@ const TICK_MS = 1000 / 18.2065;
 async function pc() {
   const list = (await examples()).filter((e) => e.kind === 'boot').sort((a, b) => (b.year || 0) - (a.year || 0));   // newest first, as the home page
   // `given`: an OASIS image's system, its boot disk's bytes and its second disk (D:) made from its layers (runOasis).
+  /*
+   * What an OASIS image's guest writes on its disks, kept in this browser between visits (src/disk-keep.js):
+   * the sectors it wrote, saved every few seconds and when the page is hidden, under the image's "home:" key
+   * -- the OASIS page lists it under YOUR FILES and forgets it -- and laid over the same disks at the next start.
+   */
+  const keepDisks = async (mc, { key, store }) => {
+    const K = await import('./disk-keep.js'), at = (dr) => (dr < 0x80 ? 'A:' : `hard disk ${dr - 0x7f}`);
+    const disks = await Promise.all([...mc.disk.drives].map(async ([drive, d]) => ({ drive, data: d.data, written: d.written, id: await K.diskId(d.data) })));
+    const r = K.applyDelta(disks, await store.get(key));
+    for (const a of r.applied) log(`${at(a.drive)}: ${a.sectors} sectors written at an earlier visit, kept in this browser (the OASIS page forgets them)`);
+    for (const dr of r.refused) log(`${at(dr)}: no longer the disk the kept sectors were written on -- started as the image has it`);
+    const writes = () => [...mc.disk.drives.values()].reduce((n, d) => n + (d.writes || 0), 0);
+    let last = writes(), told = r.applied.length > 0;
+    const save = async () => {
+      if (!window.mirage || window.mirage.mc !== mc) { clearInterval(timer); document.removeEventListener('visibilitychange', hidden); return; }
+      const now = writes(); if (now === last) return; last = now;
+      const delta = K.diskDelta(disks);
+      if (!delta) return;
+      if (delta.length > (64 << 20)) { log('the sectors written are over 64 MB: not kept'); return; }
+      if (!told) { told = true; log('what the machine writes on its disks is kept in this browser (the OASIS page forgets it)'); }
+      await store.put(key, delta);
+    };
+    const hidden = () => { if (document.hidden) save(); };
+    const timer = setInterval(save, 5000);
+    document.addEventListener('visibilitychange', hidden);
+  };
   const boot = async (e, given = null) => {
     if (session) { go({ m: 'pc', run: e.id }); return; }
     over.hidden = true;
@@ -281,10 +307,13 @@ async function pc() {
     // A kernel is booted as a boot loader does (boot.js bootKernel), with no disk of its own: the image's disk is then
     // the first hard disk (Linux's sda), as after a CD.
     const kind = given ? given.kind : 'disk', diskless = kind === 'cd' || kind === 'kernel';
+    let first = null;
     if (kind === 'cd') bootCD(mc, raw);
     else if (kind === 'kernel') bootKernel(mc, raw, { cmdline: given.cmdline, initrd: given.initrd });
-    else { const { bytes, drive } = attachImage(mc, raw); bootSector(mc, bytes, { drive }); }
+    else first = attachImage(mc, raw);
     if (given && given.d) mc.disk.attach(diskless ? 0x80 : 0x81, given.d.bytes, { ...given.d.geom, type: 3 });
+    if (given && given.keep) await keepDisks(mc, given.keep);           // before the boot sector is read
+    if (first) bootSector(mc, first.bytes, { drive: first.drive });
     new Keyboard(mc).attach(window);
     let paused = false, lastTick = performance.now(), last = performance.now(), c0 = 0;
     session = { audio, turbo: !!clock, pause: (on) => { paused = on; } };
@@ -373,7 +402,7 @@ async function pc() {
         log(`D: ${tree.nodes.size - 1} paths, a ${d.bytes.length >> 20} MiB FAT16 disk`);
       }
       const m = img.machine || {};
-      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64, pci: m.pci, acpi: m.acpi, clock: m.clock }, { raw, d, kind: kind === 'cd' || kind === 'kernel' ? kind : 'disk', cmdline: b.cmdline || '', initrd, type: entryLines(img.entry), keys: await entryKeys(img.entry, read) });
+      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64, pci: m.pci, acpi: m.acpi, clock: m.clock }, { raw, d, kind: kind === 'cd' || kind === 'kernel' ? kind : 'disk', cmdline: b.cmdline || '', initrd, type: entryLines(img.entry), keys: await entryKeys(img.entry, read), keep: { key: `home:${name}`, store: io.cache } });
     } catch (err) { log(String(err.message || err)); setState('failed', 'err'); status.textContent = String(err.message || err); }
   };
   shelf('Boot images', [...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runOasis(m.name) })),
