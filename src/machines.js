@@ -339,7 +339,7 @@ async function pc() {
   const runOasis = async (name) => {
     if (session) { go({ m: 'pc', run: name }); return; }
     over.hidden = true; setState('building', ''); showLog();
-    const [{ imagePath, imageFrom }, { buildTree, gunzip }, { webIO }, { fatDiskOfTree, fatInstallTree }] = await Promise.all([import('./oasis-components.js'),
+    const [{ imagePath, imageFrom }, { buildTree, bootFile }, { webIO }, { fatDiskOfTree, fatInstallTree }] = await Promise.all([import('./oasis-components.js'),
       import('./oasis-layers.js'), import('./oasis-web.js'), import('./fatfs.js')]);
     const manifest = async (n) => { const r = await fetch('oasis/images/' + imagePath(n)); if (!r.ok) throw new Error(`${n}: no such image`); return r.json(); };
     try {
@@ -347,12 +347,10 @@ async function pc() {
       const b = img.boot || {}, kind = ['hdd', 'floppy', 'cd', 'kernel'].find((k) => b[k]), src = kind && b[kind];
       if (!src) throw new Error(`${name}: nothing to boot ("boot": hdd, floppy, cd or kernel)`);
       // A publisher's URL through the relay (and kept in the browser), or a file of this site's, whole (fetch-whole.js)
-      const bytesOf = async (u) => {
-        const r = /^https?:\/\//.test(u) ? await io.fetchBytes(u) : new Uint8Array(await (await fetchWhole(u)).arrayBuffer());
-        return /\.gz$/i.test(u) ? gunzip(r) : r;
-      };
-      let raw = await bytesOf(src);
-      const initrd = kind === 'kernel' && b.initrd ? await bytesOf(b.initrd) : null;
+      // each checked against its `integrity` (boot.integrity, boot.initrdIntegrity) when the manifest gives one
+      const read = async (u) => (/^https?:\/\//.test(u) ? io.fetchBytes(u) : new Uint8Array(await (await fetchWhole(u)).arrayBuffer()));
+      let raw = await bootFile(src, b.integrity, read);
+      const initrd = kind === 'kernel' && b.initrd ? await bootFile(b.initrd, b.initrdIntegrity, read) : null;
       // A layer's `drive`: "C" installs its files on the system's own disk (fatfs.js fatInstall: beside the system's,
       // none overwritten); the others, D: as before.
       const onC = (l) => String(l.drive || '').toUpperCase() === 'C', cLayers = (img.layers || []).filter(onC), dLayers = (img.layers || []).filter((l) => !onC(l));

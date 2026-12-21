@@ -101,6 +101,14 @@ export async function checkIntegrity(bytes, l, what) {
   if (btoa(bin) !== m[2]) throw new Error(`oasis: ${what} is not what the manifest says (its ${m[1]} differs)`);
 }
 
+/** A pc image's boot file (its `boot`'s hdd, floppy, cd, kernel or initrd), read by `read`, checked against
+ *  `integrity` as published (before a .gz is gunzipped), then whole. */
+export async function bootFile(u, integrity, read) {
+  const r = await read(u);
+  await checkIntegrity(r, { integrity }, u);
+  return /\.gz$/i.test(u) ? gunzip(r) : r;
+}
+
 /** A tar archive of `entries` (as tarEntries gives them): how a run layer's result is cached. */
 export function tarWrite(entries) {
   const parts = [];
