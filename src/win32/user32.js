@@ -512,7 +512,9 @@ export function user32Part(shared) {
     // 104, dmPelsWidth 108, dmPelsHeight 112, dmDisplayFrequency 120 (its size, 156, at 36).
     EnumDisplaySettingsA: ['pup', (x, dev, i, dm) => {
       const modes = [[640, 480], [800, 600], [1024, 768]].flatMap(([w, h]) => [8, 16, 32].map((b) => [w, h, b]));
-      const m = i === 0xffffffff || i === 0xfffffffe ? [st.w, st.h, 32] : modes[i];
+      // ENUM_CURRENT_SETTINGS (-1): the mode now; ENUM_REGISTRY_SETTINGS (-2): the desktop's, which a
+      // ChangeDisplaySettings(NULL) puts back -- not the last a program set (Wine's d3d9 test_get_display_mode).
+      const m = i === 0xffffffff ? [st.w, st.h, 32] : i === 0xfffffffe ? [st.desk.w, st.desk.h, 32] : modes[i];
       if (!m) return 0;
       x.w16(dm + 36, 156); x.w32(dm + 104, m[2]); x.w32(dm + 108, m[0]); x.w32(dm + 112, m[1]); x.w32(dm + 120, 60); x.w32(dm + 40, 0x1c0000);
       return 1;
