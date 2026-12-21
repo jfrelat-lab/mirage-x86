@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { dirname, join } from 'path';
 import { translateCom, Refused } from './x86c.mjs';
-import { mirageMachine, beamOf, oracleSnapshot, oracleValues } from './oracle.mjs';
+import { mirageMachine, beamOf, oracleSnapshot, oracleValues, oracleProfile } from './oracle.mjs';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(HERE, '..', '..');
@@ -108,14 +108,56 @@ export function volatileValues(name, path, addrs) {
 }
 
 /** Translate and write the C (and rc.h) to tools/recomp/out (git-ignored: it embeds the intro). */
+/**
+ * A CALL or JMP through a register or memory (paleozoa's call [si], soullost's call ax): its targets are
+ * the ones MIRAGE was seen to take (oracle.mjs oracleProfile, its `ind`, kept in out/<name>.ind.json), and
+ * the program is translated with the function model (x86c.mjs translateProgram), each target a C
+ * function; a target not seen stops the C (exit 6). The profile's other half, the code that ran, does
+ * not restrict an intro's translation: only what it reaches is decoded, as without a profile.
+ */
+const INDIRECT = /through a register or memory|the register's value there is not one constant|a call through memory needs the function model/;
+const indFile = (name) => join(OUT, `${name}.ind.json`);
+// Profiled as the oracle runs it: with the ticks and keys delivered where the C takes them (irq), once the
+// translation has said where that is.
+function indirectProfile(name, path, irq = null, keys = null) {
+  const tag = JSON.stringify({ irq, keys });
+  if (existsSync(indFile(name))) { const c = JSON.parse(readFileSync(indFile(name), 'utf8')); if (c.tag === tag) return c.ind; }
+  const p = oracleProfile(path, { limit: +(process.env.RC_PROFILE || 60e6), irq, keys });
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(indFile(name), JSON.stringify({ tag, ind: p.ind }));
+  return p.ind;
+}
+const asProfile = (ind) => ind && { ips: null, ind: new Map(Object.entries(ind).map(([k, v]) => [+k, v])) };
+
 export function translate(name, prep, { count = true, structured = true, volatile = loadVolatile(name), tag = '', allCalls = false } = {}) {
+  if (!prep.ind) {
+    try { return translateOnce(name, prep, { count, structured, volatile, tag, allCalls }); } catch (e) {
+      if (!(e instanceof Refused) || !INDIRECT.test(e.message)) throw e;
+      prep.ind = indirectProfile(name, prep.path);
+      prep.indirectRefused = e.message;
+    }
+  }
+  {
+    for (let round = 0; ; round++) {
+      const r = translateOnce(name, prep, { count, structured, volatile, tag, allCalls: true });
+      if (!r.tr.irq) return r;
+      const ind = indirectProfile(name, prep.path, r.tr.irq, prep.keys?.length ? prep.keys : null);
+      if (JSON.stringify(ind) === JSON.stringify(prep.ind)) return r;
+      if (round > 4) throw new Refused('the indirect targets do not settle with the deliveries');
+      prep.ind = ind;
+    }
+  }
+}
+
+function translateOnce(name, prep, { count = true, structured = true, volatile = loadVolatile(name), tag = '', allCalls = false } = {}) {
   const t0 = performance.now();
+  const profile = asProfile(prep.ind);
   let tr;
   // From the program's entry; or, when that is refused (a packed or self-relocating intro), from a
   // snapshot of MIRAGE's machine just before the first frame point (oracle.mjs oracleSnapshot).
   if (!prep.snapshot && existsSync(snapFlag(name))) { prep.entryRefused = readFileSync(snapFlag(name), 'utf8'); prep.snapshot = oracleSnapshot(prep.path, { settle: settleOf(name) }); }
   if (!prep.snapshot) {
-    try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform, allCalls }); } catch (e) {
+    try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform, allCalls, profile }); } catch (e) {
       if (!(e instanceof Refused) || process.env.RC_NOSNAP) throw e;
       prep.entryRefused = e.message;
       prep.snapshot = oracleSnapshot(prep.path);
@@ -146,14 +188,17 @@ export function translate(name, prep, { count = true, structured = true, volatil
       throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v !== 0x1c ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ' with its own INT 8, or outside its code segment'}): not delivered to recompiled code`);
     }
     if (sn.mode !== 0x13 || sn.planar) throw new Refused(`snapshot in video mode ${sn.mode.toString(16)}h${sn.planar ? ' (planar)' : ''}: only mode 13h is modelled`);
+    // The beam as the snapshot's CRTC makes it: a program that tweaks the mode (freality's 525 lines)
+    // has another frame than the BIOS's mode 13h.
+    const platform = sn.beam ? { ...prep.platform, beam: sn.beam } : prep.platform;
     let volValues = existsSync(valFile(name)) ? JSON.parse(readFileSync(valFile(name), 'utf8')) : null;
     for (;;) {
-      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform: prep.platform, allCalls, snapshot: sn, irq, kbd: irq?.key != null, keys: prep.keys ?? [], volValues }); break; } catch (e) {
+      try { tr = translateCom(prep.com, state, { count, structured, name, volatile, platform, allCalls, profile, snapshot: sn, irq, kbd: irq?.key != null, keys: prep.keys ?? [], volValues }); break; } catch (e) {
         // Irreducible from the snapshot (taken inside a routine a loop's body calls): a settled one instead.
         if (e instanceof Refused && /irreducible control flow/.test(e.message) && !settleOf(name)) {
           writeFileSync(settleFile(name), '3000000');
           prep.snapshot = oracleSnapshot(prep.path, { settle: 3e6 });
-          return translate(name, prep, { count, structured, volatile, tag, allCalls });
+          return translateOnce(name, prep, { count, structured, volatile, tag, allCalls });
         }
         const need = e instanceof Refused && /the values of the code at ([0-9a-f]{4})(\+\d)? are needed/.exec(e.message);
         const key = need ? `${parseInt(need[1], 16)}${need[2] ?? ''}` : null;

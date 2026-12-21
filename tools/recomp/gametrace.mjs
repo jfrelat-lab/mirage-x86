@@ -8,9 +8,13 @@ import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { HERE, loadKeys } from './common.mjs';
-import { GAMES, prepareGame, buildGameNative } from './game.mjs';
+import { GAMES, prepareGame, buildGameNative, oracleIrq } from './game.mjs';
 import { mirageMachine, delivery } from './oracle.mjs';
 
+// MIRAGE as the oracle runs it (oracle.mjs childEnv): one instruction a block, so the count at an
+// instruction inside a block is its own (a port read's PIT count), and no real-mode chaining.
+process.env.MIRAGE_MAXOPS ??= '1';
+process.env.MIRAGE_NOREALCHAIN ??= '1';
 const args = process.argv.slice(2);
 const [name, fromArg, toArg] = args.filter((a) => !a.startsWith('--'));
 const from = +fromArg, to = +toArg;
@@ -26,7 +30,7 @@ console.log(`C: ${C.size} block heads between ${from} and ${to}`);
 const m = await mirageMachine(prep.path, { game: { dir: prep.game.dir, video: prep.game.video } });
 const { mc, cpu, dos } = m, heads = new Set(b.tr.blockIps), irq = prep.irq;
 const hex = (v) => (v & 0xffff).toString(16);
-delivery(m, irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null, key: irq.key !== null }, prep.keys ?? []);
+delivery(m, oracleIrq(irq), prep.keys ?? []);
 const cs = cpu.seg[1];
 m.runTo(from);
 const M = new Map();

@@ -11,6 +11,10 @@ import { prepare, translate, loadKeys } from './common.mjs';
 import { buildNative } from './native.mjs';
 import { IDLE_KEY } from './native.mjs';
 
+// MIRAGE as the oracle runs it (oracle.mjs childEnv): one instruction a block, so the count at an
+// instruction inside a block is its own (a port read's PIT count), and no real-mode chaining.
+process.env.MIRAGE_MAXOPS ??= '1';
+process.env.MIRAGE_NOREALCHAIN ??= '1';
 const [name, fromArg, toArg] = process.argv.slice(2);
 const from = +fromArg, to = +toArg;
 const prep = await prepare(name);

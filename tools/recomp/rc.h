@@ -27,8 +27,12 @@ typedef struct { int ax, bx, cx, dx, si, di, bp, es, ds, flags; } rc_regs;
 #ifdef RC_TRACE_ON
 extern double rc_trFrom, rc_trTo;
 #define RC_TRACE(IP) if (ic >= rc_trFrom && ic < rc_trTo) printf("T %.0f %x %x %x %x %x %x %x %x %x %x\n", ic, IP, ax, cx, dx, bx, sp, bp, si, di, (fC|fP<<2|fA<<4|fZ<<6|fS<<7|fO<<11));
+/* A function's register it never reads (x86c.mjs handOver) starts at 0; traced, it starts as its caller
+   left it, so the trace shows MIRAGE's value there. */
+#define RC_UNREAD(v) (v)
 #else
 #define RC_TRACE(IP)
+#define RC_UNREAD(v) 0
 #endif
 int rc_main(void);
 extern double rc_ic;           /* the instruction count at the last port read or frame point */
@@ -65,6 +69,11 @@ double rc_seconds(void);
 #define RC_ENTRY
 #endif
 
+/* A 32-bit address (67h) in real mode: up to FFFFh; past it the C stops rather than guess. */
+static int rc_a32(unsigned a, int ip) {
+  if (a > 0xffff) { printf("%04x: a 32-bit address %08x past the segment's 64 KB\n", ip, a); exit(5); }
+  return (int)a;
+}
 #define RW(a) (*(unsigned short *)(MEM + (a)))
 #define RS(a) (*(short *)(MEM + (a)))
 #define RF(a) (*(float *)(MEM + (a)))
@@ -240,6 +249,9 @@ static void rc_outp(int p, int v) {
   /* ICW1; a non-specific EOI (the highest in service: IRQ0, else IRQ1), or a specific one */
   else if (p == 0x20) { if (v & 0x10) rc_isr0 = rc_isr1 = rc_imr = 0; else if (!(v & 0x08) && ((v >> 5) & 7) == 1) { if (rc_isr0) rc_isr0 = 0; else rc_isr1 = 0; } else if ((v & 0xe7) == 0x60) rc_isr0 = 0; else if ((v & 0xe7) == 0x61) rc_isr1 = 0; }
   else if (p == 0x21) rc_imr = v & 0xff;
+  /* Timer 0 is modelled here (rc_pitw) and so is the BIOS's clock it drives: PRISM's own PIT (its env
+     ports, pit.js) is not told, since it sets 0040:006C from its host clock at a latch command. */
+  if (p == 0x40 || (p == 0x43 && ((v >> 6) & 3) == 0)) return;
   rc_out(p, v);
 }
 #endif
@@ -331,6 +343,26 @@ static int rc_video10(rc_regs *r) {
       return 0;
     }
     return 0x1000 | r->ax;
+  }
+  if (ah == 0x0e && (mode == 4 || mode == 5)) {
+    /* The teletype in modes 4 and 5 (src/bios.js teletype, drawGlyphCGA, scrollGfxCGA): BL the colour,
+       40 columns, 25 rows, the cursor in the BIOS data area; the last row scrolls the bitmap up a text row. */
+    int col = MEM[0x450], row = MEM[0x451], y, b;
+    if (al == 0x0d) col = 0;
+    else if (al == 0x0a) row++;
+    else if (al == 0x08) { if (col > 0) col--; }
+    else if (al == 0x07) { }
+    else if (al == 0x09) col = (col + 8) & ~7;
+    else { rc_glyphCGA(al, col, row, r->bx & 0xff); col++; }
+    if (col >= 40) { col = 0; row++; }
+    if (row >= 25) {
+      for (y = 0; y < 192; y++) for (b = 0; b < 80; b++)
+        MEM[0xb8000 + ((y & 1) ? 0x2000 : 0) + (y >> 1) * 80 + b] = MEM[0xb8000 + (((y + 8) & 1) ? 0x2000 : 0) + ((y + 8) >> 1) * 80 + b];
+      for (y = 192; y < 200; y++) memset(MEM + 0xb8000 + ((y & 1) ? 0x2000 : 0) + (y >> 1) * 80, 0, 80);
+      row = 24;
+    }
+    MEM[0x450] = col; MEM[0x451] = row;
+    return 0;
   }
   if (ah == 0x0b) {
     int bh = (r->bx >> 8) & 0xff, bl = r->bx & 0xff, cga4 = mode == 4 || mode == 5;
@@ -506,6 +538,10 @@ static int rc_bios(int n, rc_regs *r) {
     return 0x1000 | r->ax;
   }
   if (n == 0x12) { r->ax = RW(0x413); return 0; }   /* memory size, from the BIOS data area */
+  if (n == 0x11) { r->ax = RW(0x410); return 0; }   /* the equipment word, from the BIOS data area */
+  if (n == 0x1a && ah == 0x00) {                     /* the BIOS's tick count (src/rtc.js): CX:DX, AL 0, CF clear */
+    r->cx = RW(0x46e); r->dx = RW(0x46c); r->ax &= 0xff00; r->flags &= ~1; return 0;
+  }
   if (n == 0x13) {
     /* The disk BIOS with no drive attached, as MIRAGE runs a game (src/disk.js): A:'s reset succeeds,
        anything else that needs a medium (a read, a write, a verify) fails with 80h, not ready. */

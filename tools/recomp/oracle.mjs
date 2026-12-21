@@ -342,7 +342,7 @@ async function snapshotMain(path, at, limit) {
     pit: { mode: mc._pitMode, access: mc._pitAccess, ticks: mc._pitTicks, load: mc._pitLoad, readHi: mc._pitReadHi ? 1 : 0, hiNext: mc._pitHiNext ? 1 : 0, lo: mc._pitLo,
       next: mc.nextTimerCycle, reload: mc.pitReload },
     pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
-    dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar,
+    dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar, beam: beamOf(mc),
     atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
     mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
   };

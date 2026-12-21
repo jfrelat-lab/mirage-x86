@@ -67,7 +67,7 @@ const refuse = (ip, what) => { throw new Refused(`${hex(ip)}: ${what}`); };
  * reading guest memory; any other volatile byte (an opcode, a ModRM, a displacement, a branch
  * offset) is refused.
  */
-function decode(m, ip0, vol) {
+function decode(m, ip0, vol, opts = {}) {
   let ip = ip0;
   const fixed = () => { if (vol && vol.has(ip & 0xffff)) refuse(ip0, `self-modifying code: the byte at ${hex(ip & 0xffff)} is rewritten and is not an immediate`); };
   const b8 = () => { fixed(); return m[ip++ & 0xffff]; };
@@ -80,7 +80,7 @@ function decode(m, ip0, vol) {
   const i8 = () => { const a = ip & 0xffff; if (isVol(a, 1)) { ip++; volBytes.push(a); return `MEM[csb+${a}]`; } return b8(); };
   const si8 = () => { const a = ip & 0xffff; if (isVol(a, 1)) { ip++; volBytes.push(a); return `(((MEM[csb+${a}]<<24)>>24)&0xffff)`; } return s8() & 0xffff; };
   const i16 = () => { const a = ip & 0xffff; if (isVol(a, 2)) { ip += 2; volBytes.push(a, (a + 1) & 0xffff); return `RW(csb+${a})`; } return w16(); };
-  let seg = null, rep = null, o32 = false, volOp = false;
+  let seg = null, rep = null, o32 = false, a32 = false, volOp = false;
   let op;
   for (;;) {
     // A short Jcc whose OPCODE the program rewrites (qblove's handler turns a JNC into a JC when its
@@ -92,17 +92,18 @@ function decode(m, ip0, vol) {
     if (op === 0x64 || op === 0x65) { seg = op - 0x60; continue; }
     if (op === 0xf3 || op === 0xf2) { rep = op; continue; }
     if (op === 0x66) { o32 = true; continue; }
-    if (op === 0x67) refuse(ip0, '32-bit address size prefix');
+    if (op === 0x67) { a32 = true; continue; }
     if (op === 0xf0) refuse(ip0, 'LOCK');
     break;
   }
-  const I = { ip: ip0, op, seg, rep, o32, volOp, volBytes };
+  const I = { ip: ip0, op, seg, rep, o32, a32, volOp, volBytes };
   I.w16 = () => w16();
   // A volatile 32-bit immediate (qblove's handler counts in a PUSH DWORD) is read from the code each time.
   const i32 = () => { const a = ip & 0xffff; if (isVol(a, 2) || isVol(a + 2, 2)) { ip += 4; volBytes.push(a, (a + 1) & 0xffff, (a + 2) & 0xffff, (a + 3) & 0xffff); return `((unsigned)RL(csb+${a}))`; } return (w16() | (w16() << 16)) >>> 0; };
   I.i32 = i32;
   // ModRM, 16-bit addressing: the effective address as a C expression and its default segment.
   const modrm = () => {
+    if (a32) return modrm32();
     const x = b8(), mod = x >> 6, reg = (x >> 3) & 7, rm = x & 7;
     if (mod === 3) return { reg, rm, isReg: true };
     const BASE = ['bx+si', 'bx+di', 'bp+si', 'bp+di', 'si', 'di', 'bp', 'bx'];
@@ -115,6 +116,29 @@ function decode(m, ip0, vol) {
     // The same address plus k (the high word of a far pointer, the next byte): wraps in the segment.
     const plus = (k) => (ea === null ? `${(disp + k) & 0xffff}` : `((${ea}${disp + k < 0 ? '-' : '+'}${Math.abs(disp + k)})&0xffff)`);
     return { reg, rm, isReg: false, seg: s, ea: e, plus, text: `[${SREG[s]}:${ea ?? ''}${disp ? (disp < 0 ? '-' : '+') + Math.abs(disp).toString(16) : ''}]` };
+  };
+  // ModRM, 32-bit addressing (67h, the sizecoder's [esp] where 16-bit code has no [sp]): base, index
+  // times scale and displacement over the 32-bit registers (the upper halves the 66h subset keeps; ESP's
+  // is the entry's, constant, since its 32-bit writes are refused). Real mode allows an offset up to
+  // FFFFh: past it the C stops (rc_a32, exit 5) rather than guess. SS by default with ESP or EBP as base.
+  const modrm32 = () => {
+    I.usedModrm = true;
+    const x = b8(), mod = x >> 6, reg = (x >> 3) & 7, rm = x & 7;
+    if (mod === 3) return { reg, rm, isReg: true };
+    const E = (r) => (r === 4 ? `(${((opts.espHi ?? 0) << 16) >>> 0}u|(unsigned)sp)` : R32(r).get), EN = (r) => `e${R16[r]}`;
+    let base = null, index = null, scale = 0, disp = 0;
+    if (rm === 4) {
+      const sib = b8(); scale = sib >> 6; index = (sib >> 3) & 7; base = sib & 7;
+      if (index === 4) index = null;
+      if (base === 5 && mod === 0) { base = null; disp = (w16() | (w16() << 16)) | 0; }
+    } else if (rm === 5 && mod === 0) disp = (w16() | (w16() << 16)) | 0;
+    else base = rm;
+    if (mod === 1) disp = s8(); else if (mod === 2) disp = (w16() | (w16() << 16)) | 0;
+    const dseg = base === 4 || base === 5 ? 2 : 3, s = seg ?? dseg;
+    const terms = [...(base !== null ? [E(base)] : []), ...(index !== null ? [scale ? `(${E(index)}<<${scale})` : E(index)] : [])];
+    const sum = (k) => `rc_a32(${[...terms, `${(disp + k) >>> 0}u`].join('+')},${ip0})`;
+    const txt = [...(base !== null ? [EN(base)] : []), ...(index !== null ? [`${EN(index)}*${1 << scale}`] : [])].join('+');
+    return { reg, rm, isReg: false, seg: s, ea: sum(0), plus: sum, text: `[${SREG[s]}:${txt}${disp ? (disp < 0 ? '-' : '+') + Math.abs(disp).toString(16) : ''}]` };
   };
   return { I, end: () => ip, b8, s8, w16, i8, si8, i16, i32: I.i32, modrm };
 }
@@ -203,40 +227,42 @@ function shift(ip, kind, w, d, count, live, optimistic = false) {
   const sx = w === 8 ? 't0<<24>>24' : 't0<<16>>16';
   // The body for a count in t3 (1..31), leaving the result in t2 and the live flags set; `n` is the
   // count when it is a constant.
+  // OF past a count of 1 is undefined in Intel's manual; MIRAGE (src/cpu.js) clears it for the shifts
+  // and ROL/ROR, and computes RCL/RCR's the same way at every count: the C does as MIRAGE does.
   const body = (n) => {
     let c = '', def = 0, undef = 0;
     const N = n ?? 't3';
+    const of1 = (f) => (n === undefined ? `fO=(t3==1)?(${f}):0;` : n === 1 ? `fO=${f};` : 'fO=0;');
     if (kind === 0 || kind === 1) {
       c += n !== undefined ? `t1=${n & top};` : `t1=t3&${top};`;
       c += `t2=${kind === 0 ? `((t0<<t1)|(t0>>(${w}-t1)))&${M}` : `((t0>>t1)|(t0<<(${w}-t1)))&${M}`};`;
       if (live & CF) c += kind === 0 ? 'fC=t2&1;' : `fC=t2>>${top};`;
-      if (live & OF) c += kind === 0 ? `fO=(t2>>${top})^(t2&1);` : `fO=((t2>>${top})^(t2>>${top - 1}))&1;`;
+      if (live & OF) c += of1(kind === 0 ? `(t2>>${top})^(t2&1)` : `((t2>>${top})^(t2>>${top - 1}))&1`);
       def = CF | OF; undef = 0;
-      if (n !== 1) { def = CF; undef = OF; }
     } else if (kind === 2 || kind === 3) {
       // Through the carry: a (w+1)-bit rotate of CF:value.
       c += n !== undefined ? `t1=${n % (w + 1)};` : `t1=t3%${w + 1};`;
+      if (kind === 3 && (live & OF)) c += `fO=((t0>>${top})^fC)&1;`;   /* RCR: the operand's top bit against CF, before (src/cpu.js rcr) */
       c += `t2=(fC<<${w})|t0;t2=${kind === 2 ? `((t2<<t1)|(t2>>(${w + 1}-t1)))` : `((t2>>t1)|(t2<<(${w + 1}-t1)))`}&${(M << 1) | 1};fC=t2>>${w};t2&=${M};`;
-      if (live & OF) c += kind === 2 ? `fO=(t2>>${top})^fC;` : `fO=((t2>>${top})^(t2>>${top - 1}))&1;`;
+      if (kind === 2 && (live & OF)) c += `fO=(t2>>${top})^fC;`;
       def = CF | OF; undef = 0;
-      if (n !== 1) { def = CF; undef = OF; }
     } else {
       if (kind === 4) {
         c += `t2=(t0<<${N})&${M};`;
         if (live & CF) c += `fC=(t0>>(${w}-${N}))&1;`;
-        if (live & OF) c += `fO=(t2>>${top})^((t0>>(${w}-${N}))&1);`;
+        if (live & OF) c += of1(`(t2>>${top})^((t0>>(${w}-${N}))&1)`);
       } else if (kind === 5) {
         c += `t2=t0>>${N};`;
         if (live & CF) c += `fC=(t0>>(${N}-1))&1;`;
-        if (live & OF) c += `fO=t0>>${top};`;
+        if (live & OF) c += of1(`t0>>${top}`);
       } else {
         c += `t1=${sx};t2=(t1>>${N})&${M};`;
         if (live & CF) c += `fC=(t1>>(${N}-1))&1;`;
         if (live & OF) c += 'fO=0;';
       }
       c += szp('t2', w, live);
-      def = CF | ZF | SF | PF | OF; undef = AF;
-      if (n !== 1) { def &= ~OF; undef |= OF; }
+      // AF: undefined in Intel's manual; MIRAGE keeps it (src/cpu.js setShiftResult), so it passes through.
+      def = CF | ZF | SF | PF | OF; undef = 0;
     }
     return { c, def, undef };
   };
@@ -247,7 +273,7 @@ function shift(ip, kind, w, d, count, live, optimistic = false) {
     if (live & b.undef) refuse(ip, `${name} by CL leaves ${hex(live & b.undef, 3)} undefined for a count above 1, and it is read`);
     let c = `t3=cx&0x1f;if(t3){${d.pre}t0=${d.get};`;
     if (kind >= 4 && (live & CF)) c += `if(t3>=${w}){printf("${hex(ip)}: ${name} by %d: CF undefined\\n",t3);return 5;}`;
-    if (kind >= 4) c += `if(t3>=${w}){t2=${kind === 7 ? `((${sx})>>15)&${M}` : '0'};${szp('t2', w, live)}}else{${b.c}}`;
+    if (kind >= 4) c += `if(t3>=${w}){t2=${kind === 7 ? `((${sx})>>15)&${M}` : '0'};${szp('t2', w, live)}${live & OF ? 'fO=0;' : ''}}else{${b.c}}`;
     else c += b.c;
     c += d.set('t2') + '}';
     const use = kind === 2 || kind === 3 ? CF : 0;
@@ -323,7 +349,14 @@ const de = (ip) => `{printf("${hex(ip)}: divide error\\n");return 5;}`;
  * for the flags live after it and the stack top in force before it.
  */
 function translateInsn(m, ip0, vol, entryFlags, opts = {}) {
-  const { I, end, b8, s8, w16, i8, si8, i16, i32, modrm } = decode(m, ip0, vol);
+  const R = translateInsn1(m, ip0, vol, entryFlags, opts);
+  // 67h on an instruction that has no memory operand to address (a string move, a MOV with an offset,
+  // LOOP and JCXZ on ECX): not modelled.
+  if (R.a32 === 'bad') refuse(ip0, `32-bit address size on ${R.text}`);
+  return R;
+}
+function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
+  const { I, end, b8, s8, w16, i8, si8, i16, i32, modrm } = decode(m, ip0, vol, opts);
   // A short branch whose DISPLACEMENT the program rewrites (qblove's handler retargets a JC): every
   // value MIRAGE saw it take (opts.volValues, tools/recomp/common.mjs volatileValues) is a target, the C
   // branching on the byte it reads; one the profile did not see stops it (exit 4).
@@ -338,6 +371,7 @@ function translateInsn(m, ip0, vol, entryFlags, opts = {}) {
   };
   const op = I.op;
   const R = { ip: ip0, use: 0, def: 0, maybe: 0, undef: 0, fpu: null, text: '', kind: 'op' };
+  if (I.a32) Object.defineProperty(R, 'a32', { get: () => (I.usedModrm ? 'ok' : 'bad') });
   let gen = null;
 
   if (I.o32) return op32(m, ip0, I, end, modrm, R, { b8, s8, i32 });
@@ -629,16 +663,17 @@ function translateInsn(m, ip0, vol, entryFlags, opts = {}) {
       // by that long at the PIT's rate, the timer's ticks then come due; CF clear. Other services: not.
       R.io = true;
       gen = () => ({ c: `if((ax>>8)!=0x86){printf("${hex(ip0)}: int 15h ax=%04x not modelled\\n",ax);return 3;}ic+=((double)cx*65536+dx)*(RC_PITBASE*1.193182/65536);fC=0;`, def: CF });
-    } else if (n === 0x10 || n === 0x12 || n === 0x16 || n === 0x21 || (n === 0x13 && opts.game)) {
+    } else if (n === 0x10 || n === 0x12 || n === 0x16 || n === 0x21 || ((n === 0x13 || n === 0x11 || n === 0x1a) && opts.game)) {
       // Through the platform layer (rc.h rc_bios), every register in and out. INT 16h reports a key
       // in ZF (it sets or keeps it: a use and a definition); INT 10h's flags are not modelled -- an
       // INT that neither uses nor defines them, so a flag read after it comes from before it. INT
       // 21h AH=4Ch is the program's exit; its other services report in CF (src/dos.js ok/err), which
       // goes in and comes back (one that does not touch it leaves it) -- in a game (opts.game), whose
       // files report errors there; an intro's INT 21h passes its flags through. A game's INT 13h (the
-      // disk BIOS, no drive attached) reports in CF too.
+      // disk BIOS, no drive attached) reports in CF too, and so does a game's INT 1Ah (the BIOS's clock:
+      // its tick count, which the ticks delivered to the C move -- biosTick); INT 11h is the equipment word.
       R.io = n === 0x16;
-      const cf = (n === 0x21 || n === 0x13) && !!opts.game;
+      const cf = (n === 0x21 || n === 0x13 || n === 0x1a) && !!opts.game;
       gen = () => ({ c: `${n === 0x21 ? 'if((ax>>8)==0x4c){rc_ic=ic+ICK+1;rc_end();}' : ''}rg.ax=ax;rg.bx=bx;rg.cx=cx;rg.dx=dx;rg.si=si;rg.di=di;rg.bp=bp;rg.es=es;rg.ds=ds;rg.flags=${n === 0x16 ? 'fZ<<6' : cf ? 'fC' : '0'};`
         + `${n === 0x16 ? 'rc_ic=ic+ICK;if(rc_guard(csb))return 4;' : ''}if((t0=rc_bios(0x${n.toString(16)},&rg))){printf("${hex(ip0)}: int ${hex(n, 2)}h ax=%04x not modelled\\n",ax);return 3;}`
         + `ax=rg.ax;bx=rg.bx;cx=rg.cx;dx=rg.dx;si=rg.si;di=rg.di;bp=rg.bp;${n === 0x10 || n === 0x21 ? 'es=rg.es;esb=es<<4;' : ''}${n === 0x16 ? 'fZ=(rg.flags>>6)&1;' : cf ? 'fC=rg.flags&1;' : ''}`,
@@ -932,6 +967,11 @@ function op32(m, ip0, I, end, modrm, R, { b8, s8, i32 }) {
           return { c: c + d.set('u2'), def: OF | SF | ZF | AF | PF };
         };
       } else refuse(ip0, `32-bit FF /${mr.reg}`);
+    } else if (op === 0x8f) {
+      // POP r/m32: the dword at SS:SP (the low word first), SP up by 4, then the destination written.
+      const mr = modrm(); if (mr.reg) refuse(ip0, `32-bit 8F /${mr.reg}`);
+      const d = operand32(mr); R.text = `pop ${d.text}`;
+      gen = () => ({ c: `u0=(unsigned)RW(ssb+sp)|((unsigned)RW(ssb+((sp+2)&0xffff))<<16);sp=(sp+4)&0xffff;${d.pre}${d.set('u0')}` });
     } else if (op === 0xa5 || op === 0xab || op === 0xad) {
       // MOVSD/STOSD/LODSD (a 66h string move in 16-bit addressing: SI/DI step by 4).
       const src = segb(I.seg ?? 3), nm = { 0xa5: 'movsd', 0xab: 'stosd', 0xad: 'lodsd' }[op];
@@ -1176,6 +1216,16 @@ function regConstants(nodes, entry, entryRegs) {
  * of its outermost loop becomes one).
  */
 export function translateCom(com, state, opts = {}) {
+  // THE SHARED x87 (fpuShared): a function of its own or an interrupt handler that uses the x87 shares
+  // it with the rest of the program, as the hardware does -- the stack in F[] with its top in ft (the
+  // dynamic form, fpuDyn), and those and the status and control words as globals of the program
+  // (rc_F, rc_ft, rc_fsw, rc_fcw: cSource), not locals of each unit. Taken when the private form is refused.
+  if (!opts._inner && opts.fpuShared === undefined) {
+    try { return translateCom(com, state, { ...opts, fpuShared: false }); } catch (e) {
+      if (!(e instanceof Refused) || !/the x87 is not handed to it/.test(e.message)) throw e;
+      return translateCom(com, state, { ...opts, fpuShared: true, fpuDyn: true });
+    }
+  }
   if (!opts._inner && opts.allCalls) return translateProgram(com, state, opts);
   // THE FUNCTIONS (opts.funcs): call targets translated as C functions of their own rather than inlined
   // at each call -- a recursive one (HELIUM's triangle subdivision), which inlining cannot end. Found
@@ -1220,6 +1270,7 @@ export function translateCom(com, state, opts = {}) {
   const profile = opts.profile ?? null;
   // 1. Discovery: every node (instruction in a call context) reachable along static edges.
   const decoded = new Map();
+  const iopts = { ...opts, espHi: state.regHi?.[4] ?? 0 };   // ESP's upper half, for a 67h [esp] (decode modrm32)
   const dec = (ip) => {
     if (!decoded.has(ip)) {
       // Code outside the image is memory the program wrote at run time, or a path never taken (an
@@ -1227,9 +1278,9 @@ export function translateCom(com, state, opts = {}) {
       if (ip < imageStart || ip >= imageEnd) decoded.set(ip, { ip, len: 1, kind: 'outside', use: 0, def: 0, maybe: 0, undef: 0, fpu: null, text: 'outside the image' });
       // A program translated from a profile (game.mjs) has the code MIRAGE ran: a path it never took
       // stops the C there (exit 6), and what lies beyond it is not decoded at all.
-      else if (profile && !profile.ips.has(ip)) decoded.set(ip, { ip, len: 1, kind: 'unseen', use: 0, def: 0, maybe: 0, undef: 0, fpu: null, text: 'not run in the profile' });
-      else if (vol && vol.has(ip) && !PREFIXES.has(m[ip]) && !((m[ip] >= 0x70 && m[ip] <= 0x7f) || m[ip] === 0xeb)) decoded.set(ip, variants(m, ip, vol, state.flags, opts));
-      else decoded.set(ip, translateInsn(m, ip, vol, state.flags, opts));
+      else if (profile && profile.ips && !profile.ips.has(ip)) decoded.set(ip, { ip, len: 1, kind: 'unseen', use: 0, def: 0, maybe: 0, undef: 0, fpu: null, text: 'not run in the profile' });
+      else if (vol && vol.has(ip) && !PREFIXES.has(m[ip]) && !((m[ip] >= 0x70 && m[ip] <= 0x7f) || m[ip] === 0xeb)) decoded.set(ip, variants(m, ip, vol, state.flags, iopts));
+      else decoded.set(ip, translateInsn(m, ip, vol, state.flags, iopts));
     }
     return decoded.get(ip);
   };
@@ -1356,8 +1407,8 @@ export function translateCom(com, state, opts = {}) {
     } else N.succ = [];        // exit: leave the program
     // STI in a handler is allowed: nothing is delivered while a handler runs -- the C checks only at the
     // program's points, and the oracle does not deliver until the handler's IRET (oracle.mjs delivery).
-    if (isr && (R.fpu !== null || R.fninit)) refuse(N.ip, `${R.text} in an interrupt handler: the x87 is not handed to it`);
-    if (func && (R.fpu !== null || R.fninit)) refuse(N.ip, `${R.text} in a function of its own: the x87 is not handed to it yet`);
+    if (!opts.fpuShared && isr && (R.fpu !== null || R.fninit)) refuse(N.ip, `${R.text} in an interrupt handler: the x87 is not handed to it`);
+    if (!opts.fpuShared && func && (R.fpu !== null || R.fninit)) refuse(N.ip, `${R.text} in a function of its own: the x87 is not handed to it yet`);
   }
   more = false;
   for (const v of pushVals) if (!retCandidates.includes(v) && decoded.has(v) && decoded.get(v).kind !== 'outside' && decoded.get(v).kind !== 'unseen') {
@@ -1766,7 +1817,7 @@ export function translateCom(com, state, opts = {}) {
     }
   }
   const handler = handlers[8] ?? null;
-  const c = cSource({ name, state, image: snap ? Array.from(m) : Array.from(com), base: imageStart, body, guard: [...guardSet].sort((a, b) => a - b), platform, needIc, snap, handlers, functions, keys: opts.keys ?? [] });
+  const c = cSource({ name, state, image: snap ? Array.from(m) : Array.from(com), base: imageStart, body, guard: [...guardSet].sort((a, b) => a - b), platform, needIc, snap, handlers, functions, keys: opts.keys ?? [], fpuShared: !!opts.fpuShared });
   return { c, nodes, decoded, fpuRot: rot.size, fpuDyn: !!opts.fpuDyn, optimisticShift: !!opts.optimisticShift, nInsns: decoded.size, nNodes: nodes.length, nBlocks: blocks.size, mode, structureRefused, frameIns, syncAt: syncAt === null ? null : nodes[syncAt].ip, guardBytes: guardSet.size,
     irqPoints: checkIps ? [...checkIps].sort((a, b) => a - b) : null, handler: handler ? { nInsns: handler.nInsns, nBlocks: handler.nBlocks, mode: handler.mode } : null,
     keyHandler: handlers[9] ? { nInsns: handlers[9].nInsns, nBlocks: handlers[9].nBlocks, mode: handlers[9].mode } : null,
@@ -1836,7 +1887,7 @@ function translateProgram(com, state, opts) {
   const m = new Uint8Array(0x10000);
   if (snap) for (let k = 0; k < 0x10000; k++) m[k] = snap.mem[(state.seg[1] * 16 + k) & 0xfffff];
   const c = cSource({ name: opts.name ?? 'prog', state, image: snap ? Array.from(m) : Array.from(com), base: snap ? 0 : 0x100, body: main.body, guard: [...guardSet].sort((a, b) => a - b),
-    platform: opts.platform ?? null, needIc: true, snap, handlers, functions, game: opts.game ?? null, keys: opts.keys ?? [], irqFrom: opts.irqFrom ?? null });
+    platform: opts.platform ?? null, needIc: true, snap, handlers, functions, game: opts.game ?? null, keys: opts.keys ?? [], irqFrom: opts.irqFrom ?? null, biosTick: !!irq?.biosTick, fpuShared: !!opts.fpuShared });
   const all = [main, ...functions, ...Object.values(handlers)];
   const decoded = new Map(); for (const u of all) for (const [ip, R] of u.decoded) decoded.set(ip, R);
   return { c, decoded, nInsns: decoded.size, nNodes: all.reduce((k, u) => k + u.nNodes, 0), nBlocks: all.reduce((k, u) => k + u.nBlocks, 0), rounds,
@@ -2110,9 +2161,9 @@ function emitStructured(blocks, entry) {
 }
 
 /** A snapshot's memory as the runs of non-zero bytes (gaps under 32 zeros kept), in one hex string. */
-function snapSpans(mem, end = 0xb0000) {
+function snapSpans(mem, end = 0xb0000, from = 0) {
   const spans = [];
-  let k = 0;
+  let k = from;
   // end: the conventional megabyte and the VGA window -- and for a game, the CGA's B800 too
   while (k < end) {
     while (k < end && !mem[k]) k++;
@@ -2124,8 +2175,9 @@ function snapSpans(mem, end = 0xb0000) {
   }
   return spans;
 }
-function snapData(snap, end) {
-  const spans = snapSpans(snap.mem, end);
+function snapData(snap, end, rom = false) {
+  // A game's also has the BIOS's ROM (F000), as MIRAGE fills it: its model byte at FFFEh, its fonts, its stubs.
+  const spans = [...snapSpans(snap.mem, end), ...(rom ? snapSpans(snap.mem, 0x100000, 0xf0000) : [])];
   let off = 0;
   const rows = [], table = [];
   for (const [a, l] of spans) {
@@ -2246,7 +2298,7 @@ function via1c(h, state) {
   return { ...h, via1c: true, body: [...pro, ...h.body.map((l) => l.replace(/\bRC_IRET;/g, epi))] };
 }
 
-function handlerSource(handlers, state) {
+function handlerSource(handlers, state, biosTick = false) {
   const other = state.flags & ~(ALL | 0x200 | 0x400 | 0x100) & 0xffff;
   const FLAGS = ['fC', 'fP', 'fA', 'fZ', 'fS', 'fO', 'fI', 'fD'];
   let out = '';
@@ -2260,6 +2312,12 @@ function handlerSource(handlers, state) {
 #define RC_FILL${v} RC_FILLFROM_isr${v}
 `;
   }
+  // The BIOS's own tick (biosTick: the program has no INT 8 or 1Ch of its own, and reads the BIOS's
+  // clock): MIRAGE's tickTimer with its vectors -- 0040:006C bumped, the EOI sent, no code run.
+  if (!handlers[8] && biosTick) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
+  if (RW(0x22) == 0xf000 && RW(0x72) == 0xf000) RL(0x46c) = RL(0x46c) + 1; \\
+  else { printf("the timer's vector moved to %04x:%04x\\n", RW(0x22), RW(0x20)); return 3; } } }
+`;
   if (handlers[8]) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
   ${handlers[8].via1c ? `if (RW(0x22) == 0xf000 && RW(0x70) == ${handlers[8].off} && RW(0x72) == cs) { RL(0x46c) = RL(0x46c) + 1; RC_SPILL8` : `if (RW(0x20) == ${handlers[8].off} && RW(0x22) == cs) { rc_isr0 = 1; RC_SPILL8`} rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr8(); rc_inisr--; if (t0) return t0; RC_FILL8 } \\
   else if (RW(0x22) == 0xf000 && RW(0x72) == 0xf000) RL(0x46c) = RL(0x46c) + 1; \\
@@ -2270,7 +2328,7 @@ function handlerSource(handlers, state) {
   if (rc_kirq && !rc_isr0 && !rc_isr1 && !(rc_imr & 2)) { \\
     if (RW(0x24) == ${handlers[9].off} && RW(0x26) == cs) { t1 = 1; rc_kirq = 0; rc_isr1 = 1; RC_SPILL9 rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr9(); rc_inisr--; if (t0) return t0; RC_FILL9 } \\
     else { printf("the keyboard's vector moved to %04x:%04x\\n", RW(0x26), RW(0x24)); return 3; } } }
-#define RC_IRQS(IP, DF) if (!rc_inisr && ic >= rc_from) for (;;) { ${handlers[8] ? 'if (ic >= rc_tnext && fI) { RC_TICK(IP, DF) continue; } ' : ''}if (fI && (rc_kirq || (rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic))) { RC_KEY(IP, DF) if (t1) continue; } break; }
+#define RC_IRQS(IP, DF) if (!rc_inisr && ic >= rc_from) for (;;) { ${handlers[8] || biosTick ? 'if (ic >= rc_tnext && fI) { RC_TICK(IP, DF) continue; } ' : ''}if (fI && (rc_kirq || (rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic))) { RC_KEY(IP, DF) if (t1) continue; } break; }
 `;
   out += `#define RC_IRET { t0 = RW(ssb + sp); sp = (sp + 2) & 0xffff; t1 = RW(ssb + sp); sp = (sp + 2) & 0xffff; t2 = RW(ssb + sp); sp = (sp + 2) & 0xffff; \\
   if (t0 != rc_S.ip || t1 != rc_S.cs) { printf("iret to %04x:%04x, not to the interrupted %04x:%04x\\n", t1, t0, rc_S.cs, rc_S.ip); return 3; } \\
@@ -2319,8 +2377,8 @@ const int RC_NBKEYS = ${bios.length};
  * (rc_ret, the word its CALL pushed), and at its RET checks the word it pops against that, writes back
  * what it may have written (handOver) and returns 0; a nonzero answer is the program's exit code, passed up.
  */
-function sharedSource(handlers, functions, state) {
-  if (!handlers[8] && !handlers[9] && !functions.length) return '';
+function sharedSource(handlers, functions, state, biosTick = false) {
+  if (!handlers[8] && !handlers[9] && !biosTick && !functions.length) return '';
   const put = SHARED.map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;';
   const fill = SHARED.map((k) => `${k}=rc_S.${k};`).join('') + 'esb=es<<4;csb=cs<<4;ssb=ss<<4;dsb=ds<<4;fsb=fs<<4;gsb=gs<<4;ic=rc_S.ic;';
   const fn = (f) => `/* The function at ${hex(f.off)}, a C function of its own (recursive, or called by one that is). */
@@ -2334,10 +2392,15 @@ ${f.body.map((l) => `  ${l}`).join('\n').replace(/RC_PUTF/g, `RC_PUTF_${hex(f.of
   return `typedef struct { int ${SHARED.join(', ')}, ip, df; double ic; } rc_state;
 static rc_state rc_S;
 #define RC_PUT ${put}
+#ifdef RC_TRACE_ON
+#define RC_TRACE_SPILL ${put}
+#else
+#define RC_TRACE_SPILL
+#endif
 #define RC_SPILL_ALL ${put}
 #define RC_FILL_ALL ${fill}
 ${functions.map((f) => `static int f_${hex(f.off)}(void);`).join('\n')}
-${handlerSource(handlers, state)}${functions.map(fn).join('\n')}
+${handlerSource(handlers, state, biosTick)}${functions.map(fn).join('\n')}
 `;
 }
 
@@ -2398,7 +2461,15 @@ const int RC_NFILES = ${files.length};
 `;
 }
 
-function cSource(o) { return expandMacros(handOver(cSourceRaw(o), o.functions ?? [], o.handlers ?? {})); }
+function cSource(o) {
+  if (o.fpuShared) {
+    // The x87's state as the program's globals (translateCom fpuShared), in every unit's body.
+    const share = (lines) => lines.map((l) => l.replace(/\bF\[/g, 'rc_F[').replace(/\b(ft|fsw|fcw)\b/g, 'rc_$1'));
+    o = { ...o, body: share(o.body), functions: (o.functions ?? []).map((f) => ({ ...f, body: share(f.body) })),
+      handlers: Object.fromEntries(Object.entries(o.handlers ?? {}).map(([v, h]) => [v, { ...h, body: share(h.body) }])) };
+  }
+  return expandMacros(handOver(cSourceRaw(o), o.functions ?? [], o.handlers ?? {}));
+}
 
 /**
  * THE HAND-OVER AT A CALL, per callee: the caller writes into rc_S only what the function may read
@@ -2442,14 +2513,15 @@ function handOver(text, functions, handlers) {
   const all = new Set(SHARED);
   const ordered = (set) => SHARED.filter((k) => set.has(k));
   const segs = (set) => ['es', 'cs', 'ss', 'ds', 'fs', 'gs'].filter((k) => set.has(k)).map((k) => `${k}b=${k}<<4;`).join('');
-  const spill = (e) => ordered(R.get(e) ?? all).map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;';
+  // (RC_TRACE_SPILL: every register, in a traced build -- see RC_UNREAD.)
+  const spill = (e) => 'RC_TRACE_SPILL ' + ordered(R.get(e) ?? all).map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;';
   const fill = (e) => { const w = W.get(e) ?? all; return ordered(w).map((k) => `${k}=rc_S.${k};`).join('') + segs(w) + 'ic=rc_S.ic;'; };
   return text.replace(/\bRC_SPILLTO_([0-9a-f]{4}|isr[89])\b/g, (_, e) => spill(e)).replace(/\bRC_FILLFROM_([0-9a-f]{4}|isr[89])\b/g, (_, e) => fill(e))
     // A function's locals start from rc_S only for what it may read; the rest are never read (0).
-    .replace(/\bRC_IN_([0-9a-f]{4})_([a-zA-Z]+)\b/g, (_, e, k) => ((R.get(e) ?? all).has(k) ? `rc_S.${k}` : '0'))
+    .replace(/\bRC_IN_([0-9a-f]{4})_([a-zA-Z]+)\b/g, (_, e, k) => ((R.get(e) ?? all).has(k) ? `rc_S.${k}` : `RC_UNREAD(rc_S.${k})`))
     .replace(/\bRC_PUTF_([0-9a-f]{4})\b/g, (_, e) => ordered(W.get(e) ?? all).map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;');
 }
-function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handlers = {}, functions = [], game = null, keys = [], irqFrom = null }) {
+function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handlers = {}, functions = [], game = null, keys = [], irqFrom = null, biosTick = false, fpuShared = false }) {
   const snapEnd = game ? 0xc0000 : 0xb0000;
   const r = state.reg, hi = state.regHi ?? [0, 0, 0, 0, 0, 0, 0, 0];
   const par = Array.from({ length: 256 }, (_, v) => { let p = 1; for (let x = v; x; x >>= 1) p ^= x & 1; return p; });
@@ -2472,7 +2544,7 @@ ${beam ? `#define RC_VPERIOD ${beam.period}
 static const unsigned char IMAGE[${image.length}] = {
 ${byteRows(image)}
 };
-${ivt ? `static const unsigned char LOWMEM[${ivt.length}] = {\n${byteRows(ivt)}\n};\n` : ''}${psp ? `static const unsigned char PSP[256] = {\n${byteRows(psp)}\n};\n` : ''}${snap ? snapData(snap, snapEnd) : ''}${game ? gameTables(game) : ''}int rc_video = ${game?.video === 'cga' ? 1 : 0};
+${ivt ? `static const unsigned char LOWMEM[${ivt.length}] = {\n${byteRows(ivt)}\n};\n` : ''}${psp ? `static const unsigned char PSP[256] = {\n${byteRows(psp)}\n};\n` : ''}${snap ? snapData(snap, snapEnd, !!game) : ''}${game ? gameTables(game) : ''}int rc_video = ${game?.video === 'cga' ? 1 : 0};
 unsigned char rc_atc[16] = { ${(snap?.atc ?? new Array(16).fill(0)).join(',')} };
 ${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
 ${byteRows(dac13)}
@@ -2532,8 +2604,11 @@ static int rc_guard(int csb) {
   return bad;
 }
 
-${sharedSource(handlers, functions, state)}int rc_main(void) {
-${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] ? `  rc_tnext = ${handlers[8] ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
+${fpuShared ? `/* The x87, shared by the program's units (translateCom fpuShared). */
+static double rc_F[8] = { ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => (snap ? lit(snap.fpu.st[k]) : '0')).join(', ')} };
+static int rc_ft = ${snap ? snap.fpu.ftop : (state.ftop ?? 0)}, rc_fsw = ${snap ? snap.fpu.fsw : 0}, rc_fcw = ${snap ? snap.fpu.fcw : 0x37f};
+` : ''}${sharedSource(handlers, functions, state, biosTick)}int rc_main(void) {
+${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] || biosTick ? `  rc_tnext = ${handlers[8] || biosTick ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
 ${state.dac ? '  { int i; rc_out(0x3c8, 0); for (i = 0; i < 768; i++) rc_out(0x3c9, ENTRYDAC[i]); }   /* the DAC as MIRAGE\'s BIOS left it */\n' : ''}${ivt ? '  memcpy(MEM, LOWMEM, sizeof LOWMEM);\n' : ''}${psp ? '  memcpy(MEM + csb, PSP, 0x100);\n' : '  memset(MEM + csb, 0, 0x100);\n  MEM[csb] = 0xcd; MEM[csb + 1] = 0x20;\n'}  memcpy(MEM + csb + 0x100, IMAGE, sizeof IMAGE);
   RW(ssb + sp) = 0;
 `}${needIc ? '' : '  /* no instruction count: nothing reads it */\n'}${body.map((l) => `  ${l}`).join('\n')}

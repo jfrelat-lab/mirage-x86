@@ -55,6 +55,13 @@ export const GAMES = {
   digger: { dir: 'DIGGER', prog: 'digger.com', video: 'cga', limit: 40e6, frameAt: 0x4939, keys: 'digger' },
   // minikbd.asm, committed: a game's own INT 8 and INT 9 (DIGGER's needs), played from keys/minikbd.json.
   minikbd: { src: 'minikbd.asm', dir: 'MINIKBD', prog: 'MINIKBD.COM', video: 'cga', limit: 5e6, frameAt: 0x103, keys: 'minikbd' },
+  // Alley Cat (IBM/SynSoft, 1984): an .EXE (relocated by DOS's loader, its data in a segment of its
+  // own), CGA mode 4, its own INT 9, and its pace from the BIOS's clock (INT 1Ah polled): the BIOS's
+  // ticks delivered to it. Its frame point: the head of its game loop (155h), once a game cycle.
+  alleycat: { dir: 'ALLEYCAT', prog: 'CAT.EXE', video: 'cga', limit: 60e6, frameAt: 0x155, keys: 'alleycat' },
+  // miniexe.asm, committed: ALLEYCAT's needs (an .EXE, the BIOS's clock polled, its BIOS services) and
+  // the 386's and x87's forms the intros since asked for.
+  miniexe: { src: 'miniexe.asm', dir: 'MINIEXE', prog: 'MINIEXE.EXE', video: 'cga', limit: 6e6, frameAt: 0x3 },
 };
 
 const IDLE_KEY = 0x9c;
@@ -89,9 +96,12 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   else {
     profile = oracleProfile(path, { limit, game, keys });
     irq = null;
-    if (profile.vec8 !== null || profile.vec9 !== null) {
-      const from = Math.max(...[8, 9].filter((v) => profile[`vec${v}`] !== null).map((v) => profile.hooked[v]));
-      irq = { cs: profile.cs, points: null, from, tick: profile.vec8, key: profile.vec9 };
+    // A game that reads the BIOS's clock (INT 1Ah AH=00h) with the BIOS's INT 8 gets the BIOS's ticks.
+    const biosTick = profile.vec8 === null && !!profile.ints['1a/0'];
+    if (profile.vec8 !== null || profile.vec9 !== null || biosTick) {
+      const own = [8, 9].filter((v) => profile[`vec${v}`] !== null).map((v) => profile.hooked[v]);
+      const from = own.length ? Math.max(...own) : 0;
+      irq = { cs: profile.cs, points: null, from, tick: profile.vec8, key: profile.vec9, biosTick };
       profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
     }
   }
@@ -127,7 +137,7 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
 }
 
 /** The interrupts as the oracle delivers them (oracle.mjs delivery): which ones, from when, where. */
-const oracleIrq = (irq) => irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null, key: irq.key !== null };
+export const oracleIrq = (irq) => irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null || !!irq.biosTick, key: irq.key !== null };
 
 /** Translate (the function model, from the profile and the snapshot) and write out/<name>.c. */
 export function translateGame(prep, { structured = true, write = true } = {}) {
@@ -138,7 +148,7 @@ export function translateGame(prep, { structured = true, write = true } = {}) {
     name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
     profile: { ips: new Set(profile.ips), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [+k, v])) },
     keys: prep.keys ?? [], frameAt: prep.frameAt ?? null,
-    ...(irq ? { irq: { tick: irq.tick, key: irq.key }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
+    ...(irq ? { irq: { tick: irq.tick, key: irq.key, biosTick: !!irq.biosTick }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
   });
   if (irq && write && JSON.stringify(tr.irqPoints) !== JSON.stringify(irq.points)) throw new Error(`${prep.name}: the delivery points moved since the profile`);
   const file = `${prep.name}.c`;
