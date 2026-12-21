@@ -186,10 +186,51 @@ export function fatDisk(files, { label = 'OASIS', minMiB = 32 } = {}) {
   return { bytes, geom: { cyl, heads, spt: SPT }, skipped };
 }
 
-/** fatDisk of an OASIS tree (src/oasis-layers.js Tree): its files and folders; links are left out. */
+/**
+ * Where a link of `tree` leads: the node its target names, every link on the way followed (a folder's too:
+ * /lib -> usr/lib), or null when it leads nowhere or round in circles.
+ */
+function followLink(tree, path) {
+  let hops = 0;
+  const walk = (p) => {
+    let at = '';
+    const parts = p.split('/').filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      const x = parts[i];
+      if (x === '.') continue;
+      if (x === '..') { at = at.replace(/\/[^/]*$/, ''); continue; }
+      at += '/' + x;
+      const node = tree.nodes.get(at);
+      if (!node) return null;
+      if (node.type === 'link') {
+        if (++hops > 40) return null;
+        const base = at.replace(/\/[^/]*$/, '');
+        const r = walk(node.target.startsWith('/') ? node.target : base + '/' + node.target);
+        if (!r) return null;
+        at = r.path;
+      }
+    }
+    return { path: at || '/', node: tree.nodes.get(at || '/') };
+  };
+  const n = tree.nodes.get(path), base = path.replace(/\/[^/]*$/, '');
+  return walk(n.target.startsWith('/') ? n.target : base + '/' + n.target);
+}
+
+/**
+ * fatDisk of an OASIS tree (src/oasis-layers.js Tree): its files and folders. FAT has no links: a link to a
+ * file becomes a copy of it (a library's soname, libncursesw.so.6 -> libncursesw.so.6.5, that ld.so opens by
+ * that name); a link to a folder, or to nothing, is left out.
+ */
 export function fatDiskOfTree(tree, opts) {
   const files = [];
-  for (const [path, n] of tree.nodes) if (path !== '/') files.push({ path, type: n.type, mtime: n.mtime, get data() { return n.data; } });
+  for (const [path, n] of tree.nodes) {
+    if (path === '/') continue;
+    if (n.type === 'link') {
+      const to = followLink(tree, path);
+      if (to && to.node && to.node.type === 'file') { const m = to.node; files.push({ path, type: 'file', mtime: m.mtime, get data() { return m.data; } }); continue; }
+    }
+    files.push({ path, type: n.type, mtime: n.mtime, get data() { return n.data; } });
+  }
   return fatDisk(files, opts);
 }
 

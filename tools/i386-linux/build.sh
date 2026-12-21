@@ -42,7 +42,9 @@ M='make ARCH=i386 CROSS_COMPILE=i686-linux-gnu- -j8'
 \$M tinyconfig >/dev/null
 ./scripts/kconfig/merge_config.sh -m .config /cfg/kernel.config >/dev/null
 \$M olddefconfig >/dev/null
-\$M bzImage 2>&1 | tail -3
+# The whole log kept, its end shown: through a pipe, a failed build went on and copied the bzImage before.
+\$M bzImage >/work/kernel.log 2>&1 || { tail -40 /work/kernel.log; exit 1; }
+tail -3 /work/kernel.log
 cp arch/x86/boot/bzImage .config /out/
 "
 ls -l "$HERE/out/bzImage"

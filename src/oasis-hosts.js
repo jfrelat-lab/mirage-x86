@@ -31,6 +31,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'raw.githubusercontent.com/nanochess/bootBASIC/', 'raw.githubusercontent.com/jart/sectorlisp/', 'olivier.poudade.free.fr/arc/',
   // sectorforth's source, which pc/sectorforth assembles in the page with Debian's nasm.
   'raw.githubusercontent.com/cesarblum/sectorforth/',
+  // Craft's source at a commit, which PRISM compiles (linux/craft:prism): GitHub's archive, served by codeload.
+  'github.com/fogleman/Craft/',
   // npm's registry, a package's tarballs only (a path per package: the whole registry would serve any code):
   // TypeScript, the last tsc in JavaScript (linux/oasis-typescript-6.0); npm itself (linux/oasis-npm-11.20).
   'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/',
@@ -52,7 +54,8 @@ export const OASIS_REDIRECTS = ['release-assets.githubusercontent.com/github-pro
   'release-assets.githubusercontent.com/github-production-release-asset/242391791/',   // opentyrian/opentyrian
   'release-assets.githubusercontent.com/github-production-release-asset/618564477/',
   'release-assets.githubusercontent.com/github-production-release-asset/1474700647/',   // Smcculloch/bunker-era-64k
-  'release-assets.githubusercontent.com/github-production-release-asset/1505656351/'];   // jfrelat-lab/mirage-sources
+  'release-assets.githubusercontent.com/github-production-release-asset/1505656351/',   // jfrelat-lab/mirage-sources
+  'codeload.github.com/fogleman/Craft/tar.gz/'];   // github.com/fogleman/Craft/archive/
 
 /**
  * An archive.org item's file where the archive serves it from, for an item OASIS_HOSTS names

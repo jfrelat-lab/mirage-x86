@@ -7186,10 +7186,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       const types = [g('GetObjectType')(dc), g('GetObjectType')(g('GetCurrentObject')(dc, 7)), g('GetObjectType')(g('GetStockObject')(0)), g('GetObjectType')(0)].join(',');
       const ci = x.win.heapAlloc(20); x.w32(ci, 20); const cur = u('GetCursorInfo')(ci) + ':' + x.r32(ci + 4);
       const mi = x.win.heapAlloc(72); x.w32(mi, 72); u('GetMonitorInfoA')(0x10001, mi); const dev = new TextDecoder().decode(x.bytes(mi + 40, 12));
-      got = [hbm ? 'dib16' : 'refused', px.join(','), dsf, `${n24}:${x.r32(d24 + 12)}:${x.r16(d24 + 18)}:${x.r32(d24 + 32)}:${n24s}`, types, cur, dev].join(' | ');
+      const dm = x.win.heapAlloc(156); x.write(dm, new Uint8Array(156)); x.w32(dm + 36, 156); x.w32(dm + 108, 640); x.w32(dm + 112, 480); u('ChangeDisplaySettingsA')(dm, 4);
+      const mode = (i) => (u('EnumDisplaySettingsA')(0, i, dm), `${x.r32(dm + 108)}x${x.r32(dm + 112)}`), modes = [mode(0xffffffff), mode(0xfffffffe)].join(',');
+      got = [hbm ? 'dib16' : 'refused', px.join(','), dsf, `${n24}:${x.r32(d24 + 12)}:${x.r16(d24 + 18)}:${x.r32(d24 + 32)}:${n24s}`, types, cur, dev, modes].join(' | ');
     } catch (e) { got = e.message.slice(0, 80); }
-    eq('win32: a 5-6-5 DIB section, its DIBSECTION, the types of a memory DC and its objects, the cursor and the monitor', got,
-      'dib16 | ff,7e0 | 84,8,16,40,2,3,f800,7e0,0 | 84:12:24:2:24 | 10,7,2,0 | 1:1 | \\\\.\\DISPLAY1'); })();
+    eq('win32: a 5-6-5 DIB section, its DIBSECTION, the types of a memory DC and its objects, the cursor and the monitor; the registry\'s mode after a program\'s', got,
+      'dib16 | ff,7e0 | 84,8,16,40,2,3,f800,7e0,0 | 84:12:24:2:24 | 10,7,2,0 | 1:1 | \\\\.\\DISPLAY1 | 640x480,1024x768'); })();
   // wglUseFontBitmapsA makes a display list per character: a glBitmap of the DC's font's glyph, its cell over
   // the baseline (yorig the descent), moving the raster position by the advance -- Bunker Era 64k's help line,
   // which the stub that answered 1 left out. A font with one glyph, 'A': a square x 100..600, y 0..700 of 1000;
@@ -9150,6 +9152,18 @@ await (async () => { let got;
     got = [before, !!mc.keyWaited, JSON.stringify(k), JSON.stringify(await entryKeys({ keys: 'run\r10' })), JSON.stringify(await entryKeys({}))].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('pc: an image\'s keys typed once its program first waits for a key', got, 'false | true | ": sq dup * ;\\r3 sq .\\r" | "run\\r10\\r" | ""'); })();
+// A FAT disk of an OASIS tree: a link to a file is a copy of it (a library's soname, ld.so opening it by that name),
+// followed through a folder's link (/lib -> usr/lib) and a chain; a link to a folder, nowhere or in a circle left out.
+await (async () => { let got;
+  try { const { Tree } = await import('../src/oasis-layers.js'), { fatDiskOfTree } = await import('../src/fatfs.js');
+    const t = new Tree(), so = new TextEncoder().encode('ELF so');
+    t.file('/usr/lib/libx.so.6.5', so); t.symlink('/usr/lib/libx.so.6', 'libx.so.6.5'); t.symlink('/lib', 'usr/lib');
+    t.symlink('/usr/bin/x', '/lib/libx.so.6'); t.symlink('/gone', 'nothing'); t.symlink('/loop', 'loop');
+    const { bytes, skipped } = fatDiskOfTree(t, { label: 'T' });
+    const hits = (b, needle) => { let n = 0; for (let i = 0; i + needle.length <= b.length; i++) if (needle.every((x, k) => b[i + k] === x)) { n++; i += 511; } return n; };
+    got = [skipped.map((x) => x.split(':')[0]).sort().join(','), hits(bytes, [...so])].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('fatfs: a link to a file is a copy of it on a FAT disk; one to a folder or nowhere left out', got, '/gone,/lib,/loop | 3'); })();
 // A pc image's `build` stage: a file layer checked against its integrity, and the file the boot names read from
 // the built tree, a link followed; a file the build did not make named as such.
 await (async () => { let got;
