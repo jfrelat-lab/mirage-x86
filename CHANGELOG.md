@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-21
 
+- A machine too small for a VESA screen no longer offers one: Void 3 there stops with its own message instead of crashing MIRAGE.
 - A DOS game spread over many code segments, The Blues Brothers, is translated ahead of time to C and stays exactly as in MIRAGE (tested locally).
 - A PC image keeps what it writes on its disks in your browser between visits: a file saved under FreeDOS is still there; OASIS forgets it on request.
 - Moon-Buggy plays from Debian's own package, both without a kernel and on MIRAGE's own Linux, whose disk now carries a library's links.

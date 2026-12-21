@@ -740,6 +740,27 @@ await (async () => { const mc = new Machine({ memSize: 16 << 20 }); installBIOS(
   cpu.ax = 0x4f02; cpu.bx = 0x0003; mc.intHandlers[0x10](cpu, mc);
   eq('4F02h BX=0003h: succeeds (004Fh) and the BIOS is in mode 3', [(cpu.ax & 0xffff).toString(16), mc.mem.u8[0x449]].join(), '4f,3'); })();
 
+// ---- VBE on a machine with no room for its framebuffer (1 MiB) -----------------------------------------
+// The framebuffer sat at mem.size - 2 MiB, FFF00000h on 1 MiB: memory that does not exist. Void 3 on the
+// static recompilation's 1 MiB machine set its mode there, and after it had wiped its own code the
+// recompiler fetched an opcode from the A000 window, read `undefined`, and threw a TypeError in place
+// of its report. Such a machine now lists no VBE mode, and a window outside memory reads FFh.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = mc.cpu, mem = mc.mem; installBIOS(mc);
+  cpu.setSeg(ES, 0x2000); cpu.di = 0; cpu.ax = 0x4f00; mc.intHandlers[0x10](cpu, mc);
+  const list = (mem.r16(0x20000 + 16) << 4) + mem.r16(0x20000 + 14);
+  eq('1 MiB: 4F00h answers, its mode list empty and no video memory', [(cpu.ax & 0xffff).toString(16), mem.r16(list).toString(16), mem.r16(0x20000 + 18)].join(), '4f,ffff,0');
+  cpu.ax = 0x4f02; cpu.bx = 0x0101; mc.intHandlers[0x10](cpu, mc);
+  eq('...4F02h refuses a VBE mode (014Fh) and sets none', [(cpu.ax & 0xffff).toString(16), !!mc.vbe].join(), '14f,false');
+  const m2 = new Machine({ memSize: 1 << 20 }); installBIOS(m2); const c2 = m2.cpu;
+  m2.setVbeMode([0x101, 640, 480, 8], false);                          // the window onto FFF00000h, set directly
+  eq('...a VBE window outside memory reads FFh', m2.mem.r8(0xa0000), 0xff);
+  let err = null; m2.onError = (e) => { err = e; };
+  m2.mem.blit(0x1000, Uint8Array.from([0xea, 0x00, 0x00, 0x00, 0xa0]));   // jmp far A000:0000
+  c2.setSeg(CS, 0x100); c2.eip = 0; c2.setSeg(SS, 0); c2.sp = 0x3000;
+  m2.onDerail = () => {};                                               // the derail report is expected
+  for (let i = 0; i < 5 && !err; i++) m2.runSlice(100);
+  eq('...and the recompiler translates code fetched there, no TypeError', err ? String(err).slice(0, 40) : 'ok', 'ok'); })();
+
 // ---- PIT counter 0 read back: 1.193 MHz ticks from the reload write, as an 8254 -----------------
 // BeOS 5 calibrates its TSC by loading FFFFh and reading the count: the old count ran in cycles with
 // a phase that ignored the write, and BeOS spent two minutes in a one-second delay.

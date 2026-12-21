@@ -215,7 +215,9 @@ export function installVGA(machine) {
   // A CPU read loads all four latches (that is what makes read-modify-write blitting work)
   // and returns the plane chosen by the read-map-select register (read mode 0).
   vga.readByte = (off) => {
-    { const w = vbeWin(off); if (w >= 0) return mem.u8[(w + (off & 0xffff)) >>> 0]; }
+    // A window onto memory the machine does not have reads as an open bus does, FFh: never `undefined`,
+    // which the recompiler took for an opcode and threw on while it was reporting a derail.
+    { const w = vbeWin(off); if (w >= 0) { const b = mem.u8[(w + (off & 0xffff)) >>> 0]; return b === undefined ? 0xff : b; } }
     off &= 0xffff;
     latches[0] = planes[off]; latches[1] = planes[PLANE + off];
     latches[2] = planes[2 * PLANE + off]; latches[3] = planes[3 * PLANE + off];

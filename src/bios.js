@@ -117,6 +117,15 @@ export function installBIOS(machine, opts = {}) {
   // 1920x1080 at 32 bits, where the card has the memory for it (`vram`): listed only then, so the
   // list every other guest reads is unchanged.
   if (VBE_FB_BYTES >= 1920 * 1080 * 4) VBE_MODES.push([0x145, 1920, 1080, 32]);
+  // A machine with no room for the framebuffer above the first MiB (1 or 2 MiB of memory) offers no VBE
+  // mode: its framebuffer would sit at mem.size - 2 MiB, which is 0 (over the IVT) on 2 MiB and wraps to
+  // FFF00000h -- memory that does not exist -- on 1 MiB, where the A000 window then read `undefined`.
+  // Void 3 on the static recompilation's 1 MiB machine set 320x240x32 there, and once it had wiped its
+  // own code (a 16 MiB DPMI block it does not check was refused) the recompiler fetched its next opcode
+  // from that window and died on the undefined byte. The VBE BIOS itself stays (4F00h, 4F03h, 4F09h,
+  // standard VGA modes through 4F02h): a client walks an empty mode list and gives up, as Void 3 does.
+  const VBE_ROOM = VBE_FB_LIN >= 0x100000 && VBE_FB_LIN + VBE_FB_BYTES <= mem.size;
+  if (!VBE_ROOM) VBE_MODES.length = 0;
   VBE_MODES.forEach(([n], i) => mem.w16(((VBE_SEG << 4) + VBE_MODES_OFF + i * 2) >>> 0, n));
   mem.w16(((VBE_SEG << 4) + VBE_MODES_OFF + VBE_MODES.length * 2) >>> 0, 0xffff);   // terminator
 
@@ -717,7 +726,7 @@ export function installBIOS(machine, opts = {}) {
             mem.w16(es + 6, VBE_OEM_OFF); mem.w16(es + 8, VBE_SEG);
             mem.w32(es + 10, 0x00000001);                        // capabilities: DAC is switchable
             mem.w16(es + 14, VBE_MODES_OFF); mem.w16(es + 16, VBE_SEG);
-            mem.w16(es + 18, VBE_FB_BYTES >> 16);                // video memory, in 64 KB blocks
+            mem.w16(es + 18, VBE_ROOM ? VBE_FB_BYTES >> 16 : 0);   // video memory, in 64 KB blocks
             cpu.ax = 0x004f; break;
           }
           case 0x01: {                                          // ModeInfoBlock for CX
