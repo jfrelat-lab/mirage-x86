@@ -19,7 +19,7 @@ import { installBIOS } from './bios.js';
 import { installMouse } from './mouse.js';
 import { Video } from './video.js';
 import { Keyboard } from './keyboard.js';
-import { bootSector, bootCD, bootKernel, attachImage, typeKeys, atPrompt, entryLines } from './boot.js';
+import { bootSector, bootCD, bootKernel, attachImage, typeKeys, atPrompt, entryLines, entryKeys } from './boot.js';
 import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
 import { installFullscreen } from './fullscreen.js';
@@ -316,9 +316,10 @@ async function pc() {
     };
     tick.port2.postMessage(0);
     // An image's `entry`, typed once the system shows its prompt (boot.js atPrompt): its folder, its command.
-    let toType = given && given.type ? given.type : '';
+    let toType = given && given.type ? given.type : '', keys = given && given.keys ? given.keys : '';
     (function draw() {
       video.render(); audio.pump();
+      if (keys && mc.keyWaited) { typeKeys(mc, keys); log(`typed: ${keys.split('\r').length - 1} lines`); keys = ''; }
       if (toType && atPrompt(mc)) { typeKeys(mc, toType); log(`typed at the prompt: ${toType.trim().replace(/\r/g, ' · ')}`); toType = ''; }
       const now = performance.now();
       if (now - last > 1000 && !fault) { status.textContent = `${((mc.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s · ${e.title}`; last = now; c0 = mc.cpu.cycles; }
@@ -372,7 +373,7 @@ async function pc() {
         log(`D: ${tree.nodes.size - 1} paths, a ${d.bytes.length >> 20} MiB FAT16 disk`);
       }
       const m = img.machine || {};
-      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64, pci: m.pci, acpi: m.acpi, clock: m.clock }, { raw, d, kind: kind === 'cd' || kind === 'kernel' ? kind : 'disk', cmdline: b.cmdline || '', initrd, type: entryLines(img.entry) });
+      await boot({ id: name, title: img.title, cpu: m.cpu || 586, mem: m.mem || 64, pci: m.pci, acpi: m.acpi, clock: m.clock }, { raw, d, kind: kind === 'cd' || kind === 'kernel' ? kind : 'disk', cmdline: b.cmdline || '', initrd, type: entryLines(img.entry), keys: await entryKeys(img.entry, read) });
     } catch (err) { log(String(err.message || err)); setState('failed', 'err'); status.textContent = String(err.message || err); }
   };
   shelf('Boot images', [...listed.map((m) => ({ id: m.name, title: m.title, year: m.year, author: m.author, thumb: m.thumb, tags: m.tags, note: m.name, open: () => runOasis(m.name) })),

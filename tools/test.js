@@ -9139,6 +9139,17 @@ await (async () => { let got;
       (await bootFile('a.zip', undefined, async () => zipOf, 'DISK.IMG')).join(','), await bootFile('a.zip', undefined, async () => zipOf, 'none.img').catch((e) => e.message)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: a pc image\'s boot file checked against its integrity, as published; a disk inside a ZIP', got, '1,2,3,4 | 1,2,3,4 | 4 | refused | refused | function | 1,2,3,4 | oasis: none.img is not in a.zip'); })();
+// An image's entry.keys: typed once the program first asks the BIOS for a key and finds none (INT 16h
+// AH=00h, as a boot sector's BASIC reads its lines), not before; a keysFile read from the build, lines ending in Enter.
+await (async () => { let got;
+  try { const { entryKeys, bootSector } = await import('../src/boot.js');
+    const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc);
+    const sec = new Uint8Array(512); sec.set([0xb4, 0x00, 0xcd, 0x16, 0xeb, 0xfe]); sec[510] = 0x55; sec[511] = 0xaa; bootSector(mc, sec);
+    const before = !!mc.keyWaited; for (let i = 0; i < 5; i++) mc.runSlice(1000);
+    const k = await entryKeys({ keysFile: 'build:/out/demo.f' }, async () => new TextEncoder().encode(': sq dup * ;\n3 sq .'));
+    got = [before, !!mc.keyWaited, JSON.stringify(k), JSON.stringify(await entryKeys({ keys: 'run\r10' })), JSON.stringify(await entryKeys({}))].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('pc: an image\'s keys typed once its program first waits for a key', got, 'false | true | ": sq dup * ;\\r3 sq .\\r" | "run\\r10\\r" | ""'); })();
 // A pc image's `build` stage: a file layer checked against its integrity, and the file the boot names read from
 // the built tree, a link followed; a file the build did not make named as such.
 await (async () => { let got;

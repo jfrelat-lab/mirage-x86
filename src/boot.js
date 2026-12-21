@@ -212,6 +212,18 @@ export function atPrompt(mc) {
   return /([A-Z]:\\[^>]*>|[$#%] )$/.test(line);
 }
 
+/**
+ * What an image's `entry` types once its program first asks for a key (a boot sector's BASIC, LISP or Forth: no
+ * prompt to wait for): `keys`, its text, or `keysFile`, a file read by `read` (a URL, or "build:/path", a file its
+ * build stage made). Lines end in Enter.
+ */
+export async function entryKeys(entry = {}, read) {
+  let t = entry.keys || '';
+  if (!t && entry.keysFile) t = new TextDecoder().decode(await read(entry.keysFile));
+  t = t.replace(/\r?\n/g, '\r');
+  return t && !t.endsWith('\r') ? t + '\r' : t;
+}
+
 /** The lines an image's `entry` types at the prompt: its drive and folder (`cwd`, C:\JUMPBUMP), then the command. */
 export function entryLines(entry = {}) {
   const out = [], cwd = entry.cwd || '', run = [entry.run, ...(entry.args || [])].filter(Boolean).join(' ');

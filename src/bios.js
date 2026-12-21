@@ -880,12 +880,13 @@ export function installBIOS(machine, opts = {}) {
   // ---- INT 16h: keyboard ----
   machine.hookInterrupt(0x16, (cpu) => {
     const ah = cpu.ah;
+    // keyWaited: the program has asked for a key and found none -- it is ready for what an image types (entry.keys).
     if (ah === 0x00 || ah === 0x10) {
-      if (machine.keyQueue.length === 0) { machine.block(2); return; }
+      if (machine.keyQueue.length === 0) { machine.keyWaited = true; machine.block(2); return; }
       const k = machine.keyQueue.shift();
       cpu.ax = ((k.scan & 0xff) << 8) | (k.ascii & 0xff);
     } else if (ah === 0x01 || ah === 0x11) {
-      if (machine.keyQueue.length === 0) cpu.flags |= ZF;
+      if (machine.keyQueue.length === 0) { cpu.flags |= ZF; machine.keyWaited = true; }
       else { cpu.flags &= ~ZF; const k = machine.keyQueue[0]; cpu.ax = ((k.scan & 0xff) << 8) | (k.ascii & 0xff); }
     } else if (ah === 0x02 || ah === 0x12) {
       // The shift flags (0040:0017); AH=12h adds the extended ones in AH (0040:0018, the right Ctrl and Alt at
