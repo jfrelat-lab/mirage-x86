@@ -25,6 +25,10 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'github.com/Smcculloch/bunker-era-64k/releases/download/',
   // MIRAGE's own builds (MIRAGE Linux's bzImage, pc/linux), each release holding its binary with its sources.
   'github.com/jfrelat-lab/mirage-sources/releases/download/',
+  // Boot sectors and floppies in their authors' repositories (pc/tetros, pc/floppybird, pc/bootrogue, pc/bootbasic,
+  // pc/sectorlisp), and BootChess's archive on its author's own site.
+  'raw.githubusercontent.com/daniel-e/tetros/', 'raw.githubusercontent.com/icebreaker/floppybird/', 'raw.githubusercontent.com/nanochess/bootRogue/',
+  'raw.githubusercontent.com/nanochess/bootBASIC/', 'raw.githubusercontent.com/jart/sectorlisp/', 'olivier.poudade.free.fr/arc/',
   // npm's registry, a package's tarballs only (a path per package: the whole registry would serve any code):
   // TypeScript, the last tsc in JavaScript (linux/oasis-typescript-6.0); npm itself (linux/oasis-npm-11.20).
   'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/',

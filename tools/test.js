@@ -9104,11 +9104,19 @@ await (async () => { let got;
 await (async () => { let got;
   try { const { bootFile, gunzip } = await import('../src/oasis-layers.js'); const zlib = await import('zlib'), cr = await import('crypto');
     const k = new Uint8Array([1, 2, 3, 4]), gz = new Uint8Array(zlib.gzipSync(k)), sri = (b) => 'sha256-' + cr.createHash('sha256').update(b).digest('base64');
+    // a stored ZIP of one file, disk.img (local header, central directory, end record)
+    const zipOf = (() => { const name = Buffer.from('disk.img'), crc = zlib.crc32(k), b = [];
+      const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(10, 4); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(4, 18); lh.writeUInt32LE(4, 22); lh.writeUInt16LE(name.length, 26);
+      const cd = Buffer.alloc(46); cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(20, 4); cd.writeUInt16LE(10, 6); cd.writeUInt32LE(crc, 16); cd.writeUInt32LE(4, 20); cd.writeUInt32LE(4, 24); cd.writeUInt16LE(name.length, 28);
+      const local = Buffer.concat([lh, name, Buffer.from(k)]), central = Buffer.concat([cd, name]);
+      const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(central.length, 12); end.writeUInt32LE(local.length, 16);
+      return new Uint8Array(Buffer.concat([local, central, end])); })();
     const read = async (u) => (u.endsWith('.gz') ? gz : k), err = (p) => p.then(() => 'ok', (e) => /not what the manifest says/.test(e.message) ? 'refused' : e.message);
     got = [(await bootFile('k', sri(k), read)).join(','), (await bootFile('k.gz', sri(gz), read)).join(','), (await bootFile('k', undefined, read)).length,
-      await err(bootFile('k', sri(gz), read)), await err(bootFile('k.gz', sri(k), read)), typeof gunzip].join(' | ');
+      await err(bootFile('k', sri(gz), read)), await err(bootFile('k.gz', sri(k), read)), typeof gunzip,
+      (await bootFile('a.zip', undefined, async () => zipOf, 'DISK.IMG')).join(','), await bootFile('a.zip', undefined, async () => zipOf, 'none.img').catch((e) => e.message)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('oasis: a pc image\'s boot file checked against its integrity, as published', got, '1,2,3,4 | 1,2,3,4 | 4 | refused | refused | function'); })();
+  eq('oasis: a pc image\'s boot file checked against its integrity, as published; a disk inside a ZIP', got, '1,2,3,4 | 1,2,3,4 | 4 | refused | refused | function | 1,2,3,4 | oasis: none.img is not in a.zip'); })();
 // The relay a page reads Debian's and idgames' archives through: only the hosts the images use, so it
 // is no open proxy — and those hosts are every one oasis/images/ names.
 await (async () => { let got;

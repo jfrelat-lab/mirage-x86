@@ -347,9 +347,10 @@ async function pc() {
       const b = img.boot || {}, kind = ['hdd', 'floppy', 'cd', 'kernel'].find((k) => b[k]), src = kind && b[kind];
       if (!src) throw new Error(`${name}: nothing to boot ("boot": hdd, floppy, cd or kernel)`);
       // A publisher's URL through the relay (and kept in the browser), or a file of this site's, whole (fetch-whole.js)
-      // each checked against its `integrity` (boot.integrity, boot.initrdIntegrity) when the manifest gives one
+      // each checked against its `integrity` (boot.integrity, boot.initrdIntegrity) when the manifest gives one; boot.member:
+      // the disk inside a ZIP
       const read = async (u) => (/^https?:\/\//.test(u) ? io.fetchBytes(u) : new Uint8Array(await (await fetchWhole(u)).arrayBuffer()));
-      let raw = await bootFile(src, b.integrity, read);
+      let raw = await bootFile(src, b.integrity, read, b.member);
       const initrd = kind === 'kernel' && b.initrd ? await bootFile(b.initrd, b.initrdIntegrity, read) : null;
       // A layer's `drive`: "C" installs its files on the system's own disk (fatfs.js fatInstall: beside the system's,
       // none overwritten); the others, D: as before.

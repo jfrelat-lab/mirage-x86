@@ -102,10 +102,16 @@ export async function checkIntegrity(bytes, l, what) {
 }
 
 /** A pc image's boot file (its `boot`'s hdd, floppy, cd, kernel or initrd), read by `read`, checked against
- *  `integrity` as published (before a .gz is gunzipped), then whole. */
-export async function bootFile(u, integrity, read) {
+ *  `integrity` as published (before a .gz is gunzipped), then whole; with `member`, that file of the ZIP
+ *  (a disk in its author's archive, as published). */
+export async function bootFile(u, integrity, read, member) {
   const r = await read(u);
   await checkIntegrity(r, { integrity }, u);
+  if (member) {
+    const f = (await unzip(r)).find((e) => e.path.toLowerCase() === member.toLowerCase());
+    if (!f) throw new Error(`oasis: ${member} is not in ${u}`);
+    return /\.gz$/i.test(member) ? gunzip(f.bytes) : f.bytes;
+  }
   return /\.gz$/i.test(u) ? gunzip(r) : r;
 }
 
