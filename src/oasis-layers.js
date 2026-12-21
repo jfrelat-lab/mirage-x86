@@ -115,6 +115,19 @@ export async function bootFile(u, integrity, read, member) {
   return /\.gz$/i.test(u) ? gunzip(r) : r;
 }
 
+/** A file of a built tree, its links followed (a pc image's `build`: the disk it boots, made in the page). */
+export function treeFile(tree, path) {
+  let p = path.startsWith('/') ? path : '/' + path;
+  for (let hops = 0; hops < 16; hops++) {
+    const n = tree.nodes.get(p);
+    if (!n) break;
+    if (n.type === 'file') return n.data;
+    if (n.type !== 'link') break;
+    p = n.target.startsWith('/') ? n.target : p.replace(/[^/]*$/, '') + n.target;
+  }
+  throw new Error(`oasis: the build made no ${path}`);
+}
+
 /** A tar archive of `entries` (as tarEntries gives them): how a run layer's result is cached. */
 export function tarWrite(entries) {
   const parts = [];
@@ -363,7 +376,7 @@ export async function buildTree(img, io) {
         if (f.dir) tree.mkdir(p); else if (f.load) tree.lazyFile(p, f.size, f.load, f.mode); else tree.file(p, f.bytes, f.mode);
       }
     } else if (l.gz) tree.file(l.to, await gunzip(await get(l.gz)));
-    else if (l.file) tree.file(l.to, await io.fetchBytes(l.file));
+    else if (l.file) { const b = await io.fetchBytes(l.file); await checkIntegrity(b, l, l.file); tree.file(l.to, b); }
     else if (l.busybox) {
       const bin = norm('/' + (l.into || 'bin'));
       tree.file(bin + '/busybox', await io.fetchBytes(l.busybox), 0o755);

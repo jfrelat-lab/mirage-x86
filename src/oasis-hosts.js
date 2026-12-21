@@ -29,6 +29,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   // pc/sectorlisp), and BootChess's archive on its author's own site.
   'raw.githubusercontent.com/daniel-e/tetros/', 'raw.githubusercontent.com/icebreaker/floppybird/', 'raw.githubusercontent.com/nanochess/bootRogue/',
   'raw.githubusercontent.com/nanochess/bootBASIC/', 'raw.githubusercontent.com/jart/sectorlisp/', 'olivier.poudade.free.fr/arc/',
+  // sectorforth's source, which pc/sectorforth assembles in the page with Debian's nasm.
+  'raw.githubusercontent.com/cesarblum/sectorforth/',
   // npm's registry, a package's tarballs only (a path per package: the whole registry would serve any code):
   // TypeScript, the last tsc in JavaScript (linux/oasis-typescript-6.0); npm itself (linux/oasis-npm-11.20).
   'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/',

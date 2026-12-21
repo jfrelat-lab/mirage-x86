@@ -9139,6 +9139,18 @@ await (async () => { let got;
       (await bootFile('a.zip', undefined, async () => zipOf, 'DISK.IMG')).join(','), await bootFile('a.zip', undefined, async () => zipOf, 'none.img').catch((e) => e.message)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('oasis: a pc image\'s boot file checked against its integrity, as published; a disk inside a ZIP', got, '1,2,3,4 | 1,2,3,4 | 4 | refused | refused | function | 1,2,3,4 | oasis: none.img is not in a.zip'); })();
+// A pc image's `build` stage: a file layer checked against its integrity, and the file the boot names read from
+// the built tree, a link followed; a file the build did not make named as such.
+await (async () => { let got;
+  try { const { buildTree, treeFile } = await import('../src/oasis-layers.js'); const cr = await import('crypto');
+    const src = new TextEncoder().encode('org 0x7c00\n'), sri = 'sha256-' + cr.createHash('sha256').update(src).digest('base64');
+    const io = { fetchBytes: async () => src };
+    const t = await buildTree({ layers: [{ file: 'https://example.org/a.asm', to: '/src/a.asm', integrity: sri }, { links: { '/out/a.img': '/src/a.asm' } }] }, io);
+    const bad = await buildTree({ layers: [{ file: 'https://example.org/a.asm', to: '/a', integrity: 'sha256-AAAA' }] }, io).then(() => 'ok', (e) => /not what the manifest says/.test(e.message) ? 'refused' : e.message);
+    let none; try { treeFile(t, '/out/b.img'); none = 'found'; } catch (e) { none = e.message; }
+    got = [new TextDecoder().decode(treeFile(t, '/out/a.img')).trim(), bad, none].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('oasis: a pc image\'s build stage -- a checked file layer, the boot file read from the built tree', got, 'org 0x7c00 | refused | oasis: the build made no /out/b.img'); })();
 // The relay a page reads Debian's and idgames' archives through: only the hosts the images use, so it
 // is no open proxy — and those hosts are every one oasis/images/ names.
 await (async () => { let got;

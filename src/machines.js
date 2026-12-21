@@ -339,7 +339,7 @@ async function pc() {
   const runOasis = async (name) => {
     if (session) { go({ m: 'pc', run: name }); return; }
     over.hidden = true; setState('building', ''); showLog();
-    const [{ imagePath, imageFrom }, { buildTree, bootFile }, { webIO }, { fatDiskOfTree, fatInstallTree }] = await Promise.all([import('./oasis-components.js'),
+    const [{ imagePath, imageFrom }, { buildTree, bootFile, treeFile }, { webIO }, { fatDiskOfTree, fatInstallTree }] = await Promise.all([import('./oasis-components.js'),
       import('./oasis-layers.js'), import('./oasis-web.js'), import('./fatfs.js')]);
     const manifest = async (n) => { const r = await fetch('oasis/images/' + imagePath(n)); if (!r.ok) throw new Error(`${n}: no such image`); return r.json(); };
     try {
@@ -349,7 +349,11 @@ async function pc() {
       // A publisher's URL through the relay (and kept in the browser), or a file of this site's, whole (fetch-whole.js)
       // each checked against its `integrity` (boot.integrity, boot.initrdIntegrity) when the manifest gives one; boot.member:
       // the disk inside a ZIP
-      const read = async (u) => (/^https?:\/\//.test(u) ? io.fetchBytes(u) : new Uint8Array(await (await fetchWhole(u)).arrayBuffer()));
+      // `build`: layers built first, as any image's, into a tree of their own -- a Dockerfile's builder stage; a boot
+      // file named "build:/path" is that tree's (pc/sectorforth: its author's source, assembled by Debian's nasm here).
+      const built = img.build ? await buildTree({ ...img, layers: img.build }, io) : null;
+      const read = async (u) => (/^build:/.test(u) ? (built ? treeFile(built, u.slice(6)) : Promise.reject(new Error(`${name}: "${u}" but no build`)))
+        : /^https?:\/\//.test(u) ? io.fetchBytes(u) : new Uint8Array(await (await fetchWhole(u)).arrayBuffer()));
       let raw = await bootFile(src, b.integrity, read, b.member);
       const initrd = kind === 'kernel' && b.initrd ? await bootFile(b.initrd, b.initrdIntegrity, read) : null;
       // A layer's `drive`: "C" installs its files on the system's own disk (fatfs.js fatInstall: beside the system's,
