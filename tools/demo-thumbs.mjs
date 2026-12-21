@@ -3,7 +3,7 @@
 // (a `linux` entry on MIRAGE-LINUX, its framebuffer shrunk to a card's width).
 //
 //   node tools/demo-thumbs.mjs            all entries → examples/thumbs/<id>.png
-//   node tools/demo-thumbs.mjs tetros     one
+//   node tools/demo-thumbs.mjs helium     one
 //
 // An entry may carry `type`: [[seconds, "text"], …] — keys typed at that guest second ({F3}, {ENTER}… for
 // named keys), on both

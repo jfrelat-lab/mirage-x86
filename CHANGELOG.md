@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-21
 
+- The boot sectors (TetrOS, Floppy Bird, BootChess, SectorLISP…) are OASIS images now, fetched from their authors; the home page links every PC image.
 - A first DOS .EXE game, Alley Cat, and four more intros are translated ahead of time to C and stay exactly as in MIRAGE (tested locally).
 - MIRAGE's own small Linux boots as a PC image, its files fetched from their release and checked before they boot.
 

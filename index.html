@@ -175,8 +175,9 @@
 
   <section id="boot">
     <h2>Boot</h2>
-    <p class="lead">MIRAGE's bare PC starts disks from its BIOS: a whole FreeDOS disk and boot sectors of 512 bytes, to run
-      here, then operating systems taken to their desktop from their own disks. Those disks are not ours to share, so
+    <p class="lead">MIRAGE's bare PC starts disks from its BIOS: a whole FreeDOS disk, a small Linux and boot sectors of 512
+      bytes, as OASIS images that fetch each from its author (<a href="https://oasis-images.pages.dev/?world=pc">every PC
+      image in OASIS →</a>), then operating systems taken to their desktop from their own disks. Those disks are not ours to share, so
       they are screenshots — taken by MIRAGE itself — and the button opens the bare PC set up for that system: boot
       your own copy, nothing is uploaded.</p>
     <div class="grid" id="bootgrid"></div>
@@ -271,7 +272,7 @@
         </div></article>`;
   };
   const imageCard = (m) => {
-    const href = `machines.html?m=${m.world === 'win32' ? 'win32' : 'linux'}&run=${encodeURIComponent(m.name)}`;
+    const href = `machines.html?m=${m.world === 'win32' || m.world === 'pc' ? m.world : 'linux'}&run=${encodeURIComponent(m.name)}`;
     const [title, sub] = m.title.split(' — ');
     return `<article class="card">
         <a class="shot" href="${href}" aria-label="Run ${esc(m.title)}"><img src="${esc(m.thumb)}" alt="${esc(m.title)}, as MIRAGE draws it" loading="lazy"></a>
@@ -300,7 +301,8 @@
     const win = imgs.filter((m) => m.world === 'win32');
     document.getElementById('wingrid').innerHTML = sub('Games') + win.filter((m) => !intro(m)).sort(newest).map(imageCard).join('')
       + sub('Demoscene intros') + win.filter(intro).sort(newest).map(imageCard).join('');
-    document.getElementById('bootgrid').innerHTML = ex.filter((e) => e.kind === 'boot').sort(newest).map(exampleCard).join('');
+    // Boot: the PC world's OASIS images -- FreeDOS, MIRAGE's Linux, the boot sectors fetched from their authors.
+    document.getElementById('bootgrid').innerHTML = imgs.filter((m) => m.world === 'pc').sort(newest).map(imageCard).join('');
   }).catch(() => { document.getElementById('dosgrid').innerHTML = '<p class="lead">The examples could not be loaded.</p>'; });
 </script>
 <script>
