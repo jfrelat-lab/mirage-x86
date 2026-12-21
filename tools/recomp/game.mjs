@@ -62,6 +62,14 @@ export const GAMES = {
   // miniexe.asm, committed: ALLEYCAT's needs (an .EXE, the BIOS's clock polled, its BIOS services) and
   // the 386's and x87's forms the intros since asked for.
   miniexe: { src: 'miniexe.asm', dir: 'MINIEXE', prog: 'MINIEXE.EXE', video: 'cga', limit: 6e6, frameAt: 0x3 },
+  // The Blues Brothers (Titus, 1991): an .EXE of fourteen code segments (far calls), CGA mode 4, its
+  // INT 8 and INT 9 in segments other than its entry's.
+  // Its frame points: its waits for the timer's ticks, the title's (1211:053B), the game's (after its own, 09AF:0295)
+  // -- code keys (x86c.mjs codeKey).
+  blues: { dir: 'BLUES', prog: 'CGA.EXE', video: 'cga', limit: 400e6, frameAt: [0x1211053b, 0x09af0295] },
+  // minifar.asm, committed: several code segments, far calls and an INT 8 handler outside the entry's
+  // segment -- what Blues Brothers and Prince of Persia need.
+  minifar: { src: 'minifar.asm', dir: 'MINIFAR', prog: 'MINIFAR.EXE', video: 'cga', limit: 4e6, frameAt: 0x3 },
 };
 
 const IDLE_KEY = 0x9c;
@@ -109,7 +117,7 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   // The platform: MIRAGE's own numbers. The modes as its INT 10h AH=00h sets them, each on a fresh machine.
   const m = await mirageMachine(path, { game });
   const modes = [];
-  for (const mode of [3, 4]) {
+  for (const mode of new Set([3, 4, ...(profile.modes ?? [])])) {   // (and every mode the game sets)
     const p = await mirageMachine(path, { game });
     p.cpu.ax = mode; p.mc.intHandlers[0x10](p.cpu, p.mc);
     const u8 = p.mc.mem.u8;
@@ -120,13 +128,16 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   const platformOf = (profile) => ({
     game: { ...game, modes, font8x8: Array.from(m.mc.font8x8), files: [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
       .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) })) },
-    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null },
+    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase,
+      // DOS's memory at the program's entry (rc.h rc_dosmem): its PSP, its block, the allocator's strategy.
+      dos: m.dos.execStack.length ? null : { psp: m.dos.psp, base: m.dos.blockBase || m.dos.psp, floor: m.dos.memFloor, strategy: m.dos.allocStrategy & 3 }, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null },
   });
   const prep0 = { name, path, keys, frameAt: g.frameAt ?? null, snap };
   if (irq) for (let round = 0; ; round++) {
     if (round > 4) throw new Error(`${name}: the delivery points do not settle`);
     const { tr } = translateGame({ ...prep0, profile, irq, ...platformOf(profile) }, { write: false });
     if (JSON.stringify(tr.irqPoints) === JSON.stringify(irq.points)) break;
+    if (process.env.RC_DEBUG) console.error(`round ${round}: ${tr.irqPoints.length} points, ${irq.points?.length ?? 0} before; new ${tr.irqPoints.filter((x) => !irq.points?.includes(x)).map((x) => x.toString(16)).join(' ')}; gone ${(irq.points ?? []).filter((x) => !tr.irqPoints.includes(x)).map((x) => x.toString(16)).join(' ')}`);
     irq = { ...irq, points: tr.irqPoints };
     profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
   }

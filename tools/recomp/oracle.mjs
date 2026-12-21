@@ -146,12 +146,17 @@ async function profileMain(path, limit) {
   const m = await mirageMachine(path);
   // The interrupts and keys delivered as the oracle delivers them (RC_IRQ, RC_KEYS: see delivery).
   delivery(m, process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null, process.env.RC_KEYS ? JSON.parse(process.env.RC_KEYS) : []);
-  const { cpu, mc } = m, u8 = mc.mem.u8, cs = cpu.seg[1], csb = cs * 16;
+  const { cpu, mc } = m, u8 = mc.mem.u8, cs = cpu.seg[1];
+  // THE PROGRAM'S CODE SEGMENTS: its entry's, and any other in its memory (from its PSP, ES at entry, up
+  // to video memory) -- an .EXE's far calls. An address in one is its KEY (x86c.mjs codeKey): the offset
+  // in the entry's segment, seg * 10000h + offset in another.
+  const psp = cpu.seg[0], own = (sg) => sg === cs || (sg >= psp && sg < 0xa000);
+  const key = (sg, ip) => (sg === cs ? ip : sg * 0x10000 + ip);
   // When the program first points INT 8 and INT 9 into its own code (`hooked`), and where they point at the end.
   // A BIOS routine a handler chains to (F000, an HLE stub) is not the program's code: not `outside`.
-  const vecIn = (v) => (u8[v * 4 + 2] | (u8[v * 4 + 3] << 8)) === cs;
+  const vecIn = (v) => own(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8));
   const hooked = { 8: null, 9: null };
-  const ips = new Set(), ind = new Map(), ints = {}, files = [];
+  const ips = new Set(), ind = new Map(), ints = {}, files = [], modes = new Set();
   let outside = 0, beams = new Set();
   const PFX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
   const asciiz = (a) => { let s = ''; for (let k = 0; k < 128 && u8[a + k]; k++) s += String.fromCharCode(u8[a + k]); return s; };
@@ -159,28 +164,30 @@ async function profileMain(path, limit) {
     if (m.poll) m.poll();
     for (const v of [8, 9]) if (hooked[v] === null && vecIn(v)) hooked[v] = cpu.cycles;
     let via = -1;
-    if (cpu.seg[1] !== cs) { if (cpu.seg[1] !== 0xf000) outside++; }
+    if (!own(cpu.seg[1])) { if (cpu.seg[1] !== 0xf000) outside++; }
     else {
-      const ip = cpu.eip & 0xffff;
-      ips.add(ip);
+      const ip = cpu.eip & 0xffff, csb = cpu.seg[1] * 16;
+      ips.add(key(cpu.seg[1], ip));
       let a = ip;
       while (PFX.has(u8[csb + a])) a = (a + 1) & 0xffff;
       const op = u8[csb + a], r = (u8[csb + ((a + 1) & 0xffff)] >> 3) & 7;
-      if (op === 0xff && (r === 2 || r === 4)) via = ip;
+      // (A far jump too: the program may patch its target, an old vector it chains to.)
+      if ((op === 0xff && (r === 2 || r === 4 || r === 3 || r === 5)) || op === 0xea) via = key(cpu.seg[1], ip);
       else if (op === 0xcd) {
         const n = u8[csb + ((a + 1) & 0xffff)], ah = (cpu.reg[0] >> 8) & 0xff, k = `${n.toString(16)}/${ah.toString(16)}`;
         ints[k] = (ints[k] ?? 0) + 1;
+        if (n === 0x10 && ah === 0) modes.add(cpu.reg[0] & 0x7f);   // the video modes it sets
         if (n === 0x21 && (ah === 0x3d || ah === 0x3c)) files.push(asciiz(cpu.seg[3] * 16 + (cpu.reg[2] & 0xffff)));
       }
     }
     if ((cpu.cycles & 0xffff) === 0) beams.add(JSON.stringify(beamOf(mc)));
     mc.runSlice(1);
-    if (via >= 0 && cpu.seg[1] === cs) { if (!ind.has(via)) ind.set(via, new Set()); ind.get(via).add(cpu.eip & 0xffff); }
+    if (via >= 0 && (own(cpu.seg[1]) || cpu.seg[1] === 0xf000)) { if (!ind.has(via)) ind.set(via, new Set()); ind.get(via).add(key(cpu.seg[1], cpu.eip & 0xffff)); }
   }
   beams.add(JSON.stringify(beamOf(mc)));
-  const vec = (v) => (vecIn(v) ? u8[v * 4] | (u8[v * 4 + 1] << 8) : null);
+  const vec = (v) => (vecIn(v) ? key(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8), u8[v * 4] | (u8[v * 4 + 1] << 8)) : null);
   return { cs, limit, cycles: cpu.cycles, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
-    ips: [...ips].sort((x, y) => x - y), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files,
+    ips: [...ips].sort((x, y) => x - y), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
     beams: [...beams].map((b) => JSON.parse(b)) };
 }
 
@@ -214,7 +221,9 @@ export function delivery(m, irq, keys = []) {
   let kq = 0, kirq = false;
   const nest = [];     // the handlers delivered and not returned from: where they return to
   // points null: anywhere in the program's code (a first profile, before the points are known).
-  const here = () => cpu.seg[1] === irq.cs && (!pts || pts.has(cpu.eip & 0xffff)) && (cpu.flags & IF) && cpu.cycles >= irq.from;
+  // (A point is a code key: the offset in the program's entry segment, seg * 10000h + offset in another.)
+  const ptKey = () => (cpu.seg[1] === irq.cs ? cpu.eip & 0xffff : cpu.seg[1] * 0x10000 + (cpu.eip & 0xffff));
+  const here = () => (pts ? pts.has(ptKey()) : cpu.seg[1] === irq.cs) && (cpu.flags & IF) && cpu.cycles >= irq.from;
   const settle = () => {
     while (nest.length) {
       const t = nest[nest.length - 1];

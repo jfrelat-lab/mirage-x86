@@ -26,7 +26,7 @@ typedef struct { int ax, bx, cx, dx, si, di, bp, es, ds, flags; } rc_regs;
    its count, address and registers (tools/recomp/trace.mjs holds them to MIRAGE's). */
 #ifdef RC_TRACE_ON
 extern double rc_trFrom, rc_trTo;
-#define RC_TRACE(IP) if (ic >= rc_trFrom && ic < rc_trTo) printf("T %.0f %x %x %x %x %x %x %x %x %x %x\n", ic, IP, ax, cx, dx, bx, sp, bp, si, di, (fC|fP<<2|fA<<4|fZ<<6|fS<<7|fO<<11));
+#define RC_TRACE(IP) if (ic >= rc_trFrom && ic < rc_trTo) printf("T %.0f %x %x %x %x %x %x %x %x %x %x %x\n", ic, IP, ax, cx, dx, bx, sp, bp, si, di, (fC|fP<<2|fA<<4|fZ<<6|fS<<7|fO<<11), cs);
 /* A function's register it never reads (x86c.mjs handOver) starts at 0; traced, it starts as its caller
    left it, so the trace shows MIRAGE's value there. */
 #define RC_UNREAD(v) (v)
@@ -188,7 +188,36 @@ static int rc_mpuAck, rc_mpuUart;
 static void rc_cga3d9(int v);   /* the CGA's colour select register, written directly (below) */
 static int rc_cga3d9r(void);
 #endif
+/* The OPL's status and timers (src/opl.js), what an AdLib detection reads at 388h (and the Sound
+   Blaster's 220h, 222h, 228h): timer 1 counting 80 us steps, timer 2 320 us, from the preset to 256,
+   on the instructions run at the PIT's rate (MIRAGE's clock, headless); bit 7 IRQ, 6 and 5 the timers
+   expired. The synthesis itself is not modelled (silent). */
+typedef struct { int preset, run, masked; double c0, seen; } rc_oplTimer;
+static rc_oplTimer rc_opt[2];
+static int rc_oplIdx[2], rc_oplSt;
+#define RC_OPLBASE(p) ((p) == 0x388 || (p) == 0x38a || (p) == 0x220 || (p) == 0x222 || (p) == 0x228)
+static double rc_oplOver(rc_oplTimer *tm, double step) {
+  if (!tm->run) return tm->seen;
+  return floor(((RC_T - tm->c0) / (18.2065 * RC_PITBASE)) / ((256 - tm->preset) * step));
+}
+static void rc_oplWrite(int bank, int v) {
+  int r = rc_oplIdx[bank], k;
+  v &= 0xff;
+  if (bank || r < 2 || r > 4) return;
+  if (r == 2) { rc_opt[0].preset = v; return; }
+  if (r == 3) { rc_opt[1].preset = v; return; }
+  if (v & 0x80) { rc_oplSt = 0; rc_opt[0].seen = rc_oplOver(&rc_opt[0], 80e-6); rc_opt[1].seen = rc_oplOver(&rc_opt[1], 320e-6); return; }
+  rc_opt[0].masked = !!(v & 0x40); rc_opt[1].masked = !!(v & 0x20);
+  for (k = 0; k < 2; k++) { int on = v & (1 << k); if (on && !rc_opt[k].run) { rc_opt[k].c0 = RC_T; rc_opt[k].seen = 0; } rc_opt[k].run = !!on; }
+}
+static int rc_oplStatus(void) {
+  if (rc_opt[0].run && !rc_opt[0].masked && rc_oplOver(&rc_opt[0], 80e-6) > rc_opt[0].seen) rc_oplSt |= 0x40;
+  if (rc_opt[1].run && !rc_opt[1].masked && rc_oplOver(&rc_opt[1], 320e-6) > rc_opt[1].seen) rc_oplSt |= 0x20;
+  return rc_oplSt & 0x60 ? rc_oplSt | 0x80 : 0;
+}
 static int rc_inx(int p) {
+  if (RC_OPLBASE(p)) return rc_oplStatus();
+  if (RC_OPLBASE(p - 1)) return 0xff;
 #ifdef RC_GAME
   if (p == 0x3d9) return rc_cga3d9r();
 #endif
@@ -242,6 +271,8 @@ static void rc_outp(int p, int v) {
   else if (p == 0x40 || p == 0x43) rc_pitw(p, v);
   else if (p == 0x42) rc_c2write(v);
   else if (p == 0x61) rc_portBw(v);
+  else if (RC_OPLBASE(p)) rc_oplIdx[p == 0x38a || p == 0x222] = v & 0xff;
+  else if (RC_OPLBASE(p - 1)) rc_oplWrite(p - 1 == 0x38a || p - 1 == 0x222, v);
 #ifdef RC_GAME
   else if (p == 0x3d9) rc_cga3d9(v);
 #endif
@@ -313,6 +344,67 @@ static void rc_glyphCGA(int c, int col, int row, int color) {
     }
   }
 }
+#ifdef RC_DOS_PSP
+/* DOS's version and memory, as src/dos.js answers them: version 5.0 (AH=30h); the blocks AH=48h hands
+   out over the gaps above the program's own block (first fit, the strategy at entry; another is not
+   modelled), AH=49h frees, AH=4Ah resizes (the program's own block moving the floor); every block
+   behind its MCB, the chain rewritten after each change as syncMCB writes it (one program, no EXEC). */
+#define RC_MEMTOP 0x9fff
+static int rc_mfloor = RC_DOS_FLOOR, rc_nal, rc_alseg[64], rc_alpar[64];
+static void rc_mcb(int sg, int sig, int owner, int size) { int b = sg << 4, i; MEM[b] = sig; RW(b + 1) = owner & 0xffff; RW(b + 3) = size & 0xffff; for (i = 5; i < 16; i++) MEM[b + i] = 0; }
+static void rc_alsort(void) { int i, j, t; for (i = 1; i < rc_nal; i++) for (j = i; j > 0 && rc_alseg[j - 1] > rc_alseg[j]; j--) { t = rc_alseg[j]; rc_alseg[j] = rc_alseg[j - 1]; rc_alseg[j - 1] = t; t = rc_alpar[j]; rc_alpar[j] = rc_alpar[j - 1]; rc_alpar[j - 1] = t; } }
+static void rc_syncmcb(void) {
+  int cs[200], sz[200], ow[200], n = 0, cur, i, fl = rc_mfloor < RC_MEMTOP ? rc_mfloor : RC_MEMTOP;
+  cs[n] = RC_DOS_BASE - 1; sz[n] = fl - RC_DOS_BASE; ow[n++] = RC_DOS_PSP;
+  cur = fl;
+  rc_alsort();
+  for (i = 0; i < rc_nal; i++) {
+    if (rc_alseg[i] <= fl) continue;          /* (syncMCB: the blocks above the program's own) */
+    if (rc_alseg[i] - 1 > cur) { cs[n] = cur; sz[n] = rc_alseg[i] - 1 - cur - 1; ow[n++] = 0; }
+    cs[n] = rc_alseg[i] - 1; sz[n] = rc_alpar[i]; ow[n++] = RC_DOS_PSP;
+    cur = rc_alseg[i] + rc_alpar[i];
+  }
+  if (RC_MEMTOP - cur >= 2) { cs[n] = cur; sz[n] = RC_MEMTOP - cur - 1; ow[n++] = 0; }
+  for (i = 0; i < n; i++) rc_mcb(cs[i], i == n - 1 ? 0x5a : 0x4d, ow[i], sz[i]);
+}
+static int rc_dosmem(rc_regs *r) {
+  int ah = (r->ax >> 8) & 0xff, i;
+#define RC_ERR(c) { r->flags |= 1; r->ax = (c); return 0; }
+  if (ah == 0x30) { r->ax = 5; r->bx = 0; r->cx = 0; return 0; }
+  if (ah == 0x48) {
+    int par = r->bx & 0xffff, cur = rc_mfloor, best = 0, at = -1, g0, g1;
+    if (RC_DOS_FIT != 0 || rc_nal == 64) return 0x2100 | ah;
+    rc_alsort();
+    for (i = 0; i <= rc_nal; i++) {
+      if (i < rc_nal && rc_alseg[i] <= cur) { if (rc_alseg[i] + rc_alpar[i] > cur) cur = rc_alseg[i] + rc_alpar[i]; continue; }
+      g0 = cur; g1 = i < rc_nal ? rc_alseg[i] - 1 : RC_MEMTOP;
+      if (g1 - g0 - 1 > best) best = g1 - g0 - 1;
+      if (at < 0 && g1 - g0 - 1 >= par) at = g0 + 1;
+      if (i < rc_nal) cur = rc_alseg[i] + rc_alpar[i];
+    }
+    if (at < 0) { r->bx = best; RC_ERR(8) }
+    rc_alseg[rc_nal] = at; rc_alpar[rc_nal++] = par; rc_syncmcb();
+    r->ax = at; r->flags &= ~1; return 0;
+  }
+  if (ah == 0x49) {
+    for (i = 0; i < rc_nal && rc_alseg[i] != r->es; i++) ;
+    if (i == rc_nal) RC_ERR(9)
+    rc_alseg[i] = rc_alseg[--rc_nal]; rc_alpar[i] = rc_alpar[rc_nal]; rc_syncmcb();
+    r->flags &= ~1; return 0;
+  }
+  {   /* AH=4Ah */
+    int sg = r->es, want = r->bx & 0xffff, next = RC_MEMTOP;
+    for (i = 0; i < rc_nal; i++) if (rc_alseg[i] > sg && rc_alseg[i] - 1 < next) next = rc_alseg[i] - 1;
+    if (want > next - sg) { r->bx = next - sg; RC_ERR(8) }
+    for (i = 0; i < rc_nal && rc_alseg[i] != sg; i++) ;
+    if (i < rc_nal) rc_alpar[i] = want;
+    else if (sg == RC_DOS_PSP) rc_mfloor = sg + want;
+    rc_syncmcb();
+    r->flags &= ~1; return 0;
+  }
+#undef RC_ERR
+}
+#endif
 static int rc_video10(rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, mode = MEM[0x449], i;
   if (ah == 0x00) {
@@ -326,7 +418,9 @@ static int rc_video10(rc_regs *r) {
     RW(0x44a) = mi->cols; MEM[0x484] = mi->rows - 1; RW(0x485) = mi->ch;
     memcpy(rc_atc, mi->pal, 16);
     if (mode <= 3 || mode == 7) { MEM[0x460] = 0x07; MEM[0x461] = 0x06; }      /* cursor shape 0607h */
-    if (!(al & 0x80)) {
+    /* A planar mode (0Dh-12h, 6Ah): its memory the card's planes, which the C does not model -- cleared
+       there, nothing in MEM; a program drawing in it is caught by the frames. */
+    if (!(al & 0x80) && !((mode >= 0x0d && mode <= 0x12) || mode == 0x6a)) {
       if (mode >= 4 && mode <= 6) memset(MEM + 0xb8000, 0, 0x4000);
       else for (i = 0; i < 80 * 25; i++) RW(0xb8000 + i * 2) = 0x0720;
       MEM[0x450] = 0; MEM[0x451] = 0;
@@ -370,6 +464,10 @@ static int rc_video10(rc_regs *r) {
     else { rc_cgaColor = (rc_cgaColor & ~0x20) | ((bl & 1) << 5); if (cga4) rc_cgaToAttr(-1, -1, bl & 1); }
     return 0;
   }
+  /* The adapter, as src/bios.js answers: AH=12h BL=10h EGA information (colour, 256K, the switches),
+     any other an acknowledgement in AL; AH=1Ah the display combination (VGA colour, no second). */
+  if (ah == 0x12) { if ((r->bx & 0xff) == 0x10) { r->bx = 3; r->cx = 9; } else r->ax = (r->ax & 0xff00) | 0x12; return 0; }
+  if (ah == 0x1a) { r->ax = 0x1a; r->bx = 8; return 0; }
   return 0x1000 | r->ax;
 }
 
@@ -409,6 +507,9 @@ static int rc_dos21(rc_regs *r) {
 #define RC_ERR(c) { r->flags |= 1; r->ax = (c); return 0; }
 #define RC_OK { r->flags &= ~1; return 0; }
   rc_files();
+  /* IOCTL's device information: the five standard handles character devices (80D3h, as src/dos.js
+     answers), anything else a file on C: (2) -- MIRAGE asks no more of the handle. */
+  if (ah == 0x44) { r->dx = fd <= 4 ? 0x80d3 : 2; r->ax = r->dx; RC_OK }
   if (ah == 0x3d || ah == 0x3c) {
     rc_path(r->ds * 16 + r->dx, name);
     k = 0; while (k < rc_nf && strcmp(rc_fname[k], name)) k++;
@@ -480,7 +581,10 @@ static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
 #ifdef RC_GAME
   if (n == 0x10) return rc_video10(r);
-  if (n == 0x21 && ah >= 0x3c && ah <= 0x42) return rc_dos21(r);
+  if (n == 0x21 && ((ah >= 0x3c && ah <= 0x42) || r->ax == 0x4400)) return rc_dos21(r);
+#ifdef RC_DOS_PSP
+  if (n == 0x21 && (ah == 0x30 || ah == 0x48 || ah == 0x49 || ah == 0x4a)) return rc_dosmem(r);
+#endif
 #endif
   if (n == 0x10) {
     if (ah == 0x00) {

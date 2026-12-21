@@ -11,12 +11,12 @@ import { HERE } from './common.mjs';
 
 export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunch', 'above', 'chaosequ', 'dirojed', 'endless', 'intoanew',
   'intro256', 'mirrors', 'paralaxa', 'rv256', 'upup', 'warp', 'worm', '256bytef', 'qblove', 'animate', 'omniscent', 'mini1c',
-  '256b', 'intro', 'nibble', 'symetrie', 'difze', 'revitro', 'paleozoa', 'freality', 'soullost', 'abstract'];
+  '256b', 'intro', 'nibble', 'symetrie', 'difze', 'revitro', 'paleozoa', 'freality', 'soullost', 'abstract', 'HELIUM'];
 /** Intros run again with a key script (keys/<name>.json): their own INT 9 handler fed, then ESC -- the
  *  frames identical and the program ending at MIRAGE's count. */
 export const KEYED = ['animate', 'omniscent'];
 /** The committed games and the frames each is held to (the local ones, games/, are run by hand). */
-const GAMES = { minigame: 300, minikbd: 300, miniexe: 100 };
+const GAMES = { minigame: 300, minikbd: 300, miniexe: 100, minifar: 100 };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);

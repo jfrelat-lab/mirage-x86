@@ -24,7 +24,9 @@ const prep = await prepareGame(name, { keysName, keys: keysName ? loadKeys(exist
 const b = buildGameNative(prep, { defines: ['RC_TRACE_ON'], suffix: '_trace' });
 const r = spawnSync(b.exe, ['--frames=1000000', '--key=156', '--quiet'], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...process.env, RC_TRACE: `${from},${to}` } });
 const C = new Map();
-for (const l of r.stdout.split('\n')) if (l.startsWith('T ')) { const f = l.split(' '); C.set(+f[1], f.slice(2).join(' ')); }
+// (Each head with its segment: the C's CS last, MIRAGE's an instruction's code key, x86c.mjs codeKey.)
+const cs0 = prep.snap.seg[1], seg = (s) => (s === cs0 ? '' : `${s.toString(16)}:`);
+for (const l of r.stdout.split('\n')) if (l.startsWith('T ')) { const f = l.split(' '); C.set(+f[1], `${seg(parseInt(f[12], 16))}${f.slice(2, 12).join(' ')}`); }
 console.log(`C: ${C.size} block heads between ${from} and ${to}`);
 
 const m = await mirageMachine(prep.path, { game: { dir: prep.game.dir, video: prep.game.video } });
@@ -37,7 +39,7 @@ const M = new Map();
 while (!m.fault() && !dos.programDone && cpu.cycles < to) {
   m.poll();   // a delivery due here first: the C records the handler's head at the same count, last
   const ip = cpu.eip & 0xffff;
-  if (cpu.seg[1] === cs && heads.has(ip)) M.set(cpu.cycles, `${hex(ip)} ${[0, 1, 2, 3, 4, 5, 6, 7].map((j) => hex(cpu.reg[j])).join(' ')} ${(cpu.flags & 0x8d5).toString(16)}`);
+  if (heads.has(cpu.seg[1] === cs ? ip : cpu.seg[1] * 0x10000 + ip)) M.set(cpu.cycles, `${seg(cpu.seg[1])}${hex(ip)} ${[0, 1, 2, 3, 4, 5, 6, 7].map((j) => hex(cpu.reg[j])).join(' ')} ${(cpu.flags & 0x8d5).toString(16)}`);
   m.runTo(cpu.cycles + 1);
 }
 const counts = [...C.keys()].filter((c) => M.has(c)).sort((a, x) => a - x);
