@@ -244,7 +244,12 @@ export class Memory {
   }
 
   /** Open (A20 on) or close the 1 MiB address wrap. On: the full installed RAM is addressable
-   *  (real-mode HMA at FFFF:0010+). Off: segment:offset wraps at 1 MiB like an 8086. */
+   *  (real-mode HMA at FFFF:0010+). Off: segment:offset wraps at 1 MiB like an 8086.
+   *  On, and with more than 1 MiB of RAM, an address PAST the RAM is not an alias of the RAM below:
+   *  nothing answers there, so it reads FFh and a write is lost, as on a PC's bus -- the accessors
+   *  below and the recompiler's emitted ones (src/mem-strategy.js) test `mask > 0xfffff` for it.
+   *  Wrapping instead made a memory sizer that writes a pattern every MiB and reads it back find
+   *  its pattern through the alias (ETH Oberon counted RAM up to 4 GiB and never booted). */
   setA20(on) {
     this.a20 = !!on; this.tblGen++;
     this.mask = on ? (this.size - 1) : Math.min(this.size - 1, 0xfffff);
@@ -317,6 +322,7 @@ export class Memory {
     // only routed on the unpaged path, so a DPMI client (xcom144 under HDPMI32, VBE 111h banked)
     // drew into the raw RAM behind A000 and the framebuffer stayed black.
     if (this.paged) { const t = this.xlat(a, false); if (t >= 0) this._afterAccess(a >>> PAGE_BITS); return t < 0 ? (t === -2 ? this.mmio.read(this.mmioAt, 1) : 0) : (this.planar && t >= 0xa0000 && t < 0xb0000) ? this.vga.readByte(t) : this.u8[t]; }
+    if ((a >>> 0) > this.mask && this.mask > 0xfffff) return 0xff;   // past the RAM: open bus (see setA20)
     a &= this.mask; return (this.planar && a >= 0xa0000 && a < 0xb0000) ? this.vga.readByte(a) : this.u8[a];
   }
   // Under paging these go byte at a time, because only r8/w8 translate — and a multi-byte access can
@@ -332,9 +338,11 @@ export class Memory {
     return t < 0 ? t : (this.planar && t >= 0xa0000 && t < 0xb0000) ? -1 : t;
   }
   r16(a) { if (this.paged) { if ((a & 0xfff) !== 0xfff) { const o = this.rdOfs[a >>> PAGE_BITS]; if (o !== -1) { const q = (o + a) >>> 0; return this.u8[q] | (this.u8[q + 1] << 8); } const t = this._px(a, false); if (t >= 0) return this.u8[t] | (this.u8[t + 1] << 8); if (t === -2) return this.mmio.read(this.mmioAt, 2); } return this.r8(a) | (this.r8(a + 1) << 8); }
+    if ((a >>> 0) + 1 > this.mask && this.mask > 0xfffff) return this.r8(a) | (this.r8((a + 1) >>> 0) << 8);
     a &= this.mask; if (this.planar && a >= 0xa0000 && a < 0xb0000) return this.r8(a) | (this.r8((a + 1) & this.mask) << 8);
     return this.u8[a] | (this.u8[(a + 1) & this.mask] << 8); }
   r32(a) { if (this.paged) { if ((a & 0xfff) <= 0xffc) { const o = this.rdOfs[a >>> PAGE_BITS]; if (o !== -1) { const q = (o + a) >>> 0; return (this.u8[q] | (this.u8[q + 1] << 8) | (this.u8[q + 2] << 16) | (this.u8[q + 3] << 24)) >>> 0; } const t = this._px(a, false); if (t >= 0) return (this.u8[t] | (this.u8[t + 1] << 8) | (this.u8[t + 2] << 16) | (this.u8[t + 3] << 24)) >>> 0; if (t === -2) return this.mmio.read(this.mmioAt, 4) >>> 0; } return (this.r8(a) | (this.r8(a + 1) << 8) | (this.r8(a + 2) << 16) | (this.r8(a + 3) << 24)) >>> 0; }
+    if ((a >>> 0) + 3 > this.mask && this.mask > 0xfffff) return (this.r8(a) | (this.r8((a + 1) >>> 0) << 8) | (this.r8((a + 2) >>> 0) << 16) | (this.r8((a + 3) >>> 0) << 24)) >>> 0;
     a &= this.mask; if (this.planar && a >= 0xa0000 && a < 0xb0000) return (this.r8(a) | (this.r8((a + 1) & this.mask) << 8) | (this.r8((a + 2) & this.mask) << 16) | (this.r8((a + 3) & this.mask) << 24)) >>> 0;
     return (this.u8[a] | (this.u8[(a + 1) & this.mask] << 8) | (this.u8[(a + 2) & this.mask] << 16) | (this.u8[(a + 3) & this.mask] << 24)) >>> 0; }
 
@@ -355,6 +363,7 @@ export class Memory {
       } else if (t === -2) this.mmio.write(this.mmioAt, 1, v & 0xff);
       return;
     }
+    if ((a >>> 0) > this.mask && this.mask > 0xfffff) return;   // past the RAM: the write is lost
     a &= this.mask;
     if (this.planar && a >= 0xa0000 && a < 0xb0000) { this.vga.writeByte(a, v & 0xff); return; }
     this.u8[a] = v;
@@ -366,6 +375,7 @@ export class Memory {
         const t = this._px(a, true); if (t >= 0) { this.u8[t] = v; this.u8[t + 1] = v >> 8; if (this.codePage[a >>> PAGE_BITS]) this._dirty(a, 2); return; } if (t === -2) { this.mmio.write(this.mmioAt, 2, v & 0xffff); return; } }
       this.w8(a, v & 0xff); this.w8(a + 1, (v >> 8) & 0xff); return;
     }
+    if ((a >>> 0) + 1 > this.mask && this.mask > 0xfffff) { this.w8(a, v & 0xff); this.w8((a + 1) >>> 0, (v >> 8) & 0xff); return; }
     a &= this.mask;
     if (this.planar && a >= 0xa0000 && a < 0xb0000) { this.w8(a, v & 0xff); this.w8((a + 1) & this.mask, (v >> 8) & 0xff); return; }
     this.u8[a] = v; this.u8[(a + 1) & this.mask] = v >> 8;
@@ -378,6 +388,7 @@ export class Memory {
       this.w8(a, v & 0xff); this.w8(a + 1, (v >> 8) & 0xff);
       this.w8(a + 2, (v >> 16) & 0xff); this.w8(a + 3, (v >>> 24) & 0xff); return;
     }
+    if ((a >>> 0) + 3 > this.mask && this.mask > 0xfffff) { for (let i = 0; i < 4; i++) this.w8((a + i) >>> 0, (v >>> (8 * i)) & 0xff); return; }
     a &= this.mask;
     if (this.planar && a >= 0xa0000 && a < 0xb0000) { this.w8(a, v & 0xff); this.w8((a + 1) & this.mask, (v >> 8) & 0xff); this.w8((a + 2) & this.mask, (v >> 16) & 0xff); this.w8((a + 3) & this.mask, (v >>> 24) & 0xff); return; }
     this.u8[a] = v; this.u8[(a + 1) & this.mask] = v >> 8;

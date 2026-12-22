@@ -761,6 +761,31 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = m
   for (let i = 0; i < 5 && !err; i++) m2.runSlice(100);
   eq('...and the recompiler translates code fetched there, no TypeError', err ? String(err).slice(0, 40) : 'ok', 'ok'); })();
 
+// ---- past the installed RAM the bus is open: FFh read, a write lost, no alias of the RAM below -------
+// ETH Oberon sizes memory by writing a pattern every MiB from the 64th and reading it back. The address
+// wrapped onto the RAM, the pattern came back, and it counted memory until the address passed 4 GiB --
+// then booted on 129 MiB it did not have and drew nothing. Both the accessors and the emitted code.
+await (async () => { const mc = new Machine({ memSize: 4 << 20 }); const cpu = mc.cpu, m = mc.mem;
+  const GDT = 0x8000; m.setA20(true); mc.rec.setMask(m.mask);
+  cpu.gdtr.base = GDT; cpu.gdtr.limit = 0xff;
+  const desc = (i, access) => { const a = GDT + i * 8; m.w16(a, 0xffff); m.w16(a + 2, 0); m.w8(a + 4, 0); m.w8(a + 5, access); m.w8(a + 6, 0xcf); m.w8(a + 7, 0); };
+  desc(1, 0x9a); desc(2, 0x92);
+  m.blit(0x1000, Uint8Array.from([
+    0xc7, 0x05, 0x00, 0x00, 0x50, 0x00, 0xde, 0xc0, 0xef, 0xbe,   // mov dword [500000h],BEEFC0DEh  (4 MiB of RAM)
+    0xa1, 0x00, 0x00, 0x50, 0x00,                                   // mov eax,[500000h]
+    0x8b, 0x1d, 0x00, 0x00, 0x10, 0x00,                             // mov ebx,[100000h]  (where it aliased)
+    0x0f, 0xb6, 0x0d, 0x02, 0x00, 0x50, 0x00,                       // movzx ecx,byte [500002h]
+    0x66, 0x8b, 0x15, 0xff, 0xff, 0x3f, 0x00,                       // mov dx,[3FFFFFh]  (the last byte, and one past)
+    0xf4]));
+  m.w8(0x3fffff, 0x12);
+  cpu.setCR0(0x00000001); cpu.setSeg(CS, 0x08); cpu.setSeg(DS, 0x10); cpu.setSeg(SS, 0x10); cpu.reg[4] = 0x9000;
+  cpu.eip = 0x1000; cpu.halted = false; mc.runSlice(50);
+  eq('emitted code past the RAM: reads FFh, its write lost, the RAM below untouched', [cpu.reg[0], cpu.reg[3], cpu.reg[1], cpu.reg[2] & 0xffff].map((x) => (x >>> 0).toString(16)).join(), 'ffffffff,0,ff,ff12');
+  m.w32(0x700000, 0x12345678); m.w16(0x3fffff, 0x3456);
+  eq('...and so do the accessors', [m.r32(0x700000), m.r8(0x300000), m.r16(0x3fffff), m.r32(0x3ffffe)].map((x) => (x >>> 0).toString(16)).join(), 'ffffffff,0,ff56,ffff5600');
+  m.setA20(false); m.u8[0] = 0x77;
+  eq('...while the A20 gate closed still wraps at 1 MiB', m.r8(0x100000), 0x77); })();
+
 // ---- PIT counter 0 read back: 1.193 MHz ticks from the reload write, as an 8254 -----------------
 // BeOS 5 calibrates its TSC by loading FFFFh and reading the count: the old count ran in cycles with
 // a phase that ignored the write, and BeOS spent two minutes in a one-second delay.

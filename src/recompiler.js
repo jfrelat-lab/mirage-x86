@@ -995,7 +995,11 @@ export class Recompiler {
     const pfRestart = this.pagedMode;
     // Address masking, in one place. Under paging there is no mask — and `& 0xffffffff` is not one,
     // since JS `&` yields a signed int32 and every address above 2 GiB would come out negative.
-    const AM = pfRestart ? ((e) => `((${e})>>>0)`) : ((e) => `((${e})&${MM})`);
+    // With A20 on and more than 1 MiB of RAM the bus is OPEN past the RAM (see src/mem-strategy.js):
+    // a data address is taken whole, and the accessors read FFh and drop the write there, instead
+    // of wrapping onto the RAM below. Code fetch keeps the mask (`mask` below).
+    const OPEN = !pfRestart && MM > 0xfffff;
+    const AM = (pfRestart || OPEN) ? ((e) => `((${e})>>>0)`) : ((e) => `((${e})&${MM})`);
     const mask = pfRestart ? ((x) => x >>> 0) : ((x) => x & MM);
     { const k = this.recentI; this.recentCs[k] = this.cpu.seg[CS]; this.recentIp[k] = ip0; this.recentI = (k + 1) % 16; }
     // The CPU generation, read once per block. Every use below is a compile-time constant folded
@@ -1298,7 +1302,7 @@ export class Recompiler {
     // Route only ACTUAL A000 accesses (>>>16===0xA) through the plane logic — the inline
     // range check keeps every other access (stack/data/code, all of mode-13h) on the fast
     // u8[] path even while planar. `m.planar` is false for text/mode-13h/demos → short-circuit.
-    const { memRead, memW } = memEmitters(this.memStrategy, MM, NT);
+    const { memRead, memW } = memEmitters(this.memStrategy, OPEN ? null : MM, NT);
     const rmR = (o, sz) => o.isReg ? rR(o.rm, sz) : memRead(memAddr(o, sz), sz);
     // The flat stack's push and pop (see inlineStack): a statement, and a statement and its value.
     // "Flat" is a 4 GiB expand-up limit, not a zero base: a DPMI host's ring-0 stack (HDPMI32, under
