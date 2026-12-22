@@ -117,6 +117,11 @@ export function installBIOS(machine, opts = {}) {
   // 1920x1080 at 32 bits, where the card has the memory for it (`vram`): listed only then, so the
   // list every other guest reads is unchanged.
   if (VBE_FB_BYTES >= 1920 * 1080 * 4) VBE_MODES.push([0x145, 1920, 1080, 32]);
+  // 11Bh, the VBE 1.2 standard 1280x1024 at 24 bits (SeaVGABIOS lists it too), where the 3.75 MiB fit.
+  // A client may set it by NUMBER, as a mode of the standard: ETH Oberon's boot configuration sets
+  // 11Bh and asks 4F01h for its PhysBasePtr, then its display driver ASSERTs that address is a
+  // page -- refused, it read 0 and the kernel stopped at its trap with the screen still in text.
+  if (VBE_FB_BYTES >= 1280 * 1024 * 3) VBE_MODES.push([0x11b, 1280, 1024, 24]);
   // A machine with no room for the framebuffer above the first MiB (1 or 2 MiB of memory) offers no VBE
   // mode: its framebuffer would sit at mem.size - 2 MiB, which is 0 (over the IVT) on 2 MiB and wraps to
   // FFF00000h -- memory that does not exist -- on 1 MiB, where the A000 window then read `undefined`.
@@ -746,9 +751,10 @@ export function installBIOS(machine, opts = {}) {
             mem.w8(es + 26, 1); mem.w8(es + 27, bpp === 8 ? 4 : 6);   // 4 = packed pixel, 6 = direct colour
             mem.w8(es + 29, 0);
             if (bpp === 16) { mem.w8(es + 31, 5); mem.w8(es + 32, 11); mem.w8(es + 33, 6); mem.w8(es + 34, 5); mem.w8(es + 35, 5); mem.w8(es + 36, 0); }
-            if (bpp === 32) {
+            if (bpp === 24 || bpp === 32) {
               mem.w8(es + 31, 8); mem.w8(es + 32, 16); mem.w8(es + 33, 8); mem.w8(es + 34, 8);
-              mem.w8(es + 35, 8); mem.w8(es + 36, 0); mem.w8(es + 37, 8); mem.w8(es + 38, 24);
+              mem.w8(es + 35, 8); mem.w8(es + 36, 0);
+              if (bpp === 32) { mem.w8(es + 37, 8); mem.w8(es + 38, 24); }   // the reserved byte: 24 bpp has none
             }
             mem.w32(es + 40, VBE_FB_LIN);                        // PhysBasePtr (VBE 2.0)
             cpu.ax = 0x004f; break;

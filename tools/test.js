@@ -761,6 +761,16 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = m
   for (let i = 0; i < 5 && !err; i++) m2.runSlice(100);
   eq('...and the recompiler translates code fetched there, no TypeError', err ? String(err).slice(0, 40) : 'ok', 'ok'); })();
 
+// ---- VBE 11Bh: 1280x1024 at 24 bits, the standard number ---------------------------------------------
+// ETH Oberon's boot configuration sets 11Bh by number and asks 4F01h for its PhysBasePtr; refused, its
+// display driver read 0 and the kernel stopped at a trap with the screen still in text.
+await (async () => { const mc = new Machine({ memSize: 16 << 20 }); const cpu = mc.cpu, mem = mc.mem; installBIOS(mc);
+  cpu.setSeg(ES, 0x2000); cpu.di = 0; cpu.ax = 0x4f01; cpu.cx = 0x11b; mc.intHandlers[0x10](cpu, mc);
+  const b = 0x20000;
+  eq('4F01h 11Bh: 1280x1024, 24 bpp direct colour, its pitch and PhysBasePtr', [(cpu.ax & 0xffff).toString(16), mem.r16(b + 18), mem.r16(b + 20), mem.u8[b + 25], mem.u8[b + 27], mem.r16(b + 16), mem.r32(b + 40) === mc.vbeFbBase].join(), '4f,1280,1024,24,6,3840,true');
+  cpu.ax = 0x4f02; cpu.bx = 0x411b; mc.intHandlers[0x10](cpu, mc);
+  eq('...and 4F02h sets it, linear', [(cpu.ax & 0xffff).toString(16), mc.vbe && mc.vbe.bpp, mc.vbe && mc.vbe.linear].join(), '4f,24,true'); })();
+
 // ---- past the installed RAM the bus is open: FFh read, a write lost, no alias of the RAM below -------
 // ETH Oberon sizes memory by writing a pattern every MiB from the 64th and reading it back. The address
 // wrapped onto the RAM, the pattern came back, and it counted memory until the address passed 4 GiB --
