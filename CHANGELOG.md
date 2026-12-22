@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-22
+
+- KolibriOS and v86's small Buildroot Linux boot on the PC straight from v86's own image host, with no copy kept here.
+
 ## 2026-12-21
 
 - A machine too small for a VESA screen no longer offers one: Void 3 there stops with its own message instead of crashing MIRAGE.

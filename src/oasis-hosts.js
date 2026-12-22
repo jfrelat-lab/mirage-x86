@@ -33,6 +33,9 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'raw.githubusercontent.com/cesarblum/sectorforth/',
   // Craft's source at a commit, which PRISM compiles (linux/craft:prism): GitHub's archive, served by codeload.
   'github.com/fogleman/Craft/',
+  // v86's image host, which serves only the disk images of v86's own catalogue (pc/kolibri, pc/buildroot):
+  // OASIS boots them from there, as v86 does, rather than keeping copies.
+  'i.copy.sh/',
   // npm's registry, a package's tarballs only (a path per package: the whole registry would serve any code):
   // TypeScript, the last tsc in JavaScript (linux/oasis-typescript-6.0); npm itself (linux/oasis-npm-11.20).
   'registry.npmjs.org/typescript/-/', 'registry.npmjs.org/npm/-/',
