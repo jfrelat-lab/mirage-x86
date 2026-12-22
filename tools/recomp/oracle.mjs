@@ -170,9 +170,10 @@ export function beamOf(mc) {
  * there is what the C starts from: registers, flags, x87, the PIT, the DAC and the low megabyte. The
  * translation then reads its code out of that memory.
  */
-export function oracleSnapshot(path, { at = null, limit = 2e8, game = null, settle = 0, after = 0 } = {}) {
+export function oracleSnapshot(path, { at = null, limit = 2e8, game = null, settle = 0, after = 0, irq = null, keys = null } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, '--snapshot', String(at ?? ''), String(limit)], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, { ...(settle ? { RC_SETTLE: String(settle) } : {}), ...(after ? { RC_AFTER: String(after) } : {}) }) });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, { ...(settle ? { RC_SETTLE: String(settle) } : {}), ...(after ? { RC_AFTER: String(after) } : {}),
+      ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}), ...(keys && keys.length ? { RC_KEYS: JSON.stringify(keys) } : {}) }) });
   if (r.status !== 0) throw new Error(`oracle snapshot: ${r.stderr}`);
   const s = JSON.parse(r.stdout);
   s.mem = new Uint8Array(Buffer.from(s.mem, 'base64'));
@@ -248,7 +249,7 @@ async function profileMain(path, limit) {
         ints[k] = (ints[k] ?? 0) + 1;
         if (n === 0x10 && ah === 0) modes.add(cpu.reg[0] & 0x7f);   // the video modes it sets
         if (n === 0x10 && (cpu.reg[0] & 0xffff) === 0x4f02 && (cpu.reg[3] & 0x1ff) < 0x100) modes.add(cpu.reg[3] & 0x7f);   // (a standard one through VBE)
-        if (n === 0x21 && (ah === 0x3d || ah === 0x3c)) files.push(asciiz(cpu.seg[3] * 16 + (cpu.reg[2] & 0xffff)));
+        if (n === 0x21 && (ah === 0x3d || ah === 0x3c || ah === 0x43)) files.push(asciiz(cpu.seg[3] * 16 + (cpu.reg[2] & 0xffff)));
       }
     }
     if ((cpu.cycles & 0xffff) === 0) beams.add(JSON.stringify(beamOf(mc)));
@@ -273,6 +274,9 @@ async function profileMain(path, limit) {
  *   the BIOS's, as pumpKeyboard drops it -- and IRQ1 requested; it is taken when neither IRQ0 nor IRQ1
  *   is in service and IRQ1 is not masked (the PIC's in-service bit set, realInt). Both again, until
  *   neither has anything to do.
+ *   With `pre`, before `from` -- the count where the snapshot was taken, of a program that hooked its
+ *   interrupts before its code was in place (an unpacker's, a loader's: game.mjs) -- the same at every
+ *   instruction with IF set, wherever it is: what the C starts from is the machine that ran so.
  *   RC_KEYS: the script ([{ at, scan, ascii? }]): its scancodes for the above, and the presses with an
  *   ASCII code in MIRAGE's keyQueue (INT 16h) from their count on, as src/keyboard.js queues a press.
  * Replaces m.runTo. Returns the machine.
@@ -295,7 +299,7 @@ export function delivery(m, irq, keys = []) {
   // points null: anywhere in the program's code (a first profile, before the points are known).
   // (A point is a code key: the offset in the program's entry segment, seg * 10000h + offset in another.)
   const ptKey = () => (cpu.seg[1] === irq.cs ? cpu.eip & 0xffff : cpu.seg[1] * 0x10000 + (cpu.eip & 0xffff));
-  const here = () => (pts ? pts.has(ptKey()) : cpu.seg[1] === irq.cs) && (cpu.flags & IF) && cpu.cycles >= irq.from;
+  const here = () => (cpu.flags & IF) && (cpu.cycles < irq.from ? !!irq.pre : pts ? pts.has(ptKey()) : cpu.seg[1] === irq.cs);
   const settle = () => {
     while (nest.length) {
       const t = nest[nest.length - 1];
@@ -343,7 +347,7 @@ export function delivery(m, irq, keys = []) {
       // Running straight to the tick passed it whenever the program reprogrammed the PIT on the way:
       // no tick was ever delivered (HELIUM's oracle sat in its first scene).
       let ahead;
-      if (cpu.cycles < irq.from) ahead = irq.from - cpu.cycles;
+      if (cpu.cycles < irq.from && !irq.pre) ahead = irq.from - cpu.cycles;
       else if (!free || kirq) ahead = 1;
       else {
         ahead = 1000;
@@ -370,12 +374,13 @@ async function valuesMain(path, addrs, limit) {
   return Object.fromEntries(addrs.map((a, k) => [a, [...seen[k]].sort((x, y) => x - y)]));
 }
 
+const deliveryEnv = () => [process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null, process.env.RC_KEYS ? JSON.parse(process.env.RC_KEYS) : []];
 async function snapshotMain(path, at, limit) {
   let S = at;
   if (S === null) {
     // Pass 1: the count before the first frame point (cpu.cycles at an IN is the count before it, in
     // this one-instruction-a-block configuration).
-    const m = await mirageMachine(path);
+    const m = delivery(await mirageMachine(path), ...deliveryEnv());
     let hit = null;
     // RC_AFTER=n: the first frame point from count n on (a game that runs code it wrote: tools/recomp/game.mjs).
     const after = +(process.env.RC_AFTER || 0), at_ = () => { if (hit === null && m.cpu.cycles >= after) hit = m.cpu.cycles; };
@@ -383,7 +388,7 @@ async function snapshotMain(path, at, limit) {
     for (const p of [0x3c8, 0x3c9]) { const prev = m.mc.portWrite[p]; m.mc.portWrite[p] = (q, s, v) => { at_(); if (prev) prev(q, s, v); }; }
     const h16 = m.mc.intHandlers[0x16];
     m.mc.intHandlers[0x16] = (c, mc) => { at_(); return h16(c, mc); };
-    while (hit === null && !m.fault() && !m.dos.programDone && m.cpu.cycles < limit) m.mc.runSlice(1000);
+    while (hit === null && !m.fault() && !m.dos.programDone && m.cpu.cycles < limit) m.runTo(m.cpu.cycles + 1000);
     if (hit === null) throw new Error(`no frame point in ${limit} instructions${m.fault() ? `: ${m.fault().message}` : ''}`);
     S = hit;
     // RC_SETTLE=n: then on, up to n instructions, to the first place in the program's code where the
@@ -392,7 +397,7 @@ async function snapshotMain(path, at, limit) {
     // through its head, and the program's graph is irreducible (animate); from the main loop it is not.
     const settle = +(process.env.RC_SETTLE || 0);
     if (settle) {
-      const p = await mirageMachine(path);
+      const p = delivery(await mirageMachine(path), ...deliveryEnv());
       p.runTo(S);
       const { cpu, mc } = p, u8 = mc.mem.u8, cs = cpu.seg[1];
       const depth = () => {
@@ -408,11 +413,11 @@ async function snapshotMain(path, at, limit) {
       const end = S + settle;
       while (!p.fault() && !p.dos.programDone && cpu.cycles < end) {
         if (cpu.seg[1] === cs) { const d = depth(); if (d < best) { best = d; S = cpu.cycles; } }
-        mc.runSlice(1);
+        p.runTo(cpu.cycles + 1);
       }
     }
   }
-  const m = await mirageMachine(path);
+  const m = delivery(await mirageMachine(path), ...deliveryEnv());
   m.runTo(S);
   const { cpu, mc } = m;
   if (cpu.cycles !== S) throw new Error(`stopped at ${cpu.cycles}, not ${S}`);

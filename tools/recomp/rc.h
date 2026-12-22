@@ -666,6 +666,14 @@ static int rc_dos21(rc_regs *r) {
   /* IOCTL's device information: the five standard handles character devices (80D3h, as src/dos.js
      answers), anything else a file on C: (2) -- MIRAGE asks no more of the handle. */
   if (ah == 0x44) { r->dx = fd <= 4 ? 0x80d3 : 2; r->ax = r->dx; RC_OK }
+  /* AH=43h a file's attributes: archive, or not found (2); AL=01h accepted and ignored (src/dos.js). */
+  if (ah == 0x43) {
+    rc_path(r->ds * 16 + r->dx, name);
+    k = 0; while (k < rc_nf && strcmp(rc_fname[k], name)) k++;
+    if (k == rc_nf) RC_ERR(2)
+    if ((r->ax & 0xff) != 0x01) r->cx = 0x20;
+    RC_OK
+  }
   if (ah == 0x3d || ah == 0x3c) {
     rc_path(r->ds * 16 + r->dx, name);
     k = 0; while (k < rc_nf && strcmp(rc_fname[k], name)) k++;
@@ -778,7 +786,7 @@ static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
 #ifdef RC_GAME
   if (n == 0x10 && (i = rc_video10(r)) >= 0) return i;
-  if (n == 0x21 && ((ah >= 0x3c && ah <= 0x42) || r->ax == 0x4400)) return rc_dos21(r);
+  if (n == 0x21 && ((ah >= 0x3c && ah <= 0x43) || r->ax == 0x4400)) return rc_dos21(r);
 #ifdef RC_DOS_PSP
   if (n == 0x21 && (ah == 0x30 || ah == 0x48 || ah == 0x49 || ah == 0x4a)) return rc_dosmem(r);
 #endif

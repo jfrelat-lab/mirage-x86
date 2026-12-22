@@ -1406,9 +1406,13 @@ export function translateCom(com, state, opts = {}) {
       // A FAR CALL (an .EXE's): to a function of its own, in its own segment -- CS pushed with the
       // return address, the callee's RETF returning both (opts.farFuncs: the functions entered so).
       if (!opts.allCalls) refuse(N.ip, `${R.text}: a far call needs the function model`);
-      const ts = R.kind === 'callfar' ? [codeKey(R.far.seg, R.far.off, mainCs)] : (profile.ind.get(here(N.ip)) ?? []);
+      // (a handler chaining to the BIOS's INT 8 by PUSHF and a far call through its saved vector:
+      // MIRAGE's own, src/bios.js -- modelled where it is called, not a function of the program's)
+      const all = R.kind === 'callfar' ? [codeKey(R.far.seg, R.far.off, mainCs)] : (profile.ind.get(here(N.ip)) ?? []);
+      const bios = all.filter((t) => t >= 0x10000 && Math.floor(t / 0x10000) === 0xf000), ts = all.filter((t) => !bios.includes(t));
+      if (bios.some((t) => t !== 0xf0000008)) refuse(N.ip, `${R.text}: a far call into the BIOS at f000:${hex(bios.find((t) => t !== 0xf0000008) & 0xffff)}`);
       for (const t of ts) { funcs.add(t); opts.farFuncs?.add(t); }
-      N.ret = next; N.fcalls = ts; N.far = true; N.succ = [nodeOf(N.ctx, next)];
+      N.ret = next; N.fcalls = ts; N.biosTick = bios.length > 0; N.far = true; N.succ = [nodeOf(N.ctx, next)];
     } else if ((R.kind === 'retf' || R.kind === 'jmpmf') && func && !N.ctx.length) {
       // A function's RETF: to its caller, CS and IP as they were on the stack when it was entered -- a
       // far call's, or a near call's after PUSH CS (the same segment's far procedure). A JMP FAR through
@@ -1755,7 +1759,14 @@ export function translateCom(com, state, opts = {}) {
         c = `${push16('cs')}${push16(N.ret)}cs=${R.far.seg};csb=cs<<4;${fcallCode(N.fcalls[0], b.n - k - 1)}`;
         term = { kind: 'go', to: N.succ[0] };
       } else if (R.kind === 'callmf') {
-        c = R.targetCode + push16('cs') + push16(N.ret) + 'cs=t1;csb=cs<<4;'
+        // The BIOS's INT 8 (src/bios.js, its stub at f000:0008 one instruction): 0040:006C bumped, the
+        // EOI, and its IRET back after the call with the FLAGS the PUSHF saved -- unless the program
+        // hooked INT 1Ch, which MIRAGE's BIOS would then call (not modelled).
+        const biosTick = N.biosTick ? `if(t1==0xf000&&t0==8){if(RW(0x72)!=0xf000){printf("${hex(N.ip)}: the BIOS's INT 8 with an INT 1Ch hook\\n");return 3;}`
+          + `ic+=1;RL(0x46c)=RL(0x46c)+1;rc_isr0=0;cs=RW(ssb+((sp+2)&0xffff));csb=cs<<4;t2=RW(ssb+((sp+4)&0xffff));sp=(sp+6)&0xffff;`
+          + `if(((t2>>10)&1)!=fD||(t2&0x100)){printf("${hex(N.ip)}: the BIOS's IRET changes DF or sets TF\\n");return 5;}`
+          + `fC=t2&1;fP=(t2>>2)&1;fA=(t2>>4)&1;fZ=(t2>>6)&1;fS=(t2>>7)&1;fO=(t2>>11)&1;fI=(t2>>9)&1;}else ` : '';
+        c = R.targetCode + push16('cs') + push16(N.ret) + 'cs=t1;csb=cs<<4;' + biosTick
           + N.fcalls.map((t) => `if(t1==${t >= 0x10000 ? Math.floor(t / 0x10000) : mainCs}&&t0==${t & 0xffff}){${fcallCode(t, b.n - k - 1)}}else `).join('')
           + `{printf("${hex(N.ip)}: ${R.text} to %04x:%04x, a target MIRAGE was not seen to take\\n",t1,t0);return 6;}`;
         term = { kind: 'go', to: N.succ[0] };
@@ -1771,8 +1782,11 @@ export function translateCom(com, state, opts = {}) {
       else if (isr && R.kind === 'exit21') term = { kind: 'exit', c: `if((ax>>8)==0x4c){rc_ic=ic;rc_end();}printf("${hex(N.ip)}: int 21h ah=%02x where the exit was expected\\n",ax>>8);return 3;` };
       else if (func && (R.kind === 'retf' || R.kind === 'jmpmf') && !N.ctx.length) {
         const pop = R.kind === 'retf' ? `t0=RW(ssb+sp);t1=RW(ssb+((sp+2)&0xffff));sp=(sp+${4 + R.imm})&0xffff;` : R.targetCode;
-        const near = func.far ? '' : `||t1!=${S}`;    // entered by a near call: back to this segment
-        term = { kind: 'exit', c: `${pop}if(t0!=rc_ret||t1!=rc_retcs${near}){printf("${hex(N.ip)}: ${R.text} to %04x:%04x, not to its caller's %04x:%04x\\n",t1,t0,rc_retcs,rc_ret);return 3;}cs=t1;csb=cs<<4;RC_PUTF return 0;` };
+        // Entered by a far call: back to its caller's CS and IP. By a near call: to its caller's IP in
+        // this segment, whatever word was above the return address when it was entered (a caller's
+        // PUSH CS before the CALL, or the function's own, under its return address).
+        const back = func.far ? `t1!=rc_retcs` : `t1!=${S}`;
+        term = { kind: 'exit', c: `${pop}if(t0!=rc_ret||${back}){printf("${hex(N.ip)}: ${R.text} to %04x:%04x, not to its caller's %04x:%04x\\n",t1,t0,rc_retcs,rc_ret);return 3;}cs=t1;csb=cs<<4;RC_PUTF return 0;` };
       }
       else if (func && R.kind === 'ret' && !N.ctx.length) term = { kind: 'exit', c: `t0=RW(ssb+sp);sp=(sp+${2 + R.imm})&0xffff;if(t0!=rc_ret){printf("${hex(N.ip)}: ret to %04x, not to its caller's %04x\\n",t0,rc_ret);return 3;}RC_PUTF return 0;` };
       else if (R.kind === 'ret' && N.ctx.length) {

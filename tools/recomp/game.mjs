@@ -77,6 +77,12 @@ export const GAMES = {
   // miniega.asm, committed: the planar VGA (rc.h RC_PLANAR) -- write modes 0-3, the latches, read modes
   // 0 and 1, the registers by byte and by word, the attribute controller, the CRTC, then Mode X.
   miniega: { src: 'miniega.asm', dir: 'MINIEGA', prog: 'MINIEGA.COM', video: 'vga', limit: 4e6 },
+  // Commander Keen 3 (id, 1991): LZEXE-packed, its INT 8 and INT 9 hooked before its code is in place,
+  // EGA mode 0Dh.
+  keen3: { dir: 'KEEN3', prog: 'KEEN3.EXE', video: 'vga', limit: 100e6 },
+  // minitick.asm, committed: the timer its own before its code is in place, chained to the BIOS's,
+  // a near call returning far, INT 21h AX=4300h -- what Keen 3 needs.
+  minitick: { src: 'minitick.asm', dir: 'MINITICK', prog: 'MINITICK.COM', video: 'vga', limit: 8e6 },
 };
 
 const IDLE_KEY = 0x9c;
@@ -123,11 +129,22 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   // THE SNAPSHOT: at the entry; or, for a game that runs code it wrote (an unpacker's, a loader's:
   // oracle.mjs profileMain `wrote`), at its first frame point after that, settled where the fewest
   // return addresses are on its stack -- its code is then in memory as it runs, and none of it before
-  // the snapshot is translated. Its interrupts must be its own from there on.
+  // the snapshot is translated.
+  // A game whose ticks or keys are due before that (it hooked INT 8 before its code was in place, or a
+  // loop of its waits for its ticks, so that no frame point comes without them) has them delivered
+  // before the snapshot at every instruction with IF set, wherever its code is (oracle.mjs delivery
+  // `pre`) -- profiled again so -- and at the C's points from the snapshot on.
   let snap;
   if (profile.wrote !== null && profile.wrote !== undefined) {
-    snap = oracleSnapshot(path, { game, after: profile.wrote, settle: 3e6 });
-    if (irq && irq.from < snap.count) throw new Error(`${name}: hooks its interrupts at ${irq.from}, before its code is in place (${snap.count}): not modelled`);
+    const at = { game, after: profile.wrote, settle: 3e6 };
+    if (!irq?.pre) {
+      try { snap = oracleSnapshot(path, at); } catch (e) { if (!irq || !/no frame point/.test(e.message)) throw e; snap = null; }
+    }
+    if (irq && (!snap || irq.from < snap.count)) {
+      if (!irq.pre) { irq = { ...irq, from: 1e300, pre: true }; profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save(); }
+      snap = oracleSnapshot(path, { ...at, irq: oracleIrq({ ...irq, from: 1e300 }), keys });
+      irq = { ...irq, from: snap.count, cs: snap.seg[1] };   // (its points are keyed as the C's: translateGame)
+    }
   } else snap = oracleSnapshot(path, { at: 0, game });
   // The platform: MIRAGE's own numbers. The modes as its INT 10h AH=00h sets them, each on a fresh machine.
   const m = await mirageMachine(path, { game });
@@ -174,18 +191,21 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
 }
 
 /** The interrupts as the oracle delivers them (oracle.mjs delivery): which ones, from when, where. */
-export const oracleIrq = (irq) => irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null || !!irq.biosTick, key: irq.key !== null };
+export const oracleIrq = (irq) => irq && { cs: irq.cs, points: irq.points, from: irq.from, tick: irq.tick !== null || !!irq.biosTick, key: irq.key !== null, ...(irq.pre ? { pre: true } : {}) };
 
 /** Translate (the function model, from the profile and the snapshot) and write out/<name>.c. */
 export function translateGame(prep, { structured = true, write = true } = {}) {
   const { snap, profile, irq } = prep;
   const t0 = performance.now();
   const state = { reg: snap.reg, regHi: snap.regHi, seg: snap.seg, eip: snap.eip, flags: snap.flags, ftop: snap.fpu.ftop };
+  // The profile's code keys are its entry segment's (oracle.mjs profileMain), the C's the snapshot's
+  // (an unpacker's entry is not the code it unpacked): the same addresses, keyed from there.
+  const rekey = (k) => { const sg = k >= 0x10000 ? Math.floor(k / 0x10000) : profile.cs, off = k & 0xffff; return sg === snap.seg[1] ? off : sg * 0x10000 + off; };
   const tr = translateCom(new Uint8Array(0), state, {
     name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
-    profile: { ips: new Set(profile.ipsAfter ?? profile.ips), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [+k, v])) },
+    profile: { ips: new Set((profile.ipsAfter ?? profile.ips).map(rekey)), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [rekey(+k), v.map(rekey)])) },
     keys: prep.keys ?? [], frameAt: prep.frameAt ?? null,
-    ...(irq ? { irq: { tick: irq.tick, key: irq.key, biosTick: !!irq.biosTick }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
+    ...(irq ? { irq: { tick: irq.tick === null ? null : rekey(irq.tick), key: irq.key === null ? null : rekey(irq.key), biosTick: !!irq.biosTick }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
   });
   if (irq && write && JSON.stringify(tr.irqPoints) !== JSON.stringify(irq.points)) throw new Error(`${prep.name}: the delivery points moved since the profile`);
   const file = `${prep.name}.c`;
