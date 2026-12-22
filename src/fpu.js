@@ -124,6 +124,32 @@ export function installFPU(cpu) {
     if (x64[p] !== null && st[p] === x64v[p]) i64store(a, x64[p]); else i64s(a, toInt(st[p]));
     x64set(p, null, 0); pop();
   };
+  /** PACKED BCD (FBLD, FBSTP): ten bytes, eighteen digits two to a byte from the lowest, the sign in
+   *  bit 7 of the last. FBSTP rounds under the control word as FIST does; a value of more than
+   *  eighteen digits, a NaN or an infinity stores the BCD indefinite (FFFFC000...0) and raises IE.
+   *  Both were missing, a silent no-op that did not even pop: a 4K intro (Juggler) prints its
+   *  numbers so. */
+  const fbld = (a) => {
+    let n = 0n;
+    for (let i = 8; i >= 0; i--) { const b = cpu.mem.r8(a + i); n = n * 100n + BigInt((b >> 4) * 10 + (b & 15)); }
+    const v = Number(n);
+    push(cpu.mem.r8(a + 9) & 0x80 ? -v : v);
+  };
+  const fbstp = (a) => {
+    const p = cpu.ftop, x = st[p];
+    const r = x64[p] !== null && x === x64v[p] ? x64[p] : (Number.isFinite(x) ? toInt(x) : NaN);
+    const big = typeof r === 'bigint' ? r : Number.isFinite(r) ? BigInt(r) : null;
+    let m = big === null ? null : big < 0n ? -big : big;
+    if (m === null || m >= 10n ** 18n) {
+      cpu.fsw |= 0x01;
+      for (let i = 0; i < 7; i++) cpu.mem.w8(a + i, 0);
+      cpu.mem.w8(a + 7, 0xc0); cpu.mem.w8(a + 8, 0xff); cpu.mem.w8(a + 9, 0xff);
+    } else {
+      for (let i = 0; i < 9; i++) { const d = Number(m % 100n); m /= 100n; cpu.mem.w8(a + i, ((d / 10) | 0) << 4 | (d % 10)); }
+      cpu.mem.w8(a + 9, x < 0 || Object.is(x, -0) || (typeof r === 'bigint' && r < 0n) ? 0x80 : 0);
+    }
+    x64set(p, null, 0); pop();
+  };
   const x64set = (p, n, v) => { if ((x64[p] === null) !== (n === null)) x64s.n += n === null ? -1 : 1; x64[p] = n; x64v[p] = v; };
   const i64store = (a, n) => {
     if (cpu.mem.paged) return pwr(a, 8, (w, o) => w.setBigInt64(o, n, true));
@@ -429,7 +455,9 @@ export function installFPU(cpu) {
         else if (reg === 1) { cpu.mem.w16(a, truncN(ST(0), 32768) & 0xffff); pop(); }    // fisttp m16
         else if (reg === 5) fild64(a);                      // fild m64, exactly beside its register
         else if (reg === 7) fistp64(a);                     // fistp m64 — Borland's __ftol
-        else missMem(op, reg);                              // 4 fbld, 6 fbstp (packed BCD)
+        else if (reg === 4) fbld(a);                        // fbld m80 (packed BCD)
+        else if (reg === 6) fbstp(a);                       // fbstp m80
+        else missMem(op, reg);
         return;
     }
     // arithmetic with a memory source: D8=f32, DC=f64, DA=i32, DE=i16

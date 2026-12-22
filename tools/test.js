@@ -3364,6 +3364,18 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = m
   mc.mem.dv.setBigUint64(0x1100, 0x0123456789abcdefn, true); mc.mem.dv.setBigUint64(0x1108, 0x0123456789abcde1n, true);
   let n = 0; while (!cpu.halted && n++ < 100) mc.runSlice(1000);
   eq('x87: FILD m64 / FISTP m64 copy 8 bytes exactly, through an FXCH', [0x1110, 0x1118].map((a) => mc.mem.dv.getBigUint64(a, true).toString(16)).join(), '123456789abcdef,123456789abcde1'); })();
+// ---- FBSTP / FBLD: packed BCD, eighteen digits and a sign; too many digits store the BCD indefinite ----------
+// Both were a silent no-op that did not even pop (a 4K intro, Juggler, prints its numbers so). fild -1234,
+// fbstp, fbld, fistp; fld 1e19, fbstp: the indefinite (FFFFC000...0) and IE; the stack balanced.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); const cpu = mc.cpu;
+  cpu.setSeg(CS, 0x100); cpu.eip = 0; cpu.setSeg(SS, 0x300); cpu.sp = 0x1000; cpu.setSeg(DS, 0x100);
+  mc.mem.blit(0x1000, Uint8Array.from('9bdbe3df060001df361001df261001df1e2001dd063001df364001dd3e5001f4'.match(/../g).map((x) => parseInt(x, 16))));
+  mc.mem.dv.setInt16(0x1100, -1234, true); mc.mem.dv.setFloat64(0x1130, 1e19, true);
+  let n = 0; while (!cpu.halted && n++ < 100) mc.runSlice(1000);
+  const hex = (a, k) => Array.from(mc.mem.u8.subarray(a, a + k), (b) => b.toString(16).padStart(2, '0')).join('');
+  const fsw = mc.mem.dv.getUint16(0x1150, true);
+  eq('x87: FBSTP / FBLD round-trip packed BCD; past 18 digits the indefinite and IE', [hex(0x1110, 10), mc.mem.dv.getInt16(0x1120, true), hex(0x1140, 10), fsw & 1, (fsw >> 11) & 7].join(),
+    '34120000000000000080,-1234,00000000000000c0ffff,1,0'); })();
 // ---- FISTTP m16/m32/m64 truncate, whatever the rounding control, and pop -------------------------------------
 // SSE3's DF/1, DB/1, DD/1: MinGW-w64's i686 code converts a double to an int so (SDL 2.30's (int)SDL_ceil in
 // its audio converter); dropped, the store left the stack slot as it was and Chocolate Doom asked for 3.9 GB.

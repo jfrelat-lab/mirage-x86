@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-22
 
+- The x87's packed-decimal load and store work: a program that prints its numbers through them no longer gets nothing written.
 - ETH Oberon boots to its desktop on the PC, where it used to stop at "OBERON loading…".
 - Today's Debian programs load MIRAGE's own SDL, and a program using SDL 1.2 and SDL 2 at once gets its sound without crashing.
 - KolibriOS and v86's small Buildroot Linux boot on the PC straight from v86's own image host, with no copy kept here.
