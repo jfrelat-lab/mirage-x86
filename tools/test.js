@@ -3280,6 +3280,39 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }), rec = mc.rec;
   for (let i = 0; i < 100; i++) rec._memoPut('k' + i, { linStart: 0x1000 + i * 16, linEnd: 0x1010 + i * 16, bodyLen: 1000 });
   eq('the memo keeps no more source than its bound, the newest entries', [rec.memoBytes <= 10000, rec.memo.size, rec.memo.has('k99'), rec.memo.has('k0')].join(), 'true,10,true,false'); })();
 
+// The cache and the memo together are bounded too (_trim), a block in both counted once: the ones that ran the longest
+// ago go. A machine that pages, 40 blocks of `inc eax / jmp next`; the first 10 run again after the others.
+await (async () => { const mc = new Machine({ memSize: 1 << 20, cpu: '686' }), { cpu, mem, rec } = mc;
+  for (let p = 0; p < 256; p++) mem.w32(0x11000 + p * 4, (p << 12) | 7);
+  mem.w32(0x10000, 0x11007); cpu.setCR3(0x10000); cpu.setCR0(0x80000001);
+  const at = (i) => 0x20000 + i * 0x1000, run = (i) => { cpu.eip = at(i); rec.step(); };
+  cpu.base[1] = 0; cpu.csD = 1;
+  for (let i = 0; i < 40; i++) { mem.w8(at(i), 0x40); mem.w8(at(i) + 1, 0xf4); }
+  const held = () => { let s = ''; for (let i = 0; i < 40; i++) s += rec._blockAt(at(i)) ? 1 : 0; return s; };
+  for (let i = 0; i < 40; i++) run(i);
+  const one = rec.codeBytes / 40;
+  rec._trim();                                                           // nothing to forget: a new epoch
+  for (let i = 0; i < 10; i++) { const b = rec.blockPages[at(i) >>> 12][at(i) & 0xfff | 0x1000]; rec._revalidate(b, at(i)); }
+  rec.heldCap = 30 * one; rec.heldKeep = 20 * one; rec._trim();
+  eq('recompiler: past its bound, the blocks that ran the longest ago go, from the cache and the memo',
+    [held(), rec.blockCount, Math.round(rec.codeBytes / one), Math.round(rec.memoBytes / one), rec.memo.size].join(), '1'.repeat(10) + '0'.repeat(20) + '1'.repeat(10) + ',20,20,20,20'); })();
+// What `new Function` compiled stays in V8's compilation cache, its machine code with it, unless the source has a
+// tagged template (UNCACHED): blocks dropped and made again filled Chrome's 256 MB of code. Read in the engine itself.
+await (async () => { const v8 = await import('v8'), { runInNewContext } = await import('vm');
+  v8.setFlagsFromString('--expose-gc'); const gc = runInNewContext('gc');
+  const mc = new Machine({ memSize: 1 << 20, cpu: '686' }), { cpu, mem, rec } = mc;
+  for (let p = 0; p < 256; p++) mem.w32(0x11000 + p * 4, (p << 12) | 7);
+  mem.w32(0x10000, 0x11007); cpu.setCR3(0x10000); cpu.setCR0(0x80000001); cpu.base[1] = 0; cpu.csD = 1;
+  for (let i = 0; i < 20; i++) { mem.w8(0x20000 + 2 * i, 0x01); mem.w8(0x20001 + 2 * i, 0xc0 | i & 7); }   // add eax, reg
+  mem.w8(0x20028, 0x05); mem.w8(0x2002d, 0xf4);                           // add eax, imm32 (one per block); hlt
+  const code = () => { gc(); gc(); return v8.getHeapSpaceStatistics().find((x) => x.space_name === 'code_space').space_used_size; };
+  const batch = (from) => { const fns = []; for (let i = 0; i < 200; i++) { mem.w32(0x20029, from + i); fns.push(rec.translate(0x20000, 0x20000)); }
+    for (let k = 0; k < 400; k++) for (const b of fns) { cpu.eip = 0x20000; b.fn(cpu, b); } };
+  batch(0); await new Promise((r) => setTimeout(r)); const c1 = code();
+  for (let n = 1; n < 6; n++) { batch(n * 1000); await new Promise((r) => setTimeout(r)); }
+  const c6 = code();
+  eq('recompiler: the machine code of blocks forgotten under paging is given back', c6 - c1 < 1e6 ? 'given back' : `${c6 - c1} bytes kept`, 'given back'); })();
+
 // ---- a 16-colour mode's height is the CRTC's, double scan included ------------------------------------
 // Pinball Fantasies sets mode 12h and then doubles every line (CRTC 09h bit 7) for a 640x240 menu. The
 // planar renderer took the mode's 480 lines and drew the memory below the menu as its lower half.
@@ -8839,6 +8872,24 @@ await (async () => { let got;
     got = out.join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: SDL 1.2 opens S16MSB audio: the card\'s format in obtained, else its samples swapped', got, '0 8010 | 0 true'); })();
+// SDL 1.2: a surface made with an alpha mask has SDL_SRCALPHA from the start, so its transparent pixels leave the
+// destination alone with no SDL_SetAlpha (Frozen Bubble's cannons and text); one made without a mask is copied whole.
+await (async () => { let got;
+  try {
+    const { hleDispatch } = await import('../src/hle/index.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c4601010100000000000000000002000300010000005480040834000000000000000000000034002000010000000000000001000000000000000080040800800408790000007d1000000700000000100000a17980040885c074f789c3b801000000cd80c705798004082a000000b80100000031dbcd80'.match(/../g), (v) => parseInt(v, 16)), ['/THREAD']);
+    const lib = await sdlOf(lx, mc), x = hleDispatch(lx, mc.mem, mc.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+    const make = (a) => lib.fns.SDL_CreateRGBSurface[1](x, 0, 2, 1, 32, 0xff0000, 0xff00, 0xff, a) >>> 0, px = (s) => x.r32(s + 20), out = [];
+    for (const amask of [0xff000000, 0]) {
+      const src = make(amask), dst = make(0);
+      x.w32(px(src), 0x00112233); x.w32(px(src) + 4, 0xff445566); x.w32(px(dst), 0x778899); x.w32(px(dst) + 4, 0x778899);
+      lib.fns.SDL_UpperBlit[1](x, src, 0, dst, 0);
+      out.push(((x.r32(src) >>> 16) & 1) + ' ' + [0, 4].map((o) => (x.r32(px(dst) + o) & 0xffffff).toString(16)).join(' '));
+    }
+    got = out.join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: an SDL 1.2 surface made with an alpha mask blends from the start', got, '1 778899 445566 | 0 112233 445566'); })();
 // SDL_LockAudio (src/hle/sdl12.js) is a lock: the program waits while the callback runs (it may make system calls,
 // which let the program run: SDL_mixer's reads the music), and no callback starts while the program holds it --
 // Frozen Bubble's Mix_LoadMUS, half done under it, was decoded by the callback: a division by zero in libvorbis.

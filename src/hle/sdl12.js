@@ -141,6 +141,11 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
       return v;
     };
 
+    const withAlpha = (s) => {
+      const f = s ? G.get32(s + S_FORMAT) : 0;
+      if (f && G.get8(f + F_BYTES) > 1 && G.get32(f + F_MASK + 12)) G.set32(s, (G.get32(s) | SDL_SRCALPHA) >>> 0);
+      return s;
+    };
     return {
       SDL_RWFromFile: (name, mode) => { const path = G.cstr(name); return opened(api.SDL_RWFromFile(name, mode), () => M.files.find(path) || new Uint8Array(0)); },
       SDL_RWFromMem: (mem, size) => opened(api.SDL_RWFromMem(mem, size), () => G.copyIn(mem, size)),
@@ -170,6 +175,11 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
 
       // SDL 1.2's conversions to the screen: its own format (the colour key and per-surface alpha kept), or
       // 32 bits with an alpha channel in the screen's order, where a colour key becomes transparent pixels.
+      // SDL_surface.c: a surface made with an alpha mask has SDL_SRCALPHA from the start, so it blends with no
+      // SDL_SetAlpha -- Frozen Bubble's rotated cannons and its text do.
+      SDL_CreateRGBSurface: (...a) => withAlpha(api.SDL_CreateRGBSurface(...a)),
+      SDL_CreateRGBSurfaceFrom: (...a) => withAlpha(api.SDL_CreateRGBSurfaceFrom(...a)),
+      SDL_ConvertSurface: (...a) => withAlpha(api.SDL_ConvertSurface(...a)),
       SDL_DisplayFormat: (s) => {
         if (!s || !state.surface) { st.setError('No video mode has been set'); return 0; }
         return api.SDL_ConvertSurface(s, G.get32(state.surface + S_FORMAT), 0);

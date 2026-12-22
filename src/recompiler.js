@@ -183,6 +183,17 @@ const NOMEMO = typeof process !== 'undefined' && !!(process.env && process.env.M
 // 64 MiB: a Go program's code does not fit in 32 (esbuild 0.25 holds 53 MiB of it): its next run
 // found its first blocks evicted and translated them all again, 2 s a run of its 5 s.
 const MEMO_BYTES = 64 << 20;
+// The source of all the blocks held under paging, the cache's and the memo's together, each counted once: past
+// HELD_BYTES the ones that ran the longest ago go, down to HELD_KEEP, looked at every HELD_STEP translated. V8 puts
+// the machine code it makes of them, some three times their source, in one region (see UNCACHED), and the two bounds
+// apart let 128 MiB of it be held.
+const HELD_BYTES = 64 << 20, HELD_KEEP = 40 << 20, HELD_STEP = 8 << 20;
+// V8 keeps what `new Function` compiled in its compilation cache, by its source, and never drops there a function that
+// reached its first machine code: a block forgotten here kept its 9 KB for good, until the 256 MB region was full and
+// every compile ran a whole garbage collection. A source with a tagged template is not cached (its strings are one
+// object per site), so one ends each block's, never run. Under paging only: elsewhere few blocks are ever dropped, and
+// one translated again from the same bytes is found there.
+const UNCACHED = '\nif(0)cpu``;';
 const EMPTY_LINES = [];   // shared placeholder for a block whose source is not retained
 const T2_HOT = 64;         // promote a block to a region after this many executions
 // The block directory: one slot per 4 KiB page of the 4 GiB linear space, dense from the start. Grown
@@ -374,6 +385,7 @@ export class Recompiler {
     // memory holds exactly its bytes, in the mode it was translated for.
     this.memo = new Map();             // key -> [{ snap, tmpl }]
     this.memoBytes = 0; this.memoCap = MEMO_BYTES;   // the source the memo holds, and its bound
+    this.heldCap = HELD_BYTES; this.heldKeep = HELD_KEEP; this.heldStep = HELD_STEP; this.fresh = 0;   // see _trim; the source translated since it last looked
     this.epoch = 0;                // bumped by each CR3 load under paging; see _revalidate (ROADMAP D8)
     // Two block caches, paging on and paging off, swapped by switchPaging rather than dropped. A DPMI
     // host that pages (CWSDPMI) returns to real mode for every interrupt and DOS call: FreeDOS running
@@ -908,6 +920,7 @@ export class Recompiler {
       this._udSeen = false;
       blk = this.translate(lin, ip0);
       if (memoKey !== null && !blk.vol && !this._udSeen) this._memoPut(memoKey, blk);
+      if (this.pagedMode && (this.fresh += blk.bodyLen || 0) >= this.heldStep) this._trim();
     }
     blk.epoch = this.epoch;
     if (this.pagedMode) { blk.ph0 = this._frame(blk.linStart); blk.ph1 = this._frame(blk.linEnd - 1); }
@@ -935,6 +948,41 @@ export class Recompiler {
     return blk;
   }
 
+  /** Under paging, forget the blocks that ran the longest ago once those held, in the cache and in the memo, pass
+   *  heldCap (see HELD_BYTES). A block's `epoch` is set when it runs in an epoch new to it, a template's when it is
+   *  reused: the epoch is bumped here too, so a program alone in its address space is told apart as well. */
+  _trim() {
+    this.fresh = 0;
+    const held = new Map();                                      // a block's function -> { n, last, lins, keys }
+    const see = (b) => {
+      let h = held.get(b.fn);
+      if (h === undefined) held.set(b.fn, h = { n: b.bodyLen || 0, last: 0, lins: [], keys: [] });
+      if (b.epoch > h.last) h.last = b.epoch;
+      return h;
+    };
+    for (const [p, lins] of this.pageBlocks) {
+      const page = this.blockPages[p];
+      if (page !== undefined) for (const lin of lins) if (lin >>> 12 === p) for (const i of [lin & 0xfff, (lin & 0xfff) | 0x1000]) { const b = page[i]; if (b !== undefined) see(b).lins.push([b, lin]); }
+    }
+    for (const [key, list] of this.memo) for (const e of list) see(e.tmpl).keys.push([key, e]);
+    this.epoch++;
+    let total = 0;
+    for (const h of held.values()) total += h.n;
+    if (total <= this.heldCap) return;
+    this.curBlk = null;                                          // it has run: _evict need not stop it
+    for (const h of [...held.values()].sort((a, b) => a.last - b.last)) {
+      if (total <= this.heldKeep) break;
+      for (const [b, lin] of h.lins) this._evict(b, lin);
+      for (const [key, e] of h.keys) {
+        const list = this.memo.get(key), i = list.indexOf(e);
+        list.splice(i, 1); this.memoBytes -= h.n;
+        if (!list.length) this.memo.delete(key);
+      }
+      total -= h.n;
+    }
+    this.stats.trims = (this.stats.trims || 0) + 1;
+  }
+
   /** What a translation depends on besides its bytes: where it starts, the code size, real/V86 or
    *  not, x87 precision, the self-modifying page cap (see translate). */
   _memoKey(lin, ip0) {
@@ -955,6 +1003,7 @@ export class Recompiler {
       for (let i = 0; i < snap.length; i++) if (now[i] !== snap[i]) { same = false; break; }
       if (!same) continue;
       this.stats.memoHits++;
+      tmpl.epoch = this.epoch;
       return { ...tmpl, hot: 0, epoch: 0, ph0: -1, ph1: -1, snap: null };   // the same shape as translate's
     }
     return null;
@@ -965,7 +1014,7 @@ export class Recompiler {
     let list = this.memo.get(key);
     if (list === undefined) { list = []; this.memo.set(key, list); }
     if (list.length >= 4) this.memoBytes -= list.shift().tmpl.bodyLen || 0;   // a few programs at the same address (cpp, cc1, as)
-    list.push({ snap, tmpl: { ...blk, hot: 0, epoch: 0, ph0: -1, ph1: -1, snap: null } });
+    list.push({ snap, tmpl: { ...blk, hot: 0, epoch: this.epoch, ph0: -1, ph1: -1, snap: null } });
     this.memoBytes += blk.bodyLen || 0;
     for (const [k, l] of this.memo) {               // the oldest keys go first, until the source fits
       if (this.memoBytes <= this.memoCap || k === key) break;
@@ -2259,7 +2308,7 @@ export class Recompiler {
     // registers in variables the same blocks take a fifth more text, and the cap counted them so filled
     // sooner (Quake II's was dropped and rebuilt three guest seconds earlier) for no more of them.
     const plainLen = pre.length + 1 + inner.length;
-    const fn = new Function('cpu', body);
+    const fn = new Function('cpu', rec.pagedMode ? body + UNCACHED : body);
     // The emitted source is kept ONLY if something will read it: the region compiler splices
     // bodyOut, and tools/trace.js prints body. Tier 2 is opt-in, so by default neither is, and
     // holding both meant the cache retained every block's source TWICE — as a string and as the
