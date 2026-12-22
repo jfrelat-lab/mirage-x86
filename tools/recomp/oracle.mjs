@@ -22,6 +22,10 @@ import { fileURLToPath } from 'url';
 import { resolve, join, relative, basename } from 'path';
 
 const SELF = fileURLToPath(import.meta.url);
+/** An intro's frame in a TEXT mode (0-3, 7): B800's 32 KB (every page) in the 64000 bytes of mode 13h's,
+ *  the rest zero -- MIRAGE draws text from that memory and the ROM's font (src/vga.js: "text is unchanged"). */
+export const textMode = (mode) => mode <= 3 || mode === 7;
+export const textFrame = (u8) => { const fb = new Uint8Array(64000); fb.set(u8.subarray(0xb8000, 0xc0000)); return fb; };
 export const frameHash = (fb, dac) => createHash('sha1').update(fb).update(dac).digest('hex');
 
 /**
@@ -84,8 +88,21 @@ export async function mirageMachine(path, { game = gameOf() } = {}) {
   };
   const frame = game?.video === 'cga'
     ? () => ({ fb: mc.mem.u8.subarray(0xb8000, 0xb8000 + 0x4000), dac: Buffer.from([...mc.vga.palette, mc.mem.u8[0x449]]) })
-    : () => ({ fb: mc.mem.u8.subarray(0xa0000, 0xa0000 + 64000), dac: Buffer.from(mc.bios.dac.buffer, mc.bios.dac.byteOffset, 768) });
+    : () => ({ fb: textMode(mc.mem.u8[0x449]) ? textFrame(mc.mem.u8) : mc.mem.u8.subarray(0xa0000, 0xa0000 + 64000), dac: Buffer.from(mc.bios.dac.buffer, mc.bios.dac.byteOffset, 768) });
   return { mc, dos, vfs, cpu, entry, runTo, frame, game, fault: () => fault };
+}
+
+/**
+ * The vectors at a bare IRET in MIRAGE's ROM with no service of its own behind them (src/machine.js
+ * intHandlers): n -> [offset, segment]. An INT through one is the INT and the IRET (x86c.mjs).
+ */
+export function iretVectors(mc) {
+  const u8 = mc.mem.u8, out = {};
+  for (let n = 0; n < 256; n++) {
+    const off = u8[n * 4] | (u8[n * 4 + 1] << 8), seg = u8[n * 4 + 2] | (u8[n * 4 + 3] << 8);
+    if (!mc.intHandlers[n] && seg === 0xf000 && u8[seg * 16 + off] === 0xcf) out[n] = [off, seg];
+  }
+  return out;
 }
 
 /**
@@ -352,7 +369,7 @@ async function snapshotMain(path, at, limit) {
       next: mc.nextTimerCycle, reload: mc.pitReload },
     pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
     dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar, beam: beamOf(mc),
-    atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
+    atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, attr: mc.bios.attr, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
     mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
   };
 }

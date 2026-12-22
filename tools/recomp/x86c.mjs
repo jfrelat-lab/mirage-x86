@@ -665,6 +665,14 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
       // MOV AH,4Ch (or AX,4Cxx) just before: the program's exit, with nothing after it to translate --
       // checked at run time, since a jump could land on the INT itself.
       R.kind = 'exit21';
+    } else if (opts.platform?.iret?.[n]) {
+      // A vector at a bare IRET in MIRAGE's ROM, no service behind it (no mouse driver: INT 33h): the
+      // INT pushes FLAGS, CS and IP, the IRET (an instruction of its own) pops them. A vector the
+      // program moved since stops the C.
+      const v = opts.platform.iret[n];
+      gen = (live, t, df) => ({ c: `if(RW(${n * 4})!=${v[0]}||RW(${n * 4 + 2})!=${v[1]}){printf("${opts.where ?? ''}${hex(ip0)}: int ${hex(n, 2)}h, its vector moved\\n");return 3;}`
+        + push16(`(fO<<11)|(fS<<7)|(fZ<<6)|(fA<<4)|(fP<<2)|fC|(fI<<9)|${df === -1 ? '(fD<<10)|' : ''}${(entryFlags & ~ALL & ~0x600 & 0xffff) | (df === 1 ? 0x400 : 0)}`)
+        + push16('cs') + push16(`${(ip0 + 2) & 0xffff}`) + 'sp=(sp+6)&0xffff;ic+=1;', use: ALL });
     } else if (n === 0x15) {
       // The BIOS's wait (AH=86h, CX:DX microseconds), as MIRAGE has it (src/bios.js): the count moves on
       // by that long at the PIT's rate, the timer's ticks then come due; CF clear. Other services: not.
@@ -682,7 +690,7 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
       R.io = n === 0x16;
       const cf = (n === 0x21 || n === 0x13 || n === 0x1a) && !!opts.game;
       gen = () => ({ c: `${n === 0x21 ? 'if((ax>>8)==0x4c){rc_ic=ic+ICK+1;rc_end();}' : ''}rg.ax=ax;rg.bx=bx;rg.cx=cx;rg.dx=dx;rg.si=si;rg.di=di;rg.bp=bp;rg.es=es;rg.ds=ds;rg.flags=${n === 0x16 ? 'fZ<<6' : cf ? 'fC' : '0'};`
-        + `${n === 0x16 ? 'rc_ic=ic+ICK;if(rc_guard(RC_CSB))return 4;' : ''}if((t0=rc_bios(0x${n.toString(16)},&rg))){printf("${opts.where ?? ''}${hex(ip0)}: int ${hex(n, 2)}h ax=%04x not modelled\\n",ax);return 3;}`
+        + `${n === 0x16 ? 'rc_ic=ic+ICK;if(rc_guard(RC_CSB))return 4;' : ''}if((t0=rc_bios(0x${n.toString(16)},&rg))){printf("${opts.where ?? ''}${hex(ip0)}: int ${hex(n, 2)}h ax=%04x not modelled\\n",ax);return 3;}` + `${n === 0x16 ? 'ic+=rc_waited;rc_waited=0;' : ''}`
         + `ax=rg.ax;bx=rg.bx;cx=rg.cx;dx=rg.dx;si=rg.si;di=rg.di;bp=rg.bp;${n === 0x10 || n === 0x21 ? 'es=rg.es;esb=es<<4;' : ''}${n === 0x16 ? 'fZ=(rg.flags>>6)&1;' : cf ? 'fC=rg.flags&1;' : ''}`,
         use: n === 0x16 ? ZF : cf ? CF : 0, def: cf ? CF : 0 });
     } else refuse(ip0, `int 0x${n.toString(16)}`);
@@ -1039,6 +1047,8 @@ function fpuInsn(m, ip0, I, end, modrm, R) {
       : `${a}d0=fround(${P(t, 0)},fcw);if(d0>=-2147483648.0&&d0<2147483648.0)RL(ta)=(int)d0;else{fsw|=1;RL(ta)=(int)0x80000000u;}`);
     if (op === 0xdf && mr.reg === 0) { delta = -1; text = `fild word ${mt}`; gen = (t) => `${a}${P(t, -1)}=(double)RS(ta);`; }
     else if (op === 0xdf && (mr.reg === 2 || mr.reg === 3)) { delta = mr.reg === 3 ? 1 : 0; text = `fist${mr.reg === 3 ? 'p' : ''} word ${mt}`; gen = (t) => fist(t, 16); }
+    else if (op === 0xdf && mr.reg === 4) { delta = -1; text = `fbld ${mt}`; gen = (t) => `${a}${P(t, -1)}=rc_fbld(ta);`; }
+    else if (op === 0xdf && mr.reg === 6) { delta = 1; text = `fbstp ${mt}`; gen = (t) => `${a}if(rc_fbstp(ta,${P(t, 0)},fround(${P(t, 0)},fcw)))fsw|=1;`; }
     else if (op === 0xdb && mr.reg === 0) { delta = -1; text = `fild dword ${mt}`; gen = (t) => `${a}${P(t, -1)}=(double)RL(ta);`; }
     else if (op === 0xdb && (mr.reg === 2 || mr.reg === 3)) { delta = mr.reg === 3 ? 1 : 0; text = `fist${mr.reg === 3 ? 'p' : ''} dword ${mt}`; gen = (t) => fist(t, 32); }
     else if (op === 0xd9 && mr.reg === 0) { delta = -1; text = `fld dword ${mt}`; gen = (t) => `${a}${P(t, -1)}=(double)RF(ta);`; }
@@ -2270,6 +2280,7 @@ function snapRestore(snap, end) {
     rc_out(0x3c8, 0);
     for (i = 0; i < 768; i++) rc_out(0x3c9, SNAPDAC[i]);
     rc_pitMode = ${p.mode}; rc_pitAccess = ${p.access}; rc_pitTicks = ${p.ticks}; rc_pitLoad = ${p.load}; rc_pitReadHi = ${p.readHi}; rc_pitHiNext = ${p.hiNext}; rc_pitLo = ${p.lo ?? 0};
+    rc_attr = ${snap.attr ?? 7};   /* the BIOS's attribute, its teletype's and DOS's output's */
   }
 `;
 }
@@ -2313,7 +2324,7 @@ ${uses(/\bq[0-3]\b/) ? '  long long q0, q2, q3;\n  unsigned long long q1;\n' : '
   double ic = ${iv('ic')};
   rc_regs rg;
   (void)cs; (void)csb; (void)fsb; (void)gsb; (void)fP; (void)fA; (void)fO; (void)fC; (void)fS; (void)fZ; (void)fI; (void)fD; (void)t0; (void)t1; (void)t2; (void)t3; (void)t4; (void)t5; (void)d0; (void)d1;
-  (void)rg; (void)ta; (void)ux; (void)fsw; (void)fcw; (void)ic; (void)esb; (void)dsb; (void)ssb; (void)xs; (void)fround; (void)fi16; (void)frnear; (void)fi16n; (void)rc_jcc; (void)rc_guard; (void)PAR;
+  (void)rg; (void)ta; (void)ux; (void)fsw; (void)fcw; (void)ic; (void)esb; (void)dsb; (void)ssb; (void)xs; (void)fround; (void)fi16; (void)frnear; (void)fi16n; (void)rc_fbld; (void)rc_fbstp; (void)rc_jcc; (void)rc_guard; (void)PAR;
   (void)es; (void)ss; (void)ds; (void)fs; (void)gs; (void)ax; (void)bx; (void)cx; (void)dx; (void)si; (void)di; (void)bp; (void)sp;
   (void)u0; (void)u1; (void)u2; ${uses(/\bF\[/) ? '(void)F; (void)ft; ' : ''}${uses(/\bq[0-3]\b/) ? '(void)q0; (void)q1; (void)q2; (void)q3; ' : ''}(void)axh; (void)cxh; (void)dxh; (void)bxh; (void)bph; (void)sih; (void)dih;
   (void)p0; (void)p1; (void)p2; (void)p3; (void)p4; (void)p5; (void)p6; (void)p7;
@@ -2586,7 +2597,7 @@ function handOver(text, functions, handlers) {
     .replace(/\bRC_PUTF_([0-9a-f]{4,8})\b/g, (_, e) => ordered(W.get(e) ?? all).map((k) => `rc_S.${k}=${k};`).join('') + 'rc_S.ic=ic;');
 }
 function cSourceRaw({ name, state, image, base, body, guard, platform, needIc, snap, handlers = {}, functions = [], game = null, keys = [], irqFrom = null, biosTick = false, fpuShared = false }) {
-  const snapEnd = game ? 0xc0000 : 0xb0000;
+  const snapEnd = game || (snap && snap.mode !== 0x13) ? 0xc0000 : 0xb0000;   // a text mode's screen is B800's
   const r = state.reg, hi = state.regHi ?? [0, 0, 0, 0, 0, 0, 0, 0];
   const par = Array.from({ length: 256 }, (_, v) => { let p = 1; for (let x = v; x; x >>= 1) p ^= x & 1; return p; });
   // The guard as runs [offset, length] over the image.
@@ -2617,6 +2628,9 @@ unsigned char rc_atc[16] = { ${(snap?.atc ?? new Array(16).fill(0)).join(',')} }
 ${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
 ${byteRows(dac13)}
 };
+const unsigned char RC_DAC3[768] = {
+${byteRows(platform?.dac3 ?? new Array(768).fill(0))}
+};
 ${keyTables(keys)}${fonts ? [8, 14, 16].map((h) => `const unsigned char RC_FONT${h}[${256 * h}] = {\n${byteRows(fonts[h].bytes)}\n};\nconst int RC_FONT${h}_OFF = ${fonts[h].off};`).join('\n') : [8, 14, 16].map((h) => `const unsigned char RC_FONT${h}[1] = { 0 };\nconst int RC_FONT${h}_OFF = -1;`).join('\n')}
 static const unsigned char PAR[256] = { ${par.join(',')} };
 double rc_ic;
@@ -2645,6 +2659,22 @@ static int rc_jcc(int op, int fC, int fP, int fZ, int fS, int fO) {
   }
   if (op < 0x70 || op > 0x7f) { printf("self-modified code: a jump's opcode became %02x\\n", op); exit(4); }   /* EB answered above */
   return (op & 1) ? !c : c;
+}
+/* PACKED BCD (src/fpu.js fbld, fbstp): eighteen digits two to a byte from the lowest, the sign in bit 7
+   of the tenth. FBSTP stores the value rounded (r); one of more than eighteen digits (or NaN) stores the
+   BCD indefinite and answers 1, IE. */
+static double rc_fbld(unsigned a) {
+  double v = 0; int i;
+  for (i = 8; i >= 0; i--) { int b = MEM[a + i]; v = v * 100 + (b >> 4) * 10 + (b & 15); }
+  return (MEM[a + 9] & 0x80) ? -v : v;
+}
+static int rc_fbstp(unsigned a, double x, double r) {
+  int i;
+  if (!(r > -1e18 && r < 1e18)) { for (i = 0; i < 7; i++) MEM[a + i] = 0; MEM[a + 7] = 0xc0; MEM[a + 8] = 0xff; MEM[a + 9] = 0xff; return 1; }
+  { unsigned long long m = (unsigned long long)fabs(r);
+    for (i = 0; i < 9; i++) { int d = (int)(m % 100); m /= 100; MEM[a + i] = (unsigned char)(((d / 10) << 4) | (d % 10)); } }
+  MEM[a + 9] = signbit(x) ? 0x80 : 0;
+  return 0;
 }
 static double frnear(double x) {
   double fl = floor(x), d = x - fl;

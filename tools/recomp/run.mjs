@@ -34,7 +34,7 @@ import { writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
 import { OUT, prepare, translate, loadKeys } from './common.mjs';
-import { oracleHashes, frameHash, mirageMachine } from './oracle.mjs';
+import { oracleHashes, frameHash, mirageMachine, textMode, textFrame } from './oracle.mjs';
 import { IDLE_KEY } from './native.mjs';
 import { buildTarget } from '../../vendor/prism/src/target.js';
 import { snapshotProgram } from '../../vendor/prism/src/compile.js';
@@ -82,7 +82,7 @@ export function runPrism(program, { frames, key = IDLE_KEY, onFrame, argv0 = 'PR
   M.machine.onPortRead(0x60, () => {
     n++;
     if (n % every && n < frames) return key;    // --every=K: only each K-th frame point is a frame
-    const fb = M.u8.subarray(0xa0000, 0xa0000 + 64000);
+    const fb = textMode(M.u8[0x449]) ? textFrame(M.u8) : M.u8.subarray(0xa0000, 0xa0000 + 64000);
     const dac = Uint8Array.from(M.dac.palette, (v) => v >> 2);
     onFrame?.(n, fb, dac, ic !== undefined ? M.mod.dv.getFloat64(ic, true) : NaN);
     return n >= frames ? 1 : key;

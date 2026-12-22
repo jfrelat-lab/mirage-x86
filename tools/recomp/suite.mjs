@@ -11,10 +11,11 @@ import { HERE } from './common.mjs';
 
 export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunch', 'above', 'chaosequ', 'dirojed', 'endless', 'intoanew',
   'intro256', 'mirrors', 'paralaxa', 'rv256', 'upup', 'warp', 'worm', '256bytef', 'qblove', 'animate', 'omniscent', 'mini1c',
-  '256b', 'intro', 'nibble', 'symetrie', 'difze', 'revitro', 'paleozoa', 'freality', 'soullost', 'abstract', 'HELIUM'];
+  '256b', 'intro', 'nibble', 'symetrie', 'difze', 'revitro', 'paleozoa', 'freality', 'soullost', 'abstract', 'HELIUM', 'HEAVEN', 'mars'];
 /** Intros run again with a key script (keys/<name>.json): their own INT 9 handler fed, then ESC -- the
- *  frames identical and the program ending at MIRAGE's count. */
-export const KEYED = ['animate', 'omniscent'];
+ *  frames identical and the program ending at MIRAGE's count. minitext.asm, committed: a text-mode
+ *  program that waits for its keys (INT 16h AH=00h), only run so. */
+export const KEYED = ['animate', 'omniscent', 'minitext'];
 /** The committed games and the frames each is held to (the local ones, games/, are run by hand). */
 const GAMES = { minigame: 300, minikbd: 300, miniexe: 100, minifar: 100 };
 

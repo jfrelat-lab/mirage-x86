@@ -37,7 +37,7 @@ import { fileURLToPath } from 'url';
 import { join, basename } from 'path';
 import { HERE, ROOT, OUT, loadKeys } from './common.mjs';
 import { translateCom } from './x86c.mjs';
-import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine } from './oracle.mjs';
+import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine, iretVectors } from './oracle.mjs';
 import { writePNG, dac6to8 } from '../frame.mjs';
 
 /** The games: their directory under games/ (local, never committed), program, video, profile length. */
@@ -128,7 +128,7 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   const platformOf = (profile) => ({
     game: { ...game, modes, font8x8: Array.from(m.mc.font8x8), files: [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
       .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) })) },
-    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase,
+    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, iret: iretVectors(m.mc),
       // DOS's memory at the program's entry (rc.h rc_dosmem): its PSP, its block, the allocator's strategy.
       dos: m.dos.execStack.length ? null : { psp: m.dos.psp, base: m.dos.blockBase || m.dos.psp, floor: m.dos.memFloor, strategy: m.dos.allocStrategy & 3 }, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null },
   });

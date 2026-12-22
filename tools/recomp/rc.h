@@ -130,6 +130,8 @@ static double rc_from;        /* nothing is delivered before this count (the ora
    with the refresh toggle and channel 2's free-running output (src/bios.js). The oracle delivers them
    at the same points by the same rules (tools/recomp/oracle.mjs delivery). */
 static int rc_kbd, rc_kq, rc_kirq, rc_kobf, rc_kdata = 0x9c, rc_portB, rc_ch2set, rc_bhead, rc_btail;
+/* The instructions INT 16h AH=00h waited for its key (the program's count goes on by them: x86c.mjs). */
+static double rc_waited;
 extern const double RC_KAT[], RC_BAT[];
 extern const unsigned char RC_KSCAN[];
 extern const int RC_BKEY[], RC_NKEYS, RC_NBKEYS;
@@ -293,6 +295,8 @@ static void rc_outp(int p, int v) {
 
 /* Mode 13h's DAC as MIRAGE's BIOS loads it (src/bios.js loadModeDAC), emitted by the translator. */
 extern const unsigned char RC_DAC13[768];
+/* The text modes' DAC (src/bios.js loadModeDAC, modes 0-3). */
+extern const unsigned char RC_DAC3[768];
 /* The ROM fonts at the offsets in F000 where MIRAGE's BIOS stages them (INT 10h AX=1130h), emitted by
    the translator; an offset of -1: not known. */
 extern const unsigned char RC_FONT8[], RC_FONT14[], RC_FONT16[];
@@ -577,6 +581,47 @@ static void rc_tty13(int c, int fg) {
   if (row >= 25) { memmove(MEM + 0xa0000, MEM + 0xa0000 + 8 * 320, 192 * 320); memset(MEM + 0xa0000 + 192 * 320, 0, 8 * 320); row = 24; }
   MEM[0x450] = col; MEM[0x451] = row;
 }
+/* The text modes as src/bios.js writes them: 80x25 cells at B800 whatever the mode's width (COLS, ROWS),
+   a window scrolled up or down with blanks of the attribute given (scrollWindow), and the teletype --
+   DOS's output too -- in the BIOS's attribute, scrolling the whole screen at the last row (teletype). */
+#define RC_TEXT(m) ((m) <= 3 || (m) == 7)
+static void rc_scrollText(int up, int lines, int attr, int top, int left, int bottom, int right) {
+  int r, c, height, blank = 0x20 | ((attr & 0xff) << 8);
+  if (top < 0) top = 0;
+  if (left < 0) left = 0;
+  if (bottom > 24) bottom = 24;
+  if (right > 79) right = 79;
+  if (top > bottom || left > right) return;
+  height = bottom - top + 1;
+#define RC_CELL(r, c) RW(0xb8000 + ((r) * 80 + (c)) * 2)
+  if (lines <= 0 || lines >= height) { for (r = top; r <= bottom; r++) for (c = left; c <= right; c++) RC_CELL(r, c) = blank; return; }
+  if (up) {
+    for (r = top; r <= bottom - lines; r++) for (c = left; c <= right; c++) RC_CELL(r, c) = RC_CELL(r + lines, c);
+    for (r = bottom - lines + 1; r <= bottom; r++) for (c = left; c <= right; c++) RC_CELL(r, c) = blank;
+  } else {
+    for (r = bottom; r >= top + lines; r--) for (c = left; c <= right; c++) RC_CELL(r, c) = RC_CELL(r - lines, c);
+    for (r = top; r < top + lines; r++) for (c = left; c <= right; c++) RC_CELL(r, c) = blank;
+  }
+#undef RC_CELL
+}
+static void rc_ttyText(int c, int attr) {
+  int row = MEM[0x451], col = MEM[0x450];
+  if (c == 0x0d) col = 0;
+  else if (c == 0x0a) row++;
+  else if (c == 0x08) { if (col > 0) col--; }
+  else if (c == 0x07) { }
+  else if (c == 0x09) col = (col + 8) & ~7;
+  else { RW(0xb8000 + (row * 80 + col) * 2) = (c & 0xff) | ((attr & 0xff) << 8); col++; }
+  if (col >= 80) { col = 0; row++; }
+  if (row >= 25) { rc_scrollText(1, 1, attr, 0, 0, 24, 79); row = 24; }
+  MEM[0x450] = col; MEM[0x451] = row;
+}
+/* A character of DOS's output (src/dos.js out: the BIOS's teletype in its attribute). */
+static void rc_dosOut(int c) {
+  if (MEM[0x449] == 0x13 && RC_FONT8_OFF >= 0) rc_tty13(c, rc_attr);
+  else if (RC_TEXT(MEM[0x449])) rc_ttyText(c, rc_attr);
+  else putchar(c);
+}
 static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
 #ifdef RC_GAME
@@ -587,6 +632,18 @@ static int rc_bios(int n, rc_regs *r) {
 #endif
 #endif
   if (n == 0x10) {
+    if (ah == 0x00 && (al & 0x7f) <= 3) {
+      /* A text mode as src/bios.js sets it: the BDA's mode, CRTC base, columns, rows and cell, the
+         cursor's shape 0607h, the screen blanked in 07h and the cursor home (unless AL bit 7), its DAC. */
+      int m = al & 0x7f;
+      rc_setmode(r->ax);
+      MEM[0x449] = m; RW(0x463) = 0x3d4; RW(0x44a) = m < 2 ? 40 : 80; MEM[0x484] = 24; RW(0x485) = 16;
+      MEM[0x460] = 0x07; MEM[0x461] = 0x06;
+      if (!(al & 0x80)) { for (i = 0; i < 80 * 25; i++) RW(0xb8000 + i * 2) = 0x0720; MEM[0x450] = 0; MEM[0x451] = 0; }
+      rc_out(0x3c8, 0);
+      for (i = 0; i < 768; i++) rc_out(0x3c9, RC_DAC3[i]);
+      return 0;
+    }
     if (ah == 0x00) {
       rc_setmode(r->ax);
       if ((al & 0x7f) == 0x13) {
@@ -622,6 +679,29 @@ static int rc_bios(int n, rc_regs *r) {
        columns and 25 rows, the teletype's controls, wrap and one-row scroll (drawGlyph13, teletype,
        scrollGfx13). */
     if (ah == 0x02) { MEM[0x450] = r->dx & 0xff; MEM[0x451] = (r->dx >> 8) & 0xff; return 0; }
+    /* The cursor's shape as asked, in the BIOS data area (src/bios.js setCursorShape: 0460h end, 0461h
+       start; the CRTC's copy is not in the frame), and read back with the position. */
+    if (ah == 0x01) { MEM[0x460] = r->cx & 0xff; MEM[0x461] = (r->cx >> 8) & 0xff; return 0; }
+    if (ah == 0x03) { r->dx = MEM[0x450] | (MEM[0x451] << 8); r->cx = RW(0x460); return 0; }
+    if (RC_TEXT(MEM[0x449])) {
+      int row = MEM[0x451], col = MEM[0x450];
+      if (ah == 0x0e) { rc_ttyText(al, rc_attr); return 0; }
+      if (ah == 0x09 || ah == 0x0a) {
+        int n = r->cx & 0xffff, at = r->bx & 0xff;
+        for (i = 0; i < n; i++) { if (ah == 0x09) RW(0xb8000 + (row * 80 + col + i) * 2) = al | (at << 8); else MEM[0xb8000 + (row * 80 + col + i) * 2] = al; }
+        if (ah == 0x09) rc_attr = at;
+        return 0;
+      }
+      if (ah == 0x06 || ah == 0x07) { rc_scrollText(ah == 0x06, al, (r->bx >> 8) & 0xff, (r->cx >> 8) & 0xff, r->cx & 0xff, (r->dx >> 8) & 0xff, r->dx & 0xff); return 0; }
+      if (ah == 0x08) { r->ax = RW(0xb8000 + (row * 80 + col) * 2); return 0; }
+      if (ah == 0x13) {                      /* a string at ES:BP from DH,DL: AL bit 1 pairs with attributes, else BL; bit 0 moves the cursor */
+        int a = r->es * 16 + r->bp, n = r->cx & 0xffff, at;
+        MEM[0x450] = r->dx & 0xff; MEM[0x451] = (r->dx >> 8) & 0xff;
+        for (i = 0; i < n; i++) { int c = MEM[(a++) & 0xfffff]; at = (al & 2) ? MEM[(a++) & 0xfffff] : (r->bx & 0xff); rc_ttyText(c, at); }
+        if (!(al & 1)) { MEM[0x450] = col; MEM[0x451] = row; }
+        return 0;
+      }
+    }
     if (MEM[0x449] == 0x13 && (ah == 0x0e || ah == 0x09 || ah == 0x0a)) {
       int row = MEM[0x451], col = MEM[0x450], fg = r->bx & 0xff;
       if (RC_FONT8_OFF < 0) return 0x1000 | r->ax;
@@ -672,6 +752,18 @@ static int rc_bios(int n, rc_regs *r) {
     if (ah == 0x00 || ah == 0x10) {
       if (RC_NBKEYS) {                       /* a script: its next key; none waiting would block MIRAGE */
         if (rc_bhead < rc_btail) { r->ax = RC_BKEY[rc_bhead++]; return 0; }
+        /* None yet: MIRAGE blocks, the INT run again an instruction at a time (src/machine.js block)
+           until the script's next key is in its queue, at that key's count. */
+        if (rc_btail < RC_NBKEYS) {
+          /* A program waiting for its input (a turn-based game, a menu): a frame point, before the wait. */
+          if (rc_in(0x60) == 1) {
+#ifdef RC_GAME
+            exit(0);
+#endif
+            r->ax = 0x011b; return 0;
+          }
+          rc_waited = RC_BAT[rc_btail] - rc_ic; rc_btail++; r->ax = RC_BKEY[rc_bhead++]; return 0;
+        }
         printf("int 16h ah=00h with no key waiting: MIRAGE would wait\n"); return 0x1600 | ah;
       }
       rc_in(0x60); r->ax = 0x011b; return 0;
@@ -679,9 +771,10 @@ static int rc_bios(int n, rc_regs *r) {
     return 0x1600 | ah;
   }
   if (n == 0x21 && ah == 0x0c && al == 0) return 0;   /* flush the keyboard buffer, call nothing */
+  if (n == 0x21 && ah == 0x02) { rc_dosOut(r->dx & 0xff); return 0; }   /* a character, DL (src/dos.js leaves AL) */
   if (n == 0x21 && ah == 0x09) {           /* print a $-terminated string at DS:DX, on the platform's console */
     int a = r->ds * 16 + r->dx, k;
-    for (k = 0; k < 4096 && MEM[a + k] != '$'; k++) { if (MEM[0x449] == 0x13 && RC_FONT8_OFF >= 0) rc_tty13(MEM[a + k], rc_attr); else putchar(MEM[a + k]); }
+    for (k = 0; k < 4096 && MEM[a + k] != '$'; k++) rc_dosOut(MEM[a + k]);
     r->ax = (r->ax & 0xff00) | 0x24;          /* AL = '$', as src/dos.js leaves it */
     return 0;
   }

@@ -82,6 +82,10 @@ static void writeFrame(const char *dir, int n, int ppm) {
   f = fopen(path, "wb");
   if (!f) { perror(path); exit(2); }
   if (!ppm && rc_video == 1) { fwrite(rc_mem + 0xb8000, 1, 0x4000, f); fwrite(rc_atc, 1, 16, f); fwrite(rc_mem + 0x449, 1, 1, f); }
+  else if (!ppm && (rc_mem[0x449] <= 3 || rc_mem[0x449] == 7)) {   /* a text mode: B800's 32 KB, then zeros (oracle.mjs textFrame) */
+    static const unsigned char zero[64000 - 0x8000];
+    fwrite(rc_mem + 0xb8000, 1, 0x8000, f); fwrite(zero, 1, sizeof zero, f); fwrite(dac, 1, 768, f);
+  }
   else if (!ppm) { fwrite(rc_mem + 0xa0000, 1, 64000, f); fwrite(dac, 1, 768, f); }
   else {
     fprintf(f, "P6\n320 200\n255\n");

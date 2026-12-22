@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { dirname, join } from 'path';
 import { translateCom, Refused } from './x86c.mjs';
-import { mirageMachine, beamOf, oracleSnapshot, oracleValues, oracleProfile } from './oracle.mjs';
+import { mirageMachine, beamOf, oracleSnapshot, oracleValues, oracleProfile, iretVectors } from './oracle.mjs';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(HERE, '..', '..');
@@ -15,7 +15,7 @@ export const OUT = join(HERE, 'out');
 /** intros/<name>.com, demos/<NAME>.COM (MIRAGE's own, in the repository), or a committed test program,
  *  tools/recomp/<name>.asm, assembled into out/. */
 export function introPath(name) {
-  for (const p of [join(ROOT, 'intros', `${name}.com`), join(ROOT, 'intros', `${name.toUpperCase()}.COM`), join(ROOT, 'demos', `${name.toUpperCase()}.COM`)]) if (existsSync(p)) return p;
+  for (const p of [join(ROOT, 'intros', `${name}.com`), join(ROOT, 'intros', `${name}.exe`), join(ROOT, 'intros', `${name.toUpperCase()}.COM`), join(ROOT, 'demos', `${name.toUpperCase()}.COM`)]) if (existsSync(p)) return p;
   if (existsSync(join(HERE, `${name}.asm`))) {
     mkdirSync(OUT, { recursive: true });
     const out = join(OUT, `${name}.com`);
@@ -39,7 +39,10 @@ export async function prepare(name) {
   const p = await mirageMachine(path);
   p.cpu.ax = 0x13;
   p.mc.intHandlers[0x10](p.cpu, p.mc);
-  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)) };
+  const t = await mirageMachine(path);
+  t.cpu.ax = 3;
+  t.mc.intHandlers[0x10](t.cpu, t.mc);
+  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)), dac3: Array.from(t.mc.bios.dac.subarray(0, 768)), iret: iretVectors(m.mc) };
   // The ROM fonts INT 10h AX=1130h hands out, where MIRAGE's BIOS stages them (src/bios.js stageFont):
   // the C copies the same bytes to the same F000 offsets when a program asks (rc.h rc_bios).
   // Without a font loaded MIRAGE's BIOS draws no text in the graphics modes, and leaves the screen as
@@ -63,7 +66,7 @@ export async function prepare(name) {
  * `hold` instructions later. Sorted by count.
  */
 export const KEYS = { esc: [0x01, 0x1b], enter: [0x1c, 0x0d], space: [0x39, 0x20], up: [0x48, 0], down: [0x50, 0], left: [0x4b, 0], right: [0x4d, 0],
-  f1: [0x3b, 0], ...Object.fromEntries([...'qwertyuiop'].map((c, i) => [c, [0x10 + i, c.charCodeAt(0)]])),
+  f1: [0x3b, 0], ...Object.fromEntries([...'1234567890'].map((c, i) => [c, [0x02 + i, c.charCodeAt(0)]])), ...Object.fromEntries([...'qwertyuiop'].map((c, i) => [c, [0x10 + i, c.charCodeAt(0)]])),
   ...Object.fromEntries([...'asdfghjkl'].map((c, i) => [c, [0x1e + i, c.charCodeAt(0)]])), ...Object.fromEntries([...'zxcvbnm'].map((c, i) => [c, [0x2c + i, c.charCodeAt(0)]])) };
 export function expandKeys(list) {
   const out = [];
@@ -133,7 +136,7 @@ export function translate(name, prep, { count = true, structured = true, volatil
   if (!prep.ind) {
     try { return translateOnce(name, prep, { count, structured, volatile, tag, allCalls }); } catch (e) {
       if (!(e instanceof Refused) || !INDIRECT.test(e.message)) throw e;
-      prep.ind = indirectProfile(name, prep.path);
+      prep.ind = indirectProfile(name, prep.path, null, prep.keys?.length ? prep.keys : null);   // as the run is keyed
       prep.indirectRefused = e.message;
     }
   }
@@ -157,7 +160,7 @@ function translateOnce(name, prep, { count = true, structured = true, volatile =
   // snapshot of MIRAGE's machine just before the first frame point (oracle.mjs oracleSnapshot).
   if (!prep.snapshot && existsSync(snapFlag(name))) { prep.entryRefused = readFileSync(snapFlag(name), 'utf8'); prep.snapshot = oracleSnapshot(prep.path, { settle: settleOf(name) }); }
   if (!prep.snapshot) {
-    try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform, allCalls, profile }); } catch (e) {
+    try { tr = translateCom(prep.com, prep.entry, { count, structured, name, volatile, platform: prep.platform, allCalls, profile, keys: prep.keys ?? [] }); } catch (e) {
       if (!(e instanceof Refused) || process.env.RC_NOSNAP) throw e;
       prep.entryRefused = e.message;
       prep.snapshot = oracleSnapshot(prep.path);
@@ -187,7 +190,8 @@ function translateOnce(name, prep, { count = true, structured = true, volatile =
       if (v === 0x1c && now.seg === sn.seg[1] && irq?.tick == null && vec(8, sn.mem).seg === 0xf000) { irq ??= { tick: null, key: null }; irq.tick = now.off; irq.via1c = true; continue; }
       throw new Refused(`installs an interrupt handler (vector ${v.toString(16)}h${v !== 0x1c ? ` outside its code segment, at ${now.seg.toString(16)}:${now.off.toString(16)}` : ' with its own INT 8, or outside its code segment'}): not delivered to recompiled code`);
     }
-    if (sn.mode !== 0x13 || sn.planar) throw new Refused(`snapshot in video mode ${sn.mode.toString(16)}h${sn.planar ? ' (planar)' : ''}: only mode 13h is modelled`);
+    // Mode 13h, or a text mode (its frame B800's memory: oracle.mjs textFrame).
+    if ((sn.mode !== 0x13 && sn.mode !== 3) || sn.planar) throw new Refused(`snapshot in video mode ${sn.mode.toString(16)}h${sn.planar ? ' (planar)' : ''}: only modes 13h and 3 are modelled`);
     // The beam as the snapshot's CRTC makes it: a program that tweaks the mode (freality's 525 lines)
     // has another frame than the BIOS's mode 13h.
     const platform = sn.beam ? { ...prep.platform, beam: sn.beam } : prep.platform;
