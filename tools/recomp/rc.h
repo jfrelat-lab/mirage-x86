@@ -567,7 +567,7 @@ static int rc_video10(rc_regs *r) {
   /* AH=05h the page, and in a planar mode the CRTC's start at it: the page flip (src/bios.js). */
   if (ah == 0x05) {
     int size = mode == 0x0d ? 0x2000 : mode == 0x0e ? 0x4000 : (mode == 0x0f || mode == 0x10) ? 0x8000 : 0;
-    RW(0x462) = al;   /* (a word, as src/bios.js writes it: 0463h's low byte too) */
+    MEM[0x462] = al;
     if (size && rc_vpl) { int start = (al * size) & 0xffff; RW(0x44e) = start; rc_vcrtc[0x0c] = (start >> 8) & 0xff; rc_vcrtc[0x0d] = start & 0xff; }
     return 0;
   }

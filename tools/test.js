@@ -3313,6 +3313,12 @@ await (async () => { const v8 = await import('v8'), { runInNewContext } = await 
   const c6 = code();
   eq('recompiler: the machine code of blocks forgotten under paging is given back', c6 - c1 < 1e6 ? 'given back' : `${c6 - c1} bytes kept`, 'given back'); })();
 
+// INT 10h AH=05h: the active page is the byte 0462h; written as a word it took 0463h, the CRTC's port, to 3D00h.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }), { cpu, mem } = mc; installBIOS(mc);
+  cpu.ax = 0x000d; mc.intHandlers[0x10](cpu, mc);
+  cpu.ax = 0x0501; mc.intHandlers[0x10](cpu, mc); const page = mem.r8(0x462), port = mem.r16(0x463);
+  eq('INT 10h AH=05h leaves the CRTC port in the BIOS data area alone', [page, port.toString(16)].join(), '1,3d4'); })();
+
 // ---- a 16-colour mode's height is the CRTC's, double scan included ------------------------------------
 // Pinball Fantasies sets mode 12h and then doubles every line (CRTC 09h bit 7) for a 640x240 menu. The
 // planar renderer took the mode's 480 lines and drew the memory below the menu as its lower half.

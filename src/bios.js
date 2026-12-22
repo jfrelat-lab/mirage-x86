@@ -175,7 +175,7 @@ export function installBIOS(machine, opts = {}) {
   mem.w16(BDA + 0x4a, COLS);     // text columns
   mem.w8(BDA + 0x84, ROWS - 1);  // rows - 1
   mem.w16(BDA + 0x85, 16);       // character height (points)
-  mem.w16(BDA + 0x62, 0);        // active page
+  mem.w8(BDA + 0x62, 0);         // active page
   // Video-BIOS ROM signature at C000:0 (0x55 0xAA + size/512). Games detect an EGA/VGA card by
   // scanning for this option-ROM signature; without it they print "requires an EGA or VGA Adapter".
   mem.w8(0xc0000, 0x55); mem.w8(0xc0001, 0xaa); mem.w8(0xc0002, 0x40);
@@ -542,7 +542,7 @@ export function installBIOS(machine, opts = {}) {
         break;
       case 0x05: {                               // set active display page
         const page = cpu.al & 0xff;
-        mem.w16(BDA + 0x62, page);
+        mem.w8(BDA + 0x62, page);                    // a byte: 0463h after it is the CRTC's port
         // Recording the page number is only half of it: the BIOS also moves the CRTC display start,
         // and THAT is the page flip. Without it a game that draws to the hidden page and flips shows
         // page 0 for ever, so the screen is a blend of two frames — Baby Jo alternates 0 and 1

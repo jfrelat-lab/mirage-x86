@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - Large programs on Linux and booted systems no longer slow to a crawl after a while: the code MIRAGE has finished with is given back to the browser.
 - Frozen Bubble 2 plays from Debian's own packages, its cannons and text with their transparent edges.
+- A DOS game that flips its display pages through the BIOS still finds the video card's port where the BIOS keeps it.
 - The x87's packed-decimal load and store work: a program that prints its numbers through them no longer gets nothing written.
 - Games translated ahead of time to C can now take over the timer before unpacking themselves, as Commander Keen 3 does, and stay exactly as in MIRAGE (tested locally).
 - Games translated ahead of time to C can now draw in the EGA and VGA's 16-colour modes and in Mode X, and stay exactly as in MIRAGE.
