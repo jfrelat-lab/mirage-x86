@@ -8874,7 +8874,9 @@ await (async () => { let got;
   eq('hle: SDL 1.2 opens S16MSB audio: the card\'s format in obtained, else its samples swapped', got, '0 8010 | 0 true'); })();
 // SDL 1.2: a surface made with an alpha mask has SDL_SRCALPHA from the start, so its transparent pixels leave the
 // destination alone with no SDL_SetAlpha (Frozen Bubble's cannons and text); one made without a mask is copied whole.
-await (async () => { let got;
+// SDL_MapRGBA goes by the format's masks, alpha's too: SDL_Pango's text has its alpha in the low byte, and Frozen
+// Bubble's labels sat in opaque cyan boxes; a 5-6-5 format has no alpha to keep.
+await (async () => { let got, maps, none;
   try {
     const { hleDispatch } = await import('../src/hle/index.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
@@ -8887,9 +8889,14 @@ await (async () => { let got;
       lib.fns.SDL_UpperBlit[1](x, src, 0, dst, 0);
       out.push(((x.r32(src) >>> 16) & 1) + ' ' + [0, 4].map((o) => (x.r32(px(dst) + o) & 0xffffff).toString(16)).join(' '));
     }
+    none = [32, 24, 16, 15].map((d) => { const f = x.r32(lib.fns.SDL_CreateRGBSurface[1](x, 0, 2, 1, d, 0, 0, 0, 0) + 4); return [16, 20, 24, 28].map((o) => x.r32(f + o).toString(16)).join('/'); }).join(' ');
+    maps = [[32, 0xff000000, 0xff0000, 0xff00, 0xff], [32, 0xff0000, 0xff00, 0xff, 0xff000000], [16, 0xf800, 0x7e0, 0x1f, 0]].map(([d, ...m]) =>
+      (lib.fns.SDL_MapRGBA[1](x, x.r32(lib.fns.SDL_CreateRGBSurface[1](x, 0, 2, 1, d, ...m) + 4), 0x81, 0x92, 0xa3, 0xb4) >>> 0).toString(16)).join(' ');
     got = out.join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('hle: an SDL 1.2 surface made with an alpha mask blends from the start', got, '1 778899 445566 | 0 112233 445566'); })();
+  eq('hle: an SDL 1.2 surface made with an alpha mask blends from the start', got, '1 778899 445566 | 0 112233 445566');
+  eq('hle: an SDL 1.2 surface made with no masks is R-G-B with no alpha', none, 'ff0000/ff00/ff/0 ff0000/ff00/ff/0 f800/7e0/1f/0 7c00/3e0/1f/0');
+  eq('hle: SDL 1.2\'s SDL_MapRGBA follows the format\'s masks', maps, '8192a3b4 b48192a3 8494'); })();
 // SDL_LockAudio (src/hle/sdl12.js) is a lock: the program waits while the callback runs (it may make system calls,
 // which let the program run: SDL_mixer's reads the music), and no callback starts while the program holds it --
 // Frozen Bubble's Mix_LoadMUS, half done under it, was decoded by the callback: a division by zero in libvorbis.
