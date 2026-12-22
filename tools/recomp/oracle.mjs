@@ -26,6 +26,22 @@ const SELF = fileURLToPath(import.meta.url);
  *  the rest zero -- MIRAGE draws text from that memory and the ROM's font (src/vga.js: "text is unchanged"). */
 export const textMode = (mode) => mode <= 3 || mode === 7;
 export const textFrame = (u8) => { const fb = new Uint8Array(64000); fb.set(u8.subarray(0xb8000, 0xc0000)); return fb; };
+/** A frame while A000 is the VGA's planes (src/vga.js: a 16-colour mode, or Mode X): the four planes,
+ *  then what the picture is made from besides -- the CRTC (start address, offset, line compare...),
+ *  the sixteen palette registers, the attribute controller's 10h-14h (pel panning among them) and the
+ *  mode byte; the DAC after it, as always. The C writes the same (rc.h, rc_vptr). */
+export const planarFrame = (planes, crtc, pal, atc, mode) => {
+  const fb = new Uint8Array(0x40000 + 0x19 + 16 + 5 + 1);
+  fb.set(planes.subarray(0, 0x40000)); fb.set(crtc.subarray(0, 0x19), 0x40000); fb.set(pal.subarray(0, 16), 0x40019); fb.set(atc.subarray(0, 5), 0x40029); fb[0x4002e] = mode;
+  return fb;
+};
+/** The planar VGA's whole state (rc.h RC_PLANAR starts from it: x86c.mjs vgaTables). */
+export const vgaState = (mc) => {
+  const v = mc.vga;
+  return { planes: Buffer.from(v.planes).toString('base64'), latch: Array.from(v.latches), crtc: Array.from(v.crtc), gc: Array.from(v.gc), atc: Array.from(v.atc),
+    mapMask: v.mapMask, memMode: v.memMode, seqIdx: v.seqIndex, gcIdx: v.gcIndex, atcIdx: v.atcIndex, atcFlip: v.atcFlip, atcPas: v.atcPas || 0,
+    crtcIdx: v.crtcIndex, planar: !!v.planar, modeX: !!v.modeX, mode: v.mode, overscan: mc.bios.overscan & 0xff };
+};
 export const frameHash = (fb, dac) => createHash('sha1').update(fb).update(dac).digest('hex');
 
 /**
@@ -89,7 +105,8 @@ export async function mirageMachine(path, { game = gameOf() } = {}) {
   };
   const frame = game?.video === 'cga'
     ? () => ({ fb: mc.mem.u8.subarray(0xb8000, 0xb8000 + 0x4000), dac: Buffer.from([...mc.vga.palette, mc.mem.u8[0x449]]) })
-    : () => ({ fb: textMode(mc.mem.u8[0x449]) ? textFrame(mc.mem.u8) : mc.mem.u8.subarray(0xa0000, 0xa0000 + 64000), dac: Buffer.from(mc.bios.dac.buffer, mc.bios.dac.byteOffset, 768) });
+    : () => ({ fb: mc.mem.planar ? planarFrame(mc.vga.planes, mc.vga.crtc, mc.vga.palette, mc.vga.atc, mc.mem.u8[0x449]) : textMode(mc.mem.u8[0x449]) ? textFrame(mc.mem.u8) : mc.mem.u8.subarray(0xa0000, 0xa0000 + 64000),
+      dac: Buffer.from(mc.bios.dac.buffer, mc.bios.dac.byteOffset, 768) });
   return { mc, dos, vfs, cpu, entry, runTo, frame, game, fault: () => fault };
 }
 
@@ -102,6 +119,20 @@ export function iretVectors(mc) {
   for (let n = 0; n < 256; n++) {
     const off = u8[n * 4] | (u8[n * 4 + 1] << 8), seg = u8[n * 4 + 2] | (u8[n * 4 + 3] << 8);
     if (!mc.intHandlers[n] && seg === 0xf000 && u8[seg * 16 + off] === 0xcf) out[n] = [off, seg];
+  }
+  return out;
+}
+
+/**
+ * The card's registers after each of these mode sets (rc.h RC_VMODES), each on a fresh machine.
+ */
+export async function vgaModes(path, modes, game = null) {
+  const out = [];
+  for (const mode of modes) {
+    const p = await mirageMachine(path, { game });
+    p.cpu.ax = mode; p.mc.intHandlers[0x10](p.cpu, p.mc);
+    const v = p.mc.vga;
+    out.push({ mode, planar: !!v.planar, mapMask: v.mapMask, memMode: v.memMode, crtc: Array.from(v.crtc), gc: Array.from(v.gc) });
   }
   return out;
 }
@@ -194,7 +225,7 @@ async function profileMain(path, limit) {
   // (`wrote`, its count) the game is translated from a snapshot after it (game.mjs), not from its entry.
   const entryMem = Uint8Array.from(u8.subarray(0, 0xa0000)), modSeen = new Set(), ipsAfter = new Set();
   let wrote = null;
-  let outside = 0, beams = new Set();
+  let outside = 0, beams = new Set(), planarSeen = false;
   const PFX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
   const asciiz = (a) => { let s = ''; for (let k = 0; k < 128 && u8[a + k]; k++) s += String.fromCharCode(u8[a + k]); return s; };
   while (!m.fault() && !m.dos.programDone && cpu.cycles < limit) {
@@ -221,12 +252,13 @@ async function profileMain(path, limit) {
       }
     }
     if ((cpu.cycles & 0xffff) === 0) beams.add(JSON.stringify(beamOf(mc)));
+    if (mc.mem.planar) planarSeen = true;
     mc.runSlice(1);
     if (via >= 0 && (own(cpu.seg[1]) || cpu.seg[1] === 0xf000)) { if (!ind.has(via)) ind.set(via, new Set()); ind.get(via).add(key(cpu.seg[1], cpu.eip & 0xffff)); }
   }
   beams.add(JSON.stringify(beamOf(mc)));
   const vec = (v) => (vecIn(v) ? key(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8), u8[v * 4] | (u8[v * 4 + 1] << 8)) : null);
-  return { cs, limit, cycles: cpu.cycles, wrote, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
+  return { cs, limit, cycles: cpu.cycles, wrote, planar: planarSeen, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
     ips: [...ips].sort((x, y) => x - y), ...(wrote !== null ? { ipsAfter: [...ipsAfter].sort((x, y) => x - y) } : {}), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
     beams: [...beams].map((b) => JSON.parse(b)) };
 }
@@ -394,7 +426,7 @@ async function snapshotMain(path, at, limit) {
       next: mc.nextTimerCycle, reload: mc.pitReload },
     pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
     dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar, beam: beamOf(mc),
-    atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, attr: mc.bios.attr, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
+    vga: vgaState(mc), atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, attr: mc.bios.attr, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
     mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
   };
 }

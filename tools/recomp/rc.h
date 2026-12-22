@@ -217,7 +217,121 @@ static int rc_oplStatus(void) {
   if (rc_opt[1].run && !rc_opt[1].masked && rc_oplOver(&rc_opt[1], 320e-6) > rc_opt[1].seen) rc_oplSt |= 0x20;
   return rc_oplSt & 0x60 ? rc_oplSt | 0x80 : 0;
 }
+#ifdef RC_PLANAR
+/* THE PLANAR VGA (a program that draws in mode 0Dh-12h or Mode X; x86c.mjs platform.planar), as
+   src/vga.js holds it: four 64 KB planes behind the A000 window, the four latches, the Sequencer's map
+   mask and memory mode, the Graphics Controller's nine registers (set/reset, enable set/reset, colour
+   compare, data rotate and function, read map, mode, misc, colour don't care, bit mask), the
+   Attribute Controller (its flip-flop, palette rc_atc, registers 10h-14h) and the CRTC. A byte written
+   in the window goes through the write modes, a byte read through the read modes and loads the
+   latches (vga.js writeByte, readByte); the window is the planes while rc_vpl (vga.planar or
+   vga.modeX: mem.planar). The memory accesses of the translated code test the window (RC_VR8...). */
+extern unsigned char rc_atc[16];
+static unsigned char rc_vplanes[0x40000], rc_vlatch[4];
+static unsigned char rc_vcrtc[0x19], rc_vgc[9], rc_vatc[5];
+static int rc_vpl, rc_vplanar, rc_vmodeX, rc_vmode, rc_vmapMask = 0x0f, rc_vmemMode = 0x0e;
+static int rc_overscan;   /* the BIOS's copy of the overscan register (AH=10h AL=01h) */
+static int rc_vseqIdx, rc_vgcIdx, rc_vatcIdx, rc_vatcFlip, rc_vatcPas, rc_vcrtcIdx;
+static int rc_vrot(int v, int c) { return c ? (((v >> c) | (v << (8 - c))) & 0xff) : (v & 0xff); }
+static int rc_valu(int fn, int v, int l) { return fn == 1 ? (v & l) : fn == 2 ? (v | l) : fn == 3 ? (v ^ l) : v; }
+static void rc_vgaW(unsigned a, int val) {
+  int off = a & 0xffff, wm = rc_vgc[5] & 3, bm = rc_vgc[8], rot = rc_vgc[3] & 7, fn = (rc_vgc[3] >> 3) & 3, esr = rc_vgc[1], sr = rc_vgc[0], p, l, v, m2;
+  val &= 0xff;
+  for (p = 0; p < 4; p++) {
+    if (!(rc_vmapMask & (1 << p))) continue;
+    l = rc_vlatch[p];
+    if (wm == 0) { v = (esr & (1 << p)) ? ((sr & (1 << p)) ? 0xff : 0) : rc_vrot(val, rot); v = rc_valu(fn, v, l); v = (v & bm) | (l & ~bm); }
+    else if (wm == 1) v = l;
+    else if (wm == 2) { v = (val & (1 << p)) ? 0xff : 0; v = rc_valu(fn, v, l); v = (v & bm) | (l & ~bm); }
+    else { m2 = rc_vrot(val, rot) & bm; v = (sr & (1 << p)) ? 0xff : 0; v = (v & m2) | (l & ~m2); }
+    rc_vplanes[p * 0x10000 + off] = (unsigned char)v;
+  }
+}
+static int rc_vgaR(unsigned a) {
+  int off = a & 0xffff, p, cmp, care, r = 0;
+  for (p = 0; p < 4; p++) rc_vlatch[p] = rc_vplanes[p * 0x10000 + off];
+  if (!(rc_vgc[5] & 0x08)) return rc_vplanes[(rc_vgc[4] & 3) * 0x10000 + off];
+  cmp = rc_vgc[2] & 0x0f; care = rc_vgc[7] & 0x0f;
+  for (p = 0; p < 4; p++) { if (!(care & (1 << p))) continue; r |= (cmp & (1 << p)) ? ~rc_vplanes[p * 0x10000 + off] : rc_vplanes[p * 0x10000 + off]; }
+  return (~r) & 0xff;
+}
+#define RC_VIN(a) ((unsigned)(a) - 0xa0000u < 0x10000u && rc_vpl)
+/* A word or dword: a byte at a time, each inside the window or not (src/memory.js w16, r16 split one
+   that starts in it). */
+static int rc_vb(unsigned a) { return RC_VIN(a) ? rc_vgaR(a) : MEM[a & 0xfffff]; }
+static void rc_vwb(unsigned a, int v) { if (RC_VIN(a)) rc_vgaW(a, v); else MEM[a & 0xfffff] = (unsigned char)v; }
+static int rc_vgaR16(unsigned a) { int lo = rc_vgaR(a); return lo | (rc_vb(a + 1) << 8); }
+static unsigned rc_vgaR32(unsigned a) { unsigned b0 = rc_vgaR(a), b1 = rc_vb(a + 1), b2 = rc_vb(a + 2), b3 = rc_vb(a + 3); return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24); }
+static void rc_vgaW16(unsigned a, int v) { rc_vgaW(a, v & 0xff); rc_vwb(a + 1, (v >> 8) & 0xff); }
+static void rc_vgaW32(unsigned a, unsigned v) { rc_vgaW(a, v & 0xff); rc_vwb(a + 1, (v >> 8) & 0xff); rc_vwb(a + 2, (v >> 16) & 0xff); rc_vwb(a + 3, (v >> 24) & 0xff); }
+#define RC_VR8(a) (RC_VIN(a) ? rc_vgaR(a) : MEM[a])
+#define RC_VR16(a) (RC_VIN(a) ? rc_vgaR16(a) : RW(a))
+#define RC_VRS(a) (RC_VIN(a) ? (short)rc_vgaR16(a) : RS(a))
+#define RC_VR32(a) (RC_VIN(a) ? (int)rc_vgaR32(a) : RL(a))
+#define RC_VW8(a, v) (RC_VIN(a) ? rc_vgaW((a), (v)) : (void)(MEM[a] = (unsigned char)(v)))
+#define RC_VW16(a, v) (RC_VIN(a) ? rc_vgaW16((a), (v)) : (void)(RW(a) = (unsigned short)(v)))
+#define RC_VW32(a, v) (RC_VIN(a) ? rc_vgaW32((a), (unsigned)(v)) : (void)(RL(a) = (int)(v)))
+/* A REP MOVS or STOS's fast path (memmove, memset) only where it does not touch the window. */
+#define RC_NOVGA(a, n) (!rc_vpl || (unsigned)(a) + (unsigned)(n) <= 0xa0000u || (unsigned)(a) >= 0xb0000u)
+/* Mode X: mode 13h's registers with chain-4 off (vga.js modeXRoute). */
+static void rc_vroute(void) { rc_vmodeX = !rc_vplanar && !(rc_vmemMode & 0x08) && (rc_vmode == 0x13 || ((rc_vgc[5] & 0x40) && (rc_vgc[6] & 1))); rc_vpl = rc_vplanar || rc_vmodeX; }
+static void rc_vseq(int v) { if (rc_vseqIdx == 2) rc_vmapMask = v & 0x0f; else if (rc_vseqIdx == 4) { rc_vmemMode = v & 0xff; rc_vroute(); } }
+static void rc_vgcd(int v) { int i = rc_vgcIdx & 0x0f, old; if (i > 8) return; old = rc_vgc[i]; rc_vgc[i] = v & 0xff; if ((i == 5 || i == 6) && rc_vgc[i] != old) rc_vroute(); }
+static void rc_vcrtcd(int v) { int i = rc_vcrtcIdx & 0x1f; if (i < 0x19) rc_vcrtc[i] = v & 0xff; }
+/* A byte to a VGA port (src/vga.js), 1 if it is one. */
+static int rc_vout(int p, int v) {
+  if (p == 0x3c4) { rc_vseqIdx = v & 0x1f; return 1; }
+  if (p == 0x3c5) { rc_vseq(v & 0xff); return 1; }
+  if (p == 0x3ce) { rc_vgcIdx = v & 0x0f; return 1; }
+  if (p == 0x3cf) { rc_vgcd(v & 0xff); return 1; }
+  if (p == 0x3d4) { rc_vcrtcIdx = v & 0x1f; return 1; }
+  if (p == 0x3d5) { rc_vcrtcd(v & 0xff); return 1; }
+  if (p == 0x3c0) {
+    if (!rc_vatcFlip) { rc_vatcIdx = v & 0x1f; rc_vatcPas = v & 0x20; rc_vatcFlip = 1; }
+    else { if (rc_vatcIdx < 16) rc_atc[rc_vatcIdx] = v & 0x3f; else if (rc_vatcIdx < 0x15) rc_vatc[rc_vatcIdx - 0x10] = v & 0xff; rc_vatcFlip = 0; }
+    return 1;
+  }
+  return 0;
+}
+static int rc_vin(int p) {
+  if (p == 0x3c4) return rc_vseqIdx;
+  if (p == 0x3c5) return rc_vseqIdx == 2 ? rc_vmapMask : rc_vseqIdx == 4 ? rc_vmemMode : 0;
+  if (p == 0x3ce) return rc_vgcIdx;
+  if (p == 0x3cf) return (rc_vgcIdx & 0x0f) < 9 ? rc_vgc[rc_vgcIdx & 0x0f] : 0;
+  if (p == 0x3d5) return (rc_vcrtcIdx & 0x1f) < 0x19 ? rc_vcrtc[rc_vcrtcIdx & 0x1f] : 0;
+  if (p == 0x3c0) return (rc_vatcIdx & 0x1f) | rc_vatcPas;
+  if (p == 0x3c1) return rc_vatcIdx < 16 ? rc_atc[rc_vatcIdx] : rc_vatcIdx < 0x15 ? rc_vatc[rc_vatcIdx - 0x10] : 0;
+  return -1;
+}
+#define RC_VPORT(p) ((p) == 0x3c0 || (p) == 0x3c1 || (p) == 0x3c4 || (p) == 0x3c5 || (p) == 0x3ce || (p) == 0x3cf || (p) == 0x3d4 || (p) == 0x3d5)
+/* A mode set (src/bios.js AH=00h, vga.js setMode): the card's registers as MIRAGE's BIOS leaves them
+   for that mode (RC_VMODES, emitted from MIRAGE; the attribute controller's 10h-14h, the latches and
+   the CRTC's index are left as they were), the planes cleared unless AL bit 7 asked to keep them. */
+typedef struct { int mode, planar, mapMask, memMode; unsigned char crtc[0x19], gc[9]; } rc_vmodeRegs;
+extern const rc_vmodeRegs RC_VMODES[];
+extern const int RC_NVMODES;
+static int rc_vsetmode(int al) {
+  int i, m = al & 0x7f;
+  for (i = 0; i < RC_NVMODES; i++) if (RC_VMODES[i].mode == m) break;
+  if (i == RC_NVMODES) return 0;
+  rc_vmode = m; rc_vplanar = RC_VMODES[i].planar; rc_vmapMask = RC_VMODES[i].mapMask; rc_vmemMode = RC_VMODES[i].memMode;
+  memcpy(rc_vcrtc, RC_VMODES[i].crtc, sizeof rc_vcrtc); memcpy(rc_vgc, RC_VMODES[i].gc, sizeof rc_vgc);
+  rc_vseqIdx = 0; rc_vgcIdx = 0; rc_vatcFlip = 0; rc_vmodeX = 0;
+  rc_vpl = rc_vplanar;
+  if (rc_vplanar && !(al & 0x80)) memset(rc_vplanes, 0, sizeof rc_vplanes);
+  return 1;
+}
+#define rc_vbeam() (rc_vatcFlip = 0, rc_beam())
+static int rc_hexv(int c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
+#else
+#define RC_NOVGA(a, n) 1
+#define RC_VPORT(p) 0
+#define rc_vout(p, v) 0
+#define rc_vin(p) (-1)
+#define rc_vbeam() rc_beam()
+#endif
 static int rc_inx(int p) {
+  if (RC_VPORT(p)) { int v = rc_vin(p); return v < 0 ? 0xff : v; }   /* (3D4h reads nothing: FFh) */
   if (RC_OPLBASE(p)) return rc_oplStatus();
   if (RC_OPLBASE(p - 1)) return 0xff;
 #ifdef RC_GAME
@@ -266,9 +380,10 @@ static int rc_pitr(void) {
 /* The page (tools/recomp/web): the beam is the worker's, on the real clock, so the intro runs at its own pace. */
 #define rc_inp(p) ((p) == 0x40 ? rc_pitr() : rc_inx(p))
 #else
-#define rc_inp(p) ((p) == 0x3da ? rc_beam() : (p) == 0x40 ? rc_pitr() : rc_inx(p))
+#define rc_inp(p) ((p) == 0x3da ? rc_vbeam() : (p) == 0x40 ? rc_pitr() : rc_inx(p))
 #endif
 static void rc_outp(int p, int v) {
+  if (RC_VPORT(p) && rc_vout(p, v)) { rc_out(p, v); return; }
   if (p == 0x43 && ((v >> 6) & 3) == 2) rc_c2control(v);
   else if (p == 0x40 || p == 0x43) rc_pitw(p, v);
   else if (p == 0x42) rc_c2write(v);
@@ -286,6 +401,15 @@ static void rc_outp(int p, int v) {
      ports, pit.js) is not told, since it sets 0040:006C from its host clock at a latch command. */
   if (p == 0x40 || (p == 0x43 && ((v >> 6) & 3) == 0)) return;
   rc_out(p, v);
+}
+/* A word IN: MIRAGE calls the port's handler once (src/machine.js ioRead) -- a VGA register's port
+   answers its byte, the high one zero; any other port, a byte from it and a byte from the next. (A
+   word OUT to a VGA register's port, index then data, is the same as its two bytes: rc_outp.) */
+static int rc_inw(int p) {
+  int lo;
+  if (RC_VPORT(p)) { int v = rc_vin(p); return v < 0 ? 0xffff : v; }
+  lo = rc_inp(p);
+  return lo | (rc_inp(p + 1) << 8);
 }
 #endif
 
@@ -422,8 +546,11 @@ static int rc_video10(rc_regs *r) {
     RW(0x44a) = mi->cols; MEM[0x484] = mi->rows - 1; RW(0x485) = mi->ch;
     memcpy(rc_atc, mi->pal, 16);
     if (mode <= 3 || mode == 7) { MEM[0x460] = 0x07; MEM[0x461] = 0x06; }      /* cursor shape 0607h */
-    /* A planar mode (0Dh-12h, 6Ah): its memory the card's planes, which the C does not model -- cleared
-       there, nothing in MEM; a program drawing in it is caught by the frames. */
+#ifdef RC_PLANAR
+    if (!rc_vsetmode(al)) return 0x1000 | r->ax;      /* the card's registers, a planar mode's planes cleared */
+#endif
+    /* A planar mode (0Dh-12h, 6Ah) without RC_PLANAR: its memory the card's planes, not modelled --
+       nothing in MEM; a program drawing in it is caught by the frames. */
     if (!(al & 0x80) && mode == 0x13) memset(MEM + 0xa0000, 0, 64000);   /* mode 13h: its pixels, the cursor left */
     else if (!(al & 0x80) && !((mode >= 0x0d && mode <= 0x12) || mode == 0x6a)) {
       if (mode >= 4 && mode <= 6) memset(MEM + 0xb8000, 0, 0x4000);
@@ -434,6 +561,30 @@ static int rc_video10(rc_regs *r) {
     return 0;
   }
   if (ah == 0x02) { MEM[0x450] = r->dx & 0xff; MEM[0x451] = (r->dx >> 8) & 0xff; return 0; }
+  /* AH=0Fh the mode, its columns and the page (src/bios.js). */
+  if (ah == 0x0f) { r->ax = ((RW(0x44a) & 0xff) << 8) | mode; r->bx = MEM[0x462] << 8; return 0; }
+#ifdef RC_PLANAR
+  /* AH=05h the page, and in a planar mode the CRTC's start at it: the page flip (src/bios.js). */
+  if (ah == 0x05) {
+    int size = mode == 0x0d ? 0x2000 : mode == 0x0e ? 0x4000 : (mode == 0x0f || mode == 0x10) ? 0x8000 : 0;
+    RW(0x462) = al;   /* (a word, as src/bios.js writes it: 0463h's low byte too) */
+    if (size && rc_vpl) { int start = (al * size) & 0xffff; RW(0x44e) = start; rc_vcrtc[0x0c] = (start >> 8) & 0xff; rc_vcrtc[0x0d] = start & 0xff; }
+    return 0;
+  }
+  /* AH=10h the attribute controller's palette (AL=00h one, 02h all sixteen, 07h/09h read them), the
+     overscan (01h, 08h: the BIOS's own copy), blink (03h): src/bios.js. */
+  if (ah == 0x10 && (al == 0x00 || al == 0x01 || al == 0x02 || al == 0x03 || al == 0x07 || al == 0x08 || al == 0x09)) {
+    int bl = r->bx & 0xff, bh = (r->bx >> 8) & 0xff, p = r->es * 16 + (r->dx & 0xffff);
+    if (al == 0x00) { if (bl == 0x11) rc_overscan = bh; else rc_atc[bl & 0x0f] = bh & 0x3f; }
+    else if (al == 0x01) rc_overscan = bh;
+    else if (al == 0x07) r->bx = bl | ((bl == 0x11 ? rc_overscan : bl < 16 ? rc_atc[bl] : 0) << 8);
+    else if (al == 0x08) r->bx = bl | ((rc_overscan & 0xff) << 8);
+    else if (al == 0x09) { for (i = 0; i < 16; i++) MEM[(p + i) & 0xfffff] = rc_atc[i] & 0x3f; MEM[(p + 16) & 0xfffff] = rc_overscan; }
+    else if (al == 0x02) { for (i = 0; i < 16; i++) rc_atc[i] = MEM[(p + i) & 0xfffff] & 0x3f; }
+    else rc_vatc[0] = (rc_vatc[0] & ~0x08) | ((bl & 1) ? 0x08 : 0);
+    return 0;
+  }
+#endif
   if (ah == 0x09 || ah == 0x0a) {
     int c = al, at = r->bx & 0xff, n = r->cx & 0xffff, row = MEM[0x451], col = MEM[0x450];
     if (mode == 4 || mode == 5) { for (i = 0; i < n; i++) rc_glyphCGA(c, col + i, row, at); return 0; }
@@ -633,6 +784,13 @@ static int rc_bios(int n, rc_regs *r) {
 #endif
 #endif
   if (n == 0x10) {
+#ifdef RC_PLANAR
+    /* The BIOS's text and pixels in a planar mode (src/bios.js drawGlyphPlanar, scrollWindowPlanar,
+       AH=0Ch/0Dh): not modelled. */
+    if (rc_vplanar && (ah == 0x06 || ah == 0x07 || ah == 0x09 || ah == 0x0a || ah == 0x0c || ah == 0x0d || ah == 0x0e || ah == 0x13)) return 0x1000 | r->ax;
+    /* The card's registers too (a planar mode set by an intro is not modelled: its DAC, its BIOS data). */
+    if (ah == 0x00 && (((al & 0x7f) > 3 && (al & 0x7f) != 0x13) || !rc_vsetmode(al))) return 0x1000 | r->ax;
+#endif
     if (ah == 0x00 && (al & 0x7f) <= 3) {
       /* A text mode as src/bios.js sets it: the BDA's mode, CRTC base, columns, rows and cell, the
          cursor's shape 0607h, the screen blanked in 07h and the cursor home (unless AL bit 7), its DAC. */

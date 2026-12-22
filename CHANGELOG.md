@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Large programs on Linux and booted systems no longer slow to a crawl after a while: the code MIRAGE has finished with is given back to the browser.
 - Frozen Bubble 2 plays from Debian's own packages, its cannons and text with their transparent edges.
 - The x87's packed-decimal load and store work: a program that prints its numbers through them no longer gets nothing written.
+- Games translated ahead of time to C can now draw in the EGA and VGA's 16-colour modes and in Mode X, and stay exactly as in MIRAGE.
 - Games translated ahead of time to C can now be ones that move or unpack their own code, draw in 256 colours or set the x87 to single precision, and stay exactly as in MIRAGE (tested locally with Juggler).
 - Two more intros, one of them steered by the mouse, and text-mode programs that wait for a key are translated ahead of time to C and stay exactly as in MIRAGE (tested locally).
 - ETH Oberon boots to its desktop on the PC, where it used to stop at "OBERON loading…".

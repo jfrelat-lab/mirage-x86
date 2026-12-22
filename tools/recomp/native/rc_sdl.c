@@ -19,6 +19,8 @@
 #include "../rc.h"
 
 unsigned char rc_mem[0x110000];
+/* The planar VGA's planes, CRTC, attribute registers and whether A000 is them (rc.h RC_PLANAR; 0 without it). */
+extern unsigned char *rc_vptr[4];
 #ifdef RC_TRACE_ON
 double rc_trFrom, rc_trTo;          /* RC_TRACE=from,to in the environment */
 #endif
@@ -81,7 +83,11 @@ static void writeFrame(const char *dir, int n, int ppm) {
   snprintf(path, sizeof path, ppm ? "%s/f%04d.ppm" : "%s/f%04d.bin", dir, n);
   f = fopen(path, "wb");
   if (!f) { perror(path); exit(2); }
-  if (!ppm && rc_video == 1) { fwrite(rc_mem + 0xb8000, 1, 0x4000, f); fwrite(rc_atc, 1, 16, f); fwrite(rc_mem + 0x449, 1, 1, f); }
+  if (!ppm && rc_vptr[0] && *(int *)rc_vptr[3]) {   /* the planes and what draws them, then the DAC (oracle.mjs planarFrame) */
+    fwrite(rc_vptr[0], 1, 0x40000, f); fwrite(rc_vptr[1], 1, 0x19, f); fwrite(rc_atc, 1, 16, f); fwrite(rc_vptr[2], 1, 5, f); fwrite(rc_mem + 0x449, 1, 1, f);
+    fwrite(dac, 1, 768, f);
+  }
+  else if (!ppm && rc_video == 1) { fwrite(rc_mem + 0xb8000, 1, 0x4000, f); fwrite(rc_atc, 1, 16, f); fwrite(rc_mem + 0x449, 1, 1, f); }
   else if (!ppm && (rc_mem[0x449] <= 3 || rc_mem[0x449] == 7)) {   /* a text mode: B800's 32 KB, then zeros (oracle.mjs textFrame) */
     static const unsigned char zero[64000 - 0x8000];
     fwrite(rc_mem + 0xb8000, 1, 0x8000, f); fwrite(zero, 1, sizeof zero, f); fwrite(dac, 1, 768, f);

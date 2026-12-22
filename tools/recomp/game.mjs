@@ -37,7 +37,7 @@ import { fileURLToPath } from 'url';
 import { join, basename } from 'path';
 import { HERE, ROOT, OUT, loadKeys } from './common.mjs';
 import { translateCom } from './x86c.mjs';
-import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine, iretVectors, textMode, textFrame, noVbeModes } from './oracle.mjs';
+import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine, iretVectors, textMode, textFrame, planarFrame, noVbeModes, vgaModes } from './oracle.mjs';
 import { writePNG, dac6to8 } from '../frame.mjs';
 
 /** The games: their directory under games/ (local, never committed), program, video, profile length. */
@@ -74,6 +74,9 @@ export const GAMES = {
   // minivga.asm, committed: code it wrote, VBE with no mode, the x87's control word, PUSHAD, mode 13h
   // frames -- what Juggler needs.
   minivga: { src: 'minivga.asm', dir: 'MINIVGA', prog: 'MINIVGA.COM', video: 'vga', limit: 4e6 },
+  // miniega.asm, committed: the planar VGA (rc.h RC_PLANAR) -- write modes 0-3, the latches, read modes
+  // 0 and 1, the registers by byte and by word, the attribute controller, the CRTC, then Mode X.
+  miniega: { src: 'miniega.asm', dir: 'MINIEGA', prog: 'MINIEGA.COM', video: 'vga', limit: 4e6 },
 };
 
 const IDLE_KEY = 0x9c;
@@ -100,7 +103,7 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   // `hooked`, vec8, vec9) has its handlers translated and its ticks and keys delivered from that count on
   // (x86c.mjs irq, oracle.mjs delivery) -- at the C's delivery points, which the translation finds from
   // the profile, and the profile depends on them: profiled again with the points until they settle.
-  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys });
+  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys, v: 'planar' });
   const cached = existsSync(pf) && !g.src ? JSON.parse(readFileSync(pf, 'utf8')) : null;
   let profile, irq;
   const save = () => { if (!g.src) writeFileSync(pf, JSON.stringify({ tag, profile, irq })); };
@@ -136,14 +139,24 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
     modes.push({ mode, cols: u8[0x44a] | (u8[0x44b] << 8), rows: u8[0x484] + 1, ch: u8[0x485] | (u8[0x486] << 8), pal: Array.from(p.mc.vga.palette), dac: Array.from(p.mc.bios.dac.subarray(0, 768)) });
   }
   const noVbe = await noVbeModes(path);
+  // The ROM fonts INT 10h AX=1130h hands out, where MIRAGE's BIOS stages them (as common.mjs prepare).
+  const fonts = {}, f = await mirageMachine(path, { game });
+  for (const [bh, pts] of [[3, 8], [2, 14], [6, 16]]) {
+    f.cpu.ax = 0x1130; f.cpu.bx = bh << 8; f.mc.intHandlers[0x10](f.cpu, f.mc);
+    const off = f.cpu.bp & 0xffff, lin = f.cpu.seg[0] * 16 + off;
+    fonts[pts] = { off, bytes: Array.from(f.mc.mem.u8.subarray(lin, lin + 256 * pts)) };
+  }
+  // The planar VGA (rc.h RC_PLANAR) when A000 was ever its planes under MIRAGE: the card's registers
+  // after each mode the game sets.
+  const vmodes = profile.planar ? await vgaModes(path, [...new Set([3, 4, 0x13, ...(profile.modes ?? [])])], game) : null;
   // The files it opened, as they are on disk (a name not there fails to open, as under MIRAGE).
   const names = new Map(readdirSync(dir).map((f) => [f.toUpperCase(), f]));
   const platformOf = (profile) => ({
     game: { ...game, modes, font8x8: Array.from(m.mc.font8x8), files: [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
       .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) })) },
-    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, iret: iretVectors(m.mc), noVbe,
+    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, iret: iretVectors(m.mc), noVbe, ...(vmodes ? { planar: true, vmodes } : {}),
       // DOS's memory at the program's entry (rc.h rc_dosmem): its PSP, its block, the allocator's strategy.
-      dos: m.dos.execStack.length ? null : { psp: m.dos.psp, base: m.dos.blockBase || m.dos.psp, floor: m.dos.memFloor, strategy: m.dos.allocStrategy & 3 }, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null },
+      dos: m.dos.execStack.length ? null : { psp: m.dos.psp, base: m.dos.blockBase || m.dos.psp, floor: m.dos.memFloor, strategy: m.dos.allocStrategy & 3 }, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts },
   });
   const prep0 = { name, path, keys, frameAt: g.frameAt ?? null, snap };
   if (irq) for (let round = 0; ; round++) {
@@ -228,7 +241,8 @@ export function runGameNative(exe, { frames, every = 1, dump, shots = null, vide
     const [f, ic, ms] = l.split(' ').map(Number);
     const raw = readFileSync(join(dump, `f${String(f).padStart(4, '0')}.bin`));
     if (shots?.frames.has(f) && video === 'cga') writePNG(join(shots.dir, `${shots.name}-${f}.png`), cgaRGB(raw.subarray(0, FB), raw.subarray(FB, FB + META), shots.modes), 320, 200, 1);
-    return { frame: f, ic, ms, hash: frameHash(raw.subarray(0, fbn), raw.subarray(fbn, fbn + mn)) };
+    // (a planar frame is longer: hashed whole, as the oracle's -- its hash is of the bytes in order)
+    return { frame: f, ic, ms, hash: raw.length > fbn + mn ? frameHash(raw, new Uint8Array(0)) : frameHash(raw.subarray(0, fbn), raw.subarray(fbn, fbn + mn)) };
   });
   rmSync(dump, { recursive: true, force: true });
   return { rows, status: r.status, stdout: r.stdout, stderr: (r.stderr ?? '').trim() };
@@ -245,7 +259,10 @@ export function runGamePrism(program, { frames, every = 1, onFrame }) {
     if (n % every && n < frames) return IDLE_KEY;
     const t = performance.now();
     if (GAMES[program.gameName]?.video === 'vga') {
-      const fb = textMode(M.u8[0x449]) ? textFrame(M.u8) : M.u8.subarray(0xa0000, 0xa0000 + 64000);
+      const vp = sym('rc_vptr'), ptr = (k) => M.mod.dv.getUint32(vp + 4 * k, true);
+      const fb = vp && ptr(0) && M.mod.dv.getInt32(ptr(3), true)
+        ? planarFrame(M.u8.subarray(ptr(0), ptr(0) + 0x40000), M.u8.subarray(ptr(1), ptr(1) + 0x19), M.u8.subarray(atc, atc + 16), M.u8.subarray(ptr(2), ptr(2) + 5), M.u8[0x449])
+        : textMode(M.u8[0x449]) ? textFrame(M.u8) : M.u8.subarray(0xa0000, 0xa0000 + 64000);
       onFrame?.(n, fb, Uint8Array.from(M.dac.palette, (v) => v >> 2), M.mod.dv.getFloat64(ic, true), t - last);
     } else {
       const meta = Buffer.alloc(META); meta.set(M.u8.subarray(atc, atc + 16)); meta[16] = M.u8[0x449];

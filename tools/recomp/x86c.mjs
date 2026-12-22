@@ -596,9 +596,9 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
       // A fast path when neither index wraps and the copy cannot read what it wrote (memmove agrees
       // with the word-by-word copy then); the word-by-word loop otherwise, and always when DF=1.
       gen = (l, t, df) => ({ c: df ? `while(cx){${oneOf(df)}cx=cx-1;}`
-        : `if(cx){t0=cx*${n};if(si+t0<=0x10000&&di+t0<=0x10000&&(esb+di<=${src}+si||esb+di>=${src}+si+t0)){memmove(MEM+esb+di,MEM+${src}+si,t0);si=(si+t0)&0xffff;di=(di+t0)&0xffff;cx=0;}else{do{${oneOf(0)}cx=cx-1;}while(cx);}}` });
+        : `if(cx){t0=cx*${n};if(si+t0<=0x10000&&di+t0<=0x10000&&(esb+di<=${src}+si||esb+di>=${src}+si+t0)&&RC_NOVGA(esb+di,t0)&&RC_NOVGA(${src}+si,t0)){memmove(MEM+esb+di,MEM+${src}+si,t0);si=(si+t0)&0xffff;di=(di+t0)&0xffff;cx=0;}else{do{${oneOf(0)}cx=cx-1;}while(cx);}}` });
     } else if (name === 'stosb') {
-      gen = (l, t, df) => ({ c: df ? `while(cx){${oneOf(df)}cx=cx-1;}` : `if(cx){if(di+cx<=0x10000){memset(MEM+esb+di,ax&0xff,cx);di=(di+cx)&0xffff;cx=0;}else{do{${oneOf(0)}cx=cx-1;}while(cx);}}` });
+      gen = (l, t, df) => ({ c: df ? `while(cx){${oneOf(df)}cx=cx-1;}` : `if(cx){if(di+cx<=0x10000&&RC_NOVGA(esb+di,cx)){memset(MEM+esb+di,ax&0xff,cx);di=(di+cx)&0xffff;cx=0;}else{do{${oneOf(0)}cx=cx-1;}while(cx);}}` });
     } else gen = (l, t, df) => ({ c: `while(cx){${oneOf(df)}cx=cx-1;}` });
   } else if ([0xa6, 0xa7, 0xae, 0xaf].includes(op)) {
     // CMPS/SCAS: a compare (SUB's flags), the index(es) stepped; REPE/REPNE stop on ZF.
@@ -714,7 +714,7 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
     const w = op & 1 ? 16 : 8;
     const port = op < 0xe8 ? `${b8()}` : 'dx'; R.text = `in ${w === 8 ? 'al' : 'ax'},${op < 0xe8 ? '0x' + (+port).toString(16) : 'dx'}`; R.io = true;
     const frame = port === 'dx' ? 'if(dx==0x60&&rc_guard(RC_CSB))return 4;' : +port === 0x60 ? 'if(rc_guard(RC_CSB))return 4;' : '';
-    gen = () => ({ c: `rc_ic=ic+ICK;${frame}${w === 8 ? r8set(0, `rc_inp(${port})`) : `t0=rc_inp(${port});ax=t0|(rc_inp((${port})+1)<<8);`}` });
+    gen = () => ({ c: `rc_ic=ic+ICK;${frame}${w === 8 ? r8set(0, `rc_inp(${port})`) : `ax=rc_inw(${port});`}` });
   } else if (op === 0xe6 || op === 0xee || op === 0xe7 || op === 0xef) {
     const w = op & 1 ? 16 : 8;
     const port = op < 0xe8 ? `${b8()}` : 'dx'; R.text = `out ${op < 0xe8 ? '0x' + (+port).toString(16) : 'dx'},${w === 8 ? 'al' : 'ax'}`;
@@ -2290,6 +2290,43 @@ function snapRestore(snap, end) {
 `;
 }
 
+/** The planar VGA's state at the start (the snapshot's, or a fresh machine's: oracle.mjs vgaState) and
+ *  the registers each mode set loads (RC_VMODES); rc_vptr tells the platform where the frame's parts are. */
+function vgaTables(v, vmodes) {
+  const planes = v.planes instanceof Uint8Array ? v.planes : new Uint8Array(Buffer.from(v.planes ?? '', 'base64'));
+  const spans = planes.length ? snapSpans(planes, planes.length) : [];
+  let off = 0;
+  const table = [], rows = [];
+  for (const [a, l] of spans) {
+    table.push(`{${a},${l},${off}}`);
+    const hexs = Buffer.from(planes.subarray(a, a + l)).toString('hex');
+    for (let i = 0; i < hexs.length; i += 160) rows.push(`  "${hexs.slice(i, i + 160)}"`);
+    off += l * 2;
+  }
+  const arr = (a) => `{ ${a.join(',')} }`;
+  return `/* The planar VGA (rc.h RC_PLANAR): its registers after each mode set, as MIRAGE's BIOS leaves them. */
+const rc_vmodeRegs RC_VMODES[] = {
+${vmodes.map((m) => `  { ${m.mode}, ${m.planar ? 1 : 0}, ${m.mapMask}, ${m.memMode}, ${arr(m.crtc)}, ${arr(m.gc)} },`).join('\n') || '  { -1, 0, 0, 0, {0}, {0} },'}
+};
+const int RC_NVMODES = ${vmodes.length};
+/* ...and as the program finds it: ${spans.length} runs of the planes. */
+static const int VSPAN[][3] = { ${table.join(',') || '{0,0,0}'} };
+static const char VHEX[] =
+${rows.join('\n') || '  ""'};
+unsigned char *rc_vptr[4];
+static void rc_vinit(void) {
+  static const unsigned char crtc[0x19] = ${arr(v.crtc)}, gc[9] = ${arr(v.gc)}, atc[5] = ${arr(v.atc)}, latch[4] = ${arr(v.latch)};
+  int k, i;
+  for (k = 0; k < (int)(sizeof VSPAN / sizeof VSPAN[0]); k++)
+    for (i = 0; i < VSPAN[k][1]; i++) rc_vplanes[VSPAN[k][0] + i] = (unsigned char)(rc_hexv(VHEX[VSPAN[k][2] + 2 * i]) * 16 + rc_hexv(VHEX[VSPAN[k][2] + 2 * i + 1]));
+  memcpy(rc_vcrtc, crtc, sizeof crtc); memcpy(rc_vgc, gc, sizeof gc); memcpy(rc_vatc, atc, sizeof atc); memcpy(rc_vlatch, latch, sizeof latch);
+  rc_vmapMask = ${v.mapMask}; rc_vmemMode = ${v.memMode}; rc_vseqIdx = ${v.seqIdx}; rc_vgcIdx = ${v.gcIdx}; rc_vatcIdx = ${v.atcIdx}; rc_vatcFlip = ${v.atcFlip}; rc_vatcPas = ${v.atcPas};
+  rc_vcrtcIdx = ${v.crtcIdx}; rc_overscan = ${v.overscan ?? 0}; rc_vplanar = ${v.planar ? 1 : 0}; rc_vmodeX = ${v.modeX ? 1 : 0}; rc_vmode = ${v.mode}; rc_vpl = rc_vplanar || rc_vmodeX;
+  rc_vptr[0] = rc_vplanes; rc_vptr[1] = rc_vcrtc; rc_vptr[2] = rc_vatc; rc_vptr[3] = (unsigned char *)&rc_vpl;
+}
+`;
+}
+
 const byteRows = (bytes) => {
   const rows = [];
   for (let k = 0; k < bytes.length; k += 16) rows.push('  ' + bytes.slice(k, k + 16).map((b) => `0x${hex(b, 2)}`).join(',') + ',');
@@ -2541,6 +2578,44 @@ const int RC_NFILES = ${files.length};
 `;
 }
 
+/**
+ * THE PLANAR VGA's WINDOW (platform.planar: rc.h RC_PLANAR): every memory access of the translated code
+ * tests whether it is in A000-AFFF while the window is the planes -- a load becomes RC_VR8/16/32 (RC_VRS
+ * signed), a store RC_VW8/16/32 -- written over the C the instructions gave, its address and value
+ * found by their brackets. A constant address outside the window is left as it is.
+ */
+const VGA_ACC = [['MEM[', ']', 'RC_VR8', 'RC_VW8'], ['RW(', ')', 'RC_VR16', 'RC_VW16'], ['RS(', ')', 'RC_VRS', null], ['RL(', ')', 'RC_VR32', 'RC_VW32']];
+function vgaAccesses(text) {
+  let out = '', i = 0;
+  const close = (k, open, shut) => {   // the index of the bracket closing the one before k
+    let d = 1;
+    for (; k < text.length; k++) { const c = text[k]; if (c === '(' || c === '[') d++; else if (c === ')' || c === ']') { if (--d === 0) return k; } }
+    throw new Error(`unbalanced ${open}${shut} in the C`);
+  };
+  while (i < text.length) {
+    let hit = null;
+    for (const a of VGA_ACC) {
+      if (text.startsWith(a[0], i) && !(i > 0 && /[A-Za-z0-9_]/.test(text[i - 1]))) { hit = a; break; }
+    }
+    if (!hit) { out += text[i++]; continue; }
+    const [open, shut, rd, wr] = hit;
+    const a0 = i + open.length, a1 = close(a0, open, shut);
+    const addr = text.slice(a0, a1);
+    const lit = /^\s*(0x[0-9a-fA-F]+|\d+)\s*$/.exec(addr);
+    if (lit && (+lit[1] < 0xa0000 || +lit[1] >= 0xb0000)) { out += text.slice(i, a1 + 1); i = a1 + 1; continue; }
+    const A = vgaAccesses(addr);
+    if (text[a1 + 1] === '=' && text[a1 + 2] !== '=') {
+      if (!wr) throw new Error(`a store through ${open} in the C`);
+      // The value: to the end of the statement (a ';' or ',' at this depth, or the bracket closing it).
+      let k = a1 + 2, d = 0;
+      for (; k < text.length; k++) { const c = text[k]; if (c === '(' || c === '[') d++; else if (c === ')' || c === ']') { if (d-- === 0) break; } else if ((c === ';' || c === ',') && d === 0) break; }
+      out += `${wr}(${A},${vgaAccesses(text.slice(a1 + 2, k))})`;
+      i = k;
+    } else { out += `${rd}(${A})`; i = a1 + 1; }
+  }
+  return out;
+}
+
 function cSource(o) {
   if (o.fpuShared) {
     // The x87's state as the program's globals (translateCom fpuShared), in every unit's body.
@@ -2562,6 +2637,11 @@ function cSource(o) {
     });
     o = { ...o, body: strip(o.body), functions: (o.functions ?? []).map((f) => ({ ...f, body: strip(f.body) })),
       handlers: Object.fromEntries(Object.entries(o.handlers ?? {}).map(([v, h]) => [v, { ...h, body: strip(h.body) }])) };
+  }
+  if (o.platform?.planar) {
+    const vga = (lines) => lines.map(vgaAccesses);
+    o = { ...o, body: vga(o.body), functions: (o.functions ?? []).map((f) => ({ ...f, body: vga(f.body) })),
+      handlers: Object.fromEntries(Object.entries(o.handlers ?? {}).map(([v, h]) => [v, { ...h, body: vga(h.body) }])) };
   }
   return expandMacros(handOver(cSourceRaw(o), o.functions ?? [], o.handlers ?? {}));
 }
@@ -2638,14 +2718,14 @@ ${platform?.dos ? `#define RC_DOS_PSP ${platform.dos.psp}
 #define RC_CRE ${beam.cRE}
 #define RC_CLINE ${lit(beam.cLine)}
 #define RC_CHD ${lit(beam.cHD)}
-` : '#define RC_VPERIOD 1\n#define RC_CBLANK 0\n#define RC_CRS 0\n#define RC_CRE 0\n#define RC_CLINE 1.0\n#define RC_CHD 1.0\n'}${game ? '#define RC_GAME 1\n' : ''}${platform?.noVbe ? '#define RC_NOVBE 1\n' : ''}#define RC_GLYPHS ${platform?.glyphs === false ? 0 : 1}\n#include "rc.h"
+` : '#define RC_VPERIOD 1\n#define RC_CBLANK 0\n#define RC_CRS 0\n#define RC_CRE 0\n#define RC_CLINE 1.0\n#define RC_CHD 1.0\n'}${game ? '#define RC_GAME 1\n' : ''}${platform?.noVbe ? '#define RC_NOVBE 1\n' : ''}${platform?.planar ? '#define RC_PLANAR 1\n' : ''}#define RC_GLYPHS ${platform?.glyphs === false ? 0 : 1}\n#include "rc.h"
 
 static const unsigned char IMAGE[${image.length}] = {
 ${byteRows(image)}
 };
 ${ivt ? `static const unsigned char LOWMEM[${ivt.length}] = {\n${byteRows(ivt)}\n};\n` : ''}${psp ? `static const unsigned char PSP[256] = {\n${byteRows(psp)}\n};\n` : ''}${snap ? snapData(snap, snapEnd, !!game) : ''}${game ? gameTables(game) : ''}int rc_video = ${game?.video === 'cga' ? 1 : 0};
 unsigned char rc_atc[16] = { ${(snap?.atc ?? new Array(16).fill(0)).join(',')} };
-${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
+${platform?.planar ? vgaTables(snap?.vga ?? platform.vga0, platform.vmodes ?? []) : 'unsigned char *rc_vptr[4];\n'}${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
 ${byteRows(dac13)}
 };
 const unsigned char RC_DAC3[768] = {
@@ -2737,7 +2817,7 @@ ${fpuShared ? `/* The x87, shared by the program's units (translateCom fpuShared
 static double rc_F[8] = { ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => (snap ? lit(snap.fpu.st[k]) : '0')).join(', ')} };
 static int rc_ft = ${snap ? snap.fpu.ftop : (state.ftop ?? 0)}, rc_fsw = ${snap ? snap.fpu.fsw : 0}, rc_fcw = ${snap ? snap.fpu.fcw : 0x37f};
 ` : ''}${sharedSource(handlers, functions, state, biosTick)}int rc_main(void) {
-${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] || biosTick ? `  rc_tnext = ${handlers[8] || biosTick ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
+${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] || biosTick ? `  rc_tnext = ${handlers[8] || biosTick ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${platform?.planar ? '  rc_vinit();\n' : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
 ${state.dac ? '  { int i; rc_out(0x3c8, 0); for (i = 0; i < 768; i++) rc_out(0x3c9, ENTRYDAC[i]); }   /* the DAC as MIRAGE\'s BIOS left it */\n' : ''}${ivt ? '  memcpy(MEM, LOWMEM, sizeof LOWMEM);\n' : ''}${psp ? '  memcpy(MEM + csb, PSP, 0x100);\n' : '  memset(MEM + csb, 0, 0x100);\n  MEM[csb] = 0xcd; MEM[csb + 1] = 0x20;\n'}  memcpy(MEM + csb + 0x100, IMAGE, sizeof IMAGE);
   RW(ssb + sp) = 0;
 `}${needIc ? '' : '  /* no instruction count: nothing reads it */\n'}${body.map((l) => `  ${l}`).join('\n')}

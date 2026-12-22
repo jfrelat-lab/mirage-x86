@@ -17,7 +17,7 @@ export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunc
  *  program that waits for its keys (INT 16h AH=00h), only run so. */
 export const KEYED = ['animate', 'omniscent', 'minitext'];
 /** The committed games and the frames each is held to (the local ones, games/, are run by hand). */
-const GAMES = { minigame: 300, minikbd: 300, miniexe: 100, minifar: 100, minivga: 99 };
+const GAMES = { minigame: 300, minikbd: 300, miniexe: 100, minifar: 100, minivga: 99, miniega: 80 };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
