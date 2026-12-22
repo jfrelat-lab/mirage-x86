@@ -5497,6 +5497,31 @@ await (async () => { let got;
     got = [lx.hle(0), lx.hle(1) === HLE_BASE + 1].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: a void function leaves EAX nonzero, a function with a value returns it', got, '5 true'); })();
+// A library made in JavaScript names a stack that is not executable (PT_GNU_STACK, RW), 32-bit and 64-bit:
+// without it ld.so takes the library to need an executable stack, which glibc 2.41's dlopen refuses
+// ("cannot enable executable stack"): Perl's SDL module, loading libSDL-1.2 for Frozen Bubble on Debian 13.
+await (async () => { let got;
+  try { const { makeSharedObject } = await import('../src/hle/elfso.js'), { makeSharedObject64 } = await import('../src/hle/elfso64.js');
+    const a = makeSharedObject('libT.so.1', ['f'], 1), b = makeSharedObject64('libT.so.1', ['f'], 1);
+    const da = new DataView(a.buffer, a.byteOffset), db = new DataView(b.buffer, b.byteOffset);
+    const s32 = []; for (let i = 0; i < da.getUint16(44, true); i++) { const o = da.getUint32(28, true) + 32 * i; if (da.getUint32(o, true) === 0x6474e551) s32.push(da.getUint32(o + 24, true)); }
+    const s64 = []; for (let i = 0; i < db.getUint16(56, true); i++) { const o = Number(db.getBigUint64(32, true)) + 56 * i; if (db.getUint32(o, true) === 0x6474e551) s64.push(db.getUint32(o + 4, true)); }
+    got = `${s32.join(',') || 'none'} ${s64.join(',') || 'none'}`;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: a library made in JavaScript asks for a stack that is not executable (glibc 2.41 dlopens it)', got, '6 6'); })();
+// Two libraries made in JavaScript that define one name (SDL_RWclose: SDL 1.2's and SDL 2's, both in Frozen Bubble's
+// process): code each makes that traps by name (an SDL_RWops's close) reaches its own library's, not the last one's.
+await (async () => { let got;
+  try { const { installHLE } = await import('../src/hle/index.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), seen = [];
+    let x = null;
+    const libA = { soname: 'libA.so.1', fns: { f: ['', (cx) => { x = cx; seen.push('A'); return 1; }] } };
+    const libB = { soname: 'libB.so.1', fns: { f: ['', () => { seen.push('B'); return 2; }] } };
+    installHLE(lx, mc.mem, mc.cpu, [libA, libB], {});
+    lx.hle(0);
+    got = [lx.hle(x.idOf('f', 'libA.so.1')), lx.hle(x.idOf('f', 'libB.so.1')), seen.join('')].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: two libraries made in JavaScript with one function name each reach their own by soname', got, '1 2 AAB'); })();
 // src/hle/x11.js: libX11 and libXext in JavaScript over PRISM's x11.js, as an i386 program of 1997 reads
 // them -- through Xlib's macros, at XFree86 3.3's offsets: the Display's default_screen (132) and screens
 // (140), the Screen's root (8) and root_visual (40), a Visual of class PseudoColor (8); XMatchVisualInfo's
@@ -8744,6 +8769,48 @@ await (async () => { let got;
     got = [wave, s.rate, s.samples.length > 0 && s.samples.slice(512).every((v) => v === 0x1234)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('sound from a thread: waveOut plays a buffer filled after its write; SDL\'s audio loop calls the callback', got, '88200 44100 true 33 0 | 22050 | true'); })();
+// SDL 1.2's other sample formats (src/hle/sdl12.js), as SDL has them: S16MSB -- what Frozen Bubble's Perl asks
+// for -- answered in `obtained` as the card's S16LSB; with no `obtained`, the callback's big-endian samples (the
+// same callback's bytes 34h 12h, read as 3412h) swapped on their way to the card.
+await (async () => { let got;
+  try {
+    const { hleDispatch } = await import('../src/hle/index.js'), out = [];
+    for (const withObtained of [true, false]) {
+      const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+      lx.load(Uint8Array.from('7f454c4601010100000000000000000002000300010000005480040834000000000000000000000034002000010000000000000001000000000000000080040800800408790000007d1000000700000000100000a17980040885c074f789c3b801000000cd80c705798004082a000000b80100000031dbcd80'.match(/../g), (v) => parseInt(v, 16)), ['/THREAD']);
+      const lib = await sdlOf(lx, mc), x = hleDispatch(lx, mc.mem, mc.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+      const cb = x.alloc(32), spec = x.alloc(24), obtained = withObtained ? x.alloc(24) : 0;
+      x.write(cb, Uint8Array.of(0x8b, 0x7c, 0x24, 0x08, 0x8b, 0x4c, 0x24, 0x0c, 0xd1, 0xe9, 0x66, 0xb8, 0x34, 0x12, 0xf3, 0x66, 0xab, 0xc3));
+      x.w32(spec, 22050); x.w16(spec + 4, 0x9010); x.w8(spec + 6, 1); x.w16(spec + 8, 256); x.w32(spec + 16, cb);
+      const r = lib.fns.SDL_OpenAudio[1](x, spec, obtained) | 0;
+      if (withObtained) { out.push(`${r} ${x.r16(obtained + 4).toString(16)}`); continue; }
+      lib.fns.SDL_PauseAudio[1](x, 0);
+      for (let i = 0; i < 100; i++) mc.runSlice(20000);
+      const s = mc.dsp.drain();
+      out.push(`${r} ${s.samples.length > 512 && s.samples.slice(512).every((v) => v === 0x3412)}`);
+    }
+    got = out.join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: SDL 1.2 opens S16MSB audio: the card\'s format in obtained, else its samples swapped', got, '0 8010 | 0 true'); })();
+// SDL_LockAudio (src/hle/sdl12.js) is a lock: the program waits while the callback runs (it may make system calls,
+// which let the program run: SDL_mixer's reads the music), and no callback starts while the program holds it --
+// Frozen Bubble's Mix_LoadMUS, half done under it, was decoded by the callback: a division by zero in libvorbis.
+await (async () => { let got;
+  try {
+    const { hleDispatch } = await import('../src/hle/index.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c4601010100000000000000000002000300010000005480040834000000000000000000000034002000010000000000000001000000000000000080040800800408790000007d1000000700000000100000a17980040885c074f789c3b801000000cd80c705798004082a000000b80100000031dbcd80'.match(/../g), (v) => parseInt(v, 16)), ['/THREAD']);
+    const lib = await sdlOf(lx, mc), x = hleDispatch(lx, mc.mem, mc.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+    const spec = x.alloc(24), cb = x.alloc(4); x.write(cb, Uint8Array.of(0xc3));
+    x.w32(spec, 22050); x.w16(spec + 4, 0x8010); x.w8(spec + 6, 1); x.w16(spec + 8, 256); x.w32(spec + 16, cb);
+    lib.fns.SDL_OpenAudio[1](x, spec, 0); lib.fns.SDL_PauseAudio[1](x, 0);
+    const call = (name) => { const r = lib.fns[name][1](x); return r === lx.BLOCK ? 'wait' : String(r | 0); };
+    // the audio thread's trap (a callback starts), the program's lock (waits), the next trap (the callback ended; the
+    // next waits for the lock asked for), the lock (held), a trap (no callback while it is held), the unlock, a trap
+    // (a callback starts again)
+    got = [call('SDL_mirage_audio'), call('SDL_LockAudio'), call('SDL_mirage_audio'), call('SDL_LockAudio'), call('SDL_mirage_audio'), call('SDL_UnlockAudio'), call('SDL_mirage_audio')].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: SDL 1.2\'s SDL_LockAudio waits for the callback, and holds the next one back', got, '0 wait wait 0 wait 0 0'); })();
 // A looped waveOut header (WHDR_BEGINLOOP | WHDR_ENDLOOP, dwLoops): its bytes play again and again and
 // the position goes on through the loops, as Wine's winmm. cdak (2010) streams its music through a
 // 32 KiB ring looped 0xFFFFFFFF times and times its pictures by the position: capped at the ring's

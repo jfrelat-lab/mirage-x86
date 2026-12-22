@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-22
 
+- Today's Debian programs load MIRAGE's own SDL, and a program using SDL 1.2 and SDL 2 at once gets its sound without crashing.
 - KolibriOS and v86's small Buildroot Linux boot on the PC straight from v86's own image host, with no copy kept here.
 
 ## 2026-12-21

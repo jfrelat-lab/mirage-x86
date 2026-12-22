@@ -91,6 +91,9 @@ export function hleDispatch(lx, mem, cpu, table, backend) {
  */
 function hleContext(lx, mem, cpu, table, backend, m) {
   const byName = new Map(table.map((f, id) => [f.name, id]));
+  // A name two libraries both define (SDL_RWclose: SDL 1.2's and SDL 2's, in one process for Frozen Bubble) is each
+  // library's own when it asks for it by its soname.
+  const byLib = new Map(table.map((f, id) => [`${f.lib && f.lib.soname}:${f.name}`, id]));
   const BLOCK = lx.BLOCK;
   let ctx;
   const x = {
@@ -113,8 +116,9 @@ function hleContext(lx, mem, cpu, table, backend, m) {
     },
     // The entry point of a function by name, where the program can call it: glXGetProcAddress.
     entry: (name) => (byName.has(name) && x.entries ? x.entries(byName.get(name)) : 0),
-    // A function's id, for code made here that traps into it (sdl-common.js's audio and thread loops).
-    idOf: (name) => byName.get(name),
+    // A function's id, for code made here that traps into it (sdl-common.js's audio and thread loops); with a
+    // soname, that library's function of the name.
+    idOf: (name, soname) => (soname && byLib.get(`${soname}:${name}`)) ?? byName.get(name),
   };
   ctx = { until: new Map() };
   return x;

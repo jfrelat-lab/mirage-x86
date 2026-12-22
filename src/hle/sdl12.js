@@ -15,9 +15,18 @@
 import { WAIT } from './guest.js';
 import { trap, audioLoop, threadCall, timerLoop, sdlSync, T, letter } from './sdl-common.js';
 
-const SDL_OPENGL = 0x2, AUDIO_U8 = 0x0008, AUDIO_S16LSB = 0x8010;
+// SDL 1.2's sample formats: U8, S8, U16LSB, S16LSB, U16MSB, S16MSB.
+const FORMATS = new Set([0x0008, 0x8008, 0x0010, 0x8010, 0x1010, 0x9010]);
+// The callback's samples in the card's U8 or S16LSB: the sign bit flipped (S8, U16), the bytes swapped (MSB).
+function toCard(b, fmt) {
+  if (fmt === 0x8008) { for (let i = 0; i < b.length; i++) b[i] ^= 0x80; return b; }
+  if (fmt & 0x1000) for (let i = 0; i + 1 < b.length; i += 2) { const t = b[i]; b[i] = b[i + 1]; b[i + 1] = t; }
+  if (fmt === 0x0010 || fmt === 0x1010) for (let i = 1; i < b.length; i += 2) b[i] ^= 0x80;
+  return b;
+}
+const SONAME = 'libSDL-1.2.so.0', SDL_OPENGL = 0x2, SDL_SRCCOLORKEY = 0x1000, SDL_SRCALPHA = 0x10000, AUDIO_U8 = 0x0008, AUDIO_S16LSB = 0x8010;
 // SDL_Surface and SDL_PixelFormat, as PRISM lays them out (SDL 1.2's i386 ones).
-const S_FORMAT = 4, S_W = 8, S_H = 12, S_PITCH = 16, S_PIXELS = 20, F_BYTES = 5, F_LOSS = 6, F_SHIFT = 10, F_MASK = 16;
+const S_FORMAT = 4, S_W = 8, S_H = 12, S_PITCH = 16, S_PIXELS = 20, S_CLIP = 32, F_BYTES = 5, F_LOSS = 6, F_SHIFT = 10, F_MASK = 16, F_KEY = 32;
 
 /**
  * libSDL-1.2.so.0 for `lx`, on PRISM's sdl12.js over `M` (prism-gl.js prismM); its entry points use the context's
@@ -102,7 +111,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
     const addTimer = (interval, callback, param) => {
       const rec = G.malloc(8); G.set32(rec, interval);
       kept().timers.set(rec, { due: lx.mono() + interval / 1000, removed: false });
-      thread(timerLoop(x.idOf('SDL_mirage_timer'), x.idOf('SDL_mirage_thread_exit'), rec, callback, param));
+      thread(timerLoop(x.idOf('SDL_mirage_timer', SONAME), x.idOf('SDL_mirage_thread_exit', SONAME), rec, callback, param));
       return rec;
     };
     const removeTimer = (rec) => { const t = kept().timers.get(rec); if (!t || t.removed) return 0; t.removed = true; return 1; };
@@ -115,7 +124,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
       if (!of) return 0;
       const rw = G.malloc(RW_SIZE + 8 * RW.length);
       G.fill(rw, RW_SIZE, 0);
-      RW.forEach((name, i) => { const at = rw + RW_SIZE + 8 * i; G.set32(rw + 4 * i, at); G.copyOut(at, Uint8Array.from(trap(x.idOf(name)))); });
+      RW.forEach((name, i) => { const at = rw + RW_SIZE + 8 * i; G.set32(rw + 4 * i, at); G.copyOut(at, Uint8Array.from(trap(x.idOf(name, SONAME)))); });
       kept().rw.set(rw, { of, bytes, at: 0 });
       return rw;
     };
@@ -154,6 +163,57 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
       SDL_mirage_rwwrite: () => { st.setError('SDL_RWwrite: no files are written here'); return -1; },
       SDL_ReadLE16: (rw) => value(rw, 2, true), SDL_ReadBE16: (rw) => value(rw, 2, false),
       SDL_ReadLE32: (rw) => value(rw, 4, true), SDL_ReadBE32: (rw) => value(rw, 4, false),
+      SDL_RWFromConstMem: (mem, size) => opened(api.SDL_RWFromMem(mem, size), () => G.copyIn(mem, size)),
+      // An SDL_RWops the program fills in itself (its own read and seek), freed by SDL_FreeRW.
+      SDL_AllocRW: () => { const rw = G.malloc(RW_SIZE); G.fill(rw, RW_SIZE, 0); return rw; },
+      SDL_FreeRW: (rw) => { if (rw) G.free(rw); },
+
+      // SDL 1.2's conversions to the screen: its own format (the colour key and per-surface alpha kept), or
+      // 32 bits with an alpha channel in the screen's order, where a colour key becomes transparent pixels.
+      SDL_DisplayFormat: (s) => {
+        if (!s || !state.surface) { st.setError('No video mode has been set'); return 0; }
+        return api.SDL_ConvertSurface(s, G.get32(state.surface + S_FORMAT), 0);
+      },
+      SDL_DisplayFormatAlpha: (s) => {
+        if (!s) return 0;
+        const argb = api.SDL_CreateRGBSurface(0, 1, 1, 32, 0xff0000, 0xff00, 0xff, 0xff000000);
+        const out = api.SDL_ConvertSurface(s, G.get32(argb + S_FORMAT), 0);
+        if (!out) return 0;
+        if (G.get32(s) & SDL_SRCCOLORKEY) {
+          const key = G.get32(G.get32(out + S_FORMAT) + F_KEY) & 0xffffff, w = G.get32(out + S_W), h = G.get32(out + S_H), pitch = G.get16(out + S_PITCH), px = G.get32(out + S_PIXELS);
+          for (let y = 0; y < h; y++) for (let i = 0, p = px + y * pitch; i < w; i++, p += 4) if ((G.get32(p) & 0xffffff) === key) G.set32(p, key);
+          api.SDL_SetColorKey(out, 0, 0);
+        }
+        api.SDL_SetAlpha(out, SDL_SRCALPHA, 255);
+        return out;
+      },
+      SDL_GetRGBA: (pixel, fmt, r, g, b, a) => {
+        api.SDL_GetRGB(pixel, fmt, r, g, b);
+        const mask = G.get8(fmt + F_BYTES) > 1 ? G.get32(fmt + F_MASK + 12) : 0;
+        if (a) G.set8(a, mask ? (((pixel & mask) >>> G.get8(fmt + F_SHIFT + 3)) << G.get8(fmt + F_LOSS + 3)) & 0xff : 255);
+      },
+      // The rectangle blits draw into (SDL_UpperBlit reads it), the surface's whole when none is given.
+      SDL_SetClipRect: (s, rect) => {
+        if (!s) return 0;
+        const W = G.get32(s + S_W), H = G.get32(s + S_H);
+        let x0 = 0, y0 = 0, x1 = W, y1 = H;
+        if (rect) { x0 = Math.max(0, G.gets16(rect)); y0 = Math.max(0, G.gets16(rect + 2)); x1 = Math.min(W, G.gets16(rect) + G.get16(rect + 4)); y1 = Math.min(H, G.gets16(rect + 2) + G.get16(rect + 6)); }
+        const ok = x1 > x0 && y1 > y0;
+        G.set16(s + S_CLIP, ok ? x0 : 0); G.set16(s + S_CLIP + 2, ok ? y0 : 0); G.set16(s + S_CLIP + 4, ok ? x1 - x0 : 0); G.set16(s + S_CLIP + 6, ok ? y1 - y0 : 0);
+        return ok ? 1 : 0;
+      },
+      SDL_GetClipRect: (s, rect) => { if (s && rect) G.move(rect, s + S_CLIP, 8); },
+      SDL_AudioDriverName: (buf, max) => { const t = [...'dsp'].slice(0, Math.max(0, max - 1)).map((c) => c.charCodeAt(0)); if (max > 0) G.copyOut(buf, Uint8Array.of(...t, 0)); return buf; },
+      SDL_Error: () => { st.setError('SDL error'); },
+      // Every event is delivered (SDL_ENABLE), and a filter is not called: the program sees them all.
+      SDL_EventState: () => 1, SDL_SetEventFilter: () => {},
+      SDL_GL_LoadLibrary: () => 0,
+      SDL_GetGammaRamp: () => { st.setError('Gamma ramp manipulation not supported'); return -1; },
+      SDL_SetGammaRamp: () => { st.setError('Gamma ramp manipulation not supported'); return -1; },
+      SDL_HasMMX: () => 0,
+      // No joystick is ever opened (SDL_NumJoysticks is 0).
+      SDL_JoystickGetBall: () => -1, SDL_JoystickIndex: () => -1, SDL_JoystickOpened: () => 0,
+      SDL_WM_GetCaption: (title, icon) => { if (title) G.set32(title, 0); if (icon) G.set32(icon, 0); },
 
       SDL_Init: (flags) => { host.t0 = lx.mono(); host.inited |= flags; return 0; },
       SDL_InitSubSystem: (flags) => { host.inited |= flags; return 0; },
@@ -195,34 +255,49 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
       SDL_EnableUNICODE: (on) => { const was = host.unicode; if (on >= 0) host.unicode = on ? 1 : 0; return was; },
 
       // The device: unsigned 8 or signed 16 bits, its zero fields SDL's defaults, its callback called by audioLoop.
+      // SDL's other formats (signed 8 bits, unsigned or big-endian 16 -- Frozen Bubble's Perl asks for S16MSB) as SDL
+      // has them: with `obtained`, the card's own format is answered there; without, the callback's is converted.
       SDL_OpenAudio: (desired, obtained) => {
         if (kept().audio) { st.setError('Audio device is already opened'); return -1; }
-        const freq = G.get32(desired) || 22050, fmt = G.get16(desired + 4) || AUDIO_S16LSB, channels = G.get8(desired + 6) || 2;
-        if ((fmt !== AUDIO_U8 && fmt !== AUDIO_S16LSB) || channels > 2) { st.setError('Unsupported audio format'); return -1; }
+        const freq = G.get32(desired) || 22050, asked = G.get16(desired + 4) || AUDIO_S16LSB, channels = G.get8(desired + 6) || 2;
+        if (!FORMATS.has(asked) || channels > 2) { st.setError('Unsupported audio format'); return -1; }
+        const fmt = obtained || asked === AUDIO_U8 || asked === AUDIO_S16LSB ? (asked & 0xff) === 8 ? AUDIO_U8 : AUDIO_S16LSB : asked;
         let samples = G.get16(desired + 8); if (!samples) { samples = 1; while (samples < (freq / 1000) * 46) samples *= 2; }
         const callback = G.get32(desired + 16), userdata = G.get32(desired + 20);
         if (!callback) { st.setError('SDL_OpenAudio() passed a NULL callback'); return -1; }
-        const size = samples * channels * (fmt === AUDIO_U8 ? 1 : 2), silence = fmt === AUDIO_U8 ? 0x80 : 0, buf = G.malloc(size);
+        const size = samples * channels * ((fmt & 0xff) === 8 ? 1 : 2), silence = fmt === AUDIO_U8 ? 0x80 : 0, buf = G.malloc(size);
         G.fill(buf, size, silence);
         G.set32(desired, freq); G.set16(desired + 4, fmt); G.set8(desired + 6, channels); G.set8(desired + 7, silence); G.set16(desired + 8, samples); G.set32(desired + 12, size);
         if (obtained) G.move(obtained, desired, 24);
-        lx.dspFormat(freq, fmt === AUDIO_U8 ? 8 : 0x10, channels);
-        const a = kept().audio = { buf, size, silence, paused: true, tid: 0 };
-        a.tid = thread(audioLoop(x.idOf('SDL_mirage_audio'), size, buf, userdata, callback));
+        lx.dspFormat(freq, (fmt & 0xff) === 8 ? 8 : 0x10, channels);
+        const a = kept().audio = { buf, size, silence, fmt, paused: true, tid: 0, busy: false, locks: 0, wanted: false };
+        a.tid = thread(audioLoop(x.idOf('SDL_mirage_audio', SONAME), size, buf, userdata, callback));
         return 0;
       },
       SDL_PauseAudio: (on) => { const a = kept().audio; if (a) a.paused = !!on; },
       SDL_GetAudioStatus: () => { const a = kept().audio; return !a ? 0 : a.paused ? 2 : 1; },   // SDL_AUDIO_STOPPED, PLAYING, PAUSED
       SDL_CloseAudio: closeAudio,
-      // The callback runs between the traps of its thread, and threads change only at system calls: nothing to wait for.
-      SDL_LockAudio: () => {}, SDL_UnlockAudio: () => {},
-      // audioLoop's trap: the buffer to the card (waiting while it is full or the device paused), then silence for the next call.
+      // The callback runs between two traps of its thread, but threads change at every system call, and one made
+      // inside it (SDL_mixer's callback reads the music's file) lets the program run: SDL_LockAudio waits for the
+      // callback to end, and no callback starts while it is held or asked for -- else the program's Mix_LoadMUS, half done under
+      // the lock, is decoded by the callback (Frozen Bubble: a division by zero in libvorbis).
+      SDL_LockAudio: () => {
+        const a = kept().audio;
+        if (!a) return;
+        if (a.busy && lx.pid !== a.tid) { a.wanted = true; return waitUntil(lx.mono() + 0.001); }
+        a.wanted = false; a.locks++;
+      },
+      SDL_UnlockAudio: () => { const a = kept().audio; if (a && a.locks) a.locks--; },
+      // audioLoop's trap: the buffer to the card (waiting while it is full, the device paused or locked), then silence
+      // for the next call, which starts now.
       SDL_mirage_audio: () => {
         const a = kept().audio;
-        if (!a || a.paused) return waitUntil(lx.mono() + 0.01);
-        const r = lx.dspPlay(G.copyIn(a.buf, a.size));
+        if (a) a.busy = false;
+        if (!a || a.paused || a.locks || a.wanted) return waitUntil(lx.mono() + 0.01);
+        const r = lx.dspPlay(toCard(G.copyIn(a.buf, a.size), a.fmt));
         if (r === lx.BLOCK) return r;
         G.fill(a.buf, a.size, a.silence);
+        a.busy = true;
         return 0;
       },
 
@@ -244,7 +319,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
       },
 
       // SDL_Thread*: a block holding the thread's id.
-      SDL_CreateThread: (fn, data) => { const t = G.malloc(8); G.set32(t, thread(threadCall(fn, data, x.idOf('SDL_mirage_thread_exit')), 0x40000)); return t; },
+      SDL_CreateThread: (fn, data) => { const t = G.malloc(8); G.set32(t, thread(threadCall(fn, data, x.idOf('SDL_mirage_thread_exit', SONAME)), 0x40000)); return t; },
       SDL_mirage_thread_exit: (code) => { lx.exitThread(code); return 0; },
       SDL_WaitThread: (t, status) => {
         const tid = t ? G.get32(t) : 0; if (!tid) return undefined;
@@ -267,7 +342,11 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   // ---- the library: PRISM's declarations, and the names it has not ----------------------------------------------
   const OWN = { SDL_WasInit: 'u', SDL_GetAudioStatus: '', SDL_GetThreadID: 'p',
     SDL_RWFromFP: 'pi', SDL_ReadLE16: 'p', SDL_ReadBE16: 'p', SDL_ReadLE32: 'p', SDL_ReadBE32: 'p',
-    SDL_mirage_rwseek: 'pii', SDL_mirage_rwread: 'ppuu', SDL_mirage_rwwrite: 'ppuu', SDL_mirage_audio: '', SDL_mirage_timer: 'p', SDL_mirage_thread_exit: 'i' };
+    SDL_mirage_rwseek: 'pii', SDL_mirage_rwread: 'ppuu', SDL_mirage_rwwrite: 'ppuu', SDL_mirage_audio: '', SDL_mirage_timer: 'p', SDL_mirage_thread_exit: 'i',
+    SDL_RWFromConstMem: 'pi', SDL_AllocRW: '', SDL_FreeRW: 'p', SDL_DisplayFormat: 'p', SDL_DisplayFormatAlpha: 'p', SDL_GetRGBA: 'uppppp',
+    SDL_SetClipRect: 'pp', SDL_GetClipRect: 'pp', SDL_AudioDriverName: 'pi', SDL_Error: 'i', SDL_EventState: 'ui', SDL_SetEventFilter: 'p',
+    SDL_GL_LoadLibrary: 'p', SDL_GetGammaRamp: 'ppp', SDL_SetGammaRamp: 'ppp', SDL_HasMMX: '', SDL_JoystickGetBall: 'pipp', SDL_JoystickIndex: 'p',
+    SDL_JoystickOpened: 'i', SDL_WM_GetCaption: 'pp' };
   const NARROW = { UCHAR: 0xff, USHORT: 0xffff };
   const fns = {};
   const add = (name, sig, masks = []) => {
@@ -283,7 +362,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   for (const [name, sig] of Object.entries(OWN)) add(name, sig);
   const missing = sdl.hostEntries.filter((n) => !fns[n]);
   if (missing.length) throw new Error(`sdl12: no signature for ${missing}`);
-  return { soname: 'libSDL-1.2.so.0', links: ['libSDL.so', 'libSDL-1.2.so'], fns, state };
+  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state };
 }
 
 /** A surface's bytes as BGRA: 8 bits through `pal` (256 x 3), 15 or 16 (by its `green` mask), 24 or 32 blue first. */

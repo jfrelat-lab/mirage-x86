@@ -36,9 +36,9 @@ export function makeSharedObject(soname, names, firstId) {
   const sonameOff = pushStr(soname);
   for (const s of names) nameOff.push(pushStr(s));
   const align = (x, a) => (x + a - 1) & ~(a - 1);
-  // layout: header, 2 program headers, .hash, .dynsym, .dynstr, .text, .dynamic
+  // layout: header, 3 program headers, .hash, .dynsym, .dynstr, .text, .dynamic
   const EH = 52, PH = 32, nbucket = Math.max(1, n);
-  const hashOff = EH + 2 * PH, hashSize = 4 * (2 + nbucket + nsym);
+  const hashOff = EH + 3 * PH, hashSize = 4 * (2 + nbucket + nsym);
   const symOff = align(hashOff + hashSize, 4), symSize = 16 * nsym;
   const strOff = symOff + symSize, strSize = strs.length;
   const textOff = align(strOff + strSize, 16), STUB = 8, textSize = STUB * n;
@@ -49,11 +49,13 @@ export function makeSharedObject(soname, names, firstId) {
   // ELF header: ELFCLASS32, little-endian, ET_DYN, EM_386
   b.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1, 0]);
   w16(16, 3); w16(18, 3); w32(20, 1); w32(24, 0); w32(28, EH); w32(32, 0); w32(36, 0);
-  w16(40, EH); w16(42, PH); w16(44, 2); w16(46, 40); w16(48, 0); w16(50, 0);
-  // PT_LOAD: the whole file at 0, RWX; PT_DYNAMIC
+  w16(40, EH); w16(42, PH); w16(44, 3); w16(46, 40); w16(48, 0); w16(50, 0);
+  // PT_LOAD: the whole file at 0, RWX; PT_DYNAMIC; PT_GNU_STACK, RW: a library that names no stack is taken
+  // to need an executable one, which glibc 2.41's dlopen refuses ("cannot enable executable stack")
   const ph = (o, type, off, sz, flags, al) => { w32(o, type); w32(o + 4, off); w32(o + 8, off); w32(o + 12, off); w32(o + 16, sz); w32(o + 20, sz); w32(o + 24, flags); w32(o + 28, al); };
   ph(EH, 1, 0, size, 7, 0x1000);
   ph(EH + PH, 2, dynOff, DYN.length * 8, 6, 4);
+  ph(EH + 2 * PH, 0x6474e551, 0, 0, 6, 16);
   // .hash: nbucket, nchain, buckets, chains
   w32(hashOff, nbucket); w32(hashOff + 4, nsym);
   const buckets = hashOff + 8, chains = buckets + 4 * nbucket;

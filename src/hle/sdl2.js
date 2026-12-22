@@ -20,7 +20,7 @@
 import { WAIT } from './guest.js';
 import { trap, audioLoop, T, letter } from './sdl-common.js';
 
-const SDL_WINDOW_OPENGL = 0x2, AUDIO_U8 = 0x0008, AUDIO_S16LSB = 0x8010;
+const SONAME = 'libSDL2-2.0.so.0', SDL_WINDOW_OPENGL = 0x2, AUDIO_U8 = 0x0008, AUDIO_S16LSB = 0x8010;
 // SDL_RWops (SDL 2.0's, i386): size, seek, read, write, close, type, then the stream's own fields.
 const RW_SIZE = 48, RW_TYPE = 20, RW_MEMORY_RO = 5;
 const RW = ['MIRAGE_rwsize', 'MIRAGE_rwseek', 'MIRAGE_rwread', 'MIRAGE_rwwrite', 'MIRAGE_rwclose'];
@@ -85,7 +85,7 @@ export async function sdl2(lx, mem, M) {
   const opened = (bytes) => {
     const rw = G.malloc(RW_SIZE + 8 * RW.length);
     G.fill(rw, RW_SIZE, 0);
-    RW.forEach((name, i) => { const at = rw + RW_SIZE + 8 * i; G.set32(rw + 4 * i, at); G.copyOut(at, Uint8Array.from(trap(x.idOf(name)))); });
+    RW.forEach((name, i) => { const at = rw + RW_SIZE + 8 * i; G.set32(rw + 4 * i, at); G.copyOut(at, Uint8Array.from(trap(x.idOf(name, SONAME)))); });
     G.set32(rw + RW_TYPE, RW_MEMORY_RO);
     host.rw.set(rw, { bytes, at: 0 });
     return rw;
@@ -179,7 +179,7 @@ export async function sdl2(lx, mem, M) {
       if (obtained) G.move(obtained, desired, 24);
       lx.dspFormat(freq, fmt === AUDIO_U8 ? 8 : 0x10, channels);
       const a = host.audio = { buf, size, silence, paused: true, tid: 0 };
-      const code = audioLoop(x.idOf('MIRAGE_audio'), size, buf, userdata, callback), at = G.malloc(code.length), stack = 0x10000;
+      const code = audioLoop(x.idOf('MIRAGE_audio', SONAME), size, buf, userdata, callback), at = G.malloc(code.length), stack = 0x10000;
       G.copyOut(at, Uint8Array.from(code));
       a.tid = lx.spawnThread({ eip: at, esp: G.malloc(stack) + stack - 16 });
       return 0;
@@ -197,13 +197,16 @@ export async function sdl2(lx, mem, M) {
       G.fill(a.buf, a.size, a.silence);
       return 0;
     },
+    // The one device is the default one, which has no name to list (fluidsynth asks while it starts).
+    SDL_GetNumAudioDevices: () => 0, SDL_GetAudioDeviceName: () => 0,
     // No joystick.
     SDL_NumJoysticks: () => 0, SDL_JoystickOpen: () => 0, SDL_JoystickClose: () => {}, SDL_JoystickEventState: () => 0,
   };
   const SIG = { SDL_SetError: 'p', SDL_malloc: 'u', SDL_calloc: 'uu', SDL_realloc: 'pu', SDL_free: 'p', SDL_strchr: 'pi',
     SDL_GL_GetProcAddress: 'p', SDL_GL_SwapWindow: 'p', SDL_GL_CreateContext: 'p', SDL_AllocRW: '', SDL_FreeRW: 'p',
     MIRAGE_rwsize: 'p', MIRAGE_rwseek: 'puui', MIRAGE_rwread: 'ppuu', MIRAGE_rwwrite: 'ppuu', MIRAGE_rwclose: 'p', MIRAGE_audio: '',
-    SDL_GetAudioStatus: '', SDL_WaitEvent: 'p', SDL_LockAudio: '', SDL_UnlockAudio: '', SDL_RWFromMem: 'pi', SDL_RWFromConstMem: 'pi', SDL_NumJoysticks: '', SDL_JoystickOpen: 'i', SDL_JoystickClose: 'p', SDL_JoystickEventState: 'i' };
+    SDL_GetAudioStatus: '', SDL_WaitEvent: 'p', SDL_LockAudio: '', SDL_UnlockAudio: '', SDL_RWFromMem: 'pi', SDL_RWFromConstMem: 'pi', SDL_NumJoysticks: '', SDL_JoystickOpen: 'i', SDL_JoystickClose: 'p', SDL_JoystickEventState: 'i',
+    SDL_GetNumAudioDevices: 'i', SDL_GetAudioDeviceName: 'ii' };
 
   // ---- the library: PRISM's declarations and functions, then the ones made here ----------------------------------
   const NARROW = { UCHAR: 0xff, USHORT: 0xffff };
@@ -228,5 +231,5 @@ export async function sdl2(lx, mem, M) {
     if (sig === undefined) throw new Error(`sdl2: no signature for ${name}`);
     add(name, sig, f);
   }
-  return { soname: 'libSDL2-2.0.so.0', links: ['libSDL2.so', 'libSDL2-2.0.so'], fns, state, relative: () => !!state.relative };
+  return { soname: SONAME, links: ['libSDL2.so', 'libSDL2-2.0.so'], fns, state, relative: () => !!state.relative };
 }

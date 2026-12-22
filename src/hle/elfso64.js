@@ -44,7 +44,7 @@ export function makeSharedObject64(soname, names, firstId) {
   const nbucket = Math.max(1, n), gbuckets = Math.max(1, Math.ceil(n / 4));
   const order = names.map((name, i) => ({ name, i, h: gnuHash(name) })).sort((a, b) => (a.h % gbuckets) - (b.h % gbuckets) || a.i - b.i);
   const EH = 64, PH = 56;
-  const hashOff = EH + 2 * PH, hashSize = 4 * (2 + nbucket + nsym);
+  const hashOff = EH + 3 * PH, hashSize = 4 * (2 + nbucket + nsym);
   // GNU hash: nbuckets, symoffset (1: the null symbol is not hashed), bloom_size (1), bloom_shift (6), the bloom
   // word (all ones: every name may be here), the buckets, the chain values (hash with bit 0 the chain's end).
   const ghashOff = align(hashOff + hashSize, 8), ghashSize = 16 + 8 + 4 * gbuckets + 4 * n;
@@ -59,10 +59,11 @@ export function makeSharedObject64(soname, names, firstId) {
   // ELF header: ELFCLASS64, little-endian, ET_DYN, EM_X86_64
   b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
   w16(16, 3); w16(18, 62); w32(20, 1); w64(24, 0); w64(32, EH); w64(40, 0); w32(48, 0);
-  w16(52, EH); w16(54, PH); w16(56, 2); w16(58, 64); w16(60, 0); w16(62, 0);
+  w16(52, EH); w16(54, PH); w16(56, 3); w16(58, 64); w16(60, 0); w16(62, 0);
   const ph = (o, type, flags, off, sz, al) => { w32(o, type); w32(o + 4, flags); w64(o + 8, off); w64(o + 16, off); w64(o + 24, off); w64(o + 32, sz); w64(o + 40, sz); w64(o + 48, al); };
   ph(EH, 1, 7, 0, size, 0x1000);                                 // PT_LOAD: the whole file at 0, RWX
   ph(EH + PH, 2, 6, dynOff, DYN.length * 16, 8);                 // PT_DYNAMIC
+  ph(EH + 2 * PH, 0x6474e551, 6, 0, 0, 16);                      // PT_GNU_STACK, RW: else glibc 2.41's dlopen refuses it
   // DT_HASH
   w32(hashOff, nbucket); w32(hashOff + 4, nsym);
   const buckets = hashOff + 8, chains = buckets + 4 * nbucket;
