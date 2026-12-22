@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-22
 
 - The x87's packed-decimal load and store work: a program that prints its numbers through them no longer gets nothing written.
+- Games translated ahead of time to C can now be ones that move or unpack their own code, draw in 256 colours or set the x87 to single precision, and stay exactly as in MIRAGE (tested locally with Juggler).
 - Two more intros, one of them steered by the mouse, and text-mode programs that wait for a key are translated ahead of time to C and stay exactly as in MIRAGE (tested locally).
 - ETH Oberon boots to its desktop on the PC, where it used to stop at "OBERON loading…".
 - Today's Debian programs load MIRAGE's own SDL, and a program using SDL 1.2 and SDL 2 at once gets its sound without crashing.

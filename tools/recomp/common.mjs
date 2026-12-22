@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { dirname, join } from 'path';
 import { translateCom, Refused } from './x86c.mjs';
-import { mirageMachine, beamOf, oracleSnapshot, oracleValues, oracleProfile, iretVectors } from './oracle.mjs';
+import { mirageMachine, beamOf, oracleSnapshot, oracleValues, oracleProfile, iretVectors, noVbeModes } from './oracle.mjs';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(HERE, '..', '..');
@@ -42,7 +42,7 @@ export async function prepare(name) {
   const t = await mirageMachine(path);
   t.cpu.ax = 3;
   t.mc.intHandlers[0x10](t.cpu, t.mc);
-  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)), dac3: Array.from(t.mc.bios.dac.subarray(0, 768)), iret: iretVectors(m.mc) };
+  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)), dac3: Array.from(t.mc.bios.dac.subarray(0, 768)), iret: iretVectors(m.mc), noVbe: await noVbeModes(path) };
   // The ROM fonts INT 10h AX=1130h hands out, where MIRAGE's BIOS stages them (src/bios.js stageFont):
   // the C copies the same bytes to the same F000 offsets when a program asks (rc.h rc_bios).
   // Without a font loaded MIRAGE's BIOS draws no text in the graphics modes, and leaves the screen as

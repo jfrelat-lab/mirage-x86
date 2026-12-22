@@ -424,7 +424,8 @@ static int rc_video10(rc_regs *r) {
     if (mode <= 3 || mode == 7) { MEM[0x460] = 0x07; MEM[0x461] = 0x06; }      /* cursor shape 0607h */
     /* A planar mode (0Dh-12h, 6Ah): its memory the card's planes, which the C does not model -- cleared
        there, nothing in MEM; a program drawing in it is caught by the frames. */
-    if (!(al & 0x80) && !((mode >= 0x0d && mode <= 0x12) || mode == 0x6a)) {
+    if (!(al & 0x80) && mode == 0x13) memset(MEM + 0xa0000, 0, 64000);   /* mode 13h: its pixels, the cursor left */
+    else if (!(al & 0x80) && !((mode >= 0x0d && mode <= 0x12) || mode == 0x6a)) {
       if (mode >= 4 && mode <= 6) memset(MEM + 0xb8000, 0, 0x4000);
       else for (i = 0; i < 80 * 25; i++) RW(0xb8000 + i * 2) = 0x0720;
       MEM[0x450] = 0; MEM[0x451] = 0;
@@ -440,7 +441,7 @@ static int rc_video10(rc_regs *r) {
       for (i = 0; i < n; i++) { if (ah == 0x09) RW(0xb8000 + (row * 80 + col + i) * 2) = c | (at << 8); else MEM[0xb8000 + (row * 80 + col + i) * 2] = c; }
       return 0;
     }
-    return 0x1000 | r->ax;
+    return -1;
   }
   if (ah == 0x0e && (mode == 4 || mode == 5)) {
     /* The teletype in modes 4 and 5 (src/bios.js teletype, drawGlyphCGA, scrollGfxCGA): BL the colour,
@@ -472,7 +473,7 @@ static int rc_video10(rc_regs *r) {
      any other an acknowledgement in AL; AH=1Ah the display combination (VGA colour, no second). */
   if (ah == 0x12) { if ((r->bx & 0xff) == 0x10) { r->bx = 3; r->cx = 9; } else r->ax = (r->ax & 0xff00) | 0x12; return 0; }
   if (ah == 0x1a) { r->ax = 0x1a; r->bx = 8; return 0; }
-  return 0x1000 | r->ax;
+  return -1;   /* not a game's own: rc_bios's services, the intros' (the DAC's, a text mode's, mode 13h's text) */
 }
 
 /* DOS's files: the ones the game opened under MIRAGE, their bytes emitted into the program
@@ -625,7 +626,7 @@ static void rc_dosOut(int c) {
 static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
 #ifdef RC_GAME
-  if (n == 0x10) return rc_video10(r);
+  if (n == 0x10 && (i = rc_video10(r)) >= 0) return i;
   if (n == 0x21 && ((ah >= 0x3c && ah <= 0x42) || r->ax == 0x4400)) return rc_dos21(r);
 #ifdef RC_DOS_PSP
   if (n == 0x21 && (ah == 0x30 || ah == 0x48 || ah == 0x49 || ah == 0x4a)) return rc_dosmem(r);
@@ -709,6 +710,21 @@ static int rc_bios(int n, rc_regs *r) {
       rc_tty13(al, fg);
       return 0;
     }
+#ifdef RC_NOVBE
+    /* VBE with no mode listed (src/bios.js on the oracle's 1 MiB machine): a standard VGA mode through
+       4F02h set as AH=00h would (BX bit 15 AL's bit 7), 4F03h the BIOS's mode, the rest of a mode's
+       calls failing, 014Fh. */
+    if (ah == 0x4f) {
+      if (al == 0x02 && (r->bx & 0x1ff) < 0x100) {
+        rc_regs q = *r; int e;
+        q.ax = (r->bx & 0x7f) | ((r->bx & 0x8000) ? 0x80 : 0);
+        if ((e = rc_bios(0x10, &q))) return e;
+        *r = q; r->ax = 0x004f; return 0;
+      }
+      if (al == 0x03) { r->bx = MEM[0x449]; r->ax = 0x004f; return 0; }
+      if (al == 0x01 || al == 0x02 || al == 0x05 || al == 0x06 || al == 0x07) { r->ax = 0x014f; return 0; }
+    }
+#endif
     if (ah == 0x10 && al == 0x10) {          /* set one DAC register: BX, DH red, CH green, CL blue */
       rc_out(0x3c8, r->bx & 0xff); rc_out(0x3c9, (r->dx >> 8) & 0x3f); rc_out(0x3c9, (r->cx >> 8) & 0x3f); rc_out(0x3c9, r->cx & 0x3f);
       return 0;

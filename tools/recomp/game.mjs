@@ -37,7 +37,7 @@ import { fileURLToPath } from 'url';
 import { join, basename } from 'path';
 import { HERE, ROOT, OUT, loadKeys } from './common.mjs';
 import { translateCom } from './x86c.mjs';
-import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine, iretVectors } from './oracle.mjs';
+import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine, iretVectors, textMode, textFrame, noVbeModes } from './oracle.mjs';
 import { writePNG, dac6to8 } from '../frame.mjs';
 
 /** The games: their directory under games/ (local, never committed), program, video, profile length. */
@@ -67,9 +67,13 @@ export const GAMES = {
   // Its frame points: its waits for the timer's ticks, the title's (1211:053B), the game's (after its own, 09AF:0295)
   // -- code keys (x86c.mjs codeKey).
   blues: { dir: 'BLUES', prog: 'CGA.EXE', video: 'cga', limit: 400e6, frameAt: [0x1211053b, 0x09af0295] },
+  juggler: { dir: '../intros', prog: 'juggler.com', video: 'vga', limit: 300e6, keys: 'juggler' },
   // minifar.asm, committed: several code segments, far calls and an INT 8 handler outside the entry's
   // segment -- what Blues Brothers and Prince of Persia need.
   minifar: { src: 'minifar.asm', dir: 'MINIFAR', prog: 'MINIFAR.EXE', video: 'cga', limit: 4e6, frameAt: 0x3 },
+  // minivga.asm, committed: code it wrote, VBE with no mode, the x87's control word, PUSHAD, mode 13h
+  // frames -- what Juggler needs.
+  minivga: { src: 'minivga.asm', dir: 'MINIVGA', prog: 'MINIVGA.COM', video: 'vga', limit: 4e6 },
 };
 
 const IDLE_KEY = 0x9c;
@@ -113,7 +117,15 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
       profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
     }
   }
-  const snap = oracleSnapshot(path, { at: 0, game });
+  // THE SNAPSHOT: at the entry; or, for a game that runs code it wrote (an unpacker's, a loader's:
+  // oracle.mjs profileMain `wrote`), at its first frame point after that, settled where the fewest
+  // return addresses are on its stack -- its code is then in memory as it runs, and none of it before
+  // the snapshot is translated. Its interrupts must be its own from there on.
+  let snap;
+  if (profile.wrote !== null && profile.wrote !== undefined) {
+    snap = oracleSnapshot(path, { game, after: profile.wrote, settle: 3e6 });
+    if (irq && irq.from < snap.count) throw new Error(`${name}: hooks its interrupts at ${irq.from}, before its code is in place (${snap.count}): not modelled`);
+  } else snap = oracleSnapshot(path, { at: 0, game });
   // The platform: MIRAGE's own numbers. The modes as its INT 10h AH=00h sets them, each on a fresh machine.
   const m = await mirageMachine(path, { game });
   const modes = [];
@@ -123,12 +135,13 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
     const u8 = p.mc.mem.u8;
     modes.push({ mode, cols: u8[0x44a] | (u8[0x44b] << 8), rows: u8[0x484] + 1, ch: u8[0x485] | (u8[0x486] << 8), pal: Array.from(p.mc.vga.palette), dac: Array.from(p.mc.bios.dac.subarray(0, 768)) });
   }
+  const noVbe = await noVbeModes(path);
   // The files it opened, as they are on disk (a name not there fails to open, as under MIRAGE).
   const names = new Map(readdirSync(dir).map((f) => [f.toUpperCase(), f]));
   const platformOf = (profile) => ({
     game: { ...game, modes, font8x8: Array.from(m.mc.font8x8), files: [...new Set(profile.files.map((f) => f.toUpperCase().replace(/^[A-Z]:/, '').replace(/^\\+/, '')))]
       .filter((f) => names.has(f)).map((f) => ({ name: f, bytes: new Uint8Array(readFileSync(join(dir, names.get(f)))) })) },
-    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, iret: iretVectors(m.mc),
+    platform: { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: m.mc.pitBase, iret: iretVectors(m.mc), noVbe,
       // DOS's memory at the program's entry (rc.h rc_dosmem): its PSP, its block, the allocator's strategy.
       dos: m.dos.execStack.length ? null : { psp: m.dos.psp, base: m.dos.blockBase || m.dos.psp, floor: m.dos.memFloor, strategy: m.dos.allocStrategy & 3 }, beam: profile.beams[0], dac13: new Array(768).fill(0), fonts: null },
   });
@@ -157,7 +170,7 @@ export function translateGame(prep, { structured = true, write = true } = {}) {
   const state = { reg: snap.reg, regHi: snap.regHi, seg: snap.seg, eip: snap.eip, flags: snap.flags, ftop: snap.fpu.ftop };
   const tr = translateCom(new Uint8Array(0), state, {
     name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
-    profile: { ips: new Set(profile.ips), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [+k, v])) },
+    profile: { ips: new Set(profile.ipsAfter ?? profile.ips), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [+k, v])) },
     keys: prep.keys ?? [], frameAt: prep.frameAt ?? null,
     ...(irq ? { irq: { tick: irq.tick, key: irq.key, biosTick: !!irq.biosTick }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
   });
@@ -191,8 +204,10 @@ export async function buildGamePrism(prep, { structured = true } = {}) {
   return { program, tr, ms: { translate: ms, prism: performance.now() - t1 } };
 }
 
-/** A frame as the oracle hashes it: the CGA's 16 KB, then the attribute registers and the mode byte. */
+/** A frame as the oracle hashes it: the CGA's 16 KB, then the attribute registers and the mode byte; in
+ *  the VGA's (video 'vga') A000's 64,000 bytes, or a text mode's B800 (oracle.mjs textFrame), and the DAC. */
 const FB = 0x4000, META = 17;
+const frameSize = (video) => (video === 'cga' ? [FB, META] : [64000, 768]);
 
 /** A CGA frame (B800's 16 KB, the attribute registers, the mode) as RGB, through the mode's DAC. */
 export function cgaRGB(fb, meta, modes) {
@@ -205,14 +220,15 @@ export function cgaRGB(fb, meta, modes) {
 }
 
 /** The native build: its frames [{ frame, ic, ms, hash }], exit status and output; `shots` frames as PNGs. */
-export function runGameNative(exe, { frames, every = 1, dump, shots = null }) {
+export function runGameNative(exe, { frames, every = 1, dump, shots = null, video = 'cga' }) {
+  const [fbn, mn] = frameSize(video);
   rmSync(dump, { recursive: true, force: true }); mkdirSync(dump, { recursive: true });
   const r = spawnSync(exe, [`--frames=${frames}`, `--key=${IDLE_KEY}`, `--every=${every}`, `--dump=${dump}`], { encoding: 'utf8', maxBuffer: 1 << 28, timeout: +(process.env.RC_TIMEOUT || 600000) });
   const rows = r.stdout.trim().split('\n').filter((l) => /^\d+ [\d.]+ [\d.]+$/.test(l)).map((l) => {
     const [f, ic, ms] = l.split(' ').map(Number);
     const raw = readFileSync(join(dump, `f${String(f).padStart(4, '0')}.bin`));
-    if (shots?.frames.has(f)) writePNG(join(shots.dir, `${shots.name}-${f}.png`), cgaRGB(raw.subarray(0, FB), raw.subarray(FB, FB + META), shots.modes), 320, 200, 1);
-    return { frame: f, ic, ms, hash: frameHash(raw.subarray(0, FB), raw.subarray(FB, FB + META)) };
+    if (shots?.frames.has(f) && video === 'cga') writePNG(join(shots.dir, `${shots.name}-${f}.png`), cgaRGB(raw.subarray(0, FB), raw.subarray(FB, FB + META), shots.modes), 320, 200, 1);
+    return { frame: f, ic, ms, hash: frameHash(raw.subarray(0, fbn), raw.subarray(fbn, fbn + mn)) };
   });
   rmSync(dump, { recursive: true, force: true });
   return { rows, status: r.status, stdout: r.stdout, stderr: (r.stderr ?? '').trim() };
@@ -228,8 +244,13 @@ export function runGamePrism(program, { frames, every = 1, onFrame }) {
     n++;
     if (n % every && n < frames) return IDLE_KEY;
     const t = performance.now();
-    const meta = Buffer.alloc(META); meta.set(M.u8.subarray(atc, atc + 16)); meta[16] = M.u8[0x449];
-    onFrame?.(n, M.u8.subarray(0xb8000, 0xb8000 + FB), meta, M.mod.dv.getFloat64(ic, true), t - last);
+    if (GAMES[program.gameName]?.video === 'vga') {
+      const fb = textMode(M.u8[0x449]) ? textFrame(M.u8) : M.u8.subarray(0xa0000, 0xa0000 + 64000);
+      onFrame?.(n, fb, Uint8Array.from(M.dac.palette, (v) => v >> 2), M.mod.dv.getFloat64(ic, true), t - last);
+    } else {
+      const meta = Buffer.alloc(META); meta.set(M.u8.subarray(atc, atc + 16)); meta[16] = M.u8[0x449];
+      onFrame?.(n, M.u8.subarray(0xb8000, 0xb8000 + FB), meta, M.mod.dv.getFloat64(ic, true), t - last);
+    }
     last = performance.now();
     return n >= frames ? 1 : IDLE_KEY;
   });
@@ -281,7 +302,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const pt = [], ics = [];
     runGamePrism(program, { frames: WARM + N, onFrame: (i, fb, meta, ic, ms) => { pt.push(ms); ics.push(ic); } });
     const nat = buildGameNative(prep);
-    const nr = runGameNative(nat.exe, { frames: WARM + N, dump: join(OUT, `${name}-frames`) });
+    const nr = runGameNative(nat.exe, { frames: WARM + N, dump: join(OUT, `${name}-frames`), video: GAMES[name].video });
     const mt = await mirageGameTimes(prep, ics);
     const span = ics.at(-1) - ics[WARM - 1];
     const sum = (a) => a.slice(WARM).reduce((x, y) => x + y, 0);
@@ -303,7 +324,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(`${name}: ${tr.nInsns} instructions, ${tr.functions.length} functions, ${tr.nBlocks} blocks, ${tr.mode}; summaries settled in ${tr.rounds} rounds; ${tr.c.length} bytes of C; `
       + `profile ${prep.profile.ips.length} instructions over ${prep.profile.limit}; translate ${b.ms.translate.toFixed(0)} ms, clang ${b.ms.clang.toFixed(0)} ms`);
     const shots = opt('shots') && { dir: OUT, name, modes: prep.game.modes, frames: new Set(opt('shots').split(',').map(Number)) };
-    const r = runGameNative(b.exe, { frames: FRAMES, every: EVERY, dump: join(OUT, `${name}-frames`), shots });
+    const r = runGameNative(b.exe, { frames: FRAMES, every: EVERY, dump: join(OUT, `${name}-frames`), shots, video: GAMES[name].video });
     ok = report('native', r.rows, `; exit ${r.status}; ${r.stderr}${r.stdout.split('\n').filter((l) => l && !/^\d+ [\d.]+ [\d.]+$/.test(l)).slice(0, 5).map((l) => `\n  ${l}`).join('')}`) && ok;
   }
   if (!flag('native-only')) {

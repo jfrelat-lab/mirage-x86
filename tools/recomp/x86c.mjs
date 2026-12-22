@@ -376,7 +376,7 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
   if (I.a32) Object.defineProperty(R, 'a32', { get: () => (I.usedModrm ? 'ok' : 'bad') });
   let gen = null;
 
-  if (I.o32) return op32(m, ip0, I, end, modrm, R, { b8, s8, i32 });
+  if (I.o32) return op32(m, ip0, I, end, modrm, R, { b8, s8, i32, espHi: opts.espHi ?? 0 });
   if (op < 0x40 && (op & 7) < 6) {                                   // ALU forms
     const kind = op >> 3, form = op & 7, w = form & 1 ? 16 : 8;
     let d, s;
@@ -852,7 +852,7 @@ function alu32(kind, d, s, live) {
   c += z('u2');
   return { c: c + (store ? d.set('u2') : ''), def: ALL, undef: 0, use: cin ? CF : 0 };
 }
-function op32(m, ip0, I, end, modrm, R, { b8, s8, i32 }) {
+function op32(m, ip0, I, end, modrm, R, { b8, s8, i32, espHi = 0 }) {
   const op = I.op;
   let gen = null;
   try {
@@ -895,6 +895,14 @@ function op32(m, ip0, I, end, modrm, R, { b8, s8, i32 }) {
     } else if (op >= 0x50 && op <= 0x57) {
       const r = R32(op & 7); R.text = `push ${r.text}`;
       gen = () => ({ c: `u0=${r.get};sp=(sp-4)&0xffff;RW(ssb+sp)=u0&0xffff;RW(ssb+((sp+2)&0xffff))=u0>>16;` });
+    } else if (op === 0x60 || op === 0x61) {
+      // PUSHAD, POPAD: the eight dwords, ESP's as it was before (its upper half the static one,
+      // opts.espHi); POPAD skips it.
+      const regs = [0, 1, 2, 3, 4, 5, 6, 7];
+      const p32 = (e) => `u0=${e};sp=(sp-4)&0xffff;RW(ssb+sp)=u0&0xffff;RW(ssb+((sp+2)&0xffff))=u0>>16;`;
+      const q32 = (r) => (r === 4 ? 'sp=(sp+4)&0xffff;' : `u1=RW(ssb+sp)|((unsigned)RW(ssb+((sp+2)&0xffff))<<16);sp=(sp+4)&0xffff;${R32(r).set('u1')}`);
+      R.text = op === 0x60 ? 'pushad' : 'popad';
+      gen = () => ({ c: op === 0x60 ? `t0=sp;${regs.map((r) => p32(r === 4 ? `(${(espHi << 16) >>> 0}u|(unsigned)t0)` : R32(r).get)).join('')}` : [...regs].reverse().map(q32).join('') });
     } else if (op >= 0x58 && op <= 0x5f) {
       const r = R32(op & 7); R.text = `pop ${r.text}`;
       gen = () => ({ c: `u1=RW(ssb+sp)|((unsigned)RW(ssb+((sp+2)&0xffff))<<16);sp=(sp+4)&0xffff;${r.set('u1')}` });
@@ -1055,7 +1063,7 @@ function fpuInsn(m, ip0, I, end, modrm, R) {
     else if (op === 0xd9 && (mr.reg === 2 || mr.reg === 3)) { delta = mr.reg === 3 ? 1 : 0; text = `fst${mr.reg === 3 ? 'p' : ''} dword ${mt}`; gen = (t) => `${a}RF(ta)=(float)${P(t, 0)};`; }
     else if (op === 0xdd && mr.reg === 0) { delta = -1; text = `fld qword ${mt}`; gen = (t) => `${a}${P(t, -1)}=RD(ta);`; }
     else if (op === 0xdd && (mr.reg === 2 || mr.reg === 3)) { delta = mr.reg === 3 ? 1 : 0; text = `fst${mr.reg === 3 ? 'p' : ''} qword ${mt}`; gen = (t) => `${a}RD(ta)=${P(t, 0)};`; }
-    else if (op === 0xd9 && mr.reg === 5) { text = `fldcw ${mt}`; gen = () => `${a}fcw=RW(ta);if((fcw&0x300)!=0x300&&(fcw&0x300)!=0x200){printf("${hex(ip0)}: fldcw: precision control %x\\n",(fcw>>8)&3);return 5;}`; }
+    else if (op === 0xd9 && mr.reg === 5) { text = `fldcw ${mt}`; gen = () => `${a}fcw=RW(ta);`; }   // (the precision control: rc_pc)
     else if (op === 0xd9 && mr.reg === 7) { text = `fnstcw ${mt}`; gen = () => `${a}RW(ta)=fcw;`; }
     else if (op === 0xdd && mr.reg === 7) { text = `fnstsw ${mt}`; gen = (t) => `${a}RW(ta)=(fsw&0x47ff)|${T11(t)};`; }
     else if (op === 0xd8 || op === 0xde || op === 0xda || op === 0xdc) {
@@ -1065,7 +1073,7 @@ function fpuInsn(m, ip0, I, end, modrm, R) {
       if (mr.reg === 2 || mr.reg === 3) {
         delta = mr.reg === 3 ? 1 : 0;
         gen = (t) => `${a}${setcc(P(t, 0), load)}`;
-      } else gen = (t) => `${a}d0=${load};${divCheck(mr.reg, P(t, 0), 'd0')}${P(t, 0)}=${ari(mr.reg, P(t, 0), 'd0')};`;
+      } else gen = (t) => `${a}d0=${load};${divCheck(mr.reg, P(t, 0), 'd0')}${P(t, 0)}=rc_pc(${ari(mr.reg, P(t, 0), 'd0')},fcw);`;
     } else refuse(ip0, `x87 ${hex(op, 2)} /${mr.reg} memory`);
   } else {
     const b = 0xc0 | (mr.reg << 3) | mr.rm, i = mr.rm;
@@ -1080,7 +1088,7 @@ function fpuInsn(m, ip0, I, end, modrm, R) {
     else if (op === 0xd9 && b === 0xf1) { delta = 1; text = 'fyl2x'; gen = (t) => `${P(t, 1)}=${P(t, 1)}*log2(${P(t, 0)});`; }
     else if (op === 0xd9 && b === 0xf2) { delta = -1; text = 'fptan'; gen = (t) => `${trig(P(t, 0))}${P(t, 0)}=tan(${P(t, 0)});${P(t, -1)}=1.0;`; }
     else if (op === 0xd9 && b === 0xf3) { delta = 1; text = 'fpatan'; gen = (t) => `${P(t, 1)}=atan2(${P(t, 1)},${P(t, 0)});`; }
-    else if (op === 0xd9 && b === 0xfa) { text = 'fsqrt'; gen = (t) => `${P(t, 0)}=sqrt(${P(t, 0)});`; }
+    else if (op === 0xd9 && b === 0xfa) { text = 'fsqrt'; gen = (t) => `${P(t, 0)}=rc_pc(sqrt(${P(t, 0)}),fcw);`; }
     else if (op === 0xd9 && b === 0xfb) { delta = -1; text = 'fsincos'; gen = (t) => `d0=${P(t, 0)};${trig('d0')}${P(t, 0)}=sin(d0);${P(t, -1)}=cos(d0);`; }
     else if (op === 0xd9 && b === 0xfc) { text = 'frndint'; gen = (t) => `${P(t, 0)}=fround(${P(t, 0)},fcw);`; }
     else if (op === 0xd9 && b === 0xfd) { text = 'fscale'; gen = (t) => `${P(t, 0)}=${P(t, 0)}*pow(2.0,trunc(${P(t, 1)}));`; }
@@ -1089,7 +1097,7 @@ function fpuInsn(m, ip0, I, end, modrm, R) {
     else if (op === 0xd8) {
       const nm = ['fadd', 'fmul', 'fcom', 'fcomp', 'fsub', 'fsubr', 'fdiv', 'fdivr'][mr.reg]; text = `${nm} st0,st${i}`;
       if (mr.reg === 2 || mr.reg === 3) { delta = mr.reg === 3 ? 1 : 0; gen = (t) => setcc(P(t, 0), P(t, i)); }
-      else gen = (t) => `d0=${P(t, 0)};d1=${P(t, i)};${divCheck(mr.reg, 'd0', 'd1')}${P(t, 0)}=${ari(mr.reg, 'd0', 'd1')};`;
+      else gen = (t) => `d0=${P(t, 0)};d1=${P(t, i)};${divCheck(mr.reg, 'd0', 'd1')}${P(t, 0)}=rc_pc(${ari(mr.reg, 'd0', 'd1')},fcw);`;
     } else if (op === 0xde && b === 0xd9) {
       delta = 2; text = 'fcompp'; gen = (t) => setcc(P(t, 0), P(t, 1));
     } else if (op === 0xdc || op === 0xde) {
@@ -1100,7 +1108,7 @@ function fpuInsn(m, ip0, I, end, modrm, R) {
       } else {
         const nm = ['fadd', 'fmul', '', '', 'fsubr', 'fsub', 'fdivr', 'fdiv'][mr.reg];
         delta = op === 0xde ? 1 : 0; text = `${nm}${op === 0xde ? 'p' : ''} st${i},st0`;
-        gen = (t) => `d0=${P(t, 0)};d1=${P(t, i)};${divCheck(mr.reg, 'd0', 'd1')}${P(t, i)}=${ari(mr.reg, 'd0', 'd1')};`;
+        gen = (t) => `d0=${P(t, 0)};d1=${P(t, i)};${divCheck(mr.reg, 'd0', 'd1')}${P(t, i)}=rc_pc(${ari(mr.reg, 'd0', 'd1')},fcw);`;
       }
     } else if (op === 0xdd && b >= 0xd0 && b < 0xe0) {
       delta = b >= 0xd8 ? 1 : 0; text = `fst${b >= 0xd8 ? 'p' : ''} st${i}`; gen = (t) => `${P(t, i)}=${P(t, 0)};`;
@@ -1827,9 +1835,6 @@ export function translateCom(com, state, opts = {}) {
   }
   if (!body) body = emitGotos(blocks, entry);
   if (wantOptimistic) return translateCom(com, state, { ...opts, optimisticShift: true });
-  // No FLDCW anywhere: the rounding control is the reset's (nearest) for the whole run, so FIST and
-  // FRNDINT round without consulting it (tube's two FISTPs a pixel: 3.7 -> 3.0 ms a frame in PRISM).
-  if (![...decoded.values()].some((R) => /^fldcw/.test(R.text))) body = body.map((l) => l.replace(/fi16\(([^;]*?),fcw\)/g, 'fi16n($1)').replace(/fround\(([^;]*?),fcw\)/g, 'frnear($1)'));
   blockIps.push(...[...blocks.values()].filter((b) => !b.synthetic).map((b) => here(b.ip)));   // (code keys)
   if (isr || func || collect) {
     // A function's own flags: what it reads (liveness with nothing live at its RET) and what it writes
@@ -2324,7 +2329,7 @@ ${uses(/\bq[0-3]\b/) ? '  long long q0, q2, q3;\n  unsigned long long q1;\n' : '
   double ic = ${iv('ic')};
   rc_regs rg;
   (void)cs; (void)csb; (void)fsb; (void)gsb; (void)fP; (void)fA; (void)fO; (void)fC; (void)fS; (void)fZ; (void)fI; (void)fD; (void)t0; (void)t1; (void)t2; (void)t3; (void)t4; (void)t5; (void)d0; (void)d1;
-  (void)rg; (void)ta; (void)ux; (void)fsw; (void)fcw; (void)ic; (void)esb; (void)dsb; (void)ssb; (void)xs; (void)fround; (void)fi16; (void)frnear; (void)fi16n; (void)rc_fbld; (void)rc_fbstp; (void)rc_jcc; (void)rc_guard; (void)PAR;
+  (void)rg; (void)ta; (void)ux; (void)fsw; (void)fcw; (void)ic; (void)esb; (void)dsb; (void)ssb; (void)xs; (void)fround; (void)fi16; (void)frnear; (void)fi16n; (void)rc_fbld; (void)rc_fbstp; (void)rc_pc; (void)rc_jcc; (void)rc_guard; (void)PAR;
   (void)es; (void)ss; (void)ds; (void)fs; (void)gs; (void)ax; (void)bx; (void)cx; (void)dx; (void)si; (void)di; (void)bp; (void)sp;
   (void)u0; (void)u1; (void)u2; ${uses(/\bF\[/) ? '(void)F; (void)ft; ' : ''}${uses(/\bq[0-3]\b/) ? '(void)q0; (void)q1; (void)q2; (void)q3; ' : ''}(void)axh; (void)cxh; (void)dxh; (void)bxh; (void)bph; (void)sih; (void)dih;
   (void)p0; (void)p1; (void)p2; (void)p3; (void)p4; (void)p5; (void)p6; (void)p7;
@@ -2543,6 +2548,21 @@ function cSource(o) {
     o = { ...o, body: share(o.body), functions: (o.functions ?? []).map((f) => ({ ...f, body: share(f.body) })),
       handlers: Object.fromEntries(Object.entries(o.handlers ?? {}).map(([v, h]) => [v, { ...h, body: share(h.body) }])) };
   }
+  // No FLDCW anywhere in the program: the control word is the one it starts with for the whole run.
+  // Its rounding control nearest (the reset's), FIST and FRNDINT round without consulting it (tube's
+  // two FISTPs a pixel: 3.7 -> 3.0 ms a frame in PRISM); its precision control not single, an
+  // arithmetic result is not rounded to it (rc_pc). Decided over the whole program, not one unit: a
+  // game sets the control word in one function and computes in others (Juggler).
+  const all = [o.body, ...(o.functions ?? []).map((f) => f.body), ...Object.values(o.handlers ?? {}).map((h) => h.body)];
+  const cw0 = o.snap?.fpu?.fcw ?? 0x37f;
+  if (!all.some((b) => b.some((l) => /fcw=RW\(/.test(l)))) {
+    const strip = (lines) => lines.map((l) => {
+      if (!(cw0 & 0xc00)) l = l.replace(/fi16\(([^;]*?),(?:rc_)?fcw\)/g, 'fi16n($1)').replace(/fround\(([^;]*?),(?:rc_)?fcw\)/g, 'frnear($1)');
+      return cw0 & 0x300 ? l.replace(/rc_pc\(([^;]*?),(?:rc_)?fcw\)/g, '($1)') : l;
+    });
+    o = { ...o, body: strip(o.body), functions: (o.functions ?? []).map((f) => ({ ...f, body: strip(f.body) })),
+      handlers: Object.fromEntries(Object.entries(o.handlers ?? {}).map(([v, h]) => [v, { ...h, body: strip(h.body) }])) };
+  }
   return expandMacros(handOver(cSourceRaw(o), o.functions ?? [], o.handlers ?? {}));
 }
 
@@ -2618,7 +2638,7 @@ ${platform?.dos ? `#define RC_DOS_PSP ${platform.dos.psp}
 #define RC_CRE ${beam.cRE}
 #define RC_CLINE ${lit(beam.cLine)}
 #define RC_CHD ${lit(beam.cHD)}
-` : '#define RC_VPERIOD 1\n#define RC_CBLANK 0\n#define RC_CRS 0\n#define RC_CRE 0\n#define RC_CLINE 1.0\n#define RC_CHD 1.0\n'}${game ? '#define RC_GAME 1\n' : ''}#define RC_GLYPHS ${platform?.glyphs === false ? 0 : 1}\n#include "rc.h"
+` : '#define RC_VPERIOD 1\n#define RC_CBLANK 0\n#define RC_CRS 0\n#define RC_CRE 0\n#define RC_CLINE 1.0\n#define RC_CHD 1.0\n'}${game ? '#define RC_GAME 1\n' : ''}${platform?.noVbe ? '#define RC_NOVBE 1\n' : ''}#define RC_GLYPHS ${platform?.glyphs === false ? 0 : 1}\n#include "rc.h"
 
 static const unsigned char IMAGE[${image.length}] = {
 ${byteRows(image)}
@@ -2676,6 +2696,16 @@ static int rc_fbstp(unsigned a, double x, double r) {
   MEM[a + 9] = signbit(x) ? 0x80 : 0;
   return 0;
 }
+/* The x87's PRECISION CONTROL at single (FLDCW, PC=00): an arithmetic result's significand rounded to
+   24 bits, its exponent kept (src/fpu.js sig24): the float cast in float's normal range, else scaled
+   there by a power of two, rounded, and scaled back exactly. */
+static double rc_sig24(double v) {
+  double a = fabs(v); int e, k, h;
+  if (a == 0 || !(a < INFINITY) || (a >= 1.1754943508222875e-38 && a < 3.4e38)) return (double)(float)v;
+  frexp(a, &e); k = e - 1; h = k >> 1;
+  return (double)(float)(ldexp(ldexp(v, -h), -(k - h))) * ldexp(1.0, h) * ldexp(1.0, k - h);
+}
+static double rc_pc(double x, int cw) { return (cw & 0x300) ? x : rc_sig24(x); }
 static double frnear(double x) {
   double fl = floor(x), d = x - fl;
   return d < 0.5 ? fl : d > 0.5 ? fl + 1 : (fmod(fl, 2.0) == 0 ? fl : fl + 1);

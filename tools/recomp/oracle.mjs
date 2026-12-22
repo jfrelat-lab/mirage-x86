@@ -15,7 +15,7 @@
 // `oracleHashes` spawns this file.
 //
 // The machine is tools/bench.js's (1 MiB, BIOS, DOS, timerAuto off: no INT 8 in the middle).
-import { readFileSync, readdirSync, statSync } from 'fs';
+import { readFileSync, readdirSync, statSync, lstatSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
@@ -61,7 +61,8 @@ export async function mirageMachine(path, { game = gameOf() } = {}) {
     loadFonts(mc);
     const dir = resolve(path, '..');
     (function walk(d) {
-      for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else vfs.addFile('\\' + relative(dir, p).split('/').join('\\'), new Uint8Array(readFileSync(p))); }
+      // (a link to a directory is not followed: it may lead back up, to the directory itself)
+      for (const n of readdirSync(d)) { const p = join(d, n); if (lstatSync(p).isSymbolicLink() && statSync(p).isDirectory()) continue; if (statSync(p).isDirectory()) walk(p); else vfs.addFile('\\' + relative(dir, p).split('/').join('\\'), new Uint8Array(readFileSync(p))); }
     })(dir);
     vfs.chdir('\\');
   }
@@ -106,6 +107,20 @@ export function iretVectors(mc) {
 }
 
 /**
+ * Whether MIRAGE's VBE BIOS lists no mode on this machine (src/bios.js VBE_ROOM: the oracle's 1 MiB has
+ * no room for a framebuffer): its mode list, as INT 10h AX=4F00h points to it, empty. A fresh machine's.
+ */
+export async function noVbeModes(path) {
+  const p = await mirageMachine(path);
+  const u8 = p.mc.mem.u8, buf = 0x7000;
+  p.cpu.ax = 0x4f00; p.cpu.setSeg(0, buf >> 4); p.cpu.di = 0;
+  p.mc.intHandlers[0x10](p.cpu, p.mc);
+  if ((p.cpu.ax & 0xffff) !== 0x004f) return false;
+  const off = u8[buf + 14] | (u8[buf + 15] << 8), seg = u8[buf + 16] | (u8[buf + 17] << 8), a = seg * 16 + off;
+  return (u8[a] | (u8[a + 1] << 8)) === 0xffff;
+}
+
+/**
  * The 3DAh beam as MIRAGE computes it headless (src/bios.js status1: the period from pitBase, the
  * fractions from the CRTC, src/vga.js recomputeBeam), for the mode in force now. The generated C
  * computes the same expression from these numbers (tools/recomp/rc.h rc_beam).
@@ -124,9 +139,9 @@ export function beamOf(mc) {
  * there is what the C starts from: registers, flags, x87, the PIT, the DAC and the low megabyte. The
  * translation then reads its code out of that memory.
  */
-export function oracleSnapshot(path, { at = null, limit = 2e8, game = null, settle = 0 } = {}) {
+export function oracleSnapshot(path, { at = null, limit = 2e8, game = null, settle = 0, after = 0 } = {}) {
   const r = spawnSync(process.execPath, [SELF, path, '--snapshot', String(at ?? ''), String(limit)], {
-    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, settle ? { RC_SETTLE: String(settle) } : {}) });
+    encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv(game, { ...(settle ? { RC_SETTLE: String(settle) } : {}), ...(after ? { RC_AFTER: String(after) } : {}) }) });
   if (r.status !== 0) throw new Error(`oracle snapshot: ${r.stderr}`);
   const s = JSON.parse(r.stdout);
   s.mem = new Uint8Array(Buffer.from(s.mem, 'base64'));
@@ -174,6 +189,11 @@ async function profileMain(path, limit) {
   const vecIn = (v) => own(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8));
   const hooked = { 8: null, 9: null };
   const ips = new Set(), ind = new Map(), ints = {}, files = [], modes = new Set();
+  // CODE IT WROTE: the instructions it ran whose first byte is not what it was at the entry -- an
+  // unpacker's (EXEPACK, LZEXE, PKLITE, a packed intro's) or a loader's work. From the 32nd on
+  // (`wrote`, its count) the game is translated from a snapshot after it (game.mjs), not from its entry.
+  const entryMem = Uint8Array.from(u8.subarray(0, 0xa0000)), modSeen = new Set(), ipsAfter = new Set();
+  let wrote = null;
   let outside = 0, beams = new Set();
   const PFX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
   const asciiz = (a) => { let s = ''; for (let k = 0; k < 128 && u8[a + k]; k++) s += String.fromCharCode(u8[a + k]); return s; };
@@ -185,6 +205,8 @@ async function profileMain(path, limit) {
     else {
       const ip = cpu.eip & 0xffff, csb = cpu.seg[1] * 16;
       ips.add(key(cpu.seg[1], ip));
+      if (wrote === null && u8[csb + ip] !== entryMem[csb + ip] && modSeen.add(csb + ip).size >= 32) wrote = cpu.cycles;
+      if (wrote !== null) ipsAfter.add(key(cpu.seg[1], ip));   // (what it ran from then on: what is translated)
       let a = ip;
       while (PFX.has(u8[csb + a])) a = (a + 1) & 0xffff;
       const op = u8[csb + a], r = (u8[csb + ((a + 1) & 0xffff)] >> 3) & 7;
@@ -194,6 +216,7 @@ async function profileMain(path, limit) {
         const n = u8[csb + ((a + 1) & 0xffff)], ah = (cpu.reg[0] >> 8) & 0xff, k = `${n.toString(16)}/${ah.toString(16)}`;
         ints[k] = (ints[k] ?? 0) + 1;
         if (n === 0x10 && ah === 0) modes.add(cpu.reg[0] & 0x7f);   // the video modes it sets
+        if (n === 0x10 && (cpu.reg[0] & 0xffff) === 0x4f02 && (cpu.reg[3] & 0x1ff) < 0x100) modes.add(cpu.reg[3] & 0x7f);   // (a standard one through VBE)
         if (n === 0x21 && (ah === 0x3d || ah === 0x3c)) files.push(asciiz(cpu.seg[3] * 16 + (cpu.reg[2] & 0xffff)));
       }
     }
@@ -203,8 +226,8 @@ async function profileMain(path, limit) {
   }
   beams.add(JSON.stringify(beamOf(mc)));
   const vec = (v) => (vecIn(v) ? key(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8), u8[v * 4] | (u8[v * 4 + 1] << 8)) : null);
-  return { cs, limit, cycles: cpu.cycles, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
-    ips: [...ips].sort((x, y) => x - y), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
+  return { cs, limit, cycles: cpu.cycles, wrote, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
+    ips: [...ips].sort((x, y) => x - y), ...(wrote !== null ? { ipsAfter: [...ipsAfter].sort((x, y) => x - y) } : {}), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
     beams: [...beams].map((b) => JSON.parse(b)) };
 }
 
@@ -322,10 +345,12 @@ async function snapshotMain(path, at, limit) {
     // this one-instruction-a-block configuration).
     const m = await mirageMachine(path);
     let hit = null;
-    for (const p of [0x60, 0x3da]) { const prev = m.mc.portRead[p]; m.mc.portRead[p] = (q, s) => { if (hit === null) hit = m.cpu.cycles; return prev ? prev(q, s) : 0xff; }; }
-    for (const p of [0x3c8, 0x3c9]) { const prev = m.mc.portWrite[p]; m.mc.portWrite[p] = (q, s, v) => { if (hit === null) hit = m.cpu.cycles; if (prev) prev(q, s, v); }; }
+    // RC_AFTER=n: the first frame point from count n on (a game that runs code it wrote: tools/recomp/game.mjs).
+    const after = +(process.env.RC_AFTER || 0), at_ = () => { if (hit === null && m.cpu.cycles >= after) hit = m.cpu.cycles; };
+    for (const p of [0x60, 0x3da]) { const prev = m.mc.portRead[p]; m.mc.portRead[p] = (q, s) => { at_(); return prev ? prev(q, s) : 0xff; }; }
+    for (const p of [0x3c8, 0x3c9]) { const prev = m.mc.portWrite[p]; m.mc.portWrite[p] = (q, s, v) => { at_(); if (prev) prev(q, s, v); }; }
     const h16 = m.mc.intHandlers[0x16];
-    m.mc.intHandlers[0x16] = (c, mc) => { if (hit === null) hit = m.cpu.cycles; return h16(c, mc); };
+    m.mc.intHandlers[0x16] = (c, mc) => { at_(); return h16(c, mc); };
     while (hit === null && !m.fault() && !m.dos.programDone && m.cpu.cycles < limit) m.mc.runSlice(1000);
     if (hit === null) throw new Error(`no frame point in ${limit} instructions${m.fault() ? `: ${m.fault().message}` : ''}`);
     S = hit;
