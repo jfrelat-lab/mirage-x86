@@ -269,6 +269,11 @@ export function classicApis({ st, wm }) {
     GlobalFindAtomA: ['p', (x, p) => (p < 0x10000 ? p : atoms.get(x.str(p).toUpperCase()) || 0)],
     GlobalGetAtomNameA: ['upi', (x, a, buf, n) => putStr(x, buf, n, atomNames.get(a) || (a < 0xc000 ? '#' + a : ''))],
     GlobalDeleteAtom: ['u', () => 0],
+    // The process's own table (MinGW's runtime keeps its threads' state behind one): the same here, one process a machine.
+    AddAtomA: ['p', (x, p) => (p < 0x10000 ? p : atomOf(x.str(p)))],
+    FindAtomA: ['p', (x, p) => (p < 0x10000 ? p : atoms.get(x.str(p).toUpperCase()) || 0)],
+    GetAtomNameA: ['upi', (x, a, buf, n) => putStr(x, buf, n, atomNames.get(a) || (a < 0xc000 ? '#' + a : ''))],
+    DeleteAtom: ['u', () => 0],
 
     // Profiles: the INI files on the program's disk ([section], then key=value lines), a name with no path
     // in Windows' directory; WIN.INI none until written. Quake III's demo installer (Installer VISE) reads

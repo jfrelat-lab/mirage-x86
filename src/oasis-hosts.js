@@ -33,6 +33,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'raw.githubusercontent.com/cesarblum/sectorforth/',
   // Craft's source at a commit, which PRISM compiles (linux/craft:prism): GitHub's archive, served by codeload.
   'github.com/fogleman/Craft/',
+  // ...and its Windows build, on its author's site (win32/craft).
+  'www.michaelfogleman.com/static/Craft.zip',
   // v86's image host, which serves only the disk images of v86's own catalogue (pc/kolibri, pc/buildroot):
   // OASIS boots them from there, as v86 does, rather than keeping copies.
   'i.copy.sh/',

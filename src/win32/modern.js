@@ -72,7 +72,8 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     }],
     GetProcessWorkingSetSize: ['ppp', (x, h, lo, hi) => { if (lo) x.w32(lo, 0x32000); if (hi) x.w32(hi, 0x2d0000); return 1; }],   // XP's defaults: 200 KiB, 1380 KiB
     HeapCompact: ['pu', () => 0x100000],
-    LockFile: ['puuuu', () => 1], UnlockFile: ['puuuu', () => 1], Beep: ['uu', () => 1],
+    // One process a machine: a file's locks are always to be had.
+    LockFile: ['puuuu', () => 1], UnlockFile: ['puuuu', () => 1], LockFileEx: ['puuuup', () => 1], UnlockFileEx: ['puuup', () => 1], Beep: ['uu', () => 1],
     // The program's own process (GetCurrentProcessId's), as its pseudo-handle; any other none.
     OpenProcess: ['uiu', (x, access, inherit, pid) => (pid === 0x100 ? 0xffffffff : 0)],
     // The console: what is written goes where WriteFile writes it; nothing is ever typed.

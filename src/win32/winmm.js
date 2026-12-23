@@ -222,7 +222,7 @@ export function winmmPart(shared) {
   const winmm = {
     ...mmio,
     // No joystick: none counted, and the one asked about is unplugged (JOYERR_UNPLUGGED).
-    joyGetNumDevs: ['', () => 0], joyGetDevCapsA: ['upu', () => 167], joyGetPosEx: ['up', () => 167], joyGetPos: ['up', () => 167],
+    joyGetNumDevs: ['', () => 0], joyGetDevCapsA: ['upu', () => 167], joyGetDevCapsW: ['upu', () => 167], joyGetPosEx: ['up', () => 167], joyGetPos: ['up', () => 167],
     timeGetTime: ['', (x) => ms(x)], timeBeginPeriod: ['u', () => 0], timeEndPeriod: ['u', () => 0],
     // TIMECAPS: periods from 1 ms to a million.
     timeGetDevCaps: ['pu', (x, p, n) => { if (!p || n < 8) return 97; x.w32(p, 1); x.w32(p + 4, 1000000); return 0; }],

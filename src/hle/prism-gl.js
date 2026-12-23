@@ -79,6 +79,8 @@ export function prismEntries(M, table) {
  * gl.js and glu.js, libSDL-1.2.so.0 (sdl12.js) whose OpenGL window is gl.js's framebuffer, libasound.so.2.
  * `frame()` gives the last picture SDL_GL_SwapBuffers or SDL_Flip presented (an ImageBitmap), or null, and lets the next swap go.
  * `extensions`: those of PRISM's optional ones glGetString(GL_EXTENSIONS) names besides its own.
+ * `version`: what glGetString(GL_VERSION) says (machine.glVersion), PRISM's "1.1 PRISM" without: a program that loads its
+ * entry points by it (GLEW: Craft's Windows build) asks for GL 2.0's only when it says so.
  * "x11": libX11.so.6 and libXext.so.6 (src/hle/x11.js), an X program's window with no X server; its frames
  * are `frame()`'s too, its keys `backend.xkeys` (PC scan codes). "glx" (after "x11"): libGL.so.1 with GLX, its
  * window an X one of x11's, its swaps `frame()`'s.
@@ -86,7 +88,7 @@ export function prismEntries(M, table) {
  * which src/hle/index.js installHLE64 installs (in /usr/lib/x86_64-linux-gnu, where Debian's ld.so looks).
  * "rt-64": the C runtime's leaf functions for x86-64 programs (src/hle/rt64.js), preloaded.
  */
-export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'asound'], { extensions = [] } = {}) {
+export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'asound'], { extensions = [], version } = {}) {
   const M = prismM(lx, mem);
   // Xlib or SDL alone (machine.hle ["x11"], ["sdl12"]: a program that draws its own pixels) needs no WebGL.
   const noGL = names.every((n) => ['x11', 'x11-64', 'sdl12', 'asound', 'rt-64'].includes(n));
@@ -94,7 +96,7 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   if (names.includes('glx-64') && !names.includes('x11-64')) throw new Error('machine.hle: glx-64 needs x11-64 (its window is an X one)');
   if (names.includes('x11') && names.includes('x11-64')) throw new Error('machine.hle: x11 and x11-64 are one X server each: one of them');
   const { createD3D9 } = noGL ? {} : await import('../../vendor/prism/src/env/d3d9.js');
-  const gl = noGL ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions });
+  const gl = noGL ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions, version });
   if (!noGL) (await import('../../vendor/prism/src/env/glu.js')).installGlu(M);
   // `shown`: the page has taken the last frame. A swap chain with one frame in flight: the program's
   // next swap waits for it, so a frame the GPU takes longer to draw than the guest to issue (Absolute

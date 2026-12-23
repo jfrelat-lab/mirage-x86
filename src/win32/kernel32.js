@@ -36,6 +36,8 @@ export function kernel32Part(shared) {
   // A thread handle's thread (its id plus 2000h, GetCurrentThread's pseudo-handle the caller's), or null.
   const threadOf = (x, h) => (h === 0xfffffffe ? x.lx.pid : h > 0x2000 && h < 0x3000 ? h - 0x2000 : null);
   st.suspends = new Map();                                           // SuspendThread's counts, by thread
+  // A file's position from an OVERLAPPED; what a write of `n` bytes puts in its InternalHigh.
+  const at = (x, o, pOv, n) => { o.pos = x.r32(pOv + 12) * 4294967296 + (x.r32(pOv + 8) >>> 0); x.w32(pOv, 0); x.w32(pOv + 4, n); };
   const kernel32 = {
     // Crinkler's header calls it once more on the byte after its list of DLL names, and takes the NULL
     // Windows answers as the list's end: only a name that looks like one is worth a line in the log.
@@ -323,21 +325,25 @@ export function kernel32Part(shared) {
       } else if (!f || disp === 1) { setError(x, f ? 80 : 2); return -1; }   // INVALID_HANDLE_VALUE: ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND
       return openHandle(f);
     }],
-    WriteFile: ['ppupp', (x, h, buf, n, pDone) => {
+    // An OVERLAPPED says where in the file (Offset at 8, OffsetHigh at 12: SQLite's way), and is told how much was done.
+    WriteFile: ['ppupp', (x, h, buf, n, pDone, pOv) => {
       // The console's output and error (GetStdHandle's 11h, 12h): the process's stdout and stderr.
       if (h === 0x11 || h === 0x12) { if (x.lx.onOutput) x.lx.onOutput(h === 0x11 ? 1 : 2, x.bytes(buf, n)); if (pDone) x.w32(pDone, n); return 1; }
       const o = st.files[h - 0x4000];
       if (!o || !o.f.bytes) { if (pDone) x.w32(pDone, 0); return 0; }
+      if (pOv) at(x, o, pOv, n);
       const f = o.f, end = o.pos + n;
       if (end > f.bytes.length) { const b = new Uint8Array(Math.max(end, f.bytes.length * 2)); b.set(f.bytes); f.bytes = b; }
       f.bytes.set(x.bytes(buf, n), o.pos); o.pos = end; f.size = Math.max(f.size, end);
       if (pDone) x.w32(pDone, n);
       return 1;
     }],
-    ReadFile: ['ppupp', (x, h, buf, n, pRead) => {
+    ReadFile: ['ppupp', (x, h, buf, n, pRead, pOv) => {
       const o = h === 0x10 ? st.stdin : st.files[h - 0x4000];
       if (!o) { if (pRead) x.w32(pRead, 0); return 0; }
+      if (pOv) at(x, o, pOv, 0);
       const k = Math.max(0, Math.min(n, o.f.size - o.pos));
+      if (pOv) { x.w32(pOv + 4, k); if (!k && n) { if (pRead) x.w32(pRead, 0); setError(x, 38); return 0; } }   // ERROR_HANDLE_EOF
       x.write(buf, o.f.bytes ? o.f.bytes.subarray(o.pos, o.pos + k) : new Uint8Array(k));
       o.pos += k; if (pRead) x.w32(pRead, k);
       return 1;
@@ -388,7 +394,7 @@ export function kernel32Part(shared) {
       }
       setError(x, 2); return 0;
     }],
-    GetFileAttributesA: ['p', (x, pName) => { const n = x.str(pName); return diskDir(n) ? 0x10 : diskFile(n) || sysDll(x, n) ? 0x20 : 0xffffffff; }],
+    GetFileAttributesA: ['p', (x, pName) => { const n = x.str(pName); return diskDir(n) ? 0x10 : diskFile(n) || sysDll(x, n) ? 0x20 : (setError(x, 2), 0xffffffff); }],   // ERROR_FILE_NOT_FOUND: SQLite takes any other for a disk fault
     // GetFileAttributesExA(name, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA): attributes, three times
     // (none kept: 0), the size's high and low words.
     GetFileAttributesExA: ['pip', (x, pName, level, out) => {

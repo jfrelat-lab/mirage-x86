@@ -14,7 +14,7 @@ glClear u; glClearColor ffff; glClearDepth d; glColor3f fff; glColor4f ffff; glC
 glRecti iiii; glRects iiii; glRectf ffff; glRectd dddd; glBegin u; glEnd ; glVertex2f ff; glVertex3f fff; glVertex2i ii; glVertex3i iii; glVertex2d dd; glVertex3d ddd;
 glTexCoord2f ff; glTexCoord1f f; glNormal3f fff; glMatrixMode u; glLoadIdentity ; glRotatef ffff; glRotated dddd; glTranslatef fff; glTranslated ddd; glScalef fff;
 glFrustum dddddd; glOrtho dddddd; glViewport iiii; glEnable u; glDisable u; glBlendFunc uu; glLineWidth f; glPointSize f; glShadeModel u;
-glDepthFunc u; glDepthMask u; glCullFace u; glFrontFace u; glPushMatrix ; glPopMatrix ; glFlush ; glFinish ; glHint uu; glPolygonMode uu;
+glDepthFunc u; glDepthMask u; glLogicOp u; glCullFace u; glFrontFace u; glPushMatrix ; glPopMatrix ; glFlush ; glFinish ; glHint uu; glPolygonMode uu;
 glBindTexture uu; glTexParameteri uui; glTexParameterf uuf; glTexEnvi uui; glTexEnvf uuf; glAlphaFunc uf; glDepthRange dd;
 glTexSubImage2D uiiiiiuup; glReadPixels iiiiuup;
 glPushAttrib u; glPopAttrib ; glPushClientAttrib u; glPopClientAttrib ; glPolygonOffset ff; glClipPlane up;
@@ -33,6 +33,9 @@ glClientActiveTextureARB u; glPointParameterfARB uf; glPointParameterfvARB up; g
 glRenderMode u; glSelectBuffer ip; glFeedbackBuffer iup; glInitNames ; glLoadName u; glPushName u;
 glPopName ; glPassThrough f; glDeleteLists ui; glCopyTexSubImage2D uiiiiiii; glCopyTexImage2D uuiiiiii; glActiveTexture u;
 glCreateShader u; glCompileShader u; glCreateProgram ; glAttachShader uu; glLinkProgram u; glUseProgram u; glDeleteShader u; glDeleteProgram u;
+glDetachShader uu; glValidateProgram u; glIsProgram u; glIsShader u; glGetAttribLocation up; glBindAttribLocation uup;
+glEnableVertexAttribArray u; glDisableVertexAttribArray u; glVertexAttribPointer uiuuip;
+glGenBuffers ip; glBindBuffer uu; glBufferData uipu; glBufferSubData uiip; glDeleteBuffers ip; glIsBuffer u;
 glUniform1f if; glUniform2f iff; glUniform3f ifff; glUniform4f iffff; glUniform1i ii; glUniform2i iii;
 glCreateShaderObjectARB u; glCompileShaderARB u; glCreateProgramObjectARB ; glAttachObjectARB uu; glLinkProgramARB u; glUseProgramObjectARB u;
 glUniform1fARB if; glUniform2fARB iff; glUniform3fARB ifff; glUniform4fARB iffff; glUniform1iARB ii;

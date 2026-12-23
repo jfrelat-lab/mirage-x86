@@ -6482,6 +6482,22 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = String(va + 0x400000 <= big || big + 0x1000000 <= va);
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: VirtualAlloc\'s region and a 16 MiB HeapAlloc do not overlap', got, 'true');
+  // SQLite's files (Craft's world): an OVERLAPPED says where to read and write, the end of the file is ERROR_HANDLE_EOF
+  // (38), and a file that is not there ERROR_FILE_NOT_FOUND (2): with anything else it gives up on its database.
+  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), buf = x.win.heapAlloc(16), n = x.win.heapAlloc(4), ov = x.win.heapAlloc(20);
+    const h = k('CreateFileA')(str('C:\\w.db'), 0xc0000000, 3, 0, 2, 0x80, 0), to = (o) => { for (let i = 0; i < 20; i += 4) x.w32(ov + i, 0); x.w32(ov + 8, o); return ov; };
+    x.write(buf, Uint8Array.of(1, 2, 3, 4)); k('WriteFile')(h, buf, 4, n, to(0)); x.write(buf, Uint8Array.of(5, 6)); k('WriteFile')(h, buf, 2, n, to(1));
+    const r = k('ReadFile')(h, buf, 3, n, to(1)), read = [r, x.r32(n), ...x.bytes(buf, 3)].join(','), end = [k('ReadFile')(h, buf, 3, n, to(4)), k('GetLastError')()].join(',');
+    got = [read, end, k('GetFileAttributesA')(str('C:\\none')) >>> 0, k('GetLastError')()].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: ReadFile and WriteFile at an OVERLAPPED\'s offset, a missing file\'s error', got, '1,3,5,6,4 0,38 4294967295 2');
+  // MinGW's runtime keeps its threads' state behind an atom; GLFW 3 asks for the W joystick call or does not start; Craft
+  // draws with GL 2.0's vertex attributes and GL 1.5's buffers.
+  try { const { fn, x, apis, str } = await w32(), k = (n) => fn('kernel32.dll', n), miss = k('FindAtomA')(str('st')), a = k('AddAtomA')(str('st')), out = x.win.heapAlloc(8);
+    k('GetAtomNameA')(a, out, 8); const has = (dll, n) => typeof apis.find((d) => d.dll === dll).fns[n]?.[1] === 'function';
+    got = [miss, k('FindAtomA')(str('st')) === a, x.str(out), has('winmm.dll', 'joyGetDevCapsW'), ['glVertexAttribPointer', 'glGetAttribLocation', 'glDetachShader', 'glGenBuffers', 'glBufferData', 'glLogicOp'].every((n) => has('opengl32.dll', n))].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: atoms, GLFW\'s joystick call, GL 2.0\'s vertex attributes', got, '0 true st true true');
   // A region released is handed out again, its bytes zero: StarCraft's twelve thousand 64 KiB regions,
   // never reused, climbed onto storm.dll's code at 50000000h.
   try { const { fn, x } = await w32(), va = (...a) => fn('kernel32.dll', 'VirtualAlloc')(...a), vf = (...a) => fn('kernel32.dll', 'VirtualFree')(...a);

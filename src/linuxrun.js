@@ -113,7 +113,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   if (win32) {
     const [{ prismLibraries }, { win32Apis }] = await Promise.all([import('./hle/prism-gl.js'), import('./win32/api.js')]);
     const { WIN32_GL_EXTENSIONS } = await import('./win32/api.js');
-    hle = await prismLibraries(lx, mc.mem, ['gl', 'glu'], { extensions: WIN32_GL_EXTENSIONS });
+    hle = await prismLibraries(lx, mc.mem, ['gl', 'glu'], { extensions: WIN32_GL_EXTENSIONS, version: m.glVersion });
     const [glLib, gluLib] = hle.libs;
     // machine.fonts: the TrueType fonts it selects (D3DXCreateText), the visitor's or free ones (src/win32/fonts.js)
     // Without any, DejaVu Sans as Arial, where the font mapper ends: a dialog's text, a button's, a message box's.
@@ -147,7 +147,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     // machine.glExtensions: PRISM's optional GL extensions the program is told of (Neverball requires three);
     // a program given them gets their entry points too, from glXGetProcAddress and SDL_GL_GetProcAddress.
     const glExtensions = m.glExtensions || [];
-    hle = await prismLibraries(lx, mc.mem, m.hle, { extensions: glExtensions });
+    hle = await prismLibraries(lx, mc.mem, m.hle, { extensions: glExtensions, version: m.glVersion });
     // x86-64 libraries ("x11-64", "glx-64") as ELF64 objects where Debian's ld.so looks; their traps answered by linux64.
     const libs32 = hle.libs.filter((l) => !l.x64), libs64 = hle.libs.filter((l) => l.x64);
     if (libs64.some((l) => l.preload)) preload = (await import('./hle/rt64.js')).preloads(libs64, '/usr/lib/x86_64-linux-gnu');
