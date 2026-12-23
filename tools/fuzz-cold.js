@@ -29,7 +29,6 @@ export function fuzzCold(iterations, seed = 0x1234abcd) {
   cpu.swInt = (n) => { ended = `int ${n}`; };
   const data = new Uint8Array(SIZE), x = cpu.xmm.u8 ?? new Uint8Array(cpu.xmm.i32.buffer);
   const reg = new Uint32Array(8), xmm = new Uint8Array(x.length), st = new Float64Array(8), F = new Uint32Array(1);
-  const DOUBLES = [0, -0, 1, -1, 0.5, 3.75, 1e10, -2.5, 1e-300, 4294967296.5, NaN, Infinity, -Infinity];
   const restore = () => {
     cpu.reg.set(reg); cpu.flags = F[0]; cpu.eip = CODE; ended = ''; cpu.smcSelf = 0;
     x.set(xmm); cpu.fst.set(st); cpu.ftop = 3; cpu.fsw = 0; cpu.fcw = 0x37f; cpu.focc.fill(1);
@@ -75,6 +74,7 @@ export function fuzzCold(iterations, seed = 0x1234abcd) {
   return { checked, covered, bad };
 }
 
+const DOUBLES = [0, -0, 1, -1, 0.5, 3.75, 1e10, -2.5, 1e-300, 4294967296.5, NaN, Infinity, -Infinity];
 /**
  * Whole programs: compares and their readers (Jcc, SETcc, CMOVcc, ADC, LAHF, PUSHF), jumps both ways, calls, stores
  * and loads -- some to a page mapped only when it faults, some that rewrite an instruction of the program itself --
@@ -98,7 +98,19 @@ export function fuzzPrograms(programs, seed = 0x2545f491) {
   mc.protInt = (v, err) => { if (v !== 14 || (cpu.cr2 >>> 12) !== LATE >>> 12) { end = `exception ${v} ${(cpu.cr2 >>> 0).toString(16)}`; mc.blocked = true; return; } faults++; late(entry); };
   cpu.raise = (v) => { end = `raise ${v}`; mc.blocked = true; cpu.tbudget = 0; };
   const bad = []; let stale = 0, instructions = 0, faulted = 0;
+  // SSE and SSE2: a prefix, an operation, then registers or memory, here and there across the end of the page before
+  // the one that faults.
+  const FP = [0x51, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5c, 0x5d, 0x5e, 0x5f, 0x14, 0x15, 0x10, 0x11], INT = [0x6f, 0x7f, 0xd6, 0xef, 0xfe, 0xfa, 0x62, 0x6c, 0x6e, 0x7e, 0x5a, 0x2e, 0x2f, 0x28, 0x29, 0x12, 0x13, 0x16, 0x17];
+  const sseOne = () => {
+    const near = n(6) === 0 ? LATE - pick([4, 8, 12, 16]) : (n(12) === 0 ? LATE : DATA) + n(16) * 16, scalar = pick([0xf2, 0xf3]);
+    return pick([
+      () => { const op = pick(FP), pre = pick(op >= 0x54 && op <= 0x57 || op < 0x20 && op > 0x11 ? [[], [0x66]] : [[], [0x66], [0xf2], [0xf3]]); return [...pre, 0x0f, op]; },
+      () => { const op = pick(INT); return op === 0x5a || op >= 0x28 && op < 0x30 || op < 0x20 ? [...pick([[], [0x66]]), 0x0f, op] : [0x66, 0x0f, op]; },
+      () => [scalar, 0x0f, pick([0x10, 0x11, 0x2a, 0x2c, 0x2d, 0x58, 0x59, 0x5a])], () => [...pick([[], [0x66]]), 0x0f, 0xc6, -1],
+    ])().flatMap((b, i, l) => (b === -1 ? [] : i === l.length - 1 || l[i + 1] === -1 ? [b, ...(n(2) && ![0x13, 0x17].includes(b) ? [0xc0 | pick([0, 1, 2, 3]) << 3 | pick([0, 1, 2, 3])] : [pick([0, 1, 2, 3]) << 3 | 5, ...d32(near)]), ...(l[i + 1] === -1 ? [n(256)] : [])] : [b]));
+  };
   const one = (at) => {
+    if (n(5) === 0) return sseOne();
     const modrr = () => 0xc0 | reg() << 3 | reg(), addr = () => (n(12) === 0 ? LATE : DATA) + n(64) * 4, alu = () => pick([0, 1, 2, 3, 4, 5, 6, 7, 5, 7, 7]);
     return pick([
       () => [alu() << 3 | 1, modrr()], () => [alu() << 3, 0xc0 | n(64)], () => [0x66, alu() << 3 | 1, modrr()], () => [0x83, 0xc0 | alu() << 3 | reg(), n(256)],
@@ -142,17 +154,18 @@ export function fuzzPrograms(programs, seed = 0x2545f491) {
     code.push(0xcd, 0x80);
     const regs = Array.from({ length: 8 }, () => pick([() => n(5), rnd, () => -n(5), () => 0x80000000, () => 0x7fffffff])()), flags = 2 | rnd() & 0x8d5, words = Array.from({ length: 64 }, () => pick([0, 1, -1, rnd(), 0x80000000]));
     regs[4] = DATA + 0x1800; regs[7] = n(6);
-    const salt = rnd();
+    const salt = rnd(), xmm = Float64Array.from({ length: 16 }, () => (n(3) ? pick(DOUBLES) : n(1000) / 8));
+    if (n(2)) new Float32Array(xmm.buffer).set(Array.from({ length: 32 }, () => pick(DOUBLES)));
     const same = (a, b) => Object.keys(a).every((k) => a[k] === b[k]);
     /** The program run `times` times over: the last run's end, or the first that is not `like`. */
     const go = (hot, times, like = null) => {
       rec.coldHot = hot; rec.reset(); rec.memo.clear(); rec.memoBytes = 0; rec.smcPages.clear(); rec.smcHits.clear(); let r;   // nothing of the last one: not its translations, nor its pages marked as rewritten
       for (let k = 0; k < times; k++) {                            // again on the same code: its blocks, their exits and their dropped ones
-        lx.wrBytes(CODE, new Uint8Array(0x2000)); lx.wrBytes(start, Uint8Array.from(code)); lx.wrBytes(DATA, new Uint8Array(new Int32Array(words).buffer)); lx.wrBytes(DATA + 0x1700, new Uint8Array(0x200));
+        lx.wrBytes(CODE, new Uint8Array(0x2000)); lx.wrBytes(start, Uint8Array.from(code)); lx.wrBytes(DATA, new Uint8Array(new Int32Array(words).buffer)); lx.wrBytes(DATA + 0x1700, new Uint8Array(0x200)); lx.wrBytes(LATE - 0x40, new Uint8Array(0x40));
         mem.u8.fill(0, entry & ~4095, (entry & ~4095) + 0x1000); late(0);
-        cpu.reg.set(regs); cpu.flags = flags; cpu.eip = start; end = ''; faults = 0; cpu.smcSelf = 0; mc.blocked = false; const c0 = cpu.cycles;
+        cpu.reg.set(regs); cpu.xmm.d.fill(0); cpu.xmm.d.set(xmm); cpu.flags = flags; cpu.eip = start; end = ''; faults = 0; cpu.smcSelf = 0; mc.blocked = false; const c0 = cpu.cycles;
         for (let s = 0; s < 400 && !end; s++) mc.rec.run(mc, 1 + (salt >>> s % 24) % (k === 0 ? 3 : 50));   // the same slices each way
-        r = { end, regs: [...cpu.reg].map((v) => v.toString(16)).join(' '), flags: cpu.flags.toString(16), eip: cpu.eip >>> 0, count: end && !faults ? cpu.cycles - c0 : 0, faults, mem: Buffer.from(lx.rdBytes(DATA, 0x100)).toString('hex') + Buffer.from(lx.rdBytes(DATA + 0x1700, 0x200)).toString('hex'), code: Buffer.from(lx.rdBytes(start, code.length)).toString('hex') };
+        r = { end, regs: [...cpu.reg].map((v) => v.toString(16)).join(' '), xmm: [...cpu.xmm.i32.subarray(0, 32)].join(' '), flags: cpu.flags.toString(16), eip: cpu.eip >>> 0, count: end && !faults ? cpu.cycles - c0 : 0, faults, mem: Buffer.from(lx.rdBytes(DATA, 0x100)).toString('hex') + Buffer.from(lx.rdBytes(LATE - 0x40, 0x40)).toString('hex') + Buffer.from(lx.rdBytes(DATA + 0x1700, 0x200)).toString('hex'), code: Buffer.from(lx.rdBytes(start, code.length)).toString('hex') };
         if (like !== null && !same(like, r)) break;
       }
       return r;

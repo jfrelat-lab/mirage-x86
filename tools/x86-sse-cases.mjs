@@ -17,6 +17,10 @@ const ST1 = [0x0f, 0x29, 0x4f, 0x30];        // movaps [bx+48],xmm1
 const F0 = [0x66, 0x0f, 0x38, 0x31, 0x07, 0x0f, 0x5b, 0xc0];             // pmovzxbd xmm0,[bx]; cvtdq2ps xmm0,xmm0
 const F1 = [0x66, 0x0f, 0x38, 0x31, 0x4f, 0x08, 0x0f, 0x5b, 0xc9];       // pmovzxbd xmm1,[bx+8]; cvtdq2ps xmm1,xmm1
 
+const NAN1 = [0x66, 0x0f, 0x76, 0xc9];                                    // pcmpeqd xmm1,xmm1: NaNs, singles and doubles
+const Z0 = [0x0f, 0x57, 0xc0];                                           // xorps xmm0,xmm0
+const NEG1 = [0x66, 0x0f, 0x76, 0xc9, 0x66, 0x0f, 0x73, 0xf1, 0x3f];     // pcmpeqd xmm1,xmm1; psllq xmm1,63: -0.0 twice
+
 const c = (n, ...parts) => ({ n, code: parts.flat(), regs: { ebx: 0 } });
 
 export const SSE_CASES = [
@@ -35,6 +39,19 @@ export const SSE_CASES = [
   c('xorps', LD0, LD1, [0x0f, 0x57, 0xc1], ST0),
   c('xorps self zeroes', LD0, [0x0f, 0x57, 0xc0], ST0),
   c('rsqrtps', F0, [0x0f, 0x52, 0xc8], ST1),                              // rsqrtps xmm1,xmm0
+
+  // ---- NaNs, zeros of both signs, and the operands' order ----
+  ...[[0x0f, 0x2e], [0x0f, 0x2f], [0x66, 0x0f, 0x2e], [0x66, 0x0f, 0x2f]].flatMap((op) => [          // [u]comiss, [u]comisd
+    c(`compare ${op.map((b) => b.toString(16)).join('')} less or greater`, F0, F1, [...op, 0xc1], [0x9c, 0x5a], [...op, 0xc8]),
+    c(`compare ${op.map((b) => b.toString(16)).join('')} equal`, F0, [...op, 0xc0]),
+    c(`compare ${op.map((b) => b.toString(16)).join('')} unordered`, F0, NAN1, [...op, 0xc1]),
+    c(`compare ${op.map((b) => b.toString(16)).join('')} with memory`, F0, [...op, 0x07])]),
+  ...[0x58, 0x5c, 0x59, 0x5e, 0x5d, 0x5f].flatMap((op) => [[], [0x66], [0xf2], [0xf3]].flatMap((p) => [
+    c(`${[...p, 0x0f, op].map((b) => b.toString(16)).join('')} by a NaN`, F0, NAN1, [...p, 0x0f, op, 0xc1], ST0),
+    c(`${[...p, 0x0f, op].map((b) => b.toString(16)).join('')} of a NaN`, F0, NAN1, [...p, 0x0f, op, 0xc8], ST1),
+    c(`${[...p, 0x0f, op].map((b) => b.toString(16)).join('')} of +0 and -0`, Z0, NEG1, [...p, 0x0f, op, 0xc1], ST0),
+    c(`${[...p, 0x0f, op].map((b) => b.toString(16)).join('')} of -0 and +0`, Z0, NEG1, [...p, 0x0f, op, 0xc8], ST1)])),
+  c('cvtps2dq of 80000000h and NaN', F0, NAN1, [0x66, 0x0f, 0x72, 0xf0, 0x07], [0x66, 0x0f, 0x5b, 0xd0], [0x0f, 0x29, 0x57, 0x20], [0x66, 0x0f, 0x5b, 0xd1], [0x0f, 0x29, 0x57, 0x30]),
 
   // ---- shuffles ----
   c('shufps 00', F0, F1, [0x0f, 0xc6, 0xc1, 0x00], ST0),

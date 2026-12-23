@@ -1695,23 +1695,28 @@ await (async () => {
   }
   eq('register locals: the calls not followed, found as the regular expressions found them', bad === 0 && found > 10000, true);
 })();
-// SSE's integer moves and operations emitted inline (src/sse.js sseInline): the same registers as the calls.
+// SSE's operations emitted inline (src/sse.js sseInline): the same registers as the calls, NaNs' bits included.
 await (async () => {
   const { installSSE, sseInline, SSE } = await import('../src/sse.js');
   const a = {}, b = {}; installSSE(a); installSSE(b);
-  const edge = [0, 1, -1, 0x7fffffff, -0x80000000, 0xffff, 0x10000];
+  // Integers, then floats (infinities, quiet and signaling NaNs, a half, 2^31) and the high halves of doubles.
+  const edge = [0, 1, -1, 0x7fffffff, -0x80000000, 0xffff, 0x10000, 0x7f800000, 0xff800000, 0x7fc00001, 0x7f800001, 0xffc12345, 0x3f800000, 0x3f000000, 0x4f000000, 0xcf000000,
+    0x7ff00000, 0xfff00000, 0x7ff80000, 0x7ff00001, 0x3ff00000, 0x41e00000, 0xc1e00000];
   let seed = 7, n = 0, bad = 0; const codes = new Set();
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 8; };
   for (let it = 0; it < 60000; it++) {
-    const code = rnd() % 115, d = rnd() % 9, s = rnd() % 4 === 0 ? -1 : rnd() % 9, imm = rnd() % 4 === 0 ? rnd() % 80 : rnd() & 255;
+    const code = rnd() % 132, d = rnd() % 9, s = rnd() % 4 === 0 ? -1 : rnd() % 9, imm = rnd() % 4 === 0 ? rnd() % 80 : rnd() & 255;
     const js = sseInline(code, d, s, imm);
     if (js === null) continue;
-    for (let k = 0; k < 36; k++) a.xmm.i32[k] = b.xmm.i32[k] = rnd() % 3 === 0 ? edge[rnd() % edge.length] : rnd() * 251;
+    for (let k = 0; k < 36; k++) a.xmm.i32[k] = b.xmm.i32[k] = rnd() % 3 ? edge[rnd() % edge.length] : rnd() % 2 ? 0x3f000000 + rnd() : rnd() * 251;
     if (code < SSE.ADDSS) a.sse(code, d, s, imm); else a.xmm.op(code, d, s, imm);
     new Function('cpu', js)(b); n++; codes.add(code + (s < 0 ? 'i' : ''));
     for (let k = 0; k < 36; k++) if (a.xmm.i32[k] !== b.xmm.i32[k]) { if (bad++ === 0) console.log('  first difference:', code, d, s, imm, js); break; }
   }
-  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 20 true');
+  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 79 true');
+  const cvt = (mxcsr) => { a.xmm.mxcsr = mxcsr; a.xmm.f.set([-7e23, 2.5, -2.5, 2147483648], 4); a.sse(SSE.CVTPS2DQ, 0, 1, 0); const r = [...a.xmm.i32.subarray(0, 4)].join(); a.xmm.mxcsr = 0x1f80; return r; };
+  eq('CVTPS2DQ: 80000000h out of range, and MXCSR\'s rounding (nearest, down, up, toward zero)', [0x1f80, 0x3f80, 0x5f80, 0x7f80].map(cvt).join(' '),
+    '-2147483648,2,-2,-2147483648 -2147483648,2,-3,-2147483648 -2147483648,3,-2,-2147483648 -2147483648,2,-2,-2147483648');
 })();
 await (async () => {
   const { regLocalStats } = await import('../src/recompiler.js'), n0 = regLocalStats.local;

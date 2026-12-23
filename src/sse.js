@@ -95,7 +95,53 @@ export function sseInline(code, d, s, imm) {
     }
     return js;
   }
+  const F = (k) => `_xf[${k}]`, G = (k) => `_xd[${k}]`, pf = 'var _xf=cpu.xmm.f;', pd = 'var _xd=cpu.xmm.d;', N = [0, 1, 2, 3], W = [0, 1];
+  // A NaN goes to the function, nothing written yet: it makes the processor's.
+  const slow = `${code >= SSE.ADDSS ? 'cpu.xmm.op' : 'cpu.sse'}(${code},${d},${s},${imm});`;
+  const op1 = (o) => `${pf}{let v=${F(D)}${o}${F(S)};if(v===v)${F(D)}=v;else ${slow}}`;
+  const op4 = (o) => `${pf}{let ${N.map((k) => `v${k}=${F(D + k)}${o}${F(S + k)}`)};if(${N.map((k) => `v${k}===v${k}`).join('&&')}){${N.map((k) => `${F(D + k)}=v${k};`).join('')}}else ${slow}}`;
+  const op1d = (o) => `${pd}{let v=${G(D / 2)}${o}${G(S / 2)};if(v===v)${G(D / 2)}=v;else ${slow}}`;
+  const op2d = (o) => `${pd}{let ${W.map((k) => `v${k}=${G(D / 2 + k)}${o}${G(S / 2 + k)}`)};if(v0===v0&&v1===v1){${G(D / 2)}=v0;${G(D / 2 + 1)}=v1;}else ${slow}}`;
+  const un = (n, e) => `${pf}{let ${N.slice(0, n).map((k) => `v${k}=${e(F(S + k))}`)};if(${N.slice(0, n).map((k) => `v${k}===v${k}`).join('&&')}){${N.slice(0, n).map((k) => `${F(D + k)}=v${k};`).join('')}}else ${slow}}`;
+  const sel = (n, o) => pre + pf + N.slice(0, n).map((k) => `if(!(${F(D + k)}${o}${F(S + k)}))${x(D + k)}=${x(S + k)};`).join('');
+  const selD = (n, o) => pre + pd + W.slice(0, n).map((k) => `if(!(${G(D / 2 + k)}${o}${G(S / 2 + k)})){${x(D + 2 * k)}=${x(S + 2 * k)};${x(D + 2 * k + 1)}=${x(S + 2 * k + 1)};}`).join('');
+  const four = (a, b, c, e) => `${pre}{let a=${x(a)},b=${x(b)},c=${x(c)},e=${x(e)};${x(D)}=a;${x(D + 1)}=b;${x(D + 2)}=c;${x(D + 3)}=e;}`;
+  const two = (at, from) => `${pre}${x(at)}=${x(from)};${x(at + 1)}=${x(from + 1)};`;
+  // CMPPS's predicates, as sse.js's cmp.
+  const rel = (a, b) => [`${a}===${b}`, `${a}<${b}`, `${a}<=${b}`, `(${a}!==${a}||${b}!==${b})`, `${a}!==${b}`, `!(${a}<${b})`, `!(${a}<=${b})`, `(${a}===${a}&&${b}===${b})`][imm & 7];
   switch (code) {
+    case SSE.ADDSS: return op1('+'); case SSE.SUBSS: return op1('-'); case SSE.MULSS: return op1('*'); case SSE.DIVSS: return op1('/');
+    case SSE.ADDPS: return op4('+'); case SSE.SUBPS: return op4('-'); case SSE.MULPS: return op4('*'); case SSE.DIVPS: return op4('/');
+    case SSE.ADDSD: return op1d('+'); case SSE.SUBSD: return op1d('-'); case SSE.MULSD: return op1d('*'); case SSE.DIVSD: return op1d('/');
+    case SSE.ADDPD: return op2d('+'); case SSE.SUBPD: return op2d('-'); case SSE.MULPD: return op2d('*'); case SSE.DIVPD: return op2d('/');
+    case SSE.MINSS: return sel(1, '<'); case SSE.MAXSS: return sel(1, '>'); case SSE.MINPS: return sel(4, '<'); case SSE.MAXPS: return sel(4, '>');
+    case SSE.MINSD: return selD(1, '<'); case SSE.MAXSD: return selD(1, '>'); case SSE.MINPD: return selD(2, '<'); case SSE.MAXPD: return selD(2, '>');
+    case SSE.SQRTSS: return un(1, (v) => `Math.sqrt(${v})`); case SSE.SQRTPS: return un(4, (v) => `Math.sqrt(${v})`);
+    case SSE.RCPSS: return un(1, (v) => `1/${v}`); case SSE.RCPPS: return un(4, (v) => `1/${v}`);
+    case SSE.RSQRTSS: return un(1, (v) => `1/Math.fround(Math.sqrt(${v}))`);
+    case SSE.CVTTPS2DQ: return pre + pf + L((k) => `{let v=${F(S + k)};${x(D + k)}=v>=-2147483648&&v<2147483648?v|0:-2147483648;}`);
+    case SSE.SQRTSD: return `${pd}{let v=Math.sqrt(${G(S / 2)});if(v===v)${G(D / 2)}=v;else ${slow}}`;
+    case SSE.CVTSS2SD: return `${pf}${pd}{let v=${F(S)};if(v===v)${G(D / 2)}=v;else ${slow}}`;
+    case SSE.CVTSD2SS: return `${pf}${pd}{let v=${G(S / 2)};if(v===v)${F(D)}=v;else ${slow}}`;
+    case SSE.CVTPS2PD: return `${pf}${pd}{let a=${F(S)},b=${F(S + 1)};if(a===a&&b===b){${G(D / 2)}=a;${G(D / 2 + 1)}=b;}else ${slow}}`;
+    case SSE.CVTDQ2PS: return pre + pf + L((k) => `${F(D + k)}=${x(S + k)};`);
+    case SSE.CVTDQ2PD: return `${pre}${pd}{let a=${x(S)},b=${x(S + 1)};${G(D / 2)}=a;${G(D / 2 + 1)}=b;}`;
+    case SSE.CMPSS: return `${pre}${pf}${x(D)}=${rel(F(D), F(S))}?-1:0;`;
+    case SSE.CMPPS: return pre + pf + L((k) => `${x(D + k)}=${rel(F(D + k), F(S + k))}?-1:0;`);
+    case SSE.CMPSD: return `${pre}${pd}{let v=${rel(G(D / 2), G(S / 2))}?-1:0;${x(D)}=v;${x(D + 1)}=v;}`;
+    case SSE.CMPPD: return pre + pd + W.map((k) => `{let v=${rel(G(D / 2 + k), G(S / 2 + k))}?-1:0;${x(D + 2 * k)}=v;${x(D + 2 * k + 1)}=v;}`).join('');
+    case SSE.MOVSS_LD: case SSE.MOVSS_ST: return `${pre}${x(D)}=${x(S)};`;
+    case SSE.MOVSS_LD_M: return `${pre}${x(D)}=${x(S)};${x(D + 1)}=0;${x(D + 2)}=0;${x(D + 3)}=0;`;
+    case SSE.MOVSD_LD: case SSE.MOVLO: return two(D, S);
+    case SSE.MOVHI: case SSE.MOVLHPS: return two(D + 2, S);
+    case SSE.MOVHLPS: case SSE.HI2LO: return two(D, S + 2);
+    case SSE.ANDNPS: case SSE.PANDN: return pre + L((k) => `${x(D + k)}=~${x(D + k)}&${x(S + k)};`);
+    case SSE.PCMPEQD: return pre + L((k) => `${x(D + k)}=${x(D + k)}===${x(S + k)}?-1:0;`);
+    case SSE.PCMPGTD: return pre + L((k) => `${x(D + k)}=${x(D + k)}>${x(S + k)}?-1:0;`);
+    case SSE.SHUFPS: return four(D + (imm & 3), D + ((imm >> 2) & 3), S + ((imm >> 4) & 3), S + ((imm >> 6) & 3));
+    case SSE.SHUFPD: { const a = D + 2 * (imm & 1), b = S + (imm & 2); return four(a, a + 1, b, b + 1); }
+    case SSE.UNPCKHPS: case SSE.PUNPCKHDQ: return four(D + 2, S + 2, D + 3, S + 3);
+    case SSE.UNPCKHPD: case SSE.PUNPCKHQDQ: return four(D + 2, D + 3, S + 2, S + 3);
     case SSE.MOVAPS_LD: case SSE.MOVAPS_ST: return d === s ? '' : pre + L((k) => `${x(D + k)}=${x(S + k)};`);
     case SSE.MOVSD_LD_M: case SSE.MOVQ_LD: return pre + `${x(D)}=${x(S)};${x(D + 1)}=${x(S + 1)};${x(D + 2)}=0;${x(D + 3)}=0;`;
     case SSE.XORPS: return pre + L((k) => `${x(D + k)}^=${x(S + k)};`);
@@ -116,6 +162,13 @@ export function sseInline(code, d, s, imm) {
     default: return null;
   }
 }
+
+/** An XMM memory operand under paging, as src/mmx.js's mmLoadPaged: `len` bytes (4, 8, 16) at linear `t` into the
+ *  scratch register, the rest of it zero, or the low `len` of register `reg` to `t`; else cpu.xmmLoad/xmmStore. */
+export const xmmLoadPaged = (t, len) => `if((${t}&4095)<=${4096 - len}&&(_po=rdo[${t}>>>12])!==-1){var _xi=cpu.xmm.i32,_xv=m.dv;`
+  + [0, 4, 8, 12].map((k) => `_xi[${XMM_SCRATCH * 4 + k / 4}]=${k < len ? `_xv.getInt32((_po+${t}${k ? `+${k}` : ''})>>>0,true)` : 0};`).join('') + `}else cpu.xmmLoad(${t},${len});`;
+export const xmmStorePaged = (t, reg, len, dirty) => `if((${t}&4095)<=${4096 - len}&&(_pw=wro[${t}>>>12])!==-1){var _xi=cpu.xmm.i32,_xv=m.dv;`
+  + [0, 4, 8, 12].map((k) => (k < len ? `_xv.setInt32((_pw+${t}${k ? `+${k}` : ''})>>>0,_xi[${reg * 4 + k / 4}],true);` : '')).join('') + `}else{cpu.xmmStore(${t},${reg},${len});${dirty}}`;
 
 // VEX-encoded operations (AVX, AVX2): the Linux sizecoding intros of the 2020s reach for a handful —
 // Outline 2021-2023's 256-byte intros by The Orz (VPADDUSB, VPSHUFD, VMOVD, VPSRAVD, VPMOVZXBD, VMOVDQU
@@ -275,16 +328,12 @@ export function installSSE(cpu) {
       // this arm came to exist.
       case SSE.RSQRTPS: for (let k = 0; k < 4; k++) f[D + k] = Math.fround(1 / Math.fround(Math.sqrt(f[S + k]))); return;
       case SSE.SHUFPS: {
-        const a0 = f[D + (imm & 3)], a1 = f[D + ((imm >> 2) & 3)];
-        const b0 = f[S + ((imm >> 4) & 3)], b1 = f[S + ((imm >> 6) & 3)];
-        f[D] = a0; f[D + 1] = a1; f[D + 2] = b0; f[D + 3] = b1; return;   // low two from dst, high two from src
+        const a0 = i32[D + (imm & 3)], a1 = i32[D + ((imm >> 2) & 3)];   // the bits: a signaling NaN stays one
+        const b0 = i32[S + ((imm >> 4) & 3)], b1 = i32[S + ((imm >> 6) & 3)];
+        i32[D] = a0; i32[D + 1] = a1; i32[D + 2] = b0; i32[D + 3] = b1; return;   // low two from dst, high two from src
       }
       case SSE.CVTDQ2PS: for (let k = 0; k < 4; k++) f[D + k] = Math.fround(i32[S + k]); return;
-      // Round to nearest, ties to even — the default MXCSR rounding mode, which nothing here changes.
-      case SSE.CVTPS2DQ: for (let k = 0; k < 4; k++) {
-        const v = f[S + k], r = Math.round(v);
-        i32[D + k] = (Math.abs(v - Math.trunc(v)) === 0.5 && (r & 1)) ? r - Math.sign(v) : r;
-      } return;
+      case SSE.CVTPS2DQ: for (let k = 0; k < 4; k++) i32[D + k] = toI32(X.round(f[S + k])); return;
       case SSE.PCMPEQD: for (let k = 0; k < 4; k++) i32[D + k] = i32[D + k] === i32[S + k] ? -1 : 0; return;
       // Pack with saturation: the destination's own halves come first, then the source's.
       case SSE.PACKUSWB: {

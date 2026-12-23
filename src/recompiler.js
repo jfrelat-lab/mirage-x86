@@ -12,7 +12,7 @@
 // returning. The machine loop then fetches the next block.
 
 import { CF, PF, AF, ZF, SF, DF, OF, IF, TF, CS, SS, DS, ES, FS, GS } from './cpu.js';
-import { SSE, SSE_TABLE, VEX, XMM_SCRATCH, sseInline } from './sse.js';
+import { SSE, SSE_TABLE, VEX, XMM_SCRATCH, sseInline, xmmLoadPaged, xmmStorePaged } from './sse.js';
 import { MMX, MMX_OPS, MM_SCRATCH, MM_ENTER, mmxInline, mmLoadPaged, mmStorePaged } from './mmx.js';
 
 // Cap on basic-block length. Overridable because block boundaries are where IRQs are sampled, so
@@ -91,7 +91,7 @@ const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 
 export const regLocalStats = { blocks: 0, local: 0, bail: {} };
 const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;   // [\w$]
 const isSpace = (c) => c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(String.fromCharCode(c)));
-const MEM_METHOD = /^(?:[rw](8|16|32)|f(Rd|Wr)(32|64))$/;
+const MEM_METHOD = /^(?:[rw](8|16|32)|f(Rd|Wr)(32|64)|xmm(Load|Store))$/;
 /**
  * The first call in a block's code that localRegs cannot follow, as a reason, or null. Two regexes said it
  * before, over the whole text -- /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/ (a plain call, keywords aside) and
@@ -1758,10 +1758,11 @@ export class Recompiler {
     // the instruction is translated: Outline 2021's xorchitecture spent a share of its loop on them.
     // The flag setters and the shift helpers neither fault nor read EIP.
     const EIP_FREE = /cpu\.(?:set(?:Add|Sub|Logic|ShiftResult|Adc|Sbb|Inc|Dec|Mul)(?:8|16|32)?|shl|shr|sar|rol|ror|rcl|rcr)\(|cpu\.flags\b|cpu\.shiftMask\b/g;
+    const XMM_ONLY = /\bcpu\.xmm\.(?:i32|f|d)\b|\bcpu\.(?:sse|xmm\.op)\(/g;   // SSE between registers: no fault, no EIP
     let eipAt = -1;
     const pruneEip = () => {
       if (eipAt < 0) return;
-      const rest = out.slice(eipAt + 1).join('\n').replace(EIP_FREE, '');
+      const rest = out.slice(eipAt + 1).join('\n').replace(EIP_FREE, '').replace(XMM_ONLY, '');
       if (!/cpu\.|\bm\.|u8\[|rdo\[|wro\[|\bdv\.|\bst\[|\boc\[|return|throw/.test(rest)) out[eipAt] = '';
       else if (pfRestart && LAZYEIP) lazyEip();
       eipAt = -1;
@@ -3022,14 +3023,15 @@ export class Recompiler {
         const xmmSrc = (o, len) => {
           if (o.isReg) return o.rm;
           canFault = true;
-          P(`cpu.xmmLoad(${memAddr(o)},${len});`);
+          if (pfRestart && !NOSSEINLINE) { const t = NT(); P(`var ${t}=${memAddr(o)};${xmmLoadPaged(t, len)}`); } else P(`cpu.xmmLoad(${memAddr(o)},${len});`);
           return XMM_SCRATCH;
         };
         const xmmStore = (o, reg, len) => {
           canFault = true;
           const a = memAddr(o), t = NT();
-          P(`var ${t}=${a};cpu.xmmStore(${t},${reg},${len});`);
-          P(`if(cp[${t}>>>12]|cp[(${AM(`${t}+${len - 1}`)})>>>12])m._dirty(${t},${len});`);
+          const dirty = `if(cp[${t}>>>12]|cp[(${AM(`${t}+${len - 1}`)})>>>12])m._dirty(${t},${len});`;
+          if (pfRestart && !NOSSEINLINE) P(`var ${t}=${a};${xmmStorePaged(t, reg, len, dirty)}`);
+          else P(`var ${t}=${a};cpu.xmmStore(${t},${reg},${len});${dirty}`);
         };
         // cpu.sse for the first twenty-one operations (Chrome Revenge's), cpu.xmm.op for the rest.
         const fx = (code) => (code >= SSE.ADDSS ? 'cpu.xmm.op' : 'cpu.sse');
@@ -3056,23 +3058,24 @@ export class Recompiler {
         const T = SSE_TABLE[pfx + op2.toString(16).padStart(2, '0')];
         if (T) { if (T[2]) withImm(T[0], T[1]); else simple(T[0], T[1]); return; }
         // Loads whose register and memory forms differ, stores, and the half-register moves.
-        const store = (o, reg, len, hi) => { if (hi) { P(`cpu.xmm.op(${SSE.HI2LO},${XMM_SCRATCH},${reg},0);`); xmmStore(o, XMM_SCRATCH, len); } else xmmStore(o, reg, len); };
+        const store = (o, reg, len, hi) => { if (hi) { P(xop(SSE.HI2LO, XMM_SCRATCH, reg, 0)); xmmStore(o, XMM_SCRATCH, len); } else xmmStore(o, reg, len); };
         const k = pfx + op2.toString(16).padStart(2, '0');
         if (k === '10' || k === '6610' || k === '6628' || k === '666f' || k === 'F36f') { simple(SSE.MOVAPS_LD); return; }      // MOVUPS, MOVUPD, MOVAPD, MOVDQA, MOVDQU
         if (k === '11' || k === '6611' || k === '6629' || k === '2b' || k === '662b' || k === '667f' || k === 'F37f' || k === '66e7') {
           const o = modrm(); if (o.isReg) P(xop(SSE.MOVAPS_ST, o.rm, o.reg, 0)); else store(o, o.reg, 16); return;
         }
-        if (k === 'F210') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVSD_LD : SSE.MOVSD_LD_M},${o.reg},${xmmSrc(o, 8)},0);`); return; }
-        if (k === 'F211') { const o = modrm(); if (o.isReg) P(`cpu.xmm.op(${SSE.MOVSD_LD},${o.rm},${o.reg},0);`); else store(o, o.reg, 8); return; }
+        if (k === 'F210') { const o = modrm(); P(xop(o.isReg ? SSE.MOVSD_LD : SSE.MOVSD_LD_M, o.reg, xmmSrc(o, 8), 0)); return; }
+        if (k === 'F211') { const o = modrm(); if (o.isReg) P(xop(SSE.MOVSD_LD, o.rm, o.reg, 0)); else store(o, o.reg, 8); return; }
         if (k === 'F37e') { const o = modrm(); P(xop(SSE.MOVQ_LD, o.reg, xmmSrc(o, 8), 0)); return; }
         if (k === '66d6') { const o = modrm(); if (o.isReg) P(xop(SSE.MOVQ_LD, o.rm, o.reg, 0)); else store(o, o.reg, 8); return; }
-        if (k === '12' || k === '6612') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVHLPS : SSE.MOVLO},${o.reg},${xmmSrc(o, 8)},0);`); return; }   // MOVLPS / MOVHLPS
-        if (k === '16' || k === '6616') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVLHPS : SSE.MOVHI},${o.reg},${xmmSrc(o, 8)},0);`); return; }  // MOVHPS / MOVLHPS
+        if (k === '12' || k === '6612') { const o = modrm(); P(xop(o.isReg ? SSE.MOVHLPS : SSE.MOVLO, o.reg, xmmSrc(o, 8), 0)); return; }   // MOVLPS / MOVHLPS
+        if (k === '16' || k === '6616') { const o = modrm(); P(xop(o.isReg ? SSE.MOVLHPS : SSE.MOVHI, o.reg, xmmSrc(o, 8), 0)); return; }  // MOVHPS / MOVLHPS
         if (k === '13' || k === '6613' || k === '17' || k === '6617') { const o = modrm(); if (o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; } store(o, o.reg, 8, op2 === 0x17); return; }
         // COMISS / UCOMISS / COMISD / UCOMISD: ZF PF CF from the compare, OF SF AF cleared.
         if (k === '2e' || k === '2f' || k === '662e' || k === '662f') {
           const o = modrm(), src = xmmSrc(o, p66 ? 8 : 4);
-          P(`cpu.flags=(cpu.flags&~0x8d5)|cpu.xmm.comi(${o.reg},${src},${p66 ? 1 : 0});`); return;
+          const x = NT(), y = NT(), at = (i) => (p66 ? `cpu.xmm.d[${i * 2}]` : `cpu.xmm.f[${i * 4}]`);
+          P(`var ${x}=${at(o.reg)},${y}=${at(src)};cpu.flags=(cpu.flags&~0x8d5)|(${x}<${y}?1:${x}>${y}?0:${x}===${y}?64:69);`); return;
         }
         // CVTSI2SD, CVTTSD2SI, CVTSD2SI: as their single-precision twins below, on the low double.
         if (k === 'F22a') { const o = modrm(); P(`cpu.xmm.d[${o.reg * 2}]=${rmR(o, 32)}|0;`); return; }
@@ -3147,8 +3150,8 @@ export class Recompiler {
         }
         if (!p66 && !pF3 && op2 === 0x28) { simple(SSE.MOVAPS_LD); return; }
         if (!p66 && !pF3 && op2 === 0x29) { const o = modrm(); if (o.isReg) P(xop(SSE.MOVAPS_ST, o.rm, o.reg, 0)); else xmmStore(o, o.reg, 16); return; }
-        if (pF3 && op2 === 0x10) { const o = modrm(); P(`cpu.sse(${o.isReg ? SSE.MOVSS_LD : SSE.MOVSS_LD_M},${o.reg},${xmmSrc(o, 4)},0);`); return; }
-        if (pF3 && op2 === 0x11) { const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVSS_ST},${o.rm},${o.reg},0);`); else xmmStore(o, o.reg, 4); return; }
+        if (pF3 && op2 === 0x10) { const o = modrm(); P(xop(o.isReg ? SSE.MOVSS_LD : SSE.MOVSS_LD_M, o.reg, xmmSrc(o, 4), 0)); return; }
+        if (pF3 && op2 === 0x11) { const o = modrm(); if (o.isReg) P(xop(SSE.MOVSS_ST, o.rm, o.reg, 0)); else xmmStore(o, o.reg, 4); return; }
         // CVTTSS2SI / CVTSS2SI r32, xmm/m32 (truncated; rounded to nearest even, MXCSR's default) and
         // CVTSI2SS xmm, r/m32 (the low float only): Retrospection's Linux port (2010) converts its
         // synthesizer's samples so. Out of range or NaN gives 80000000h, the integer indefinite.
