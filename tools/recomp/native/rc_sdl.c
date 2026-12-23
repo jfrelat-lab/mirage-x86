@@ -540,6 +540,16 @@ int main(int argc, char **argv) {
   start = SDL_GetPerformanceCounter();
   code = rc_main();
   soundEnd();
+  if (rc_play && code && win) {
+    /* Stopped playing (a path the translation does not have: its address printed above): the last
+       picture is kept, the window titled with why, until the person closes it. */
+    char t[200];
+    fflush(stdout);
+    snprintf(t, sizeof t, "stopped (exit %d): a path not in the translation, see the terminal -- close to quit", code);
+    SDL_SetWindowTitle(win, t);
+    fprintf(stderr, "stopped after %.3f s of play (exit %d, %d frames shown); the window kept until closed\n", rc_seconds(), code, frame);
+    for (;;) { frame++; present(); SDL_Delay(1000 / fps); }   /* (present() ends the process on the window's close) */
+  }
   if (window) SDL_Quit();
   fprintf(stderr, "exit %d after %d frames, mode %02xh\n", code, frame, mode);
   return code;

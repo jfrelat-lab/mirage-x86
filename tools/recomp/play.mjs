@@ -11,6 +11,8 @@
 //             the time played, at the PIT's rate of real time (1193182 / 4096 a second), within 10%
 //   minitext  INT 16h AH=00h waiting with the window alive: h, Shift+i, then Esc; h and I echoed on its
 //             text screen
+//   stop      minikbd's Esc, a path the translation does not have: the C stops naming it, its window
+//             kept until closed
 //   close     minitext again, the window closed (SDL_QUIT) while it waits: the process ends there
 //   sound     minisnd's OPL and speaker to SDL's audio device (dummy driver), at the rate of real time
 import { spawnSync } from 'child_process';
@@ -33,7 +35,7 @@ function play(exe, events, name) {
   let m = null; try { m = readFileSync(mem); } catch { /* none: it did not end by itself */ }
   rmSync(ev, { force: true }); rmSync(mem, { force: true });
   const played = /played ([\d.]+) s/.exec(r.stderr ?? '');
-  return { status: r.status, stderr: (r.stderr ?? '').trim(), mem: m, played: played ? +played[1] : null, wall };
+  return { status: r.status, stderr: (r.stderr ?? '').trim(), stdout: r.stdout ?? '', mem: m, played: played ? +played[1] : null, wall };
 }
 
 export async function playChecks() {
@@ -65,6 +67,11 @@ export async function playChecks() {
       }
     }
     if (why && !out.find((x) => x.name === 'minikbd')) out.push({ name: 'minikbd', ok: false, detail: why });
+    // Esc: its quit path, which the key script MIRAGE's profile ran never took -- the C stops there,
+    // naming the address, and the window stays with its picture until it is closed.
+    const s = play(exe, [[10, 'down', SC.escape], [12, 'up', SC.escape], [60, 'quit']], 'minikbd-stop');
+    const stopped = /a path MIRAGE did not take/.test(s.stderr + s.stdout) && /stopped after [\d.]+ s of play \(exit 6/.test(s.stderr) && /window closed/.test(s.stderr) && s.status === 0;
+    out.push({ name: 'stop', ok: stopped, detail: stopped ? `Esc's path not in the translation: "${/^\S+: a path MIRAGE did not take.*$/m.exec(s.stdout)?.[0]}", the window kept until closed` : `not stopped and kept (${s.status}: ${s.stderr.slice(0, 300)})` });
   }
   {
     const prep = await prepare('minitext');
