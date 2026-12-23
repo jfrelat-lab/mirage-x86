@@ -264,6 +264,20 @@ not what it draws.
 | <img src="compat/win32-atrium-2008.png" width="160" alt=""> | Atrium (4K, Breakpoint 2008) | Direct3D 9 | 🟢 Renders | after a long precalculation | 2026-11-06 |
 | <img src="compat/win32-luxo4k-2007.png" width="160" alt=""> | luxo4k (4K, RGBA & Conspiracy, 2007) | Direct3D 9 | 🟢 Renders | the fixed function: D3DX meshes, Direct3D's lights, "PIXAR" from `D3DXCreateText` in "times", which XP substitutes with Times New Roman | 2026-11-06 |
 | <img src="compat/win32-valleyball-2009.png" width="160" alt=""> | Valleyball (4K, Breakpoint 2009) | OpenGL | 🟢 Renders | one raymarching GLSL shader on two triangles, its music from a thread; ends itself after some 100 s | 2026-11-06 |
+| <img src="compat/win32-candytron-2003.png" width="160" alt=""> | Candytron (64K, farbrausch, 2003) | Direct3D 9 | 🟢 Renders | its dancer and her club, 7 to 60 frames a second in Chrome; about 20 s of precalculation | 2026-12-23 |
+| <img src="compat/win32-poemtoahorse-2002.png" width="160" alt=""> | Poem to a Horse (64K, farbrausch, Mekka & Symposium 2002) | Direct3D 8 | 🟢 Renders | about 24 frames a second in Chrome; half a minute of precalculation | 2026-12-23 |
+| <img src="compat/win32-product-2000.png" width="160" alt=""> | .the .product (64K, farbrausch, 2000) | Direct3D 8 | 🟢 Renders | its landscapes, slowly: 6 to 10 frames a second in Chrome, after a minute or more of precalculation | 2026-12-23 |
+| <img src="compat/win32-heaven7-2000.png" width="160" alt=""> | Heaven Seven (64K, Exceed, Mekka & Symposium 2000) | x87, MMX | 🟢 Renders | 14 to 24 frames a second in Chrome, ray-traced by the processor | 2026-12-23 |
+| <img src="compat/win32-populardemo-2003.png" width="160" alt=""> | .the .popular .demo (farbrausch, 2003) | Direct3D 9 | 🟢 Renders | about 30 frames a second in Chrome; 40 s of loading | 2026-12-23 |
+| <img src="compat/win32-masagin-2008.png" width="160" alt=""> | Masagin (farbrausch & Neuro, Breakpoint 2008) | Direct3D 9 | 🟢 Renders | its drawings, 0 to 14 frames a second in Chrome; about 90 s of loading | 2026-12-23 |
+| | SOTA 2004 | OpenGL | 🟠 Starts | stops after 45 s on a `glEnd` without `glBegin` | 2026-12-23 |
+| | Kings of the Playground (Equinox, 2004) | OpenGL | 🔴 Fails | asks PRISM's `gl.js` for something it does not have yet | 2026-12-23 |
+| | Variform (Kewlers, 2002) | OpenGL | 🔴 Fails | asks PRISM's `gl.js` for something it does not have yet | 2026-12-23 |
+| | 1995 (Kewlers & mfx, 2006) | OpenGL, Cg | 🔴 Fails | wants four texture units, and there are three | 2026-12-23 |
+| | Iconoclast (ASD, 2005) | OpenGL, Cg | 🔴 Fails | wants an OpenGL pbuffer | 2026-12-23 |
+| | .fr-041: debris. (farbrausch, 2007) | Direct3D 9 | 🟠 Starts | its first frames headless; a black screen in Chrome after 200 s | 2026-12-23 |
+| | Chaos Theory (64K, Conspiracy, 2006) | | 🟠 Starts | at most 4 frames a second in Chrome | 2026-12-23 |
+| | Project Genesis (64K, Conspiracy, 2003) | | 🟠 Starts | about 3 frames a second in Chrome | 2026-12-23 |
 | | Darwinism | Direct3D 9 | 🔴 Fails | runs, but PRISM cannot draw its fixed-function effects yet | 2026-11-06 |
 | | Wishful Twisting | Direct3D 9 | 🔴 Fails | stops on a Direct3D call PRISM does not have yet (Reset) | 2026-11-06 |
 | | Stiletto | Direct3D 9 | 🟠 Starts | runs headless; its fixed-function lighting is not drawn yet | 2026-11-02 |
