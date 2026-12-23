@@ -745,8 +745,8 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     IsDialogMessageW: ['pp', (x, dlg, m) => A(user32, 'IsDialogMessageA')(x, dlg, m)],
     ChangeDisplaySettingsW: ['pu', (x, dm, flags) => u32.ChangeDisplaySettingsExW[1](x, 0, dm, 0, flags, 0)],
     CreateDialogParamW: ['ppppp', (x, inst, name, parent, proc, param) => withAR(x, name, (n) => A(user32, 'CreateDialogParamA')(x, inst, n, parent, proc, param))],
-    // Dialog units to pixels: MS Sans Serif 8's base units, 6 by 13 (x/4, y/8 of them).
-    MapDialogRect: ['pp', (x, dlg, r) => { for (let i = 0; i < 4; i++) { const v = x.r32(r + 4 * i) | 0; x.w32(r + 4 * i, i & 1 ? Math.trunc(v * 13 / 8) : Math.trunc(v * 6 / 4)); } return 1; }],
+    // Dialog units to pixels: the dialog's font's base units (createDialog's: x/4, y/8 of them).
+    MapDialogRect: ['pp', (x, dlg, r) => { const { bx, by } = (st.wins.get(dlg) || {}).units || { bx: 6, by: 13 }; for (let i = 0; i < 4; i++) { const v = x.r32(r + 4 * i) | 0; x.w32(r + 4 * i, i & 1 ? Math.trunc(v * by / 8) : Math.trunc(v * bx / 4)); } return 1; }],
   });
   Object.assign(ole32, {
     // Not made: a caller marshalling between apartments does without (one apartment here).

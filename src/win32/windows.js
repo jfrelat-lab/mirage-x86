@@ -528,7 +528,7 @@ export function windowsPart(shared) {
       case 0xf2: return (w.checked | 0) | (w.pushed ? 4 : 0);            // BM_GETSTATE
       case 0xf3: w.pushed = !!wp; invalidate(hwnd, true); return 0;      // BM_SETSTATE
       case 0xf4: w.style = (w.style & ~0xffff) | (wp & 0xffff); if (lp) invalidate(hwnd, true); return 0;   // BM_SETSTYLE
-      case 0xf7: case 0x172: { const prev = w.imageHandle || 0; w.imageHandle = lp; invalidate(hwnd, true); return prev; }   // BM_SETIMAGE, STM_SETIMAGE
+      case 0xf7: case 0x172: { const prev = w.imageHandle || 0; w.imageHandle = lp; if (msg === 0x172) fitPicture(w); invalidate(hwnd, true); return prev; }   // BM_SETIMAGE, STM_SETIMAGE
       case 0xf6: case 0x173: return w.imageHandle || 0;                  // BM_GETIMAGE, STM_GETIMAGE
       case 0x87: return w.cls === 'button' ? 0x2000 | ((w.style & 15) === 1 ? 0x10 : 0x20) : 0;   // WM_GETDLGCODE
       case 0x0f: return paintControl(x, hwnd, w);                        // WM_PAINT
@@ -1086,11 +1086,30 @@ export function windowsPart(shared) {
   };
   /*
    * A dialog from its template in memory (CreateDialogIndirectParam, and CreateDialogParam's resource):
-   * DLGTEMPLATE or DLGTEMPLATEEX, its controls after it, sizes in dialog units -- MS Sans Serif 8's,
-   * 6 x 13 pixels for 4 x 8 units. The dialog's procedure is DefDlgProcA's, which calls the program's
+   * DLGTEMPLATE or DLGTEMPLATEEX, its controls after it, sizes in dialog units -- a quarter of its font's average
+   * width, an eighth of its height: 6 x 13 pixels for the system's font at 8 points (dialogFont). The dialog's procedure is DefDlgProcA's, which calls the program's
    * DLGPROC; the windows are all made first, then what Windows sends goes as one sequence: to the
    * dialog WM_NCCREATE and WM_CREATE, each control its own and WM_SETFONT, then WM_INITDIALOG.
    */
+  /*
+   * The font a template names and its base units, as GetDialogBaseUnits' article measures them: the mean width of the 52
+   * letters, the height. The system's own faces at 8 points (what most dialogs ask) are the default one's 6 by 13.
+   */
+  const GUI_FONT = 0x01900010 + 17;                                         // DEFAULT_GUI_FONT
+  const dialogFont = (size, weight, italic, charset, face) => {
+    if (!face || size === 0x7fff || (size === 8 && /^(ms shell dlg|ms shell dlg 2|ms sans serif|microsoft sans serif|tahoma|helv)$/i.test(face))) return { font: GUI_FONT, bx: 6, by: 13 };
+    const font = st.newHandle('font', { height: -Math.round(size * 96 / 72), weight: weight || 400, italic, charset, pitch: 0, face }), hdc = st.newHandle('dc', {});
+    st.dcFonts.set(hdc, font);
+    const m = textMetrics(hdc); let w = 0;
+    for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz') { const g = m.font && m.font.glyph(c.charCodeAt(0), m.ppem); w += g ? g.cellIncX : m.avg; }
+    st.dcFonts.delete(hdc); st.gdi.delete(hdc);
+    return { font, bx: Math.max(1, (Math.floor(w / 26) + 1) >> 1), by: Math.max(1, m.height) };
+  };
+  /** A static control with a picture takes its size, unless it centres it (SS_CENTERIMAGE) or stretches it (SS_REALSIZECONTROL). */
+  const fitPicture = (w) => {
+    const bm = st.gdi.get(w.imageHandle);
+    if (w.cls === 'static' && (w.style & 15) === 14 && !(w.style & 0x240) && bm && bm.px) { w.w = bm.w; w.h = bm.h; }
+  };
   const createDialog = (x, inst, tpl, parent, dlgProc, param, pop, then = (dlg) => dlg) => {
     let p = tpl;
     const u16 = () => { const v = x.r16(p); p += 2; return v; }, u32 = () => { const v = x.r32(p); p += 4; return v; }, i16 = () => (u16() << 16) >> 16;
@@ -1100,12 +1119,16 @@ export function windowsPart(shared) {
     let style, exStyle, n;
     if (ex) { p += 4; u32(); exStyle = u32(); style = u32(); n = u16(); } else { style = u32(); exStyle = u32(); n = u16(); }
     const X = i16(), Y = i16(), cx = i16(), cy = i16(), menu = sz(), cls = sz(), title = sz();
-    if (style & 0x48) { u16(); if (ex) { u16(); u16(); } sz(); }        // DS_SETFONT / DS_SHELLFONT: size, (weight, italic, charset), face
-    const du = (v, axis) => Math.round(v * (axis ? 13 : 6) / (axis ? 8 : 4));
+    let units = { font: GUI_FONT, bx: 6, by: 13 };
+    if (style & 0x40) {                                                  // DS_SETFONT (and DS_SHELLFONT): size, (weight, italic, charset), face
+      const size = u16(), weight = ex ? u16() : 400, ic = ex ? u16() : 0x100;
+      units = dialogFont(size, weight, ic & 255, ic >> 8, sz());
+    }
+    const du = (v, axis) => Math.round(v * (axis ? units.by : units.bx) / (axis ? 8 : 4));
     const dlg = nextHwnd; nextHwnd += 4;
     const dProc = typeof cls === 'string' && cls ? st.classes.get(cls.toLowerCase()) || systemProc(x, '#32770') : systemProc(x, '#32770');
     st.wins.set(dlg, { hwnd: dlg, tid: x.lx.pid, cls: '#32770', proc: dProc, dlgProc, style: style >>> 0, parent, id: 0, x: du(X, 0), y: du(Y, 1), w: du(cx, 0), h: du(cy, 1),
-      title: typeof title === 'string' ? title : '', visible: false, enabled: true, long: new Map(), dialog: true, menu, erase: true, z: zNext() });
+      title: typeof title === 'string' ? title : '', visible: false, enabled: true, long: new Map(), dialog: true, units, menu, erase: true, z: zNext() });
     // A program whose first window is a dialog (an MFC dialog application, Half-Life's launcher): that
     // dialog is the window the screen shows, as a CreateWindowEx main window would be.
     if (!st.mainMade && !parent) {
@@ -1134,6 +1157,7 @@ export function windowsPart(shared) {
         x: du(kx, 0), y: du(ky, 1), w: du(kw, 0), h: du(kh, 1), title: typeof kt === 'string' ? kt : '', image: typeof kt === 'number' ? kt : 0,
         visible: !!(cs & 0x10000000), enabled: !(cs & 0x08000000), long: new Map() });
       kids.push(h);
+      if (key === 'static' && (cs & 15) === 14 && win(h).image) { win(h).imageHandle = user32.LoadBitmapA[1](x, x.win.base, win(h).image); fitPicture(win(h)); }
     }
     const csFor = (h) => {
       const w = win(h), c = x.win.heapAlloc(48);
@@ -1142,7 +1166,7 @@ export function windowsPart(shared) {
       return c;
     };
     const sizeOf = (w) => ((w.h & 0xffff) << 16 | (w.w & 0xffff)) >>> 0;
-    const font = 0x01900010 + 17;                                           // DEFAULT_GUI_FONT
+    const { font } = units;
     const born = (h) => { const c = csFor(h), w = win(h); return [...cbt(x, h, c), [0x81, 0, c, h], [0x01, 0, c, h], [0x05, 0, sizeOf(w), h], [0x03, 0, 0, h]]; };
     // WM_INITDIALOG's wParam: the first control with WS_TABSTOP (10000h), which has the focus when the dialog
     // procedure returns TRUE -- an edit control's text then all selected, as typing replaces it.

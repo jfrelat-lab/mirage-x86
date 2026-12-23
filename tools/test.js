@@ -8058,6 +8058,25 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: AVIFile reads Video 1 in 16 bits, Visual C++ 2005\'s runtimes are here', got, 'true 0 0 2 8 4 ff.0.0,0.ff.0,0.0.ff,8.0.0,18.0.0 ff.0.0,0.ff.0,ff.ff.ff,ff.ff.ff,ff.ff.ff true 0 true true true false');
+  // A dialog's units are its font's: 12-point Courier New's 8 by 16 where the system's at 8 points are 6 by 13 (Lifeforce's
+  // dialog, in Arial 10, was cramped and its texts cut). A static control with a bitmap takes its size, but SS_CENTERIMAGE's.
+  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(16), r = [];
+    const w = (s) => [...s, '\0'].flatMap((c) => [c.charCodeAt(0) & 255, 0]), d2 = (...v) => v.flatMap((n) => [n & 255, (n >> 8) & 255]);
+    const make = (size, face) => {
+      const tpl = x.win.heapAlloc(256), head = [...d2(0x0040, 0x80c8, 0, 0, 2, 0, 0, 40, 80, 0, 0, 0, size), ...w(face)]; while (head.length & 3) head.push(0);
+      const item = (style, id) => [...d2(style, 0x5000, 0, 0, 4, 8, 20, 16, id, 0xffff, 0x82, 0, 0, 0)];
+      x.write(tpl, Uint8Array.from([...head, ...item(0x000e, 7), ...item(0x020e, 8)]));
+      u('CreateDialogIndirectParamA')(0, tpl, 0, 0, 0); return parseInt(apis.windows()[0].hwnd, 16);
+    };
+    const dlg = make(12, 'Courier New');
+    [0, 0, 4, 8].forEach((v, i) => x.w32(rc + 4 * i, v)); u('MapDialogRect')(dlg, rc); r.push(x.r32(rc + 8), x.r32(rc + 12));
+    const size = (id) => { u('GetClientRect')(u('GetDlgItem')(dlg, id), rc); return x.r32(rc + 8) + 'x' + x.r32(rc + 12); };
+    r.push(size(7)); const bm = fn('gdi32.dll', 'CreateBitmap')(30, 17, 1, 32, 0);
+    for (const id of [7, 8]) u('DefWindowProcA')(u('GetDlgItem')(dlg, id), 0x172, 0, bm);   // STM_SETIMAGE
+    r.push(size(7), size(8));
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a dialog is sized in its own font\'s units, a static control by its bitmap', got, '8 16 40x32 30x17 40x32');
   // DrawTextA with DT_WORDBREAK measures (DT_CALCRECT) the lines the words fill: Half-Life's message box
   // drew its 105 characters on one line, out of its 320 pixels.
   try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), hdc = 0x1001;
