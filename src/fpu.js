@@ -169,6 +169,12 @@ export function installFPU(cpu) {
   const f80l = (a) => {
     let v80 = dv;
     if (cpu.mem.paged) [v80, a] = prd(a, 10); else a &= msk();
+    const lo = v80.getUint32(a, true), hi = v80.getUint32(a + 4, true), e0 = (v80.getUint16(a + 8, true) & 0x7fff) - 15360;
+    // A normal double as f80s stores it, 53 bits of significand: its bits moved into place (gcc spills registers so).
+    if (hi >>> 31 && !(lo & 0x7ff) && e0 > 0 && e0 < 2047) {
+      W64[LO] = (lo >>> 11) | (hi << 21); W64[HI] = ((v80.getUint8(a + 9) & 0x80) << 24) | (e0 << 20) | ((hi >>> 11) & 0xfffff);
+      return D64[0];
+    }
     const m = v80.getBigUint64(a, true), se = v80.getUint16(a + 8, true);
     const sign = se & 0x8000 ? -1 : 1, exp = se & 0x7fff;
     if (exp === 0x7fff) return (m & 0x7fffffffffffffffn) === 0n ? sign * Infinity : NaN;
@@ -178,9 +184,21 @@ export function installFPU(cpu) {
     // 0 x Infinity, and Math.toRadians was NaN -- Java2Demo's rotated text a "bad path". The pair cancels;
     // each is 1.
     if (m === 0x8000000000000000n && Math.abs(exp - 16383) === 15360) return sign;
-    return sign * Number(m) * Math.pow(2, exp - 16383 - 63);
+    return sign * (Number(m) / 9223372036854775808) * Math.pow(2, exp - 16383);   // 1 to 2 first: 2^-1085 alone is 0
   };
+  const D64 = new Float64Array(1), W64 = new Uint32Array(D64.buffer), LO = new Uint8Array(Uint32Array.of(1).buffer)[0] ? 0 : 1, HI = 1 - LO;
   const f80s = (a, v) => {
+    // A normal double, or zero: the exponent biased again, the significand 11 bits further up with its leading 1.
+    D64[0] = v;
+    const hi = W64[HI], lo = W64[LO], e0 = (hi >>> 20) & 0x7ff;
+    if ((e0 !== 0 && e0 !== 0x7ff) || v === 0) {
+      const mh = e0 ? (0x80000000 | (hi & 0xfffff) << 11 | lo >>> 21) >>> 0 : 0, ml = (lo << 11) >>> 0, s = (hi >>> 16 & 0x8000) | (e0 ? e0 + 15360 : 0);
+      if (cpu.mem.paged) return pwr(a, 10, (w, o) => { w.setUint32(o, ml, true); w.setUint32(o + 4, mh, true); w.setUint16(o + 8, s, true); });
+      a &= msk();
+      dv.setUint32(a, ml, true); dv.setUint32(a + 4, mh, true); dv.setUint16(a + 8, s, true);
+      if (cp[a >>> 12] || cp[((a + 9) & msk()) >>> 12]) cpu.mem._dirty(a, 10);
+      return;
+    }
     // Masked only where the address is physical, as the stores above are: under paging it is LINEAR,
     // and masking it to the size of RAM moved a store to the stack at BFFFFFA8h onto 03FFFFA8h —
     // musl's printf keeps its long double argument there (MIRAGE-LINUX, tools/linux/fpu80.asm).
@@ -416,6 +434,7 @@ export function installFPU(cpu) {
   // The memory operands' slow path for the recompiler's inline x87 under paging (emitFPUMemPaged):
   // a page the fast table does not cover, a straddling access, a page holding translated code.
   cpu.fRd32 = f32l; cpu.fRd64 = f64l; cpu.fWr32 = f32s; cpu.fWr64 = f64s;
+  cpu.fRd80 = f80l; cpu.fWr80 = f80s;                 // FLD and FSTP m80, whose conversion is here either way
   cpu.fcmp = setcc;
 
   // ---- memory-operand forms (op = D8..DF, reg = modrm.reg field) -----------

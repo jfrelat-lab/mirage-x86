@@ -3313,6 +3313,15 @@ await (async () => { const v8 = await import('v8'), { runInNewContext } = await 
   const c6 = code();
   eq('recompiler: the machine code of blocks forgotten under paging is given back', c6 - c1 < 1e6 ? 'given back' : `${c6 - c1} bytes kept`, 'given back'); })();
 
+// FSTP m80 and FLD m80, how gcc spills an x87 register: every double comes back as it was -- 2^1023's and 2^-1022's
+// neighbours came back 0 --, its ten bytes the x87's, through the interpreter's form and the recompiler's.
+await (async () => { const mc = new Machine({ memSize: 1 << 20, cpu: '686' }), { cpu, mem } = mc, dv = mem.dv; let lost = [];
+  mem.blit(0x1000, Uint8Array.from([0xdd, 0x06, 0x00, 0x20, 0xdb, 0x3e, 0x10, 0x20, 0xdb, 0x2e, 0x10, 0x20, 0xdd, 0x1e, 0x20, 0x20, 0xf4]));   // fld qword [2000]; fstp/fld tword [2010]; fstp qword [2020]; hlt
+  const vals = [0, -0, 1, -1.5, 0.1, Math.PI * 1e300, Number.MAX_VALUE, 2 ** -1022, 2 ** -1074, 3 * 2 ** -1074, -Infinity, 1 - 2 ** -53, 2 ** 63, NaN];
+  for (const v of vals) { dv.setFloat64(0x2000, v, true); cpu.cs = cpu.ds = 0; if (cpu.setSeg) { cpu.setSeg(1, 0); cpu.setSeg(3, 0); } cpu.eip = 0x1000; cpu.halted = false; mc.runSlice(50);
+    if (!Object.is(dv.getFloat64(0x2020, true), v)) lost.push(v); }
+  dv.setFloat64(0x2000, -10, true); cpu.eip = 0x1000; cpu.halted = false; mc.runSlice(50);
+  eq('x87: doubles through FSTP m80 and FLD m80', lost.join(' ') + '|' + [...mem.u8.subarray(0x2010, 0x201a)].map((b) => b.toString(16).padStart(2, '0')).join(''), '|00000000000000a002c0'); })();
 // INT 10h AH=05h: the active page is the byte 0462h; written as a word it took 0463h, the CRTC's port, to 3D00h.
 await (async () => { const mc = new Machine({ memSize: 1 << 20 }), { cpu, mem } = mc; installBIOS(mc);
   cpu.ax = 0x000d; mc.intHandlers[0x10](cpu, mc);
@@ -10832,6 +10841,19 @@ await (async () => { let got = '';
     '== twice\n' +
     'once\n' +
     'status 138\n'); })();
+// tools/linux/spinbg.asm: a process that has work goes on while one of JavaScript computes in the background (`lua loop.lua &`
+// kept its shell from running on for ever).
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/spinbg.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '0000000001000000000000000080040800800408e7000000e70000000700000000100000b802000000cd8085c0743889' +
+    'c5b980c3c9014975fdb82500000089ebb90f000000cd80b80700000089ebb9c980040831d2cd808b1dc980040883e37f' +
+    'b801000000cd80b80b000000bbcd800408b9b9800408bac5800408cd80b801000000bb63000000cd80cd800408db8004' +
+    '08de80040800000000000000002f7573722f62696e2f6e6f6465002d6500666f72283b3b293b00');
+  const { NODE_MAGIC } = await import('../src/node/host.js'), mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+  lx.mkdir('/usr'); lx.mkdir('/usr/bin'); lx.addFile('/usr/bin/node', new TextEncoder().encode(NODE_MAGIC));
+  lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/w/SPINBG']);
+  for (const t = performance.now(); !lx.done && performance.now() - t < 5000;) { mc.runSlice(20000); if (mc.pending) await Promise.race([lx.settle(), new Promise((r) => { setTimeout(r, 200); })]); }
+  eq('linux: a process that has work goes on while one of JavaScript computes', lx.done ? lx.status : 'never', 15); if (!lx.done) lx.exit(0, 9); mc.rec.reset(); })();
 // HLE processes and the guest's clock, while every other process waits: (1) one computing has the host's
 // time it spends taken as the guest's, up to the first deadline -- not the clock taken to that deadline at
 // once (a parent's 3 s timer fired before its child's 1e8 additions were done); (2) one that asked a call

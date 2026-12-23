@@ -724,7 +724,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         if (s === NODE_RUN) {
           checkAlarm(); checkTimers();
           if (lx.sigPend.size && takeHle() === 0) return undefined;     // it computes: its default ends it, a handler's bit waits for it to look
-          if (nodes().length > 1) {                                   // other nodes: they run meanwhile
+          // Other nodes run meanwhile, and so does every process that has not just been found waiting (blockRun): a program
+          // computing in the background kept its shell from running on.
+          if (nodes().length > 1 || lx.blockRun < lx.procs.length) {
             if (served) { const t = performance.now(); while (Atomics.load(c, 0) === NODE_RUN && performance.now() - t < 0.3); served = false; if (Atomics.load(c, 0) !== NODE_RUN) continue; }
             return BLOCK;
           }
@@ -767,7 +769,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         if (lx.switches !== sw || lx.done) return undefined;               // it ended this process (kill, exit)
         if (top) w.buf.set(rdBytes(WASM_BUF, top));
         c[9] = r === undefined ? 0 : r; handler.waits = false; Atomics.store(c, 0, NODE_RUN); Atomics.notify(c, 0);
-        served = true;
+        served = true; lx.blockRun = 0;                                    // what the call did may end another's wait
       }
     };
     handler.end = () => { if (w) { w.end(); w = null; } };
@@ -1757,7 +1759,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (lx.console && lx.tty.kdMode === 0) lx.console.write(o);
     out(1, Uint8Array.from(o));
   };
-  lx.ttyInput = ttyInput;
+  // A key may end a wait of any process, a computing program in the background or not.
+  lx.ttyInput = (...a) => { const r = ttyInput(...a); lx.blockRun = 0; if (lx.poke) lx.poke(); return r; };
 
   // ---- pseudo-terminals ------------------------------------------------------------------------------
   // A pair: what the master writes goes through the line discipline with the pair's termios (ICRNL;

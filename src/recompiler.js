@@ -2365,6 +2365,8 @@ export class Recompiler {
           if (reg === 0) return fpush(`dv.getInt32(${a},true)`);             // FILD m32
           if (reg === 2) return P(`m.w32(${a},cpu.fi32(${STe(0)})>>>0);`);            // FIST m32
           if (reg === 3) return P(`m.w32(${a},cpu.fi32(${STe(0)})>>>0);${FPOP()}`);     // FISTP m32
+          if (reg === 5) return fpush(`cpu.fRd80(${a})`);                       // FLD m80 (src/fpu.js)
+          if (reg === 7) return P(`cpu.fWr80(${a},${STe(0)});${FPOP()}`);       // FSTP m80
           return fb();
         case 0xdf:                                                   // i16 load/store
           if (reg === 0) return fpush(`dv.getInt16(${a},true)`);             // FILD m16
@@ -2415,6 +2417,8 @@ export class Recompiler {
           if (reg === 0) return fpush(i32);                                           // FILD m32
           if (reg === 2) return P(memW(a, 32, `cpu.fi32(${STe(0)})>>>0`));          // FIST m32
           if (reg === 3) return P(memW(a, 32, `cpu.fi32(${STe(0)})>>>0`) + FPOP());   // FISTP m32
+          if (reg === 5) return fpush(`cpu.fRd80(${a})`);                       // FLD m80 (src/fpu.js)
+          if (reg === 7) return P(`cpu.fWr80(${a},${STe(0)});${FPOP()}`);       // FSTP m80
           return fb();
         case 0xdf:
           if (reg === 0) return fpush(i16);                                           // FILD m16
