@@ -10849,6 +10849,9 @@ await (async () => { let got = '';
     '== all\n' +
     'a loop that calls nothing\n' +
     '  hits 1 sig 14\n' +
+    'a loop of computed gotos\n' +
+    '  hits 1\n' +
+    '  hits 1\n' +
     'a computation interrupted keeps its result\n' +
     '  sum 3865559552 hits 1\n' +
     'read, with SA_RESTART and without\n' +

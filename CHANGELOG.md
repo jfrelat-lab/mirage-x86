@@ -14,6 +14,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - 32-bit programs whose compiler keeps its floating-point results in 80 bits (GCC's) run faster, Craft by half, and very large and very small numbers no longer become 0 there.
 - A program compiled by PRISM that computes in the background lets the shell that started it go on.
 - 64-bit programs that hash or multiply large numbers (SHA-512, BLAKE2, big integers) run noticeably faster.
+- Interpreters compiled by PRISM (Lua, QuickJS) run several times faster, and Ctrl-C ends their endless loops; Direct3D 9 programs draw closer to Windows.
 - Programs translated ahead of time to C, an experiment, open in a window of their own with keyboard and sound; games still stop as soon as play leaves what was recorded.
 
 ## 2026-12-22
