@@ -4838,6 +4838,33 @@ await (async () => { const hex = (                                         // na
   } catch (e) { got = e.message.slice(0, 80); }
   eq('utimensat, UTIME_OMIT, utimes and ENOENT: a file\'s modification time as Docker i386 sets it', got,
     "00000000\n5e0d5da5\n00000000\n5e0d5da5\n00000000\n3b9aca00\nfffffffe\n"); })();
+// tools/linux/fileedge.asm, as Docker i386 prints it: a file's access time set apart from its modification time (Perl's
+// utime tests) and brought up to date by a read, ENOENT for the empty path, ESPIPE for lseek on a socket, and 200,000 bytes
+// written at once (past what push(...bytes) takes: a RangeError ended the machine).
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/fileedge.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '00000000010000000000000000800408008004084d0200002d9604000700000000100000bb1d820408b942020000baa4' +
+    '010000b805000000cd8089c689f3b91d820408ba04000000b804000000cd80bb1d820408b92c820408b81e000000cd80' +
+    'e81d01000089f3b900000000ba00000000b813000000cd8089f3b965820408ba04000000b803000000cd80bb1d820408' +
+    'b965820408b8c3000000cd80813da5820408d00700000f97c00fb6c0e8f1000000bb2b820408b900000000ba00000000' +
+    'b805000000cd80e8d6000000bb2b820408b80c000000cd80e8c5000000bb2b820408b965820408b8c3000000cd80e8af' +
+    '000000c7054d82040801000000c7055182040801000000c7055582040800000000c705598204085d820408bb08000000' +
+    'b94d820408b866000000cd808b1d5d820408b900000000ba01000000b813000000cd80e85a000000bb01000000b9e582' +
+    '0408ba400d0300b804000000cd8050e87200000058e838000000bb1d820408b80a000000cd80bb00000000b801000000' +
+    'cd80bb1d820408b965820408b8c3000000cd80a1a5820408e805000000a1ad820408bf44820408b908000000c1c00489' +
+    'c283e20f8a9234820408881747e2edbb01000000b944820408ba09000000b804000000cd80c3bb01000000b94c820408' +
+    'ba01000000b804000000cd80c32f746d702f66696c65656467650000e8030000d0070000303132333435363738396162' +
+    '6364656630303030303030300a');
+  let got;
+  try {
+    let out = '', zeros = 0;
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc, { onOutput: (fd, b) => { if (b.length > 100) zeros += b.length; else out += new TextDecoder().decode(b); } });
+    lx.mkdir('/tmp'); lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/FILEEDGE']);
+    for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
+    got = out.trim().split(/\n+/).join(' ') + ' ' + zeros;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: access times, the empty path, lseek on a socket and a large write, as Docker i386', got,
+    '000003e8 000007d0 00000001 fffffffe fffffffe fffffffe ffffffe3 00030d40 200000'); })();
 // tools/linux/epoll.asm: eventfd and epoll as Docker i386 answers them -- nothing ready, then ready once the
 // eventfd is written (its mask and 64-bit data back), the count read, EEXIST, EAGAIN on a non-blocking one,
 // EPOLLONESHOT reporting once, DEL then ENOENT, a semaphore eventfd. Unanswered, Node's libuv took ENOSYS
@@ -7601,6 +7628,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = paint(1) + paint(0);
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a full-screen Direct3D 9 device shows its window', got, '01');
+  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), r = x.win.heapAlloc(16), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
+    const h = u('CreateWindowExA')(8, 0, 0, 0x80000000, 0, 0, 0, 0, 0, 0); u('ShowWindow')(h, 5); x.write(pp, new Uint8Array(56)); x.w32(pp, 800); x.w32(pp + 4, 600); x.w32(pp + 8, 22);
+    d9('IDirect3D9::CreateDevice')(d9('Direct3DCreate9')(32), 0, 1, h, 0x40, pp, out); u('GetClientRect')(h, r); got = [x.r32(r + 8), x.r32(r + 12)].join('x');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: ...and gives it the mode\'s size, a window made 0x0 (fr-019)', got, '800x600');
   // The program's own exports, there once it is unpacked (a UPX-packed exe): GetProcAddress reads them again on a miss.
   try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
     const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc), exe = new Uint8Array(1024), v = new DataView(exe.buffer);   // a header alone, its export directory at 1100h, zeros yet

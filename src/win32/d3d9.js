@@ -565,7 +565,7 @@ export function d3d9Apis(st) {
       o(p).devPtr = p;
       o(self).ref++;
       x.abi.wr(ppDev, p);
-      return windowed ? S_OK : st.takeScreen(x, st.glWindow, () => S_OK, 28);
+      return windowed ? S_OK : st.takeScreen(x, st.glWindow, w, hh, () => S_OK, 28);
     },
   };
   const D = (self) => o(self).dev;

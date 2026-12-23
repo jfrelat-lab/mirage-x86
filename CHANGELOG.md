@@ -5,9 +5,10 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-23
 
-- More Windows demos start and play: Candytron, .the .popular .demo, .the .product, Masagin -- 3D sound devices, tessellated text, volume textures, keyboards and mice read through DirectInput 8.
+- More Windows demos start and play: Candytron, Poem to a Horse, .the .popular .demo, .the .product, Masagin -- 3D sound devices, tessellated text, volume textures, keyboards and mice read through DirectInput 8.
 - NumPy, from Debian's 32-bit packages, computes on MIRAGE: the SSE2 instructions it needs are all there, and 32-bit programs can clear their floating-point exceptions.
 - Programs compiled by PRISM can run several threads.
+- Linux programs: large writes to the screen no longer stop the machine, and files keep their access time.
 - htop, from Debian's package, joins the Linux images: MIRAGE's own processes, live. /proc now describes each process, and the text console knows the function keys and what full-screen programs ask of it.
 - Linux programs: Ctrl-C or a signal reaches a program busy computing, a command started in the background runs after the shell has carried on, and running out of memory is an error the program sees instead of the machine's end.
 - Craft, Michael Fogleman's Minecraft-like, runs from its author's own Windows build.

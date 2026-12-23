@@ -1220,9 +1220,12 @@ export function windowsPart(shared) {
     return 0;
   };
   // A Direct3D device that takes the screen shows its window and makes it active, WM_PAINT due: farbrausch's candytron,
-  // which calls no ShowWindow and draws its frames on WM_PAINT, waited for one for ever.
-  st.takeScreen = (x, hwnd, result, pop) => {
-    if (hwnd !== st.hwnd || st.active || st.mainDialog || st.destroyed) return result();
+  // which calls no ShowWindow and draws its frames on WM_PAINT, waited for one for ever. The window is then the mode's size
+  // (fr-019 makes its own 0x0, taken until then for a dialog application's hidden owner).
+  st.takeScreen = (x, hwnd, w, h, result, pop) => {
+    if (hwnd !== st.hwnd || st.destroyed) return result();
+    st.w = w; st.h = h; st.modeSet = true; wm.dirty = true;
+    if (st.active) return result();
     st.shown = st.active = true; wm.dirty = true; st.invalid.add(hwnd);
     return send(x, ACTIVATE, result, pop);
   };

@@ -1394,7 +1394,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    *  last one too unless `follow` is false (lstat, unlink, readlink). The last component need not
    *  exist (open with O_CREAT); one in the middle must. Null when it cannot be resolved. */
   const resolve = (path, base = lx.cwd, follow = true, hops = 0) => {
-    if (hops > 40) return null;                                              // ELOOP
+    if (hops > 40 || !path) return null;                                     // ELOOP; the empty path names nothing (ENOENT)
     const parts = path.split('/');
     let cur = path.startsWith('/') ? '/' : base;
     for (let i = 0; i < parts.length; i++) {
@@ -2188,7 +2188,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.sigBlocked = unblockable(how === 0 ? [b[0] | m[0], b[1] | m[1]] : how === 1 ? [b[0] & ~m[0], b[1] & ~m[1]] : m);
   };
   const out = (fd, bytes) => {
-    (fd === 2 ? lx.stderr : lx.stdout).push(...bytes);
+    const to = fd === 2 ? lx.stderr : lx.stdout;
+    for (let i = 0; i < bytes.length; i++) to.push(bytes[i]);               // not push(...bytes): 128 KB of arguments is past the stack
     if (lx.onOutput) lx.onOutput(fd, bytes);
   };
   // timerfd (timerfd_create, timerfd_settime, timerfd_gettime): a timer read as a descriptor — its
@@ -2340,6 +2341,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       sharedIn(f.node, pos, pos + n);
       src = f.node.data.subarray(Math.min(pos, f.node.size), Math.min(pos + n, f.node.size));
       if (at === undefined) f.pos += src.length;
+      if (src.length && f.node.atime <= f.node.mtime) f.node.atime = lx.now();   // relatime: the first read since it was modified
     }
     wrBytes(buf, src); return src.length;
   };
@@ -2413,6 +2415,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     d.setUint32(56, Math.ceil(size / 512), true);
     const m = node.mtime || lx.epoch, t = Math.floor(m), ns = Math.min(999999999, Math.round((m - t) * 1e9));   // and its nanoseconds, as Linux keeps them
     for (const k of [64, 72, 80]) { d.setUint32(k, t, true); d.setUint32(k + 4, ns, true); }
+    if (node.atime !== undefined) { const a = Math.floor(node.atime); d.setUint32(64, a, true); d.setUint32(68, Math.min(999999999, Math.round((node.atime - a) * 1e9)), true); }
     d.setUint32(88, inoOf(p), true);
   };
   // struct stat (i386, 64 bytes): the 32-bit form libc 4 and 5 ask for with stat/lstat/fstat 106-108.
@@ -2427,16 +2430,18 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     wrBytes(buf, b); return 0;
   };
   const oldStat = (p, buf) => { const n = p && getNode(p); return n ? putOldStat(buf, n, p) : -E.ENOENT; };
-  // A file's modification time from [seconds, nanoseconds] (null: now; UTIME_NOW 0x3fffffff, UTIME_OMIT
+  // A file's access and modification times from [seconds, nanoseconds] twice (null: now; UTIME_NOW 0x3fffffff, UTIME_OMIT
   // 0x3ffffffe), the file by path from dirfd (AT_SYMLINK_NOFOLLOW 0x100), or dirfd's own when path is null.
   const utimeAt = (dirfd, path, flags, t) => {
     let n;
     if (!path) { const f = fdOf(dirfd); n = f && f.node; }
     else { const p = resolve(rdStr(path), atBase(dirfd), !(flags & 0x100)); n = p && getNode(p); }
     if (!n) return -E.ENOENT;
-    if (t && t[1] === 0x3ffffffe) return 0;
+    if (t && t[1] === 0x3ffffffe && t[3] === 0x3ffffffe) return 0;
     if (path) tell(resolve(rdStr(path), atBase(dirfd), !(flags & 0x100)), IN.ATTRIB, !!n.dir);
-    n.mtime = !t || t[1] === 0x3fffffff ? lx.now() : t[0] + t[1] / 1e9;
+    const now = lx.now(), one = (sec, ns, was) => (ns === 0x3fffffff ? now : ns === 0x3ffffffe ? was : sec + ns / 1e9);
+    const m = n.mtime;
+    n.mtime = t ? one(t[2], t[3], m) : now; n.atime = t ? one(t[0], t[1], n.atime ?? m) : now;
     return 0;
   };
   const statPath = (base, path, buf, follow = true) => {
@@ -2921,7 +2926,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   const seek = (fd, off, whence) => {
     const f = fdOf(fd);
-    if (f.pipe !== undefined || f.pp) return -E.ESPIPE;
+    if (f.pipe !== undefined || f.pp || !f.node) return -E.ESPIPE;          // a pipe, a socket, an epoll set
     if (f.node.dev && f.node.dev !== 'fb') return 0;
     const size = f.node.dev === 'fb' ? fbLen() : f.node.size;
     const base = whence === 0 ? 0 : whence === 1 ? (f.pos || 0) : whence === 2 ? size : NaN;
@@ -3543,14 +3548,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     439: (dirfd, path, how) => accessOf(resolve(rdStr(path), atBase(dirfd)), how),   // faccessat2
     // chmod, fchmod, fchmodat: the mode is kept (stat reports it; a.out and ELF run whatever it says).
     15: (path, mode) => { const p = resolve(rdStr(path)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; tell(p, IN.ATTRIB, !!n.dir); return 0; },
-    // A file's times (touch): utimensat and its 64-bit form, utimes, futimesat, utime. The modification time
-    // is kept (the access time is not: none is); a null times pointer, or UTIME_NOW, is now; UTIME_OMIT
-    // leaves it. musl's touch calls utimensat first, and stopped at ENOSYS without creating the file.
-    320: (dirfd, path, ts, flags) => utimeAt(dirfd, path, flags, ts ? [rd32(ts + 8), rd32(ts + 12)] : null),   // utimensat
-    412: (dirfd, path, ts, flags) => utimeAt(dirfd, path, flags, ts ? [rd32(ts + 16) + rd32(ts + 20) * 4294967296, rd32(ts + 24)] : null),   // utimensat_time64
-    271: (path, tv) => utimeAt(-100, path, 0, tv ? [rd32(tv + 8), rd32(tv + 12) * 1000] : null),   // utimes
-    299: (dirfd, path, tv) => utimeAt(dirfd, path, 0, tv ? [rd32(tv + 8), rd32(tv + 12) * 1000] : null),   // futimesat
-    30: (path, buf) => utimeAt(-100, path, 0, buf ? [rd32(buf + 4), 0] : null),   // utime
+    // A file's times (touch): utimensat and its 64-bit form, utimes, futimesat, utime. Both are kept
+    // (the access time is the modification time's until then); a null times pointer, or UTIME_NOW, is now; UTIME_OMIT
+    // leaves one. musl's touch calls utimensat first, and stopped at ENOSYS without creating the file.
+    320: (dirfd, path, ts, flags) => utimeAt(dirfd, path, flags, ts ? [rd32(ts), rd32(ts + 4), rd32(ts + 8), rd32(ts + 12)] : null),   // utimensat
+    412: (dirfd, path, ts, flags) => utimeAt(dirfd, path, flags, ts ? [(rd32(ts) >>> 0) + rd32(ts + 4) * 4294967296, rd32(ts + 8), (rd32(ts + 16) >>> 0) + rd32(ts + 20) * 4294967296, rd32(ts + 24)] : null),   // utimensat_time64
+    271: (path, tv) => utimeAt(-100, path, 0, tv ? [rd32(tv), rd32(tv + 4) * 1000, rd32(tv + 8), rd32(tv + 12) * 1000] : null),   // utimes
+    299: (dirfd, path, tv) => utimeAt(dirfd, path, 0, tv ? [rd32(tv), rd32(tv + 4) * 1000, rd32(tv + 8), rd32(tv + 12) * 1000] : null),   // futimesat
+    30: (path, buf) => utimeAt(-100, path, 0, buf ? [rd32(buf), 0, rd32(buf + 4), 0] : null),   // utime
     94: (fd, mode) => { const f = fdOf(fd); if (f.node) f.node.mode = mode & 0o7777; return 0; },
     306: (dirfd, path, mode) => { const p = resolve(rdStr(path), atBase(dirfd)), n = p && getNode(p); if (!n) return -E.ENOENT; n.mode = mode & 0o7777; tell(p, IN.ATTRIB, !!n.dir); return 0; },
     82: (args) => select(rd32(args), rd32(args + 4), rd32(args + 8), rd32(args + 12), rd32(args + 16)),   // select (old: its arguments in a struct)
