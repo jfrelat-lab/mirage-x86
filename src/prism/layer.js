@@ -30,8 +30,9 @@ export async function prismCompile(l, source) {
   if (!/\.c$/.test(l.prism)) throw new Error(`oasis: ${l.prism} is a PRISM target, compiled in Node (tools/oasis.mjs) and published at deploy; this site has no build of it`);
   const [C, E, H] = await Promise.all([import('../../vendor/prism/src/compile.js'), import('../../vendor/prism/src/env/registry.js'), import('../../vendor/prism/src/hle.js')]);
   const env = ['kernel', ...(l.env || []).filter((n) => n !== 'kernel')];
+  // A threaded program is compiled for shared memory, as PRISM's targets are: else a static variable is each thread's own.
   const program = C.compileProgram([{ file: l.prism.split('/').pop(), source: new TextDecoder().decode(source) }],
-    { resolve: C.builtinHeaderResolver(E.envHeaders(env)), memory: 16 << 20, extraBuiltins: E.envBuiltins(env), defines: {} });
+    { resolve: C.builtinHeaderResolver(E.envHeaders(env)), memory: 16 << 20, extraBuiltins: E.envBuiltins(env), defines: {}, shared: env.includes('pthread') });
   if (program.undefined.length) throw new Error(`oasis: ${l.prism}: unresolved ${program.undefined.map((u) => u.name).join(' ')}`);
   return H.writeHle(C.snapshotProgram(program), { name: prismName(l), env, prism: PRISM_REVISION, commit: PRISM_COMMIT });
 }

@@ -66,8 +66,13 @@ export function startNode(init) {
   const message = (m) => {
     if (m && m.mirageDisplay && init.onDisplay) init.onDisplay(display = m.mirageDisplay);
     else if (m && m.mirageBitmap) { if (display && display.bitmap) display.bitmap.close(); if (display) { display.bitmap = m.mirageBitmap; display.bitmaps = (display.bitmaps || 0) + 1; } else m.mirageBitmap.close(); }
-    else offer(m);
+    else if (m && m.mirageStart && prism && !ended) {                      // a PRISM program's POSIX thread (src/prism/worker.js)
+      const t = new Worker(new URL('../prism/thread.js', import.meta.url), { type: 'module', name: 'mirage-prism-thread' });
+      t.onerror = (e) => { e.preventDefault(); onError(e); };
+      t.postMessage(m.mirageStart); posix.push(t);
+    } else offer(m);
   };
+  const posix = [];
   const url = prism ? new URL('../prism/worker.js', import.meta.url) : new URL('./worker.js', import.meta.url);
   let worker = null, failed;
   const failure = new Promise((res) => { failed = res; });
@@ -97,5 +102,5 @@ export function startNode(init) {
   // The worker cannot fetch (its CSP): the fonts are found here, and go with the program.
   if (init.win32) init.win32().then((w) => { data.win32 = w; launch(null); }, onError);
   else if (token) take(token, launch); else launch(null);
-  return { ctrl, buf, failure, end: () => { ended = true; try { if (worker) worker.terminate(); } catch { /* gone */ } } };
+  return { ctrl, buf, failure, end: () => { ended = true; for (const w of [worker, ...posix]) try { if (w) w.terminate(); } catch { /* gone */ } } };
 }

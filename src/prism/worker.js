@@ -3,7 +3,8 @@
 // other side, src/linux.js's loadNode the handler). The bridge below is PRISM's kernel interface, frozen in
 // its docs/ARCHITECTURE.md ("Being a process"): base, size, buf, sys, exit, argv, envp. The program's
 // memory, heap and threads stay inside PRISM; the kernel sees only the call window.
-import { runBundle } from '../../vendor/prism/src/hle.js';
+import { runBundle, readHle, runProcess } from '../../vendor/prism/src/hle.js';
+import { loadSnapshot, threadImage } from '../../vendor/prism/src/compile.js';
 import { PRISM_REVISION } from './revision.js';
 import { controlViews, SLOT } from '../../vendor/prism/src/env/webhost.js';
 import { confine } from '../node/confine.js';
@@ -12,6 +13,20 @@ const ST = 0, REQ = 1, DONE = 2, FAIL = 3;
 const inNode = typeof globalThis.process === 'object' && !!globalThis.process.versions?.node && typeof globalThis.WorkerGlobalScope === 'undefined';
 // argv and the environment come as the kernel's byte strings; PRISM's C library takes them as UTF-8.
 const utf8 = (s) => { if (!/[\x80-\xff]/.test(s) || /[^\x00-\xff]/.test(s)) return s; try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(s, (c) => c.charCodeAt(0))); } catch { return s; } };
+
+// A program with POSIX threads (its header's env names "pthread"): each is a worker of its own over the program's memory,
+// one running at a time, scheduled by PRISM (its src/runtime/threads.js), which asks the host to start them. runBundle
+// takes no such host, so its steps are made here: the memory shared, and the hook set before the environments install.
+// In Node this worker starts them; in a page, where a blocked worker cannot start one, the page does (src/node/host.js).
+function runThreaded(read, kernel) {
+  const { header, snapshot } = read;
+  if (header.prism !== PRISM_REVISION) throw new Error(`PRISM executable '${header.name}' was emitted by PRISM ${header.prism.slice(0, 12)}, and this runtime is ${PRISM_REVISION.slice(0, 12)}`);
+  const program = loadSnapshot(snapshot, { shared: true });
+  let image = null;                                                        // made at the first thread: most runs have none
+  program.M.threadHost = { get image() { return image ??= threadImage(program); }, spawn: startThread };
+  runProcess(program, header.env, kernel, null, header.envOptions ?? null, header.asm ?? null);
+}
+let startThread = null;
 
 // A program with Windows' windows (init.win32: { fonts, desk }) has MIRAGE's user32, gdi32 and the common controls
 // (src/win32) here, beside its memory, as they call its window procedures; loaded only then, and before confine().
@@ -49,7 +64,11 @@ function start(init, win32) {
       const { ctrl } = controlViews(control); ctrl[SLOT.SPEED] = 100; ctrl[SLOT.MOUSE_HAS] = 1;
       post({ mirageDisplay: { control, memory } }); },
     ...(inNode ? {} : { onBitmap: (b) => post({ mirageBitmap: b }, [b]) }) } : undefined;
-  try { runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display }); }
+  try {
+    const read = display ? null : readHle(init.bytes);
+    if (read && read.header.env.includes('pthread')) runThreaded(read, kernel);
+    else runBundle(init.bytes, { kernel, expectPrism: PRISM_REVISION, display });
+  }
   catch (e) {
     const msg = new TextEncoder().encode(`${init.exe}: PRISM's runtime failed: ${e && (e.message || e)}\n`).subarray(0, init.size);
     buf.set(msg); ctrl[9] = msg.length; store(ctrl, ST, FAIL); notify(ctrl, ST);
@@ -60,11 +79,13 @@ function start(init, win32) {
 // Worker's global, where the program's code could reach it.
 let post = null;
 if (inNode) {
-  const { workerData, parentPort } = await import('node:worker_threads');
+  const { workerData, parentPort, Worker: NodeWorker } = await import('node:worker_threads');
   post = (m) => parentPort.postMessage(m);
+  startThread = (thread) => { const w = new NodeWorker(new URL('./thread.js', import.meta.url), { workerData: thread }); w.unref(); w.on('error', () => {}); return w; };
   start(workerData, await windows(workerData));
 } else {
   const send = self.postMessage.bind(self);
   post = (m, transfer = []) => send(m, transfer);
+  startThread = (thread) => { post({ mirageStart: thread }); return null; };   // the page's worker, ended with this one
   self.onmessage = async (ev) => { self.onmessage = null; const win32 = await windows(ev.data); confine(self); start(ev.data, win32); };   // nothing outside the machine (src/node/confine.js)
 }

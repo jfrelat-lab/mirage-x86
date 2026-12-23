@@ -9883,6 +9883,47 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 160); }
   eq('prism: an OpenGL frame in a page, an ImageBitmap drawn once and closed', got, 'shown true | close 1 | draw 2 640x480 | close 2 | 3 frames | close 3');
 })();
+// A later layer wins at a path, a file over a link as a link over a file (linux/python:prism lays its python3 over the
+// link of oasis/python:3.15, which started the WebAssembly build in its place); src/oasis-layers.js does so in a page.
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), o = await import('./oasis.mjs');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'oasis-order-')), f = path.join(tmp, 'f'), m = path.join(tmp, 'm.json'); fsm.writeFileSync(f, 'x');
+    fsm.writeFileSync(m, JSON.stringify({ oasis: 1, world: 'linux', layers: [{ links: { '/a': '/z' } }, { file: f, to: '/b' }, { file: f, to: '/a' }, { links: { '/b': '/z' } }] }));
+    const r = await o.linuxRoot(o.findImage(m)); fsm.rmSync(tmp, { recursive: true, force: true });
+    got = `${[...r.files.keys()]} | ${[...r.links.keys()]}`;
+  } catch (e) { got = e.message.slice(0, 160); }
+  eq('oasis: a file laid over a link, and a link over a file: the later layer\'s', got, '/a | /b');
+})();
+// POSIX threads in a PRISM process: each a worker over the program's memory, which its own worker starts in Node
+// (src/prism/worker.js; pthread_create said EAGAIN before). In a page, where a blocked worker cannot, the page starts it at
+// its request (src/node/host.js), and ends it with the program.
+await (async () => { let got;
+  try { const fsm = await import('fs'), os = await import('os'), path = await import('path'), { spawnSync } = await import('child_process');
+    const tmp = fsm.mkdtempSync(path.join(os.tmpdir(), 'prism-threads-')), root = path.join(path.dirname((await import('url')).fileURLToPath(import.meta.url)), '..');
+    fsm.writeFileSync(path.join(tmp, 't.c'), `#include <pthread.h>
+#include <stdio.h>
+static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t c = PTHREAD_COND_INITIALIZER; static int n, go;
+static void *f(void *p) { int i; pthread_mutex_lock(&m); while (!go) pthread_cond_wait(&c, &m); for (i = 0; i < 100; i++) n += (int)(long)p; pthread_mutex_unlock(&m); return p; }
+int main(void) { pthread_t t[3]; void *r; int i, e = 0, sum = 0; for (i = 0; i < 3; i++) e |= pthread_create(&t[i], 0, f, (void *)(long)(i + 1));
+  if (e) { printf("pthread_create %d\\n", e); return 1; } pthread_mutex_lock(&m); go = 1; pthread_cond_broadcast(&c); pthread_mutex_unlock(&m);
+  for (i = 0; i < 3; i++) { pthread_join(t[i], &r); sum += (int)(long)r; } printf("%d %d\\n", n, sum); return 0; }
+`);
+    fsm.writeFileSync(path.join(tmp, 'm.json'), JSON.stringify({ oasis: 1, world: 'linux', title: 't', machine: { cpu: 'pentium4', mem: 32 }, layers: [{ prism: path.join(tmp, 't.c'), env: ['pthread'], to: '/t' }], entry: { run: '/t' } }));
+    const r = spawnSync(process.execPath, [path.join(root, 'tools/oasis.mjs'), 'run', path.join(tmp, 'm.json'), '--terminal'], { encoding: 'utf8', timeout: 120000, env: { ...process.env, OASIS_CACHE: tmp } });
+    fsm.rmSync(tmp, { recursive: true, force: true });
+    got = `${r.status} ${(r.stdout || r.stderr).trim().slice(0, 100)}`;
+  } catch (e) { got = e.message.slice(0, 160); }
+  eq('prism: POSIX threads in a process -- created, a condition waited for, joined', got, '0 600 6');
+})();
+await (async () => { let got;
+  try { const { startNode } = await import('../src/node/host.js'), log = [], G = globalThis, keep = [G.Worker, G.window], made = [];
+    G.window = G; G.Worker = class { constructor(u) { this.u = String(u).split('/').pop(); made.push(this); } postMessage(m) { log.push(`${this.u} ${m.tid ?? 'program'}`); } terminate() { log.push(`end ${this.u}`); } };
+    try { const w = startNode({ kind: 'prism', argv: ['x'], envp: [], exe: 'x', base: 0, size: 64, bytes: new Uint8Array(1) }); made[0].onmessage({ data: { mirageStart: { tid: 2 } } }); w.end(); }
+    finally { G.Worker = keep[0]; if (keep[1] === undefined) delete G.window; else G.window = keep[1]; }
+    got = log.join(' | ');
+  } catch (e) { got = e.message.slice(0, 160); }
+  eq('prism: a page starts a thread\'s worker when the program asks, and ends it with the program', got, 'worker.js program | thread.js 2 | end worker.js | end thread.js');
+})();
 // A layer with `"build": true` is a Dockerfile's build stage: the prism layer above compiles from what it lays, in Node,
 // the image does not hold it (its Node tree, a page's), a page does not fetch it, and no key changes with the mark.
 await (async () => { let got;

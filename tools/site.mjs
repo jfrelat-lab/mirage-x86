@@ -114,6 +114,8 @@ async function build() {
     Content-Security-Policy: ${NODE_WORKER_CSP}
   /src/prism/worker.js
     Content-Security-Policy: ${NODE_WORKER_CSP}
+  /src/prism/thread.js
+    Content-Security-Policy: ${NODE_WORKER_CSP}
   `));
   // What a search engine is given: the pages (404.html excepted), addressed under --origin.
   const origin = (arg('origin') || 'https://mirage-x86.pages.dev').replace(/\/$/, '');

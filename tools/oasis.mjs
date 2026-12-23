@@ -313,6 +313,7 @@ async function runLayer(l, root, dir) {
  *  (and the build layers) see what it lays, pulled when one of them has to be compiled. */
 async function linuxRoot(img) {
   const dirs = [], files = new Map(), links = new Map(), mkdirs = new Set();
+  const lay = (to, host) => { links.delete(to); files.set(to, host); }, link = (p, t) => { files.delete(p); links.set(p, t); };   // the later wins
   let chain = '';
   for (const [i, l] of (img.layers || []).entries()) {
     if (l.build) continue;
@@ -329,13 +330,13 @@ async function linuxRoot(img) {
         if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, gunzipSync(readFileSync(host))); }
         host = out;
       }
-      files.set(l.to, host);
-    } else if (l.links) for (const [p, t] of Object.entries(l.links)) links.set(p, t);
+      lay(l.to, host);
+    } else if (l.links) for (const [p, t] of Object.entries(l.links)) link(p, t);
     else if (l.mkdir) for (const p of [].concat(l.mkdir)) mkdirs.add(p);
     else if (l.hle) {                                                              // a command MIRAGE makes in JavaScript (src/node: node)
       const out = join(cacheDir(l), l.hle);
       if (!existsSync(out)) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `\0hle ${l.hle}\n`); chmodSync(out, 0o755); }
-      files.set(l.to, out);
+      lay(l.to, out);
     } else if (l.prism) {
       const built = await prismBuild(l, () => {
         const below = img.layers.slice(0, i);
@@ -344,7 +345,7 @@ async function linuxRoot(img) {
       // `"dos": true`: the program in PRISM's DOS .EXE (src/prism/layer.js prismPlaced), made beside the bundle (<name>.dos)
       let laid = built;
       if (l.dos) { laid = built + '.dos'; if (!existsSync(laid) || statSync(laid).mtimeMs < statSync(built).mtimeMs) writeFileSync(laid, await prismPlaced(l, readFileSync(built))); }
-      files.set(l.to, laid);
+      lay(l.to, laid);
     }
   }
   return { dirs, files, links, mkdirs };
@@ -495,7 +496,7 @@ function serve(img, host, port = 0) {
     const srv = createServer(async (req, res) => {
       const u = new URL(req.url, 'http://x');
       // Cross-origin isolated as the site is (tools/site.mjs _headers): an HLE node needs SharedArrayBuffer.
-      const send = (code, body, type = 'application/octet-stream') => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', ...(u.pathname === '/src/node/worker.js' || u.pathname === '/src/prism/worker.js' ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self' 'unsafe-eval'" } : {}) }); res.end(body); };
+      const send = (code, body, type = 'application/octet-stream') => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', ...(u.pathname === '/src/node/worker.js' || u.pathname === '/src/prism/worker.js' || u.pathname === '/src/prism/thread.js' ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self' 'unsafe-eval'" } : {}) }); res.end(body); };
       if (STATIC_ONLY && (u.pathname.startsWith('/oasis-fs/') || u.pathname === '/oasis-image.json' || u.pathname === '/oasis-images.json')) return send(404, 'a static host');
       // A prism layer's program, under the key a page looks for (src/oasis-layers.js), as the site publishes it
       // (tools/site.mjs): here the one built in the cache, when it was (`oasis run`, `oasis build`).
