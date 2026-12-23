@@ -49,6 +49,9 @@ export const CPUID1_EDX = 0x07888111;
  */
 export { CPUID1_ECX } from '../cpuid.js';
 
+// How much of other processes' code is kept (sharedPage): programs with other bytes in one page, and pages in all.
+const VARIANTS = 8, SHARED = 4096;
+
 export class CPU64 {
   /**
    * `opts.x87`: 'exact' (the default: 80-bit extended precision in soft-float, x87.js) or 'double'
@@ -75,6 +78,8 @@ export class CPU64 {
     this.onSyscall = null;               // (cpu) => void; SYSCALL is #UD without it
     this.cache = new Map();              // decoded ops by address
     this.useCache = true;
+    this.share = opts.share ?? null;     // the machine's: code decoded by one process, for the next ones (sharedPage)
+    this.mine = new Map();               // page -> its record in `share`; null once a store has changed the page
     // Self-modifying code: the pages holding decoded instructions, and the range they span, so a
     // store outside it costs two comparisons; a store inside a decoded page drops that page's ops.
     this.codeGen = 0;                    // counts the times decoded ops were dropped (rec.js slow)
@@ -210,7 +215,40 @@ export class CPU64 {
    *  address space never changes and `epoch` stays 0. */
   lowOk(p) { return true; }
 
-  flushCode() { this.codeGen++; this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; if (this.rec) this.rec.reset(); }
+  /**
+   * What the machine's processes decoded in page p while it held the bytes it holds now: { w, ops, lists }, w the
+   * bytes, ops by address, lists the whole cold blocks (rec.js adopt). Null when the page is not to be shared. A shell
+   * starts the same few programs over and over, each in an address space of its own: a quarter of their time went to
+   * decoding. The page is held from here on: `mine` must hear of stores.
+   */
+  sharedPage(p) {
+    let s = this.mine.get(p);
+    if (s !== undefined) return s;
+    const w = this.mem.i32; let o;
+    try { o = this.mem.p(p * 4096, false) >> 2; } catch { return null; }        // the fetch will fault, at its own address
+    let l = this.share.get(p);
+    if (l === undefined) this.share.set(p, l = []);
+    s = l.find((x) => { const y = x.w; for (let i = 0; i < 1024; i++) if (y[i] !== w[o + i]) return false; return true; });
+    if (s === undefined) {
+      if ((this.share.kept = (this.share.kept ?? 0) + 1) > SHARED) { this.share.clear(); this.share.kept = 1; this.share.set(p, l = []); }
+      s = { w: w.slice(o, o + 1024), ops: new Map(), lists: new Map() };
+      l.unshift(s); if (l.length > VARIANTS) l.pop();
+    }
+    this.mine.set(p, s); this.hold(p);
+    return s;
+  }
+
+  /** Page p holds code: a store there is to be seen. Gives the list of what was decoded in it. */
+  hold(p) {
+    let list = this.codePages.get(p);
+    if (list !== undefined) return list;
+    this.codePages.set(p, list = []); if (this.mem.code === this.codePages) this.mem.noWrite(p);
+    if (p * 4096 < this.codeLo) this.codeLo = p * 4096;
+    if ((p + 1) * 4096 > this.codeHi) this.codeHi = (p + 1) * 4096;
+    return list;
+  }
+
+  flushCode() { this.mine.clear(); this.codeGen++; this.cache.clear(); this.codePages.clear(); this.codeLo = Infinity; this.codeHi = -Infinity; if (this.rec) this.rec.reset(); }
 
   /** A store of n bytes at a hit the decoded range: drop the ops of the page(s) it touches. */
   smc(a, n) {
@@ -220,6 +258,7 @@ export class CPU64 {
       if (list === undefined) continue;
       for (let i = 0; i < list.length; i++) this.cache.delete(list[i]);
       this.codePages.delete(p); this.codeGen++;
+      if (this.share !== null) this.mine.set(p, null);
     }
   }
 
@@ -227,16 +266,13 @@ export class CPU64 {
     if (!this.useCache) return decode(this.mem, a);
     let op = this.cache.get(a);
     if (op === undefined) {
-      op = decode(this.mem, a);
+      // Shared if the longest instruction there would end in its page.
+      const p0 = Math.floor(a / 4096), s = this.share !== null && a - p0 * 4096 <= 4081 ? this.sharedPage(p0) : null;
+      if (s !== null) op = s.ops.get(a);
+      if (op === undefined) { op = decode(this.mem, a); if (s !== null) s.ops.set(a, op); }
       this.cache.set(a, op);
-      const p0 = Math.floor(a / 4096), p1 = Math.floor((a + op.len - 1) / 4096);
-      for (let p = p0; p <= p1; p++) {
-        let list = this.codePages.get(p);
-        if (list === undefined) { list = []; this.codePages.set(p, list); if (this.mem.code === this.codePages) this.mem.noWrite(p); }
-        list.push(a);
-      }
-      if (p0 * 4096 < this.codeLo) this.codeLo = p0 * 4096;
-      if ((p1 + 1) * 4096 > this.codeHi) this.codeHi = (p1 + 1) * 4096;
+      const p1 = Math.floor((a + op.len - 1) / 4096);
+      for (let p = p0; p <= p1; p++) this.hold(p).push(a);
     }
     return op;
   }

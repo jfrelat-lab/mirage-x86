@@ -149,7 +149,12 @@ export function installLinux64(lx, machine, opts = {}) {
   // Each CPU64 goes by a token, a plain object its processes and threads share: a kept machine (src/snapshot.js)
   // holds data only, and one taken back makes the CPU64s of its waiting threads again (k.adopt: the running one's).
   const cpus = new WeakMap();
-  const newCpu = () => { const c = new CPU64(mem, { x87: opts.x87, engine: opts.engine, hot: opts.hot, region: opts.region, code: opts.code, vendor: VENDOR }); c.onSyscall = syscall; return c; };
+  // Code decoded by one process, for those that start after it (cpu.js sharedPage): from the second on, so
+  // that a program alone keeps nothing twice. MIRAGE_NOSHARE=1 turns it off.
+  const NOSHARE = typeof process !== 'undefined' && process.env && process.env.MIRAGE_NOSHARE === '1';
+  let share = null;
+  const sharing = () => { const s = share; if (!NOSHARE) share ??= new Map(); return s; };
+  const newCpu = () => { const c = new CPU64(mem, { share: sharing(), x87: opts.x87, engine: opts.engine, hot: opts.hot, region: opts.region, code: opts.code, vendor: VENDOR }); c.onSyscall = syscall; return c; };
   const cpuOf = (tok) => { let c = cpus.get(tok); if (!c) cpus.set(tok, c = newCpu()); return c; };
   k.adopt = () => { cpus.set(k.token, k.cpu); };
   /** A new program's CPU64 (load's here, src/macos's) runs from now on. */

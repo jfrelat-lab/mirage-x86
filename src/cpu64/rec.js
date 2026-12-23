@@ -289,6 +289,7 @@ export class Rec64 {
     for (;;) {
       if (r === undefined || r.at !== rip) r = this.heat.get(rip);
       if (r === undefined && this.heat.size >= this.heatMax) this.forget();
+      if (r === undefined && cpu.share !== null && (r = this.adopt(rip)) !== undefined) this.heat.set(rip, r);
       if (r === undefined) this.heat.set(rip, r = { at: rip, heat: 0, ops: [], whole: false, gen: cpu.codeGen, runs: 0, taken: 0, waits: 0, ep: cpu.epoch });
       else if (r.ep !== cpu.epoch) this.recheckCold(r, rip);
       if (r.gen !== cpu.codeGen) { r.ops = []; r.whole = false; r.gen = cpu.codeGen; r.runs = r.taken = 0; }
@@ -316,7 +317,7 @@ export class Rec64 {
           if (op.f === null) op.f = op.k === K.STR ? strStep : this.fast ? quick(op) : exec;
           end = ENDING[op.k] === 1;
           const to = op.f(cpu, op); rip = end ? to : op.next; k++;
-          if (end) { if (gen === cpu.codeGen && k === ops.length) r.whole = true; if (op.k === K.JCC) { r.runs++; if (rip !== op.next) r.taken++; } }
+          if (end) { if (gen === cpu.codeGen && k === ops.length) { r.whole = true; if (cpu.share !== null) this.offer(r); } if (op.k === K.JCC) { r.runs++; if (rip !== op.next) r.taken++; } }
           else if (n + k >= budget || rip === until) break;
         }
         n += k; r.heat += k;
@@ -328,6 +329,20 @@ export class Rec64 {
     }
     this.n = n; cpu.rip = rip;
     return rip;
+  }
+
+  /** The cold block at rip as another process of the machine decoded it, where the bytes are the same (cpu.js sharedPage).
+   *  Its heat is not taken over: compiled for what ten short processes ran together, ten Perls one after the other took
+   *  10 % longer. Nor are compiled blocks shared: a function V8 has made for two CPUs is no longer optimized for one
+   *  (a pipe of awk, sort and sha256sum: 6 % slower). */
+  adopt(rip) {
+    const s = this.cpu.sharedPage(Math.floor(rip / PAGE)), ops = s === null ? undefined : s.lists.get(rip);
+    return ops && { at: rip, heat: 0, ops, whole: true, gen: this.cpu.codeGen, runs: 0, taken: 0, waits: 0, ep: this.cpu.epoch };
+  }
+  /** A cold block decoded whole, for the next process, if it ends in its page. */
+  offer(r) {
+    const p = Math.floor(r.at / PAGE), s = this.cpu.mine.get(p);
+    if (s && r.ops[r.ops.length - 1].next <= (p + 1) * PAGE) s.lists.set(r.at, r.ops);
   }
 
   /** A cold block's ops from before the last CR3 load: their pages checked as a compiled block's are (recheck); a page

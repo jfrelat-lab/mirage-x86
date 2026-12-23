@@ -38,5 +38,9 @@
  "dotnet": {
   "out": "up\n18194 997 10858 335 14112.344805 BB630705B74853F48CE3B916EA83FC6CEF41AFA59B4CC8FDBBDA5EE51A911CF6\n",
   "from": "docker run mirage-bench-dotnet (linux/amd64)"
+ },
+ "procs": {
+  "out": "up\n100\n",
+  "from": "docker run alpine:latest (linux/amd64)"
  }
 }

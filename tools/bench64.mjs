@@ -6,7 +6,7 @@
 //   node tools/bench64.mjs -k python       # the cases whose name contains "python"
 //   node tools/bench64.mjs --capture       # re-record what the programs print, with `docker run` (Docker)
 //
-// What tunes the recompiler for one interpreter may slow another, so each case is another runtime: a shell, Perl,
+// What tunes the recompiler for one interpreter may slow another, so each case is another runtime: a shell, a script that starts 200 processes, Perl,
 // Python, Ruby, PHP, Node, Go, Rust, .NET, and C on macOS. Each is timed in two parts: until the program prints its first line (cold code: the
 // loader, the runtime's start) and from there on (its work, hot code). The two sides alternate, one run at a time and
 // each in a process of its own (one machine per process), so that a warming laptop slows both alike.
@@ -35,6 +35,8 @@ const CASES = [
   { n: 'shell', image: 'alpine:latest', argv: ['/bin/sh', '-c', `echo up
 i=0; while [ $i -lt 15000 ]; do i=$((i+3)); case $i in *99) j=$((j+1));; esac; done; echo $i $j
 seq 1 15000 | sort -r | awk '{ s += $1 * 1.5; n[$1 % 97]++ } END { print s, length(n) }'; seq 1 60000 | sha256sum`] },
+  { n: 'procs', image: 'alpine:latest', argv: ['/bin/sh', '-c', `echo up
+i=0; while [ $i -lt 100 ]; do i=$((i+1)); ls / > /dev/null; echo a | sed s/a/b/ > /dev/null; done; echo $i`] },
   { n: 'perl', image: 'debian:bookworm-slim', argv: ['/usr/bin/perl', '-e', `$| = 1; print "up\\n";
 my (%h, $n); for my $i (1 .. 60000) { my $w = "word" . ($i * 7919 % 5003); $h{$w} += length $w; $n++ if $w =~ /^w(or)d(\\d)\\2/; }
 my @k = sort { $h{$b} <=> $h{$a} || $a cmp $b } keys %h; my $s = join ",", @k[0 .. 5]; $s =~ s/word(\\d+)/<$1>/g; printf "%d %d %s %.6f\\n", scalar @k, $n, $s, sqrt($n);`] },

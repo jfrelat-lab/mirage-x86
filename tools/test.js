@@ -943,6 +943,33 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   both('a store further down its own block, not compiled yet', late, { 3: 0x401808 }, (a) => a.includes(' 0:1 '), 1e9);
 }
 
+// What one x86-64 process decoded is run again by the next where the bytes are the same (cpu.js sharedPage), and only there.
+{
+  const { CPU64 } = await import('../src/cpu64/cpu.js'), { LxMemory } = await import('../src/cpu64/linux64.js');
+  for (const hot of [1, 1e9]) {                                                                          // compiled, cold
+    const start = (share, a, b, regs) => {
+      const u8 = new Uint8Array(0x3000), pages = new Map([[0x400, { frame: 0x1000, write: true }], [0x401, { frame: 0x2000, write: true }]]);
+      const m = new LxMemory({ phys: (x) => (pages.has(Math.floor(x / 4096)) ? 0 : -1), pages, mapRange: () => {} }, u8); u8.set(a, 0x1000); u8.set(b, 0x2000);
+      const c = new CPU64(m, { engine: 'rec', hot, share }); m.code = c.codePages; c.rl[2] = c.rh[2] = -1;            // JMP RDX: the end
+      for (const [r, v] of Object.entries(regs)) c.rl[r] = v;
+      return c;
+    };
+    const go = (c, rip) => { c.rip = rip; try { c.run(-1, 1e4); } catch (e) { return e.message; } return [0, 1].map((r) => c.rl[r]).join(' '); };
+    const end = [0xff, 0xe2], share = new Map(), how = hot === 1 ? ' (compiled)' : ' (cold)';
+    // cmp eax,ebx; jmp 401000h, where process 1 overwrites the flags and process 2 reads them: xor ecx,ecx / setb cl
+    const cmp = [0x39, 0xd8, 0xe9, 0xf9, 0x0f, 0, 0];
+    eq('shared x86-64 code: the flags a successor in another page does not read...' + how, go(start(share, cmp, [0x31, 0xc9, ...end], { 1: 7, 3: 1 }), 0x400000), '0 0');
+    eq('...computed where another process has other code there' + how, go(start(share, cmp, [0x0f, 0x92, 0xc1, ...end], { 3: 1 }), 0x400000), '0 1');
+    // mov eax,1 / mov eax,2 at one address; mov dword [rbx],5 over it, then again
+    const one = [0xb8, 1, 0, 0, 0, ...end], put = [0xc7, 0x03, 5, 0, 0, 0, 0xff, 0xe1], regs = { 1: 0x400000, 3: 0x400001 };
+    const a = start(share, one, put, regs), b = start(share, one, put, regs), other = start(share, [0xb8, 2, 0, 0, 0, ...end], put, regs), c = start(share, one, put, regs);
+    eq('shared x86-64 code: two processes, a third with other bytes, a store into it seen by the one that made it' + how,
+      [go(a, 0x400000), go(b, 0x400000), go(other, 0x400000), go(b, 0x401000), go(b, 0x400000), go(a, 0x400000), go(c, 0x400000)].map((x) => x.split(' ')[0]).join(), '1,1,2,5,5,1,1');
+    if (hot === 1) eq('...and the instructions were shared indeed', c.cache.get(0x400000) !== undefined && c.cache.get(0x400000) === a.cache.get(0x400000), true);
+    else eq('...a cold list as a whole', c.rec.heat.get(0x400000).ops === a.rec.heat.get(0x400000).ops && c.cache.size === 0, true);
+    eq('shared x86-64 code: a page not there faults at the instruction\'s own address' + how, go(start(share, one, put, regs), 0x402010), go(start(null, one, put, regs), 0x402010));
+  }
+}
 // cpu64's x87 as a program gets it: 64 bits of significand (musl reads every decimal number through them: Ruby's 8.1
 // was 8.099999999998545 at 53), the transcendentals modelled, an instruction beside them leaving the flags alone.
 {
