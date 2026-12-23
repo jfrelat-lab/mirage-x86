@@ -3793,11 +3793,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // Numbers from 48000000h are no system call: a library made in JavaScript (src/hle) traps here with
     // its function's id, its arguments on the caller's stack. lx.hle answers as a system call does —
     // a value for EAX, BLOCK to wait.
-    const fn = n >= 0x48000000 && lx.hle ? () => lx.hle(n - 0x48000000) : n === WASM_TRAP && lx.wasm ? lx.wasm : SYS[n];
+    const hle = n >= 0x48000000 && lx.hle, fn = hle || (n === WASM_TRAP && lx.wasm ? lx.wasm : SYS[n]);
     let ret;
     if (!fn) { lx.unimplemented.set(n, (lx.unimplemented.get(n) || 0) + 1); ret = -E.ENOSYS; }
     else {
-      try { ret = fn(r[3] >>> 0, r[1] >>> 0, r[2] >>> 0, r[6] >>> 0, r[7] >>> 0, r[5] >>> 0); }
+      try { ret = hle ? lx.hle(n - 0x48000000) : fn(r[3] >>> 0, r[1] >>> 0, r[2] >>> 0, r[6] >>> 0, r[7] >>> 0, r[5] >>> 0); }
       catch (e) { if (typeof e === 'number') ret = -e; else throw e; }
     }
     // The call ended this process (exit, a signal's default) and another runs now: what follows is

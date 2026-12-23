@@ -57,20 +57,36 @@ function stubsIn(lx, m, size, code) {
  * libraries above and Win32's DLLs (src/win32), whose stubs trap the same way. Returns the context x.
  */
 export function hleDispatch(lx, mem, cpu, table, backend) {
-  const m = guestMemory(lx, mem);
+  const m = guestMemory(lx, mem), u8 = mem.u8, dv = mem.dv || new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const x = hleContext(lx, mem, cpu, table, backend, m);
   lx.hle = (id) => {
     const f = table[id];
     if (!f) return -38;                                       // ENOSYS
-    // At the INT 80h in the stub, [ESP] is the caller's return address, the arguments follow.
+    // At the INT 80h in the stub, [ESP] is the caller's return address, the arguments follow: read where they lie
+    // when they are all in one page, which they nearly always are.
+    const sig = f.sig, n = sig.length, args = new Array(n);
     let p = (cpu.reg[4] >>> 0) + 4;
-    const args = [];
-    for (const c of f.sig) {
-      args.push(c === 'f' ? m.f32(p) : c === 'd' ? m.f64(p) : c === 'i' ? m.r32(p) | 0 : m.r32(p));
-      p += SIZE[c];
+    if (n) {
+      let a = (p & 0xfff) + 8 * n <= 0x1000 ? lx.phys(p) : -1;
+      if (a >= 0) {
+        for (let i = 0; i < n; i++) {
+          const c = sig[i];
+          if (c === 'd') { args[i] = dv.getFloat64(a, true); a += 8; continue; }
+          args[i] = c === 'f' ? dv.getFloat32(a, true) : c === 'i' ? dv.getInt32(a, true) : dv.getUint32(a, true);
+          a += 4;
+        }
+      } else {
+        for (let i = 0; i < n; i++) {
+          const c = sig[i];
+          args[i] = c === 'f' ? m.f32(p) : c === 'd' ? m.f64(p) : c === 'i' ? m.r32(p) | 0 : m.r32(p);
+          p += SIZE[c];
+        }
+      }
     }
     if (backend.trace) backend.trace(f.name, args);
-    const r = f.fn(x, ...args);
+    const fn = f.fn;
+    const r = n === 0 ? fn(x) : n === 1 ? fn(x, args[0]) : n === 2 ? fn(x, args[0], args[1]) : n === 3 ? fn(x, args[0], args[1], args[2])
+      : n === 4 ? fn(x, args[0], args[1], args[2], args[3]) : fn(x, ...args);
     if (r && typeof r === 'object' && 'st0' in r) {          // a double, returned on the x87 stack
       cpu.ftop = (cpu.ftop - 1) & 7; cpu.fst[cpu.ftop] = r.st0; cpu.focc[cpu.ftop] = 1;
       if ('edx' in r) cpu.reg[2] = r.edx >>> 0;
