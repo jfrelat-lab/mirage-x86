@@ -1208,8 +1208,28 @@ export class CPU {
   // compute with BigInt. reg[0]=EAX, reg[2]=EDX.
   mul32(s)  { const p = BigInt(this.reg[0] >>> 0) * BigInt(s >>> 0); this.reg[0] = Number(BigInt.asUintN(32, p)); this.reg[2] = Number(BigInt.asUintN(32, p >> 32n)); const c = this.reg[2] !== 0; this.setMul(this.reg[0], 32, c); }
   imul32(s) { const p = BigInt(this.reg[0] | 0) * BigInt(s | 0); this.reg[0] = Number(BigInt.asUintN(32, p)); this.reg[2] = Number(BigInt.asUintN(32, p >> 32n)); const c = p < -2147483648n || p > 2147483647n; this.setMul(this.reg[0], 32, c); }
-  div32(s)  { s >>>= 0; if (!s) { this.swInt(0); return true; } const n = (BigInt(this.reg[2] >>> 0) << 32n) | BigInt(this.reg[0] >>> 0), bs = BigInt(s), q = n / bs; if (q > 0xffffffffn) { this.swInt(0); return true; } this.reg[0] = Number(q); this.reg[2] = Number(n % bs); }
-  idiv32(s) { s |= 0; if (!s) { this.swInt(0); return true; } const n = BigInt.asIntN(64, (BigInt(this.reg[2] >>> 0) << 32n) | BigInt(this.reg[0] >>> 0)), bs = BigInt(s), q = n / bs; if (q > 2147483647n || q < -2147483648n) { this.swInt(0); return true; } this.reg[0] = Number(BigInt.asUintN(32, q)); this.reg[2] = Number(BigInt.asUintN(32, n % bs)); }
+  // A dividend under 2^53 -- nearly all: EDX is 0 or EAX's sign -- is exact in a double, and so is the floor of its
+  // quotient by 32 bits; BigInt is for the rest.
+  div32(s) {
+    s >>>= 0;
+    const r = this.reg, hi = r[2], lo = r[0];
+    if (hi >= s) { this.swInt(0); return true; }                   // a divisor of 0, or a quotient over 32 bits
+    if (hi < 0x200000) { const n = hi * 4294967296 + lo, q = Math.floor(n / s); r[0] = q; r[2] = n - q * s; return; }
+    const n = (BigInt(hi) << 32n) | BigInt(lo), bs = BigInt(s);
+    r[0] = Number(n / bs); r[2] = Number(n % bs);
+  }
+  idiv32(s) {
+    s |= 0; if (!s) { this.swInt(0); return true; }
+    const r = this.reg, hi = r[2] | 0, lo = r[0];
+    if (hi >= -0x200000 && hi < 0x200000) {
+      const n = hi * 4294967296 + lo, q = Math.trunc(n / s);
+      if (q > 2147483647 || q < -2147483648) { this.swInt(0); return true; }
+      r[0] = q; r[2] = n - q * s; return;
+    }
+    const n = BigInt.asIntN(64, (BigInt(r[2]) << 32n) | BigInt(lo)), bs = BigInt(s), q = n / bs;
+    if (q > 2147483647n || q < -2147483648n) { this.swInt(0); return true; }
+    r[0] = Number(BigInt.asUintN(32, q)); r[2] = Number(BigInt.asUintN(32, n % bs));
+  }
 
   // three-operand / 0F IMUL: signed multiply, result in this._mr, sets CF/OF
   imul16x(a, b, bits) {

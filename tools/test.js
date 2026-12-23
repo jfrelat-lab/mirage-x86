@@ -11460,6 +11460,20 @@ await (async () => {
   } catch (e) { got = String(e.message || e).slice(0, 120); }
   eq('snapshot: two x86-64 processes kept, one waiting for the other', got, '1 k kp true'); })();
 
+// DIV and IDIV by 32 bits against BigInt's quotients, at the edges of what a double holds exactly.
+await (async () => {
+  const cpu = new Machine({ memSize: 1 << 20 }).cpu; let hit = 0, bad = '', k = 12345; cpu.swInt = () => { hit++; };
+  const rnd = () => (k = Math.imul(k, 1103515245) + 12345 >>> 0) ^ k >>> 9, V = [0, 1, 2, 3, 0x1fffff, 0x200000, 0x7fffffff, 0x80000000, 0xffffffff, 0xffe00000, 0xffdfffff];
+  const any = () => (rnd() & 1 ? V[(rnd() >>> 4) % V.length] : rnd() & 2 ? rnd() >>> 11 : rnd()) >>> 0;
+  for (let i = 0; i < 40000 && !bad; i++) {
+    const lo = any(), hi = any(), d = any(), signed = (i & 1) === 1, bits = signed ? BigInt.asIntN : BigInt.asUintN, n = bits(64, BigInt(hi) << 32n | BigInt(lo)), s = bits(32, BigInt(d));
+    const q = s === 0n ? null : n / s, fits = q !== null && bits(32, q) === q;
+    cpu.reg[0] = lo; cpu.reg[2] = hi; hit = 0; const r = signed ? cpu.idiv32(d) : cpu.div32(d);
+    if (fits ? hit !== 0 || r === true || BigInt(cpu.reg[0]) !== BigInt.asUintN(32, q) || BigInt(cpu.reg[2]) !== BigInt.asUintN(32, n % s) : hit !== 1 || r !== true || cpu.reg[0] !== lo || cpu.reg[2] !== hi) bad = `${signed ? 'idiv' : 'div'} ${hi}:${lo} / ${d}`;
+  }
+  eq('div32, idiv32: the quotient, the remainder and #DE, as BigInt has them', bad, '');
+})();
+
 console.log(`\nmirage recompiler: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFailures:'); for (const f of fails) console.log('  ✗ ' + f); process.exit(1); }
 else console.log('all green ✓');
