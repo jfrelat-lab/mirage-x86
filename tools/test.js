@@ -4865,6 +4865,13 @@ await (async () => { const hex = (                                         // na
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: access times, the empty path, lseek on a socket and a large write, as Docker i386', got,
     '000003e8 000007d0 00000001 fffffffe fffffffe fffffffe ffffffe3 00030d40 200000'); })();
+// Every PRISM module MIRAGE's pages load is among those the site ships (tools/site.mjs PRISM_ENTRIES): GLU's tessellator
+// was not, and a published page asked for a file that was not there.
+await (async () => { const { prismShipped } = await import('./site.mjs'), { readdirSync, readFileSync } = await import('node:fs'), { join } = await import('node:path');
+  const root = new URL('..', import.meta.url).pathname, shipped = new Set([...prismShipped()].map((f) => f.replace(/^vendor\/prism\//, ''))), missing = new Set();
+  for (const f of readdirSync(join(root, 'src'), { recursive: true })) if (f.endsWith('.js'))
+    for (const [, m] of readFileSync(join(root, 'src', f), 'utf8').matchAll(/(?:from|import\()\s*'(?:\.\.\/)+vendor\/prism\/([^']+\.js)'/g)) if (!shipped.has(m)) missing.add(m);
+  eq('site: ships every PRISM module MIRAGE\'s own modules import', [...missing].join(' '), ''); })();
 // tools/linux/epoll.asm: eventfd and epoll as Docker i386 answers them -- nothing ready, then ready once the
 // eventfd is written (its mask and 64-bit data back), the count read, EEXIST, EAGAIN on a non-blocking one,
 // EPOLLONESHOT reporting once, DEL then ENOENT, a semaphore eventfd. Unanswered, Node's libuv took ENOSYS
