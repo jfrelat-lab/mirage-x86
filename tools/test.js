@@ -8979,6 +8979,31 @@ await (async () => { let got, maps, none;
   eq('hle: an SDL 1.2 surface made with an alpha mask blends from the start', got, '1 778899 445566 | 0 112233 445566');
   eq('hle: an SDL 1.2 surface made with no masks is R-G-B with no alpha', none, 'ff0000/ff00/ff/0 ff0000/ff00/ff/0 f800/7e0/1f/0 7c00/3e0/1f/0');
   eq('hle: SDL 1.2\'s SDL_MapRGBA follows the format\'s masks', maps, '8192a3b4 b48192a3 8494'); })();
+// SDL 1.2's SDL_GetRGBA is x86 code in the library for 32-bit formats (tools/linux/getrgba.asm, called by getrgbacall.asm):
+// the same answers as the JavaScript one, which still has every other format (16 bits, 8 with a palette).
+await (async () => { let got;
+  try {
+    const { hleDispatch } = await import('../src/hle/index.js'), { makeSharedObject } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from((                                               // nasm -f bin tools/linux/getrgbacall.asm
+      '7f454c46010101000000000000000000020003000100000054800408340000000000000000000000340020000100000000000000010000' +
+      '000000000000800408008004088f000000000010000700000000100000be10000608bb070000008b3d040006088b46088d4803518d4802' +
+      '518d48015150ff7604ff36ff150000060883c41883c6104f75dcb801000000cd80').match(/../g), (h) => parseInt(h, 16)), ['/w/GETRGBA']);
+    const lib = await sdlOf(lx, mc), names = Object.keys(lib.fns), so = makeSharedObject('libT.so.1', names, 0, lib.native), dv = new DataView(so.buffer);
+    const x = hleDispatch(lx, mc.mem, mc.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+    const dyn = {}; for (let o = dv.getUint32(32 + 52 + 4, true); dv.getInt32(o, true); o += 8) dyn[dv.getInt32(o, true)] = dv.getUint32(o + 4, true);
+    const LIB = 0x08050000, T = 0x08060000, OUT = 0x08080000, id = names.indexOf('SDL_GetRGBA');
+    x.write(LIB, so); x.w32(T, LIB + dv.getUint32(dyn[6] + 16 * (id + 1) + 4, true));
+    const fmts = [[32, 0xff0000, 0xff00, 0xff, 0xff000000], [32, 0xff, 0xff00, 0xff0000, 0xff000000], [32, 0xff000000, 0xff0000, 0xff00, 0xff], [32, 0xff0000, 0xff00, 0xff, 0],
+      [24, 0xff0000, 0xff00, 0xff, 0], [16, 0xf800, 0x7e0, 0x1f, 0], [16, 0xf00, 0xf0, 0xf, 0xf000], [8, 0, 0, 0, 0]].map(([d, ...m]) => x.r32(lib.fns.SDL_CreateRGBSurface[1](x, 0, 2, 1, d, ...m) + 4));
+    const cases = fmts.flatMap((f) => [0, 0xffffffff, 0x80402010, 0x429f1879].map((p) => [p, f]));
+    x.w32(T + 4, cases.length); cases.forEach(([p, f], i) => { x.w32(T + 16 + 16 * i, p); x.w32(T + 20 + 16 * i, f); x.w32(T + 24 + 16 * i, OUT + 4 * i); });
+    let traps = 0; const hle = lx.hle; lx.hle = (n) => { if (n === id) traps++; return hle(n); };
+    for (let i = 0; i < 50 && !lx.done; i++) mc.runSlice(20000);
+    let wrong = 0; cases.forEach(([p, f], i) => { const w = OUT + 0x1000; lib.fns.SDL_GetRGBA[1](x, p, f, w, w + 1, w + 2, w + 3); if (x.r32(w) !== x.r32(OUT + 4 * i)) wrong++; });
+    got = [lx.status, `${wrong} wrong`, `${traps} traps of ${cases.length}`].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: SDL 1.2\'s SDL_GetRGBA in x86 answers as the JavaScript one, which has the other formats', got, '7 | 0 wrong | 16 traps of 32'); })();
 // SDL_LockAudio (src/hle/sdl12.js) is a lock: the program waits while the callback runs (it may make system calls,
 // which let the program run: SDL_mixer's reads the music), and no callback starts while the program holds it --
 // Frozen Bubble's Mix_LoadMUS, half done under it, was decoded by the callback: a division by zero in libvorbis.

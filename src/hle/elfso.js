@@ -26,8 +26,9 @@ export const elfHash = (name) => {
 };
 
 /** The bytes of a shared object named `soname` exporting `names`, the function `names[i]` calling
- *  HLE id `firstId + i`. */
-export function makeSharedObject(soname, names, firstId) {
+ *  HLE id `firstId + i`. `native`: x86 code (name -> bytes) for functions called too often to trap each time; it ends
+ *  with a near jump (E9, rel32) pointed here at the function's trapping stub, for the cases it leaves to JavaScript. */
+export function makeSharedObject(soname, names, firstId, native = {}) {
   const n = names.length, nsym = n + 1;
   const enc = new TextEncoder();
   // .dynstr: "\0" soname names
@@ -41,7 +42,9 @@ export function makeSharedObject(soname, names, firstId) {
   const hashOff = EH + 3 * PH, hashSize = 4 * (2 + nbucket + nsym);
   const symOff = align(hashOff + hashSize, 4), symSize = 16 * nsym;
   const strOff = symOff + symSize, strSize = strs.length;
-  const textOff = align(strOff + strSize, 16), STUB = 8, textSize = STUB * n;
+  const textOff = align(strOff + strSize, 16), STUB = 8, at = new Map();
+  let textSize = STUB * n;
+  names.forEach((s, i) => { if (Object.hasOwn(native, s)) { at.set(i, textOff + textSize); textSize = align(textSize + native[s].length, 16); } });
   const dynOff = align(textOff + textSize, 8), DYN = [[4, hashOff], [5, strOff], [6, symOff], [10, strSize], [11, 16], [14, sonameOff], [0, 0]];
   const size = dynOff + DYN.length * 8;
   const b = new Uint8Array(size), dv = new DataView(b.buffer);
@@ -67,7 +70,7 @@ export function makeSharedObject(soname, names, firstId) {
   // .dynsym: the null symbol, then one STB_GLOBAL STT_FUNC per name, defined (a section index of 1)
   for (let i = 1; i < nsym; i++) {
     const o = symOff + 16 * i;
-    w32(o, nameOff[i - 1]); w32(o + 4, textOff + STUB * (i - 1)); w32(o + 8, STUB);
+    w32(o, nameOff[i - 1]); w32(o + 4, at.get(i - 1) ?? textOff + STUB * (i - 1)); w32(o + 8, at.has(i - 1) ? native[names[i - 1]].length : STUB);
     b[o + 12] = 0x12; b[o + 13] = 0; w16(o + 14, 1);
   }
   b.set(strs, strOff);
@@ -76,6 +79,7 @@ export function makeSharedObject(soname, names, firstId) {
     const o = textOff + STUB * i;
     b[o] = 0xb8; w32(o + 1, HLE_BASE + firstId + i); b[o + 5] = 0xcd; b[o + 6] = 0x80; b[o + 7] = 0xc3;
   }
+  for (const [i, o] of at) { const c = native[names[i]], end = o + c.length; b.set(c, o); w32(end - 4, textOff + STUB * i - end); }
   DYN.forEach(([tag, val], i) => { w32(dynOff + 8 * i, tag); w32(dynOff + 8 * i + 4, val); });
   return b;
 }

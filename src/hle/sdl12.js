@@ -362,8 +362,15 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   for (const [name, sig] of Object.entries(OWN)) add(name, sig);
   const missing = sdl.hostEntries.filter((n) => !fns[n]);
   if (missing.length) throw new Error(`sdl12: no signature for ${missing}`);
-  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state };
+  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state, native: { SDL_GetRGBA: Uint8Array.from(GET_RGBA.match(/../g), (h) => parseInt(h, 16)) } };
 }
+
+// SDL_GetRGBA in x86 (tools/linux/getrgba.asm), for formats of 4 bytes with 8 bits a channel; it traps for the others.
+// Programs call it for each pixel they read: Frozen Bubble 34 million times while it loads, half its loading.
+const GET_RGBA = (
+  '538b54240c807a050475748b4206a9ffffff00756abbff000000837a1c007411c1e818755a8b5c2408235a1c8a4a0dd3eb8b44241c85c0' +
+  '740288188b5c2408235a108a4a0ad3eb8b44241085c0743088188b5c2408235a148a4a0bd3eb8b44241485c0741a88188b5c2408235a18' +
+  '8a4a0cd3eb8b44241885c0740488185bc35be900000000');
 
 /** A surface's bytes as BGRA: 8 bits through `pal` (256 x 3), 15 or 16 (by its `green` mask), 24 or 32 blue first. */
 function toBGRA(raw, w, h, pitch, n, green, pal) {

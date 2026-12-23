@@ -28,7 +28,7 @@ export function installHLE(lx, mem, cpu, libs, backend, { dir = '/usr/lib', entr
     for (const name of names) { const [sig, fn] = lib.fns[name]; table.push({ name, sig, fn, lib }); }
     // A library's own `dir` where the dynamic linker looks for it first (libX11 in /usr/X11R6/lib, which ld.so.cache names).
     const at = lib.dir || dir;
-    files.push({ path: `${at}/${lib.soname}`, bytes: makeSharedObject(lib.soname, names, first), links: (lib.links || []).map((l) => `${at}/${l}`) });
+    files.push({ path: `${at}/${lib.soname}`, bytes: makeSharedObject(lib.soname, names, first, lib.native), links: (lib.links || []).map((l) => `${at}/${l}`) });
   }
   const x = hleDispatch(lx, mem, cpu, table, backend);
   if (entries) x.entries = stubsIn(lx, x, STUB32, (id) => { const v = (HLE_BASE + id) >>> 0; return [0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3]; });

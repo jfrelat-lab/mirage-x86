@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Linux programs: Ctrl-C or a signal reaches a program busy computing, a command started in the background runs after the shell has carried on, and running out of memory is an error the program sees instead of the machine's end.
 - Craft, Michael Fogleman's Minecraft-like, runs from its author's own Windows build.
 - Programs compiled by PRISM receive signals as on Linux: handlers, masks, interrupted waits. A sleep that a signal ends says what was left of it, and 64-bit programs have their alarm and interval timers.
+- SDL 1.2 programs that read their pictures pixel by pixel load faster: Frozen Bubble.
 - 32-bit programs whose compiler keeps its floating-point results in 80 bits (GCC's) run faster, Craft by half, and very large and very small numbers no longer become 0 there.
 - A program compiled by PRISM that computes in the background lets the shell that started it go on.
 - 64-bit programs that hash or multiply large numbers (SHA-512, BLAKE2, big integers) run noticeably faster.
