@@ -1,5 +1,5 @@
 ; wasmwait.asm — a WebAssembly process that reads before anything is written. pipe, fork; the child
-; (run first) makes the pipe's read end its stdin, closes the write end and execve's /w/cat.wasm,
+; (the parent sleeps 50 ms) makes the pipe's read end its stdin, closes the write end and execve's /w/cat.wasm,
 ; which reads an empty pipe; the parent then writes "late\n", closes its end and waits. Expected:
 ; "late\n", 0. Without waiting reads (no JSPI) cat.wasm's read answered EAGAIN and it printed nothing.
 ;
@@ -39,6 +39,10 @@ _start: mov     eax, 42                         ; pipe(fds)
 parent: mov     eax, 6                          ; close(fds[0])
         mov     ebx, [fds]
         int     0x80
+        mov     eax, 162                        ; nanosleep(50 ms)
+        mov     ebx, nap
+        xor     ecx, ecx
+        int     0x80
         mov     eax, 4                          ; write(fds[1], msg, len)
         mov     ebx, [fds + 4]
         mov     ecx, msg
@@ -61,6 +65,7 @@ msglen  equ     $ - msg
 path:   db      '/w/cat.wasm', 0
 argv:   dd      path, 0
 envp:   dd      0
+nap:    dd      0, 50000000
 filesz  equ     $ - $$
 fds:    dd      0, 0
 status: dd      0

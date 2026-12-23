@@ -76,7 +76,8 @@ let prev = await sample(), profiling = false;
 console.log(' s   Minstr/s  frames  longtask%  PIT Hz  audio');
 // Items are split only where the next one starts ("<seconds>:"), so a typed text may hold commas and bars.
 const KEYS = (process.env.KEYS || '').split((process.env.KEYS || '').includes('|') ? /\|(?=\d+(?:\.\d+)?:)/ : /,(?=\d+(?:\.\d+)?:)/).filter(Boolean).map((k) => { const i = k.indexOf(':'); return { t: Number(k.slice(0, i)), key: k.slice(i + 1) }; });
-const CODES = { Enter: [13, 'Enter'], ArrowLeft: [37, 'ArrowLeft'], ArrowRight: [39, 'ArrowRight'], ArrowUp: [38, 'ArrowUp'], ArrowDown: [40, 'ArrowDown'], Space: [32, ' '], Escape: [27, 'Escape'], ControlLeft: [17, 'Control'] };
+const CODES = { Enter: [13, 'Enter'], ArrowLeft: [37, 'ArrowLeft'], ArrowRight: [39, 'ArrowRight'], ArrowUp: [38, 'ArrowUp'], ArrowDown: [40, 'ArrowDown'], Space: [32, ' '], Escape: [27, 'Escape'], ControlLeft: [17, 'Control'],
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, [112 + i, `F${i + 1}`]])) };
 const press = async (key) => { const [vk, k] = CODES[key] || [key.toUpperCase().charCodeAt(0), key];
   // Held ~100 ms, as a hand does: a game that polls a key-state table once a frame (C-Dogs) never
   // sees a press whose release came in the same frame.

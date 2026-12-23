@@ -137,14 +137,16 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     sh.node.maps.delete(sh.i); if (!sh.node.maps.size) delete sh.node.maps;
     freeFrame(sh.frame);
   };
+  const ramTop = () => (machine.vbeFbBase && machine.vbeFbBase < mem.size ? machine.vbeFbBase : mem.size);
+  // Whether `bytes` more can be had, page tables and a little for the kernel besides: brk, mmap and fork answer ENOMEM.
+  const hasRoom = (bytes) => bytes + (bytes >>> 10) + 0x10000 <= freeFrames.length * PAGE + ramTop() - lx.nextFrame;
   const allocFrame = () => {
     let f = freeFrames.pop();
     if (f !== undefined) return f;
     f = lx.nextFrame; lx.nextFrame += PAGE;
     // Not into the card's framebuffer: on a 64 MiB machine it is the last 4 MiB (src/bios.js), and a
     // process page there would be drawn on the screen — and overwritten by /dev/fb0.
-    const top = machine.vbeFbBase && machine.vbeFbBase < mem.size ? machine.vbeFbBase : mem.size;
-    if (lx.nextFrame > top) throw new Error('mirage-linux: out of physical memory');
+    if (lx.nextFrame > ramTop()) throw new Error('mirage-linux: out of physical memory');
     mem.u8.fill(0, f, f + PAGE);
     return f;
   };
@@ -733,6 +735,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
 
   lx.load = (elf, argv = ['a.out'], envp = []) => {
+    lx.args = argv;
     lx.wasm = null;
     if (isWasm(elf)) return loadWasm(elf, argv, envp);
     if (hleKind(elf)) return loadNode(argv, envp, elf);
@@ -852,8 +855,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // each saved whole — registers, x87 and SSE state, pages, descriptors, directory, its children's
   // exit codes. A switch happens on a system-call boundary only, where the state is whole: when a
   // call blocks (the process tries it again on its next turn), when a call returns after the
-  // quantum is spent, and at nanosleep. fork() puts the parent in the queue and runs the child first,
-  // as before. A process that exits leaves its code with its parent; when every process is blocked
+  // quantum is spent, and at nanosleep. fork() makes the child the running one and puts the parent in the
+  // queue; the call done, the parent runs on (runParent), as Linux has it. A process that exits leaves its code with its parent; when every process is blocked
   // the machine waits for input, as one blocked process did. DOOM's sndserver reads a pipe that DOOM
   // writes, both running; until this one process ran at a time, a pipeline's left side to its end
   // before its right side started.
@@ -888,7 +891,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     for (const q of lx.procs) if (q.vm === lx.vm) Object.assign(q, { brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps });
     return snap();
   };
+  lx.args = []; lx.idle = 0; lx.ran = 0; lx.ranAt = 0; lx.born = 0;
+  const ranNow = () => lx.ran + cpu.cycles - lx.ranAt;
+  const newborn = () => { lx.ran = 0; lx.ranAt = cpu.cycles; lx.born = lx.mono(); };
   const snap = () => ({
+    args: lx.args, ran: ranNow(), born: lx.born,                         // /proc: its arguments, cycles run, start
     pid: lx.pid, ppid: lx.ppid, vm: lx.vm, pages: lx.pages, brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps, wake: lx.wake,
     fds: shareFds(), cloexec: lx.cloexec, cwd: lx.cwd, exe: lx.exe, sig: lx.sigHandlers.slice(), zombies: lx.zombies,
     sigInfo: lx.sigInfo.slice(), sigBlocked: lx.sigBlocked.slice(), sigPend: new Set(lx.sigPend), sigSaved: lx.sigSaved,
@@ -908,6 +915,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // Threads share their process's address space (the same lx.vm): its page map is the same object,
     // and where the next mapping goes is the process's, not the thread's.
     const shared = s.vm === lx.vm;
+    Object.assign(lx, { args: s.args || [], ran: s.ran || 0, ranAt: cpu.cycles, born: s.born || 0 });
     Object.assign(lx, { pid: s.pid, ppid: s.ppid, pages: s.pages, brkStart: shared ? lx.brkStart : s.brkStart, brk: shared ? lx.brk : s.brk,
       mmapNext: shared ? lx.mmapNext : s.mmapNext, lazy: shared ? lx.lazy : s.lazy || [], elfMaps: shared ? lx.elfMaps : s.elfMaps || [], wake: s.wake ?? null, vm: s.vm,
       cwd: s.cwd, exe: s.exe, sigHandlers: s.sig, zombies: s.zombies,
@@ -949,22 +957,26 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (i > 0) lx.procs.unshift(lx.procs.splice(i, 1)[0]);
     lx.yieldAfter = true;
   };
-  const yieldTo = () => {
-    const i = lx.procs.findIndex((q) => !lx.held.has(q.pid));
+  const yieldTo = (pid) => {
+    const i = lx.procs.findIndex((q) => (pid === undefined ? !lx.held.has(q.pid) : q.pid === pid));
     if (i < 0) return;
     const me = snapshot(), next = lx.procs.splice(i, 1)[0];
     if (next.vm !== lx.vm) releasePages(lx.pages, false);             // a thread of the same process keeps them
     lx.procs.push(me);
     switchTo(next);
   };
+  // After a fork the parent runs on until it waits or its quantum ends, the child after it: POSIX promises neither, but
+  // `prog & echo $!` read by a program that wants the pid first (Lua's tests) counts on Linux's order.
+  lx.forkedBy = null;
+  lx.runParent = () => { const p = lx.forkedBy; lx.forkedBy = null; if (p !== null && !lx.done) yieldTo(p); };
   // The clock's preemption: a process that computes without a system call keeps the CPU no longer
   // than its quantum — the kernel takes it back on a timer tick. Between slices the CPU is between
   // two instructions. (Without it, `timeout 2 sh -c 'while :; do :; done'` never ended: the watcher
   // that kills the loop never ran.)
   machine.preempt = () => {
-    // The alarm and POSIX timers reach a process that computes without system calls (PHP's max_execution_time
-    // loop): taken here, between blocks; one stopped at its int 80h takes them in the call, which knows how it waits.
-    if (!lx.done && (lx.alarmAt !== null || lx.ptimers.size)) {
+    // The alarm, POSIX timers and another process's kill reach a process that computes without system calls (PHP's
+    // max_execution_time loop, ^C on a script's `while true`): taken here, between blocks; one stopped at its int 80h takes them in the call, which knows how it waits.
+    if (!lx.done && (lx.alarmAt !== null || lx.ptimers.size || (lx.sigPend.size && !(lx.x64 && lx.x64.active)))) {   // x86-64's: linux64.js's preempt
       checkAlarm(); checkTimers();
       if (lx.sigPend.size && deliverable() && !(rd8(cpu.eip) === 0xcd && rd8(cpu.eip + 1) === 0x80)) takeSignals();
     }
@@ -979,7 +991,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    */
   lx.spawnThread = ({ eip, esp, fsIndex, fsBase }) => {
     const me = snapshot(), tid = lx.nextPid++;
-    const t = { ...me, pid: tid, ppid: lx.pid, reg: new Uint32Array(8), eip: eip >>> 0, flags: 0x0002, wake: null,
+    const t = { ...me, ran: 0, born: lx.mono(), pid: tid, ppid: lx.pid, reg: new Uint32Array(8), eip: eip >>> 0, flags: 0x0002, wake: null,
       fst: me.fst ? new Float64Array(me.fst.length) : null, ftop: 0, fsw: 0, fcw: 0x037f, focc: me.focc ? new Uint8Array(me.focc.length) : null,
       xmm: me.xmm ? new Uint8Array(me.xmm.length) : null, mxcsr: 0x1f80, mm: me.mm ? new Uint8Array(me.mm.length) : null, tls: me.tls.slice() };
     t.reg[4] = esp >>> 0;
@@ -1034,6 +1046,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.procs.push(parent);
     lx.pages = new Map(); installPages(lx.pages); cpu.setCR3(cpu.cr3);
     lx.vm = nextVm++; lx.lazy = []; lx.elfMaps = [];
+    newborn();
     lx.ppid = lx.pid; lx.pid = pid; lx.zombies = new Map(); lx.wake = null;
     lx.fdt = null; lx.cloexec = new Set(lx.cloexec); lx.tgid = pid; lx.clearTid = 0; lx.fwait = null;   // its own fds, as fork's child
     lx.sigInfo = lx.sigInfo.slice(); lx.sigHandlers = lx.sigHandlers.slice(); lx.sigBlocked = lx.sigBlocked.slice();
@@ -1050,7 +1063,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // shared mapping's are (`phys`, never freed by it), until its execve or exit gives them back. The caller
   // keeps the parent waiting meanwhile (CLONE_VFORK). The i386 table sends CLONE_VM to cloneThread.
   const fork = (flags = 0x11, ctid = 0) => {
-    const parent = snapshot(), pid = lx.nextPid++, shareVm = (flags & 0x100) !== 0;
+    const shareVm = (flags & 0x100) !== 0;
+    if (!shareVm && !hasRoom([...lx.pages.values()].reduce((n, pg) => n + (pg.phys ? 0 : PAGE), 0))) return -E.ENOMEM;
+    const parent = snapshot(), pid = lx.nextPid++;
     parent.reg[0] = pid;                                                 // what fork returns to it
     const pages = new Map();
     for (const [vpn, pg] of lx.pages) {
@@ -1065,6 +1080,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.vm = nextVm++;                                                    // the child's own address space
     lx.lazy = lx.lazy.slice();                                           // and its own reservations
     lx.sliceStart = cpu.cycles;
+    newborn();
     lx.ppid = lx.tgid ?? lx.pid; lx.pid = pid; lx.tgid = pid; lx.zombies = new Map();
     lx.fdt = null; lx.cloexec = new Set(lx.cloexec); lx.clearTid = 0; lx.fwait = null;   // its own table of fds; no thread's words
     lx.sigInfo = lx.sigInfo.slice(); lx.sigHandlers = lx.sigHandlers.slice(); lx.sigBlocked = lx.sigBlocked.slice();
@@ -1087,7 +1103,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (r !== 0) return r;
     if (sp) cpu.reg[4] = sp >>> 0;
     const parent = (flags & 0x4000) && lx.procs.find((q) => q.pid === caller);
-    if (parent) { vforkOf.set(parent.pid, lx.pid); parent.eip -= 2; parent.reg[0] = VFORK_WAIT; }
+    if (parent) { vforkOf.set(parent.pid, lx.pid); parent.eip -= 2; parent.reg[0] = VFORK_WAIT; } else lx.forkedBy = caller;
     return 0;
   };
   const vforkWait = () => {
@@ -1108,7 +1124,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    */
   const cloneThread = (flags, sp, ptid, tls, ctid) => {
     const me = snapshot(), tid = lx.nextPid++;
-    const t = { ...me, pid: tid, reg: me.reg.slice(), wake: null, tgid: lx.tgid ?? lx.pid, fwait: null, clearTid: flags & 0x200000 ? ctid >>> 0 : 0,
+    const t = { ...me, ran: 0, born: lx.mono(), pid: tid, reg: me.reg.slice(), wake: null, tgid: lx.tgid ?? lx.pid, fwait: null, clearTid: flags & 0x200000 ? ctid >>> 0 : 0,
       sigPend: new Set(), alarmAt: null, alarmEvery: 0, fpuFrames: new Map(), tls: me.tls.slice() };
     t.reg[0] = 0;
     if (sp) t.reg[4] = sp >>> 0;
@@ -1297,6 +1313,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const gone = lx.gone = new Set();
   const getNode = (p) => {
     let n = fs.get(p);
+    if (!n && p.startsWith('/proc/')) n = procNode(p);
     if (n || !lx.host || gone.has(p)) return n;
     const st = lx.host.lstat(p);
     if (!st) return undefined;
@@ -1308,6 +1325,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   // A file of the image is read as the image's own bytes (n.image), shared, not copied: grow copies them
   // before the first write, so a program writing to it changes its own file, not the image's tree.
+  const fresh = (n) => { if (n.gen) { n.data = new TextEncoder().encode(n.gen()); n.size = n.data.length; } };   // a /proc file's text, made as it is opened
   const dataOf = (n) => { if (n.data === null) { n.data = lx.host.read(n.host); n.size = n.data.length; n.image = true; } return n.data; };
   // What exec reads: a file's own bytes. One written here has a larger buffer (a PRISM program checks its
   // length); one that fills its buffer is that buffer itself, the key of the WebAssembly modules compiled.
@@ -1373,6 +1391,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const memTop = () => (machine.vbeFbBase && machine.vbeFbBase < mem.size ? machine.vbeFbBase : mem.size);
   const memKiB = () => ({ total: memTop() >> 10, free: (Math.max(0, memTop() - lx.nextFrame) >> 10) + freeFrames.length * 4 });
   lx.memKiB = memKiB;
+  const busy = () => Math.min(lx.mono(), (cpu.cycles - lx.idle) / (machine.cyclesPerSecond || 1e8));   // seconds the processes ran; the rest is idle
   const procGen = {
     cpuinfo: () => {
       const P = cpu.profile || {}, v = (P.vendor || 'MIRAGE').trim(), sig = P.signature || 0x0500;
@@ -1381,15 +1400,56 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         `stepping\t: ${sig & 15}\ncpu MHz\t\t: ${((machine.cyclesPerSecond || 1e8) / 1e6).toFixed(3)}\nflags\t\t: ${flags.join(' ')}\nbogomips\t: ${((machine.cyclesPerSecond || 1e8) / 5e5).toFixed(2)}\n\n`;
     },
     stat: () => {
-      const t = Math.floor(lx.mono() * 100), u = Math.floor(t * 0.9), id = t - u;
-      return `cpu  ${u} 0 0 ${id} 0 0 0 0 0 0\ncpu0 ${u} 0 0 ${id} 0 0 0 0 0 0\nbtime ${Math.floor(lx.now() - lx.mono())}\nprocesses ${lx.pid}\nprocs_running 1\nprocs_blocked 0\n`;
+      const t = Math.floor(lx.mono() * 100), u = Math.min(t, Math.floor(busy() * 100)), id = t - u;
+      return `cpu  ${u} 0 0 ${id} 0 0 0 0 0 0\ncpu0 ${u} 0 0 ${id} 0 0 0 0 0 0\nbtime ${Math.floor(lx.now() - lx.mono())}\nprocesses ${lx.nextPid}\nprocs_running 1\nprocs_blocked 0\n`;
     },
     meminfo: () => {
       const { total, free } = memKiB();
       return `MemTotal:${String(total).padStart(16)} kB\nMemFree:${String(free).padStart(17)} kB\nMemAvailable:${String(free).padStart(12)} kB\nBuffers:${'0'.padStart(17)} kB\nCached:${'0'.padStart(18)} kB\nSwapTotal:${'0'.padStart(15)} kB\nSwapFree:${'0'.padStart(16)} kB\n`;
     },
-    uptime: () => { const t = lx.mono(); return `${t.toFixed(2)} ${(t * 0.1).toFixed(2)}\n`; },
+    uptime: () => { const t = lx.mono(); return `${t.toFixed(2)} ${(t - busy()).toFixed(2)}\n`; },
     loadavg: () => `0.00 0.00 0.00 1/1 ${lx.pid}\n`,
+  };
+  /*
+   * /proc/<pid>: each process as Linux's fs/proc shows it, made at each look (nothing kept in fs, so an ended
+   * one is gone): stat, statm, status, cmdline, comm, and task/<tid> with the same of each thread. What a process
+   * viewer reads (htop, ps). The time is the guest cycles each ran; the running one is the one that asks.
+   */
+  const TASK = ['stat', 'statm', 'status', 'cmdline', 'comm'];
+  const tasks = () => [{ pid: lx.pid, tgid: lx.tgid, ppid: lx.ppid, vm: lx.vm, args: lx.args, exe: lx.exe, ran: ranNow(), born: lx.born, pages: lx.pages, pgid: lx.pgid, sid: lx.sid, cred: lx.cred, runs: true }, ...lx.procs];
+  const tgidOf = (q) => q.tgid ?? q.pid;
+  const procNames = (path) => {
+    const m = /^\/proc(?:\/(self|\d+)(\/task(\/\d+)?)?)?$/.exec(path);
+    if (!m) return [];
+    const all = tasks();
+    if (!m[1]) return [...new Set(all.map(tgidOf))].map(String);
+    const pid = m[1] === 'self' ? tgidOf(lx) : +m[1];
+    return !all.some((q) => tgidOf(q) === pid) ? [] : m[3] ? TASK : m[2] ? all.filter((q) => tgidOf(q) === pid).map((q) => String(q.pid)) : [...TASK, 'task'];
+  };
+  const procNode = (path) => {
+    const m = /^\/proc\/(self|\d+)(?:\/(task)(?:\/(\d+))?)?(?:\/(\w+))?$/.exec(path);
+    if (!m) return undefined;
+    const all = tasks(), pid = m[1] === 'self' ? tgidOf(lx) : +m[1], group = all.filter((q) => tgidOf(q) === pid);
+    const q = m[3] ? group.find((x) => x.pid === +m[3]) : group.find((x) => x.pid === pid) || group[0];
+    if (!q) return undefined;
+    if (!m[4]) return { dir: true, mtime: lx.now(), mode: 0o555 };
+    if (!TASK.includes(m[4]) || (m[2] && !m[3])) return undefined;
+    return { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: 0o444, gen: () => procText(m[4], q, m[3] ? [q] : group, m[3] ? q.pid : pid, group.length) };
+  };
+  const procText = (what, q, of, id, threads) => {
+    const args = q.args && q.args.length ? q.args : [q.exe || ''], comm = args[0].split('/').pop().replace(/^-/, '').slice(0, 15);
+    if (what === 'cmdline') return args.join('\0') + '\0';
+    if (what === 'comm') return comm + '\n';
+    const kib = q.pages.size * 4, c = q.cred, state = q.runs ? 'R' : 'S';
+    if (what === 'statm') return `${q.pages.size} ${q.pages.size} 0 0 0 ${q.pages.size} 0\n`;
+    if (what === 'status') {
+      return `Name:\t${comm}\nState:\t${q.runs ? 'R (running)' : 'S (sleeping)'}\nTgid:\t${tgidOf(q)}\nPid:\t${id}\nPPid:\t${q.ppid}\nTracerPid:\t0\n` +
+        `Uid:\t${c.ruid}\t${c.euid}\t${c.suid}\t${c.euid}\nGid:\t${c.rgid}\t${c.egid}\t${c.sgid}\t${c.egid}\nVmSize:\t${String(kib).padStart(8)} kB\nVmRSS:\t${String(kib).padStart(8)} kB\nThreads:\t${threads}\n`;
+    }
+    const hz = (n) => Math.floor(n / (machine.cyclesPerSecond || 1e8) * 100), group = q.pgid ?? tgidOf(q);
+    // proc(5)'s 52 fields: the terminal is tty1 (4:1), the priority the default one.
+    return `${id} (${comm}) ${state} ${q.ppid} ${group} ${q.sid ?? 1} 1025 ${group} 4194304 0 0 0 0 ${hz(of.reduce((n, x) => n + x.ran, 0))} 0 0 0 20 0 ${threads} 0 ${Math.floor(q.born * 100)} ` +
+      `${kib * 1024} ${q.pages.size} 4294967295 ${'0 '.repeat(12)}17 0 0 0 ${'0 '.repeat(10)}0\n`;
   };
   fs.set('/proc', { dir: true, mtime: 0 });
   for (const d of ['/proc/self', '/proc/self/fd']) fs.set(d, { dir: true, mtime: 0 });   // musl's realpath reads each name on the way to /proc/self/exe
@@ -1578,6 +1638,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // The sequences the console sends for the cursor and editing keys in K_XLATE.
   const E0SEQ = { 0x48: '\x1b[A', 0x50: '\x1b[B', 0x4d: '\x1b[C', 0x4b: '\x1b[D', 0x47: '\x1b[1~', 0x4f: '\x1b[4~',
     0x52: '\x1b[2~', 0x53: '\x1b[3~', 0x49: '\x1b[5~', 0x51: '\x1b[6~', 0x1c: '\r', 0x35: '/' };
+  // F1 to F12, as func_table has them.
+  const FSEQ = { 0x3b: '\x1b[[A', 0x3c: '\x1b[[B', 0x3d: '\x1b[[C', 0x3e: '\x1b[[D', 0x3f: '\x1b[[E', 0x40: '\x1b[17~', 0x41: '\x1b[18~',
+    0x42: '\x1b[19~', 0x43: '\x1b[20~', 0x44: '\x1b[21~', 0x57: '\x1b[23~', 0x58: '\x1b[24~' };
+  lx.keySequence = (scan) => E0SEQ[scan] || FSEQ[scan] || '';
   let e0 = false, shift = 0, ctrl = 0, caps = false;
   snapHook(machine, 'linux-keys', () => ({ e0, shift, ctrl, caps }), (o) => { ({ e0, shift, ctrl, caps } = o); });
   lx.keyScancodes = (codes) => {
@@ -1592,6 +1656,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       else if (!rel) {
         let str = '';
         if (e0) str = E0SEQ[sc] || '';
+        else if (FSEQ[sc]) str = FSEQ[sc];
         else if (sc < KMAP.length) {
           let ch = (shift ? KSHIFT : KMAP)[sc];
           if (caps && /[a-z]/i.test(ch)) ch = shift ? ch.toLowerCase() : ch.toUpperCase();
@@ -1754,7 +1819,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   lx.addFile = (path, bytes) => { const p = norm(path, '/'), old = watchers.size && getNode(p); mkdirs(parent(p)); fs.set(p, { data: Uint8Array.from(bytes), size: bytes.length, mtime: lx.now() }); gone.delete(p); if (watchers.size) { tell(p, old ? IN.MODIFY : IN.CREATE); tell(p, IN.CLOSE_WRITE); } };
   /** A file removed from outside (a page's editor, src/live.js), as unlink would. */
   lx.removeFile = (path) => { const p = norm(path, '/'); const n = fs.get(p); if (!n || n.dir) return false; fs.delete(p); gone.add(p); n.nlink = (n.nlink ?? 1) - 1; tellGone(p, n); return true; };
-  lx.readFile = (path) => { const r = resolve(path, '/'), n = r && getNode(r); return n && !n.dir && n.link === undefined ? (dataOf(n), sharedIn(n), n.data.subarray(0, n.size)) : null; };
+  lx.readFile = (path) => { const r = resolve(path, '/'), n = r && getNode(r); return n && !n.dir && n.link === undefined ? (fresh(n), dataOf(n), sharedIn(n), n.data.subarray(0, n.size)) : null; };
   lx.mkdir = (path) => mkdirs(norm(path, '/'));
   /** The user's name, on uid 0 (everything runs as root here): first in /etc/passwd, so getpwuid(0)
    *  answers it, the image's own entries kept after it. A page sets the visitor's choice, `oasis run`
@@ -2241,7 +2306,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       node = { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: (mode & ~lx.umask) & 0o7777 }; fs.set(p, node); gone.delete(p); tell(p, IN.CREATE);   // made again: no longer a removal
     }
     if (node.dir && (flags & 3)) return -E.EISDIR;
-    if (node.gen) { node.data = new TextEncoder().encode(node.gen()); node.size = node.data.length; }
+    fresh(node);
     if (!node.dir && !node.dev) dataOf(node);
     if ((flags & 0x10000) && !node.dir) return -E.ENOTDIR;                  // O_DIRECTORY
     let cut = false;
@@ -2340,6 +2405,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       // create ourselves: ls / showed only what had been looked up so far.
       const onHost = lx.host && (f.node.host || (lx.host.lstat(f.path) || {}).type === 'dir');
       if (onHost) for (const n of lx.host.list(f.path)) if (!gone.has(pre + n)) set.add(n);
+      for (const n of procNames(f.path)) set.add(n);
       f.names = ['.', '..', ...[...set].sort()];
     }
     return { names: f.names, pre };
@@ -3055,7 +3121,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     305: (dirfd, path, buf, size) => readlink(rdStr(path), atBase(dirfd), buf, size),   // readlinkat
     45: (addr) => {                                                        // brk
       if (addr === 0 || addr < lx.brkStart) return lx.brk;
-      if (addr > lx.brk) mapRange(lx.brk, addr, true);
+      if (addr > lx.brk) { if (!hasRoom(addr - lx.brk)) return lx.brk; mapRange(lx.brk, addr, true); }
       // A shrink gives back the whole pages above the new break, as Linux's do_munmap: grown again, they
       // are new and zero. glibc's calloc counts on it (MORECORE_CLEARS) and clears only what it had in use;
       // kept, they held a freed buffer's bytes -- Blender's render tiles showed the previous tile's pixels.
@@ -3101,6 +3167,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         // An ELF file's head, mapped by the dynamic loader: where its symbols are (lx.symbol).
         if (pgoff === 0 && src[0] === 0x7f && src[1] === 0x45 && src[2] === 0x4c && src[3] === 0x46) lx.elfMaps = [...lx.elfMaps.filter((e) => e.at !== at), { at, data: f.node.data }];
       }
+      // Memory to write, not kept in reserve (MAP_NORESERVE, PROT_NONE): refused when next to none is left; larger than
+      // what is free, it is the program's to fill a little of.
+      if (!src && (prot & 2) && !(flags & 0x4000) && !hasRoom(Math.min(size, 0x400000))) return -E.ENOMEM;
       unmapRange(at, at + size);
       // Anonymous memory of a megabyte or more is reserved and its pages committed when first touched,
       // as a kernel does: Quake II's hunks are mmaps of tens of megabytes it fills a little of, and
@@ -3369,7 +3438,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     108: (fd, buf) => { const f = fdOf(fd); return f.path ? oldStat(f.path, buf) : putOldStat(buf, f, 'pipe:' + fd); },   // fstat
     42: (ptr) => pipe(ptr),                                                // pipe
     331: (ptr, flags) => pipe(ptr, flags),                                 // pipe2
-    2: () => fork(),                                                       // fork
+    2: () => { const p = lx.pid, r = fork(); if (r >= 0) lx.forkedBy = p; return r; },                                                       // fork
     190: () => fork(),                                                     // vfork: a fork here
     120: (flags, sp, ptid, tls, ctid) => ((flags & 0x10100) === 0x100 && !(flags & 0x4000)) || (flags & 0x10000) ? cloneThread(flags, sp, ptid, tls, ctid) : cloneProcess(flags, sp, ctid),   // clone: a thread, or a process
     [VFORK_WAIT]: () => vforkWait(),
@@ -3587,7 +3656,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         // ...and the slice ends: whoever runs the machine sees the time go by (a run's end, a screenshot
         // due, the page's frame). Within one slice, an intro paced at sixty frames a second on its swap
         // played its whole three minutes before tools/linux/run.mjs looked at the clock.
-        if (cpu.cycles < at) { cpu.cycles = at; cpu.tbudget = 0; }
+        if (cpu.cycles < at) { lx.idle += at - cpu.cycles; lx.ranAt += at - cpu.cycles; cpu.cycles = at; cpu.tbudget = 0; }   // nobody's time: /proc's idle
         return;
       }
       machine.blocked = true; return;                                    // input, or the wall clock: give the time back
@@ -3596,6 +3665,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (!lx.done && ret !== undefined) r[0] = ret | 0;
     if (!lx.done && lx.sigPend.size) takeSignals();
     if (lx.yieldAfter) { lx.yieldAfter = false; if (lx.procs.length && !lx.done) { yieldTo(); return; } }
+    if (lx.forkedBy !== null) { lx.runParent(); return; }
     if (lx.procs.length && !lx.done && cpu.cycles - lx.sliceStart > QUANTUM()) yieldTo();
   };
 

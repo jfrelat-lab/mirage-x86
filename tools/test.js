@@ -4485,6 +4485,46 @@ await (async () => { const hex = (                                         // na
   for (let i = 0; i < 4000 && !lx.done; i++) mc.runSlice(20000);
   const out = new TextDecoder().decode(Uint8Array.from(lx.stdout)) || (lx.done ? `signal ${lx.signal}` : 'still running');
   eq('linux: a process kills another, a sleeper or one that never makes a system call; an exit ends a wait', out, 'procs: YYY\n'); })();
+// /proc as a process viewer reads it (htop): a directory a process, its line of stat, and the time everyone slept
+// counted idle. fork; nanosleep(1 s) in both; jmp $. The meter said 90 % whatever ran, and /proc/<pid> was missing.
+await (async () => { let got;
+  try { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), text = (p) => new TextDecoder().decode(lx.readFile(p));
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040873000000730000000500000000100000b802000000cd80b8a2000000bb6b80040831c9cd80ebfe0100000000000000'.match(/../g), (x) => parseInt(x, 16)), ['/w/nap', 'a b']);
+    for (let i = 0; i < 4000 && lx.mono() < 0.999; i++) mc.runSlice(20000);
+    const [me, child] = [lx.pid, lx.procs[0].pid].sort((a, b) => a - b), cpu = text('/proc/stat').split(/\s+/), st = text(`/proc/${child}/stat`).split(' ');
+    got = [JSON.stringify(text(`/proc/${me}/cmdline`)), st.length, st[1], st[3] === String(me), +cpu[1] < 5, +cpu[4] > 90, +st[13] < 5].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: /proc/<pid> describes each process, and a sleep is idle time', got, '"/w/nap\\u0000a b\\u0000" 52 (nap) true true true true'); })();
+// tools/linux/sigloop.asm: a caught signal from another process reaches one that makes no system call (Lua's ^C test: the
+// handler never ran, the script looped for ever).
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/sigloop.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '000000000100000000000000008004080080040825010000250100000700000000100000b843000000bb02000000b9f6' +
+    '80040831d2cd80b802000000cd8085c074fea30e810408b8a2000000bb0681040831c9cd80b8250000008b1d0e810408' +
+    'b902000000cd80b8070000008b1d0e810408b91281040831d2cd80a013810408000523810408b91d810408ba08000000' +
+    'e824000000b80100000031dbcd80b916810408ba07000000e80c000000b801000000bb07000000cd80b804000000bb01' +
+    '000000cd80c3ce8004080000000000000000000000000000000080f0fa0200000000000000006361756768740a656e64' +
+    '656420300a');
+  const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+  lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/w/SIGLOOP']);
+  for (let i = 0; i < 1000 && !lx.done; i++) mc.runSlice(20000);
+  eq('linux: a caught signal reaches a process that makes no system call', new TextDecoder().decode(Uint8Array.from(lx.stdout)), 'caught\nended 7\n'); })();
+// After a fork the parent runs on first, as on Linux: `prog & echo $!` writes the pid before prog's output (Lua's ^C test
+// reads it so). fork; the parent writes "p" and waits, the child writes "c".
+await (async () => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+  lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040897000000970000000500000000100000b802000000cd8089c6b99580040885f6740141b804000000bb01000000ba01000000cd8085f67410b80700000083cbff31c931d2cd809090b80100000031dbcd806370'.match(/../g), (x) => parseInt(x, 16)), ['/w/forkorder']);
+  for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
+  eq('linux: after a fork the parent runs on first', new TextDecoder().decode(Uint8Array.from(lx.stdout)), 'pc'); })();
+// Memory that runs out is the program's to hear of (Lua's constructs.lua ended the machine): brk stays where it is, mmap
+// and fork answer ENOMEM, and what is free can still be had.
+await (async () => { let got;
+  try { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040873000000730000000500000000100000b802000000cd80b8a2000000bb6b80040831c9cd80ebfe0100000000000000'.match(/../g), (x) => parseInt(x, 16)), ['/w/nap']);
+    const b = lx.SYS[45](0), map = (n, prot = 3, flags = 0x22) => lx.SYS[192](0, n, prot, flags, -1, 0), refused = lx.SYS[45](b + 0x4000000) === b;
+    const reserve = map(0x4000000, 0) > 0, some = lx.SYS[45](b + 0xc00000) === b + 0xc00000;
+    got = [refused, reserve, some, lx.fork(0x11, 0), map(0x400000)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: brk, mmap and fork answer ENOMEM when memory runs out', got, 'true true true -12 -12'); })();
 // tools/linux/pty.asm: pseudo-terminals as xterm uses them — Unix98's /dev/ptmx and /dev/pts/N (Docker
 // i386/debian answers the same five), echo and ONLCR through the line discipline, the window size, EIO
 // on the master once the slave is closed; and the BSD pairs /dev/ptyp0 /dev/ttyp0 of libc5 (a real
@@ -9067,6 +9107,21 @@ await (async () => { const { VtConsole } = await import('../src/vtconsole.js');
   const at = (r, c) => String.fromCharCode(u8[0xb8000 + (r * 80 + c) * 2]) + u8[0xb8000 + (r * 80 + c) * 2 + 1].toString(16);
   // The cursor is where the VGA draws it from, CRTC 0Eh/0Fh: row 2, column 5 is location 165.
   eq('linux: the VGA text console places text, moves the cursor, colours', [at(0, 0), at(1, 1), at(2, 4), u8[0x450], u8[0x451], (vga.crtc[0x0e] << 8) | vga.crtc[0x0f]].join(' '), 'a7 d7 X4 5 2 165'); })();
+// What curses asks of it (htop did): ESC[nX, a scrolling region with its lines inserted and deleted, reverse index, the
+// graphics set, the cursor hidden.
+await (async () => { const { VtConsole } = await import('../src/vtconsole.js');
+  const u8 = new Uint8Array(0xc0000), vga = { crtc: new Uint8Array(32), startAddr: () => 0 }, vt = new VtConsole(u8, vga), send = (s) => vt.write([...s].map((c) => c.charCodeAt(0)));
+  const line = (r, n = 4) => String.fromCharCode(...Array.from({ length: n }, (_, c) => u8[0xb8000 + (r * 80 + c) * 2])).trimEnd();
+  send('\x1b[2J\x1b[Habcdef\x1b[1;2H\x1b[3X'); const erased = line(0, 6);
+  send('\x1b[1;1Ha\x1b[K\r\nb\r\nc\r\nd\x1b[2;3r\x1b[3;1H\n'); const region = [0, 1, 2, 3].map((r) => line(r)).join('/');
+  send('\x1b[2;1H\x1bM'); const back = [0, 1, 2, 3].map((r) => line(r)).join('/');
+  send('\x1b[r\x1b[1;1H\x1b[2M'); const del = [0, 1].map((r) => line(r)).join('/');
+  send('\x1b)0\x1b[1;1H\x0eqx\x0fq\x1b[?25l');
+  eq('linux: the VGA text console erases, scrolls a region, draws the graphics set', [erased, region, back, del, [0, 2, 4].map((o) => u8[0xb8000 + o]), vga.crtc[0x0a] & 0x20].join(' '), 'a   ef a/c//d a//c/d c/d 196,179,113 32'); })();
+// F1, F5, F10, F12 in the console's sequences (none reached a program).
+await (async () => { const lx = installLinux(new Machine({ memSize: 16 << 20, cpu: '686' })); lx.tty.termios = new Uint8Array(36);
+  lx.keyScancodes([0x3b, 0xbb, 0x3f, 0xbf, 0x44, 0xc4, 0x58, 0xd8]);
+  eq('linux: the function keys send their sequences', String.fromCharCode(...lx.ttyIn).replaceAll('\x1b', '^'), '^[[A^[[E^[21~^[24~'); })();
 // The console's keyboard modes, as the kernel delivers keys (drivers/tty/vt/keyboard.c): K_MEDIUMRAW gives
 // keycodes — an ordinary key's scancode, the kernel's number for an E0 key (Up 103), bit 7 on release —
 // which is what SVGAlib reads for id's Linux DOOM; K_XLATE gives characters; K_RAW the scancodes.
@@ -10276,7 +10331,7 @@ await (async () => {
 // without, the read answered EAGAIN and cat.wasm printed nothing.
 await (async () => {
   const { programs } = await import('./wasi/programs.mjs');
-  const hex = '7f454c46010101000000000000000000020003000100000054800408340000000000000000000000340020000100000000000000010000000000000000800408008004081a010000260100000700000000100000b82a000000bb1a810408cd80b802000000cd8085c0753eb83f0000008b1d1a81040831c9cd80b8060000008b1d1e810408cd80b80b000000bb02810408b90e810408ba16810408cd80bb7f000000b801000000cd80b8060000008b1d1a810408cd80b8040000008b1d1e810408b9fd800408ba05000000cd80b8060000008b1d1e810408cd80b872000000bbffffffffb92281040831d231f6cd800fb61d23810408b801000000cd806c6174650a2f772f6361742e7761736d00028104080000000000000000000000000000000000000000';
+  const hex = '7f454c4601010100000000000000000002000300010000005480040834000000000000000000000034002000010000000000000001000000000000000080040800800408300100003c0100000700000000100000b82a000000bb30810408cd80b802000000cd8085c0753eb83f0000008b1d3081040831c9cd80b8060000008b1d34810408cd80b80b000000bb10810408b91c810408ba24810408cd80bb7f000000b801000000cd80b8060000008b1d30810408cd80b8a2000000bb2881040831c9cd80b8040000008b1d34810408b90b810408ba05000000cd80b8060000008b1d34810408cd80b872000000bbffffffffb93881040831d231f6cd800fb61d39810408b801000000cd806c6174650a2f772f6361742e7761736d001081040800000000000000000000000080f0fa02000000000000000000000000';
   const run = async (wait) => {
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
     lx.wasmWait = wait; lx.mkdir('/w'); lx.addFile('/w/cat.wasm', programs.cat.wasm);

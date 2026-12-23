@@ -192,7 +192,7 @@ export function installLinux64(lx, machine, opts = {}) {
     if (parent && parent.x64) {
       const st = parent.x64.st;
       k.vfork.set(parent.pid, lx.pid); st.rip -= 2; st.rl[0] = VFORK_WAIT; st.rh[0] = 0;
-    }
+    } else lx.forkedBy = caller;
     return 0;
   };
   /** VFORK_WAIT: the parent of a CLONE_VFORK child waits until the child's execve or end, then has its id. */
@@ -397,6 +397,7 @@ export function installLinux64(lx, machine, opts = {}) {
   };
   const load32 = lx.load;
   lx.load = (elf, argv, envp) => {
+    lx.args = argv;
     if (elf.length > 18 && elf[0] === 0x7f && elf[1] === 0x45 && elf[18] === 62 && elf[19] === 0) return k.load(elf, argv, envp);
     k.active = false; return load32(elf, argv, envp);
   };
@@ -802,6 +803,7 @@ export function installLinux64(lx, machine, opts = {}) {
     if (lx.sigPend.size && takeSignals(k.cpu) && lx.done) { k.cpu.rip = STOP; c.rip = STOP; return; }   // a signal's default: the end
     // A sleep of 0 or sched_yield gives way once its result is in (the quantum is k.run's business).
     if (lx.yieldAfter) { lx.yieldAfter = false; if (lx.procs.length && !lx.done) lx.yieldTo(); }
+    if (lx.forkedBy !== null) lx.runParent();
   };
 
   /** An ELF64 x86-64 file's header and program headers. */
