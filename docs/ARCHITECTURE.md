@@ -81,7 +81,7 @@ Each layer imports only from the ones below it; `tools/test.js` reads every impo
 otherwise.
 
 1. **The engine**: `cpu.js`, `cpuid.js`, `recompiler.js`, `memory.js`, `machine.js`, `fpu.js`, `mmx.js`,
-   `sse.js`, `cpu-profile.js`, `mem-strategy.js`, `derail.js`, `f80.js`. It knows no world, with one exception:
+   `sse.js`, `cpu-profile.js`, `mem-strategy.js`, `derail.js`, `f80.js`, `cold.js`. It knows no world, with one exception:
    `machine.js` knows EMS's segment (`ems.js`) to tell a service trap from guest code.
 2. **`cpu64/`**: the engine's shared pieces (`cpuid.js`, the 80-bit arithmetic of `f80.js`) and, for its PCs, the 8259
    and the UART; nothing of the worlds.
@@ -106,6 +106,7 @@ What the two cores share, and what they do not: the system calls (one table, `li
 | `mem-strategy.js` | How a memory access is emitted (inline typed-array access, or calls), kept pluggable so alternatives can be measured. |
 | `fpu.js`, `mmx.js`, `sse.js` | The x87 coprocessor; the MMX registers and instructions; the XMM registers and the SSE and SSE2 operations compiled code uses (advertised by the `pentium3` and `pentium4` profiles). |
 | `machine.js` | Wires CPU, memory and recompiler; owns `runSlice`, the I/O-port and interrupt tables, interrupt delivery in every mode, the PIT, VBE mode state. |
+| `cold.js` | The interpreter of cold 32-bit code: what a block of a MIRAGE-LINUX or MIRAGE-WIN32 program runs as until it is worth compiling. |
 | `derail.js` | Says *what* the guest is executing when it is no longer executing code (a run of zero bytes, data, text), and how it got there. |
 
 **The PC** — installed by `installBIOS`.

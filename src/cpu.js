@@ -95,6 +95,14 @@ export class CPU {
     this.cycles = 0;                 // coarse instruction counter (timing/budget)
     this.deadline = Infinity;        // cpu.cycles at which a tier-2 region must bail so the run
                                      // loop can deliver a due PIT tick (set per-slice by rec.run)
+    // Every field anything writes later is made here. One added while a program runs gives the CPU another shape, and all
+    // the functions that had met the first look for both from then on: with these three added so, Frozen Bubble ran a
+    // quarter slower in Chrome, in most runs. And a field of small integers changes the shape too at its first
+    // value of 2^30 or more (Chrome's limit), so those that get there hold a fraction first.
+    this._mr = 0;                    // imul16x's result
+    this.smcLo = 0; this.smcHi = 0;  // the write that set smcSelf (recompiler.js, _evict)
+    this.tbudget = 0;                // blocks left in the slice (recompiler.js, run)
+    for (const k of ['eip', 'cycles', 'cr0', 'cr2', 'cr3', '_mr', 'smcLo', 'smcHi']) { const v = this[k]; this[k] = 0.5; this[k] = v; }
   }
 
   // ---- register accessors (used by handlers/loaders, not the hot path) -----

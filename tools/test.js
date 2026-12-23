@@ -4307,7 +4307,8 @@ await (async () => { let got;
     '000000010000000000000000800408008004088a0000008a0000000500000000100000b87d000000bb00800408b9001000' +
     '00ba07000000cd8085c07510c605768004082ab300b801000000cd80bb01000000b801000000cd80');
     // one machine per program (a fresh exec), all sharing one memo: only the bytes can tell them apart
-    const runOne = (hex, name) => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc); mc.rec.memo = memo;
+    const runOne = (hex, name) => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc); mc.rec.memo = memo; mc.rec.coldHot = 0;   // compiled at once: so small a program is otherwise interpreted to its end
+     
       lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), [name]); for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000); return [lx.status, mc.rec.stats.memoHits]; };
     const [s1] = runOne(A, '/w/RMW'), [s2] = runOne(B, '/w/MPROTECT'), [s3, hits] = runOne(A, '/w/RMW');
     got = [s1, s2, s3, hits > 0].join();
@@ -5585,15 +5586,19 @@ await (async () => { let got;
     'b00408b901010000f3a4be10af0408bf08af0408b99000000066f3a5be00900408b9000c000031dbad6bdb1f01c3e2f8' +
     'bf3f810408b908000000c1c30489d883e00f8a802f810408880747e2edc6070ab804000000bb01000000b93f810408ba' +
     '09000000cd80b80100000031dbcd8030313233343536373839616263646566000000000000000000');
-    let out = '';
-    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc, { onOutput: (fd, b) => { out += new TextDecoder().decode(b); } });
-    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/REPSTR']);
-    let helper = 0;
-    for (const k of ['w8', 'w16', 'w32']) { const f = mc.mem[k].bind(mc.mem); mc.mem[k] = (...a) => { helper++; return f(...a); }; }
-    for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000);
-    got = [out.trim(), lx.done && lx.status, helper < 200].join(' ');
+    got = [];
+    for (const [hot, most] of [[0, 200], [Infinity, 600]]) {   // compiled, then interpreted (src/cold.js), whose backward and overlapping copies go element by element
+      let out = '';
+      const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc, { onOutput: (fd, b) => { out += new TextDecoder().decode(b); } });
+      mc.rec.coldHot = hot; lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/REPSTR']);
+      let helper = 0;
+      for (const k of ['w8', 'w16', 'w32']) { const f = mc.mem[k].bind(mc.mem); mc.mem[k] = (...a) => { helper++; return f(...a); }; }
+      for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000);
+      got.push(out.trim(), lx.done && lx.status, helper < most);
+    }
+    got = got.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('linux: REP STOS and REP MOVS under paging, a page at a time (Docker i386\'s checksum)', got, 'c294c573 0 true'); })();
+  eq('linux: REP STOS and REP MOVS under paging, a page at a time (Docker i386\'s checksum)', got, 'c294c573 0 true c294c573 0 true'); })();
 // The branch-free 32-bit flag setters (cpu.setAdd32, setSub32, setLogic32, setInc32, setDec32) against
 // the generic ones at 32 bits, on edge values and random ones, the flags they start from random too.
 await (async () => { const { CPU } = await import('../src/cpu.js');
@@ -10188,7 +10193,7 @@ await (async () => { const { readFileSync, readdirSync, statSync } = await impor
   const edges = [];
   for (const f of files) { const s = readFileSync(f, 'utf8'); let m; while ((m = re.exec(s))) edges.push([P.relative(src, f), P.relative(src, P.resolve(P.dirname(f), m[1]))]); }
   const ENGINE = new Set(['cpu.js', 'cpuid.js', 'recompiler.js', 'memory.js', 'machine.js', 'fpu.js', 'mmx.js', 'sse.js', 'cpu-profile.js',
-    'mem-strategy.js', 'derail.js', 'f80.js']);
+    'mem-strategy.js', 'derail.js', 'f80.js', 'cold.js']);
   // machine.js knows EMS's segment (ems.js's EMS_SEG) to tell a service trap from guest code; cpu64's PCs use the 8259 and the UART.
   const ok = (from, to) => ENGINE.has(from) ? ENGINE.has(to) || (from === 'machine.js' && to === 'ems.js')
     : from.startsWith('cpu64/') ? to.startsWith('cpu64/') || ENGINE.has(to) || to === 'pic.js' || to === 'uart.js' : true;
@@ -11460,6 +11465,52 @@ await (async () => {
   } catch (e) { got = String(e.message || e).slice(0, 120); }
   eq('snapshot: two x86-64 processes kept, one waiting for the other', got, '1 k kp true'); })();
 
+// Cold 32-bit code interpreted (src/cold.js), and what the recompiler leaves out in flat programs: flags across blocks,
+// conditions taken from operands, exits remembered. tools/fuzz-cold.js, a slice of it from a fixed seed: each
+// instruction as translate() has it, then random programs interpreted, compiled and compiled once warm.
+await (async () => {
+  const { fuzzCold, fuzzPrograms } = await import('./fuzz-cold.js');
+  const a = fuzzCold(20000, 7), b = fuzzPrograms(2000, 7919);
+  eq('cold code: each instruction as the recompiler has it', [a.checked > 10000, a.covered.size > 800, a.bad.slice(0, 3).map((x) => x.code + ' ' + x.diff.join()).join('; ')].join(' '), 'true true ');
+  eq('cold, compiled, warm: random programs end alike', [b.instructions > 10000, b.faulted > 500, b.bad.slice(0, 2).map((x) => x.name + ' ' + x.code + ' ' + x.diff.join()).join('; ')].join(' '), 'true true ');
+})();
+// A block goes on to code that is then rewritten (NOP into LAHF): run again, it must go on into the new code, with the
+// flags of its CMP, which nothing read before. With the flags across blocks (its `deps`), and without (the remembered
+// exit alone).  A: cmp eax,ebx / jb T / cmp edx,edx / int 80h ... T: nop / cmp edx,edx / int 80h
+await (async () => {
+  const got = [];
+  for (const live of [true, false]) {
+    const mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4' }), lx = installLinux(mc), { cpu, rec } = mc;
+    lx.prepareSpace(); lx.mapRange(0x10000, 0x12000, true); lx.enterUser(0x10000, 0x11800);
+    rec.coldHot = 0; rec.flagLive = live; let end = false; cpu.softInt = () => { end = true; mc.blocked = true; };
+    lx.wrBytes(0x10000, Uint8Array.from([0x39, 0xd8, 0x0f, 0x82, 0xf8, 1, 0, 0, 0x39, 0xd2, 0xcd, 0x80]));
+    lx.wrBytes(0x10200, Uint8Array.from([0x90, 0x39, 0xd2, 0xcd, 0x80]));
+    const go = () => { cpu.reg[0] = 1; cpu.reg[3] = 0x80000002; cpu.eip = 0x10000; end = false; mc.blocked = false; for (let i = 0; i < 20 && !end; i++) rec.run(mc, 100); return `${end} ${(cpu.reg[0] >>> 8 & 0xff).toString(16)}`; };
+    got.push(go()); lx.wrBytes(0x10200, Uint8Array.of(0x9f)); got.push(go()); rec.reset();
+  }
+  eq('a remembered exit whose code is rewritten: the new code, and the flags it reads', got.join(', '), 'true 0, true 17, true 0, true 17');
+})();
+// The CPU and the recompiler gain no field while a program runs (cpu.js says why). fuzz-cold's programs multiply, divide,
+// fault, rewrite themselves; compiled and interpreted.
+await (async () => {
+  const { fuzzPrograms } = await import('./fuzz-cold.js'), added = new Set(); let seen = 0;
+  const { Recompiler } = await import('../src/recompiler.js'), orig = Recompiler.prototype.run, had = new WeakMap();
+  Recompiler.prototype.run = function (...a) {
+    for (const o of [this, this.cpu]) if (!had.has(o)) had.set(o, new Set(Object.keys(o)));
+    try { return orig.apply(this, a); } finally { seen++; for (const o of [this, this.cpu]) if (Object.keys(o).length !== had.get(o).size) for (const k of Object.keys(o)) if (!had.get(o).has(k)) added.add(k); }
+  };
+  try { fuzzPrograms(150, 5); } finally { Recompiler.prototype.run = orig; }
+  eq('the CPU and the recompiler gain no field while a program runs', `${seen > 1000} ${[...added].join()}`, 'true ');
+})();
+// The dispatcher is fast while every block has one shape: a cold one has a compiled one's fields, in the same order.
+await (async () => {
+  const mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4' }), lx = installLinux(mc), { rec } = mc;
+  lx.prepareSpace(); lx.mapRange(0x10000, 0x11000, true); lx.enterUser(0x10000, 0x10800); rec.coldHot = 8000;
+  lx.wrBytes(0x10000, Uint8Array.from([0x40, 0xcd, 0x80]));
+  const cold = rec._compile(0x10000, 0x10000), made = rec._compile(0x10000, 0x10000, true), keys = (b) => Object.keys(b).join();
+  const again = rec._memoGet(rec._memoKey(0x10000, 0x10000));
+  eq('a cold block, a compiled one and one of the memo have one shape', [cold.fn.name, made.fn === cold.fn, keys(cold) === keys(made), again !== null && keys(again) === keys(made)].join(' '), 'runCold false true true');
+  rec.reset(); })();
 // DIV and IDIV by 32 bits against BigInt's quotients, at the edges of what a double holds exactly.
 await (async () => {
   const cpu = new Machine({ memSize: 1 << 20 }).cpu; let hit = 0, bad = '', k = 12345; cpu.swInt = () => { hit++; };

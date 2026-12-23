@@ -78,6 +78,19 @@ is spent, or when interrupts are enabled (they are delivered between blocks).
   executing empty memory; it is reported once, with the recent block trail (`src/derail.js`).
   `MIRAGE_DERAIL_STOP=1` turns the report into a fault.
 
+**The programs of the high-level worlds** (MIRAGE-LINUX, MIRAGE-WIN32: flat 32-bit user mode, the kernel in
+JavaScript, `cpu.udToGuest`) have two things more. A booted system and DOS do not: their interrupts land between
+two blocks.
+
+- **Cold code is interpreted** (`src/cold.js`). Half the blocks of a program's start run fewer than ten times, and
+  compiling one costs what interpreting thousands of instructions does. A block starts as a list of decoded
+  instructions, a function each, and is compiled once it has run `COLD_HOT` instructions. What the interpreter does
+  not know (segment loads, MMX, the rarer SSE) ends its list, and is compiled at once. `tools/fuzz-cold.js` holds it
+  to the recompiler (`MIRAGE_NOCOLD=1`, `MIRAGE_COLD_HOT=n`).
+- **Remembered exits** (`_runUser`). With interrupts and TF clear there is nothing to do between two blocks; each
+  block remembers the two last it went on to, found without the directory. A dropped block's `epoch` is -1, so
+  the comparison with the current epoch is the one check (`MIRAGE_NOCHAIN=1`).
+
 `stepOne()` translates and runs one instruction without touching the cache. It is the path of the
 conformance harnesses.
 
@@ -95,6 +108,13 @@ Flags are kept materialised in `cpu.flags`. Two things keep that cheap:
    them. A reader missing from the table is the one unsafe error; the golden test is what catches it.
    `MIRAGE_NOSTRIP=1` disables the pass. `stepOne` never strips (its live-out is everything), which
    makes the conformance path exact by construction — and blind to strip bugs.
+3. **Across blocks**, in the programs of the high-level worlds, where no interrupt sees the flags. Where a block may
+   be left, only the flags the code there reads before setting them are live: `flagsLive` (`src/cold.js`) looks at
+   up to ten instructions there, on the same page, and stops at a store. The bytes it looked at are the block's
+   `deps`; a write to one drops the block. A condition is taken from the operands of the instruction that set the flags
+   (`condFrom`: `cmp eax,5; jb` is `if(a<b)`), which then sets none if nothing else reads them. If a fault or an
+   early way out may come between the two, the flags are set all the same: the program comes back at the reader. And
+   a store may rewrite the reader, so before one every such flag is live (`cur.scan`). `MIRAGE_NOFLAGLIVE=1`.
 
 ## Memory access
 
@@ -165,7 +185,8 @@ does so again whenever paging is switched on or off, or CR4.PSE changes while it
 - **Flat segments.** A protected-mode segment of base 0 and limit 4 GiB can fail no limit check
   (Linux's, Win32's, a DOS extender's flat model), so its accesses are emitted without one; the block
   checks once, at its head, that the segments it relied on are still flat, and is translated again
-  if not (`MIRAGE_NOFLATSPEC=1`). With a flat 32-bit stack, PUSH, POP, CALL and RET move it inline.
+  if not (`MIRAGE_NOFLATSPEC=1`). In the high-level worlds the head also checks that they are writable, instead of
+  every store (`MIRAGE_NOWRSPEC=1`). With a flat 32-bit stack, PUSH, POP, CALL and RET move it inline.
 - **The translation memo.** A block's translation is kept by its bytes, its address and the state it
   depends on (code size, real or not, x87 precision, flat segments), so a program loaded again or a
   cache dropped for size recompiles nothing it has seen (`MIRAGE_NOMEMO=1`). It is bounded, as the
@@ -252,6 +273,10 @@ All read once at start-up from the environment, all off by default unless stated
 | `MIRAGE_NOLAZYEIP=1` | store EIP before every instruction that may fault |
 | `MIRAGE_NOFLATSPEC=1` | emit the limit checks for flat segments too |
 | `MIRAGE_NOMEMO=1` | no translation memo |
+| `MIRAGE_NOCOLD=1`, `MIRAGE_COLD_HOT=n` | compile every block at once; after n interpreted instructions |
+| `MIRAGE_NOCHAIN=1` | look every block up in the directory |
+| `MIRAGE_NOFLAGLIVE=1` | every flag live at every exit, conditions read from `cpu.flags` |
+| `MIRAGE_NOWRSPEC=1` | the write-protection check at every store |
 | `MIRAGE_NOLAZYTLB=1`, `MIRAGE_NOXTLB=1` | fill the fast page tables eagerly; no TLB in front of the page walk |
 | `MIRAGE_KEEP_SRC=1` | keep each block's emitted source (for `tools/trace.js`) |
 | `MIRAGE_SEGIP=1` | record the instruction that loaded each segment, for diagnosis |
