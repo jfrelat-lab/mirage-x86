@@ -157,8 +157,8 @@ export function tarWrite(entries) {
   return out;
 }
 
-/** A Debian package (`ar`): its data.tar(.gz, .xz). */
-export async function debData(buf) {
+/** A Debian package (`ar`): its data.tar(.gz, .xz); `unxz(bytes)`, when the host has one, unpacks the xz (a page's Workers). */
+export async function debData(buf, unxz = null) {
   if (latin1(buf, 0, 8) !== '!<arch>\n') throw new Error('oasis: not a .deb');
   let o = 8;
   while (o + 60 <= buf.length) {
@@ -166,7 +166,7 @@ export async function debData(buf) {
     const data = buf.subarray(o + 60, o + 60 + size);
     if (name === 'data.tar.gz') return gunzip(data);
     if (name === 'data.tar') return data;
-    if (name === 'data.tar.xz') return (await import('./xz.js')).xzDecompress(data);
+    if (name === 'data.tar.xz') return unxz ? unxz(data) : (await import('./xz.js')).xzDecompress(data);
     if (name.startsWith('data.tar')) throw new Error(`oasis: ${name} in a .deb is not supported yet`);
     o += 60 + size + (size & 1);
   }
@@ -300,7 +300,7 @@ async function debEntries(l, get, io) {
   if (hit) return tarEntries(hit);
   const b = await get(l.deb);
   await checkIntegrity(b, l, l.deb);
-  const es = skipEntries(tarEntries(await debData(b)), l.skip);
+  const es = skipEntries(tarEntries(await debData(b, io.unxz)), l.skip);
   if (io.cache) await io.cache.put(key, tarWrite(es));
   return es;
 }
@@ -327,21 +327,33 @@ async function prismLayer(l, io, say, below) {
  * Build an image's tree. `io` is the host's:
  *   fetchBytes(src) -> Promise<Uint8Array>   a URL (through the relay in a page) or a repository path
  *   cache: { get(key) -> Promise<Uint8Array|null>, put(key, bytes) }   for run layers' results (optional)
+ *   unxz(bytes) -> Promise<Uint8Array>        xz unpacked off this thread (optional): `deb` layers are then taken AHEAD at a time
  *   onProgress(text)                          what is happening, for a status line
  *   onOutput(text)                            a run layer's output
  *   docker: { manifest(repo, ref), blob(repo, digest) }   Docker Hub's registry (src/oasis-docker.js), for `docker` layers
  * Returns the Tree.
  */
+const AHEAD = 12;
+
 export async function buildTree(img, io) {
   const tree = new Tree(), say = io.onProgress || (() => {});
   const get = async (src, what) => { const b = await io.fetchBytes(src); say(`unpacking ${what || src.split('/').pop()}`); return b; };   // fetched, then unpacked
   let chain = '';
   const layers = withComponents(img.layers);
+  // The packages are fetched and unpacked AHEAD of the layer being laid, which are laid in order as ever: one at a time,
+  // Frozen Bubble's 112 took 14 s, a third of it waiting; so, 6.6. An error is thrown when its layer's turn comes.
+  const debs = layers.filter((l) => l.deb && !l.build), started = new Map();
+  const debOf = (l) => {
+    if (io.unxz) for (const d of debs.slice(debs.indexOf(l), debs.indexOf(l) + AHEAD)) if (!started.has(d)) { const p = debEntries(d, get, io); p.catch(() => {}); started.set(d, p); }
+    const p = started.get(l) || debEntries(l, get, io);
+    started.set(l, null);                                                   // laid: not kept
+    return p;
+  };
   for (const [i, l] of layers.entries()) {
     if (l.build) continue;   // what a prism layer is compiled from, in Node (tools/oasis.mjs): a page takes the bundle published
     chain = await sha256(chain + JSON.stringify(l));
     if (l.docker) await dockerLayers(tree, l, io, say);
-    else if (l.deb) tree.addEntries(await debEntries(l, get, io), l.into || '');
+    else if (l.deb) tree.addEntries(await debOf(l), l.into || '');
     else if (l.tar) { let b = await get(l.tar); await checkIntegrity(b, l, l.tar); tree.addEntries(stripEntries(tarEntries(await unpackTar(b)), l.strip || 0), l.into || ''); }
     else if (l.zip && l.files && !l.lha) {        // files of a ZIP, each put where `files` says
       const entries = await deice(await unzip(await get(l.zip)));   // id's shareware: the files of the archive its installer joins

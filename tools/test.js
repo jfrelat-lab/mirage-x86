@@ -9407,6 +9407,28 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('xz: the decompressor gives the xz command\'s input back, every preset, check and the x86 filter; a deb layer\'s skip', got,
     'all true usr/bin:dir,usr/bin/git:file,usr/lib/git-core/git:hard'); })();
+// A page takes an image's Debian packages several at a time, their xz unpacked in Workers (src/oasis-web.js's xzPool): laid in
+// the image's order whatever order they come in, a bad one refused at its turn, a Worker that fails leaving its work here.
+await (async () => { let got;
+  try {
+    const { execFileSync } = await import('child_process'), { buildTree, tarWrite } = await import('../src/oasis-layers.js'), { xzPool } = await import('../src/oasis-web.js'), { xzDecompress } = await import('../src/xz.js');
+    const enc = new TextEncoder(), dec = (b) => new TextDecoder().decode(b), xz = (b) => new Uint8Array(execFileSync('xz', ['-c'], { input: b }));
+    const member = (name, data) => [...enc.encode(name.padEnd(16) + '0'.padEnd(12) + '0'.padEnd(6) + '0'.padEnd(6) + '100644'.padEnd(8) + String(data.length).padEnd(10) + '`\n'), ...data, ...(data.length & 1 ? [10] : [])];
+    const deb = (n) => Uint8Array.from([...enc.encode('!<arch>\n'), ...member('data.tar.xz', xz(tarWrite([{ path: 'last', type: 'file', mode: 0o644, data: enc.encode(`${n}`) }, { path: `f${n}`, type: 'file', mode: 0o644, data: enc.encode('x') }])))]);
+    const debs = Array.from({ length: 9 }, (_, n) => deb(n)), img = { layers: debs.map((_, n) => ({ deb: `${n}.deb` })) };
+    let made = 0, now = 0, most = 0, posted = 0, held = [];
+    const make = () => { made++; const w = { terminate() {}, postMessage({ id, bytes }) {   // no answer before three are asked: several at once, whatever the machine's speed
+      held.push(() => { try { w.onmessage({ data: { id, bytes: xzDecompress(bytes) } }); } catch (e) { w.onmessage({ data: { id, error: e.message } }); } }); if (++posted >= 3) for (const f of held.splice(0)) setTimeout(f, 1); } }; return w; };
+    const io = (unxz, files = debs) => ({ unxz, fetchBytes: async (u) => { most = Math.max(most, ++now); const n = parseInt(u, 10); await new Promise((r) => { setTimeout(r, (9 - n) * 3); }); now--; return files[n]; } });
+    const all = (t) => dec(t.nodes.get('/last').data) + [...t.nodes.keys()].filter((k) => /^\/f\d$/.test(k)).length;
+    const a = all(await buildTree(img, io(xzPool({ size: 3, idle: 60, make })))), par = `${most} ${made > 1 && made <= 6}`; most = 0;
+    const b = all(await buildTree(img, io(null))), one = most;
+    const broken = () => { const w = { terminate() {}, postMessage() { setTimeout(() => w.onerror({}), 1); } }; return w; };
+    const c = all(await buildTree(img, io(xzPool({ size: 2, idle: 1, make: broken })))), none = xzPool({ make: null });
+    const bad = await buildTree(img, io(xzPool({ size: 3, idle: 60, make }), debs.map((d, n) => (n === 4 ? enc.encode('nothing') : d)))).then(() => 'built', (e) => e.message);
+    got = [a, par, b, one, c, none, bad].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('oasis: Debian packages fetched and unpacked several at a time, laid in order', got, '89 | 9 true | 89 | 1 | 89 |  | oasis: not a .deb'); })();
 // src/node/brotli.js, the HLE node's Brotli, against the host's (Node's zlib, Google's library): every stream
 // of tools/node/brotli-vectors.json decoded whole and in 7-byte pieces (each piece a call that must take up
 // where the last stopped); the host's encoder at each quality on text and random bytes; and MIRAGE's

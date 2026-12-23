@@ -31,6 +31,32 @@ export async function keptHomes() {
 /** Forget an image's kept home directory. */
 export async function forgetHome(name) { const c = await openCache(); if (c) await c.delete(keyUrl('home:' + name)); }
 
+/**
+ * xz unpacked in Workers (src/xz-worker.js): unxz(bytes) -> Promise<Uint8Array>, on the least busy of a few, made as
+ * they are needed and ended once idle; null where there are no Workers. A Worker that does not start leaves its work
+ * to this thread.
+ */
+export function xzPool({ size = Math.max(1, Math.min(4, (globalThis.navigator?.hardwareConcurrency || 2) - 1)), idle = 3000,
+  make = typeof Worker === 'undefined' ? null : () => new Worker(new URL('./xz-worker.js', import.meta.url), { type: 'module' }) } = {}) {
+  if (!make) return null;
+  const pool = []; let id = 0, timer = null;
+  const here = async (bytes) => (await import('./xz.js')).xzDecompress(bytes);
+  const add = () => {
+    const w = { worker: make(), jobs: new Map() };
+    w.worker.onmessage = ({ data }) => { const j = w.jobs.get(data.id); w.jobs.delete(data.id); if (data.error) j.reject(new Error(data.error)); else j.resolve(data.bytes); rest(); };
+    w.worker.onerror = () => { pool.splice(pool.indexOf(w), 1); w.worker.terminate(); size = 0; for (const j of w.jobs.values()) here(j.bytes).then(j.resolve, j.reject); w.jobs.clear(); };
+    pool.push(w); return w;
+  };
+  const rest = () => { clearTimeout(timer); if (pool.every((w) => !w.jobs.size)) timer = setTimeout(() => { for (const w of pool.splice(0)) w.worker.terminate(); }, idle); };
+  return (bytes) => {
+    clearTimeout(timer);
+    let w = pool.reduce((a, b) => (!a || b.jobs.size < a.jobs.size ? b : a), null);
+    if ((!w || w.jobs.size) && pool.length < size) try { w = add(); } catch { size = 0; }
+    if (!w) return here(bytes);
+    return new Promise((resolve, reject) => { const n = ++id; w.jobs.set(n, { resolve, reject, bytes }); const b = bytes.slice(); w.worker.postMessage({ id: n, bytes: b }, [b.buffer]); });
+  };
+}
+
 export function webIO({ relay = 'oasis-fetch', onProgress = () => {} } = {}) {
   const cachePromise = openCache();
   const get = async (key) => {
@@ -58,5 +84,5 @@ export function webIO({ relay = 'oasis-fetch', onProgress = () => {} } = {}) {
   // Docker Hub's i386 images through the same relay (?docker=...): src/oasis-docker.js.
   const docker = { manifest: async (...a) => (await import('./oasis-docker.js')).relayClient(relay).manifest(...a),
     blob: async (...a) => (await import('./oasis-docker.js')).relayClient(relay).blob(...a) };
-  return { fetchBytes, cache: { get, put, del }, onProgress, docker };
+  return { fetchBytes, cache: { get, put, del }, onProgress, docker, unxz: xzPool() };
 }
