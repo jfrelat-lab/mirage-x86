@@ -7586,6 +7586,21 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [hr, all, x.r32(q + 12)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: DirectSound\'s 3D listener', got, '0 | 1 2 3 0 0 0 4 5 6 7 8 9 3f800000 a 3f800000 | 7');
+  // WGL_ARB_pixel_format (ASD's Iconoclast leaves without it): the one format, chosen for what it has and not for four samples.
+  try { const { fn, x, str } = await w32(), g = (n) => fn('opengl32.dll', n), a = x.win.heapAlloc(64), f = x.win.heapAlloc(4), n = x.win.heapAlloc(4);
+    const pick = (...l) => { [...l, 0, 0].forEach((v, i) => x.w32(a + 4 * i, v)); x.w32(f, 0); const r = g('wglChoosePixelFormatARB')(1, a, 0, 1, f, n); return `${r}${x.r32(n)}${x.r32(f)}`; };
+    x.win.load('opengl32.dll'); const plain = pick(0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2003, 0x2027, 0x2014, 24, 0x2022, 24), four = pick(0x2010, 1, 0x2041, 1, 0x2042, 4);
+    [0x2014, 0x2022, 0x2042].forEach((v, i) => x.w32(a + 4 * i, v)); g('wglGetPixelFormatAttribivARB')(1, 1, 0, 3, a, a + 32);
+    got = [plain, four, x.r32(a + 32), x.r32(a + 36), x.r32(a + 40), x.str(g('wglGetExtensionsStringARB')(1)).includes('WGL_ARB_pixel_format'), g('wglGetProcAddress')(str('wglChoosePixelFormatARB')) !== 0].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: WGL_ARB_pixel_format', got, '111,100,32,24,0,true,true');
+  // A Direct3D 9 device in full screen shows its window, a WM_PAINT due: farbrausch's candytron calls no ShowWindow.
+  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), m = x.win.heapAlloc(28), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
+    const paint = (windowed) => { const h = u('CreateWindowExA')(8, 0, 0, 0x80000000, 0, 0, 640, 480, 0, 0); x.write(pp, new Uint8Array(56)); x.w32(pp, 640); x.w32(pp + 4, 480); x.w32(pp + 8, 22); x.w32(pp + 32, windowed);
+      d9('IDirect3D9::CreateDevice')(d9('Direct3DCreate9')(32), 0, 1, h, 0x40, pp, out); return `${u('PeekMessageA')(m, 0, 0x0f, 0x0f, 0)}`; };
+    got = paint(1) + paint(0);
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a full-screen Direct3D 9 device shows its window', got, '01');
   // The program's own exports, there once it is unpacked (a UPX-packed exe): GetProcAddress reads them again on a miss.
   try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
     const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc), exe = new Uint8Array(1024), v = new DataView(exe.buffer);   // a header alone, its export directory at 1100h, zeros yet
@@ -7915,6 +7930,13 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: IsDialogMessageA -- Enter posts IDOK, Escape IDCANCEL, another key its character', got, '1 1 1 1 2 1 a');
+  // Enter with the focus on no button is the dialog's default one, whatever its number (1995's Run is not IDOK).
+  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), q = x.win.heapAlloc(28);
+    const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 320, 200, 0, 0), list = u('CreateWindowExA')(0, 0, 0, 0x50010000, 0, 0, 8, 8, main, 5);
+    u('CreateWindowExA')(0, str('button'), 0, 0x50010000, 0, 0, 8, 8, main, 7); u('CreateWindowExA')(0, str('button'), 0, 0x50010001, 0, 0, 8, 8, main, 1007);
+    x.w32(m, list); x.w32(m + 4, 0x100); x.w32(m + 8, 0x0d); u('IsDialogMessageA')(main, m); u('PeekMessageA')(q, 0, 0x111, 0x111, 1); got = x.r32(q + 8);
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Enter in a dialog presses its default button', got, 1007);
   // The console's output (GetStdHandle(STD_OUTPUT_HANDLE), WriteFile): the process's stdout -- a Visual C++
   // console program's printf.
   try { const { fn, x, lx, str } = await w32(), k = (n) => fn('kernel32.dll', n), seen = [];
@@ -8503,7 +8525,9 @@ await (async () => { let got;
         0x50, 0xff, 0x15, ...le(at.iat['kernel32.dll!ExitProcess']), 0xf4];
       // cmp dword [esp+8], WM_INITDIALOG / jne +20 / EndDialog(hdlg, 2Ah) / mov eax, 1 / ret 16 / xor eax, eax / ret 16
       const dlgproc = [0x81, 0x7c, 0x24, 0x08, ...le(0x110), 0x75, 0x14, 0x6a, 0x2a, 0xff, 0x74, 0x24, 0x08, 0xff, 0x15, ...le(at.iat['user32.dll!EndDialog']),
-        0xb8, ...le(1), 0xc2, 0x10, 0x00, 0x31, 0xc0, 0xc2, 0x10, 0x00];
+        0xb8, ...le(1), 0xc2, 0x10, 0x00,
+        // cmp dword [esp+8], WM_DESTROY / jne +12 / EndDialog(hdlg, 0): too late to change the result (1995's dialog does it)
+        0x83, 0x7c, 0x24, 0x08, 0x02, 0x75, 0x0c, 0x6a, 0, 0xff, 0x74, 0x24, 0x08, 0xff, 0x15, ...le(at.iat['user32.dll!EndDialog']), 0x31, 0xc0, 0xc2, 0x10, 0x00];
       const img = new Uint8Array(0x500); img.set(main); img.set(dlgproc, 0x200);
       // DLGTEMPLATE: WS_POPUP | WS_VISIBLE, no controls, at (10, 10), 100 x 50 units; no menu, class or title.
       img.set([...le(0x90000000), 0, 0, 0, 0, 0, 0, 10, 0, 10, 0, 100, 0, 50, 0, 0, 0, 0, 0, 0, 0], 0x440);

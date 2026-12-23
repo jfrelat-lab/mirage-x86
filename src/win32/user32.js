@@ -325,7 +325,8 @@ export function user32Part(shared) {
       if (w.visible) { w.visible = false; if (!(w.style & 0x40000000)) uncoverRect(screenOrigin(dlg), w.w, w.h, w); }
       return 1;
     }],
-    // A dialog's keyboard: Enter is the push button with the focus (a message box's Yes), else IDOK; Escape
+    // A dialog's keyboard: Enter is the push button with the focus (a message box's Yes), else the dialog's default
+    // one (BS_DEFPUSHBUTTON, whatever its number: 1995's Run), else IDOK; Escape
     // IDCANCEL, each a WM_COMMAND posted to it, and the key taken; any other message of the dialog's is translated
     // and dispatched here, as on Windows: the program's loop calls neither for it (Simon Tatham's puzzles, whose
     // Custom dialog took no typing).
@@ -333,7 +334,8 @@ export function user32Part(shared) {
       const mo = msgAt(x), h = x.r32(m), msg = x.r32(m + mo.msg), vk = x.r32(m + mo.wp);
       if (!win(dlg) || (h !== dlg && !isAncestor(dlg, h))) return 0;
       if (msg === 0x100 && (vk === 0x0d || vk === 0x1b)) {
-        const f = win(st.focus), id = vk === 0x1b ? 2 : f && f.parent === dlg && f.cls === 'button' && !(f.style & 0xe) && f.id ? f.id : 1;
+        const f = win(st.focus), id = vk === 0x1b ? 2 : f && f.parent === dlg && f.cls === 'button' && !(f.style & 0xe) && f.id ? f.id
+          : ([...st.wins.values()].find((c) => c.parent === dlg && !c.dead && c.cls === 'button' && (c.style & 0xf) === 1 && c.id) || { id: 1 }).id;
         st.msgs.push({ msg: 0x111, wp: id, lp: 0, hwnd: dlg }); return 1;
       }
       // Tab (Shift+Tab back): the focus to the next control with WS_TABSTOP, an edit control's text selected.

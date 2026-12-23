@@ -564,7 +564,8 @@ export function d3d9Apis(st) {
       const p = make(x, 'IDirect3DDevice9', { dev, d3d: self, params, created: [ad, type, hwnd, flags], v8 });
       o(p).devPtr = p;
       o(self).ref++;
-      x.abi.wr(ppDev, p); return S_OK;
+      x.abi.wr(ppDev, p);
+      return windowed ? S_OK : st.takeScreen(x, st.glWindow, () => S_OK, 28);
     },
   };
   const D = (self) => o(self).dev;

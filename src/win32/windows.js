@@ -159,7 +159,8 @@ export function windowsPart(shared) {
    * dialog, +8 its result, +12 a MSG }:
    *   L: cmp [esi],0 / jne D / GetMessageA(&msg,0,0,0) / jz D / IsDialogMessageA(dlg,&msg) / jnz L /
    *      TranslateMessage(&msg) / DispatchMessageA(&msg) / jmp L
-   *   D: DestroyWindow(dlg) / mov eax,[esi+8] / ret 4
+   *   D: push [esi+8] / DestroyWindow(dlg) / pop eax / ret 4
+   * The result is read before the dialog goes: an EndDialog in its WM_DESTROY no longer changes it (1995's).
    */
   const modalLoop = (x) => {
     if (st.modalLoop) return st.modalLoop;
@@ -173,7 +174,7 @@ export function windowsPart(shared) {
     b.push(...msg.slice(0, 3), 0x50, 0xff, 0x76, 0x04, ...call(1), 0x85, 0xc0, 0x75, 0); b[b.length - 1] = (L - b.length) & 255;
     b.push(...msg, ...call(2), ...msg, ...call(3), 0xeb, 0); b[b.length - 1] = (L - b.length) & 255;
     const D = b.length; b[j1] = D - (j1 + 1); b[j2] = D - (j2 + 1);
-    b.push(0xff, 0x76, 0x04, ...call(4), 0x8b, 0x46, 0x08, 0x5e, 0xc2, 0x04, 0x00);
+    b.push(0xff, 0x76, 0x08, 0xff, 0x76, 0x04, ...call(4), 0x58, 0x5e, 0xc2, 0x04, 0x00);
     x.write(code, Uint8Array.from(b));
     return (st.modalLoop = code);
   };
@@ -1217,6 +1218,13 @@ export function windowsPart(shared) {
     sendsOf(x).push({ msgs: msgs.slice(1), result, pop, esp0 });
     callProc(x, msgs[0], back(x));
     return 0;
+  };
+  // A Direct3D device that takes the screen shows its window and makes it active, WM_PAINT due: farbrausch's candytron,
+  // which calls no ShowWindow and draws its frames on WM_PAINT, waited for one for ever.
+  st.takeScreen = (x, hwnd, result, pop) => {
+    if (hwnd !== st.hwnd || st.active || st.mainDialog || st.destroyed) return result();
+    st.shown = st.active = true; wm.dirty = true; st.invalid.add(hwnd);
+    return send(x, ACTIVATE, result, pop);
   };
   const mirageReturn = (x) => {
     const abi = x.abi, eax = abi.rd(abi.sp()), sends = sendsOf(x);    // pushed by its stub

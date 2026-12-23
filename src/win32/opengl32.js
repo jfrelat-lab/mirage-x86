@@ -116,9 +116,38 @@ export function opengl32Part(shared) {
     // to -extrusion, then a translation by its advance; its metrics as GLYPHMETRICSFLOAT.
     wglUseFontOutlinesA: ['puuuffup', (x, ...a) => outlineLists(x, ...a)],
     wglUseFontOutlinesW: ['puuuffup', (x, ...a) => outlineLists(x, ...a)],
+    // WGL_ARB_extensions_string and WGL_ARB_pixel_format, by wglGetProcAddress (ASD's demos leave without the second):
+    // the one pixel format of gdi32's DescribePixelFormat, chosen unless it is asked more than it has -- samples, a float
+    // or a stereo format, a pbuffer: then none, and the program asks again with less.
+    wglGetExtensionsStringARB: ['p', (x) => wglExtensions(x)], wglGetExtensionsStringEXT: ['', (x) => wglExtensions(x)],
+    wglChoosePixelFormatARB: ['pppupp', (x, hdc, ints, floats, max, formats, count) => {
+      let ok = max > 0;
+      const least = new Set([0x2014, 0x2015, 0x2017, 0x2019, 0x201b, 0x201d, 0x2022, 0x2023, 0x2024, 0x2041, 0x2042]);   // colour, accumulation, depth, stencil, sample counts: at least
+      if (ints) for (let p = ints, n = 0; x.r32(p) && n < 64; p += 8, n++) {
+        const at = x.r32(p), want = x.r32(p + 4) | 0, has = pixelFormat(at);
+        if (has === undefined || at === 0x2003 || at === 0x2007) continue;   // WGL_ACCELERATION and SWAP_METHOD: hints here
+        if (least.has(at) ? has < want : has !== want) ok = false;
+      }
+      if (count) x.w32(count, ok ? 1 : 0);
+      if (ok && formats) x.w32(formats, 1);
+      return 1;
+    }],
+    wglGetPixelFormatAttribivARB: ['piiupp', (x, hdc, format, plane, n, attrs, values) => {
+      if (format > 1) return 0;                                        // 0 asks only how many there are
+      for (let i = 0; i < n; i++) { const v = pixelFormat(x.r32(attrs + 4 * i)); if (v === undefined) return 0; x.w32(values + 4 * i, v); }
+      return 1;
+    }],
     wglSwapLayerBuffers: ['pu', (x) => gdi32.SwapBuffers[1](x)],
     wglSwapBuffers: ['p', (x) => gdi32.SwapBuffers[1](x)],              // opengl32's own name for it (Quake II's ref_gl asks it by GetProcAddress)
   });
+  let extText = 0;
+  const wglExtensions = (x) => extText || (extText = x.win.heapAlloc(96), x.write(extText, new TextEncoder().encode('WGL_ARB_extensions_string WGL_EXT_extensions_string WGL_ARB_pixel_format\0')), extText);
+  // WGL_ARB_pixel_format's attributes of format 1; undefined for one it does not name.
+  const FORMAT = { 0x2000: 1, 0x2001: 1, 0x2002: 0, 0x2003: 0x2027, 0x2004: 0, 0x2005: 0, 0x2006: 0, 0x2007: 0x2028, 0x2008: 0, 0x2009: 0, 0x200a: 0,
+    0x200c: 0, 0x200d: 0, 0x200e: 0, 0x200f: 0, 0x2010: 1, 0x2011: 1, 0x2012: 0, 0x2013: 0x202b, 0x2014: 32, 0x2015: 8, 0x2016: 16, 0x2017: 8, 0x2018: 8,
+    0x2019: 8, 0x201a: 0, 0x201b: 8, 0x201c: 24, 0x201d: 0, 0x201e: 0, 0x201f: 0, 0x2020: 0, 0x2021: 0, 0x2022: 24, 0x2023: 8, 0x2024: 0,
+    0x202d: 0, 0x2041: 0, 0x2042: 0 };
+  const pixelFormat = (at) => FORMAT[at];
   const fontLists = (x, hdc, first, count, base) => {
     const gl = opengl32;
     if (!gl.glNewList || !gl.glEndList || !gl.glBitmap) return 0;
