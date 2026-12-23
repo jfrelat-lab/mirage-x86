@@ -14,6 +14,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - 32-bit programs whose compiler keeps its floating-point results in 80 bits (GCC's) run faster, Craft by half, and very large and very small numbers no longer become 0 there.
 - A program compiled by PRISM that computes in the background lets the shell that started it go on.
 - 64-bit programs that hash or multiply large numbers (SHA-512, BLAKE2, big integers) run noticeably faster.
+- Games translated ahead of time to C can now start where their main loop runs even when they never wait on the keyboard or the screen, hook the timer through the BIOS's 1Ch, load code from a file later on, and read the clock, the date and the speaker's timer, as in MIRAGE.
 
 ## 2026-12-22
 

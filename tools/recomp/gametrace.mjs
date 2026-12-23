@@ -22,7 +22,7 @@ const k = args.find((a) => a.startsWith('--keys='))?.slice(7) ?? GAMES[name]?.ke
 const keysName = k === 'none' ? '' : k;
 const prep = await prepareGame(name, { keysName, keys: keysName ? loadKeys(existsSync(keysName) ? keysName : join(HERE, 'keys', `${keysName}.json`)) : null });
 const b = buildGameNative(prep, { defines: ['RC_TRACE_ON'], suffix: '_trace' });
-const r = spawnSync(b.exe, ['--frames=1000000', '--key=156', '--quiet'], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...process.env, RC_TRACE: `${from},${to}` } });
+const r = spawnSync(b.exe, ['--frames=1000000', '--key=156', '--quiet'], { encoding: 'utf8', maxBuffer: 1 << 30, timeout: 300000, env: { ...process.env, RC_TRACE: `${from},${to}` } });   // (killed if it runs on past `to` without ending)
 const C = new Map();
 // (Each head with its segment: the C's CS last, MIRAGE's an instruction's code key, x86c.mjs codeKey.)
 const cs0 = prep.snap.seg[1], seg = (s) => (s === cs0 ? '' : `${s.toString(16)}:`);
@@ -33,7 +33,7 @@ const m = await mirageMachine(prep.path, { game: { dir: prep.game.dir, video: pr
 const { mc, cpu, dos } = m, heads = new Set(b.tr.blockIps), irq = prep.irq;
 const hex = (v) => (v & 0xffff).toString(16);
 delivery(m, oracleIrq(irq), prep.keys ?? []);
-const cs = cpu.seg[1];
+const cs = cs0;   // (the C's code keys are the snapshot's segment's: an unpacker's entry is another)
 m.runTo(from);
 const M = new Map();
 while (!m.fault() && !dos.programDone && cpu.cycles < to) {

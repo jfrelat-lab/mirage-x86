@@ -80,6 +80,22 @@ export const GAMES = {
   // Commander Keen 3 (id, 1991): LZEXE-packed, its INT 8 and INT 9 hooked before its code is in place,
   // EGA mode 0Dh.
   keen3: { dir: 'KEEN3', prog: 'KEEN3.EXE', video: 'vga', limit: 100e6 },
+  // minisnap.asm, committed: a snapshot hard to place -- the BIOS's clock waited on before INT 1Ch is
+  // hooked, a far procedure's port reads and nothing else, a routine read from a file after them.
+  minisnap: { src: 'minisnap.asm', dir: 'MINISNAP', prog: 'MINISNAP.COM', video: 'vga', limit: 8e6, frameAt: 40,
+    data: { 'DRV.BIN': Uint8Array.from([0xb8, 0x34, 0x12, 0x26, 0x01, 0x45, 0x14, 0xcb]) } },
+  // minihook.asm, committed: its timer hooked after the snapshot, from the segment it moved its code to.
+  minihook: { src: 'minihook.asm', dir: 'MINIHOOK', prog: 'MINIHOOK.COM', video: 'vga', limit: 6e6 },
+  // EGA games (mode 0Dh), local, not yet all translated (prepareGame refuses with the reason).
+  keen1: { dir: 'KEEN1', prog: 'KEEN1.EXE', video: 'vga', limit: 300e6 },
+  duke1: { dir: 'DUKE1', prog: 'DN1.EXE', video: 'vga', limit: 100e6 },
+  cosmo: { dir: 'COSMO', prog: 'COSMO3.EXE', video: 'vga', limit: 100e6 },
+  skiordie: { dir: 'SKIORDIE', prog: 'SKI.EXE', video: 'vga', limit: 100e6 },
+  darkage: { dir: 'DARKAGE', prog: 'DA1.EXE', video: 'vga', limit: 100e6 },
+  davehm: { dir: 'DAVEHM', prog: 'DAVE.EXE', video: 'vga', limit: 100e6 },
+  babyjo: { dir: 'BABYJO', prog: 'BABY.EXE', video: 'vga', limit: 100e6 },
+  monsterb: { dir: 'MONSTERB', prog: 'BASH1.EXE', video: 'vga', limit: 100e6 },
+  monkey: { dir: 'MONKEY', prog: 'monkey.exe', video: 'vga', limit: 100e6 },
   // minitick.asm, committed: the timer its own before its code is in place, chained to the BIOS's,
   // a near call returning far, INT 21h AX=4300h -- what Keen 3 needs.
   minitick: { src: 'minitick.asm', dir: 'MINITICK', prog: 'MINITICK.COM', video: 'vga', limit: 8e6 },
@@ -109,22 +125,35 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   // `hooked`, vec8, vec9) has its handlers translated and its ticks and keys delivered from that count on
   // (x86c.mjs irq, oracle.mjs delivery) -- at the C's delivery points, which the translation finds from
   // the profile, and the profile depends on them: profiled again with the points until they settle.
-  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys, v: 'planar' });
+  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys, v: 'irq3' });
   const cached = existsSync(pf) && !g.src ? JSON.parse(readFileSync(pf, 'utf8')) : null;
   let profile, irq;
   const save = () => { if (!g.src) writeFileSync(pf, JSON.stringify({ tag, profile, irq })); };
+  // A game that hooks INT 1Ch with the BIOS's INT 8 has its hook called from the BIOS's (x86c.mjs
+  // via1c); one that only reads the BIOS's clock (INT 1Ah AH=00h) gets the BIOS's ticks.
+  const irqOf = (profile) => {
+    const via1c = profile.vec8 === null && profile.vec1c != null;
+    const biosTick = profile.vec8 === null && !via1c && !!profile.ints['1a/0'];
+    if (profile.vec8 === null && profile.vec9 === null && !biosTick && !via1c) return null;
+    const own = [8, 9, 0x1c].filter((v) => profile[`vec${v.toString(16)}`] != null).map((v) => profile.hooked[v]);
+    return { cs: profile.cs, points: null, from: own.length ? Math.max(...own) : 0, tick: via1c ? profile.vec1c : profile.vec8, key: profile.vec9, biosTick, ...(via1c ? { via1c } : {}) };
+  };
+  // Profiled with them, again while what it hooks changes: a game that hooks its timer only once the
+  // BIOS's ticks have come (its start-up waits on the clock).
+  const profileWith = (irq) => {
+    for (let round = 0; ; round++) {
+      profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
+      const again = irqOf(profile);
+      if (!again || round >= 3 || ['tick', 'key', 'biosTick', 'via1c'].every((k) => again[k] === irq[k])) return irq;
+      if (process.env.RC_DEBUG) console.error(`interrupts: ${JSON.stringify(irq)} -> ${JSON.stringify(again)}`);
+      irq = irq.pre ? { ...again, from: irq.from, pre: true } : again;
+    }
+  };
   if (cached?.tag === tag) ({ profile, irq } = cached);
   else {
     profile = oracleProfile(path, { limit, game, keys });
-    irq = null;
-    // A game that reads the BIOS's clock (INT 1Ah AH=00h) with the BIOS's INT 8 gets the BIOS's ticks.
-    const biosTick = profile.vec8 === null && !!profile.ints['1a/0'];
-    if (profile.vec8 !== null || profile.vec9 !== null || biosTick) {
-      const own = [8, 9].filter((v) => profile[`vec${v}`] !== null).map((v) => profile.hooked[v]);
-      const from = own.length ? Math.max(...own) : 0;
-      irq = { cs: profile.cs, points: null, from, tick: profile.vec8, key: profile.vec9, biosTick };
-      profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save();
-    }
+    irq = irqOf(profile);
+    if (irq) irq = profileWith(irq);
   }
   // THE SNAPSHOT: at the entry; or, for a game that runs code it wrote (an unpacker's, a loader's:
   // oracle.mjs profileMain `wrote`), at its first frame point after that, settled where the fewest
@@ -134,17 +163,34 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   // loop of its waits for its ticks, so that no frame point comes without them) has them delivered
   // before the snapshot at every instruction with IF set, wherever its code is (oracle.mjs delivery
   // `pre`) -- profiled again so -- and at the C's points from the snapshot on.
+  // Taken again, later, while code the profile ran from there on was not yet in place in it -- its first
+  // bytes then not what they were when it first ran: a driver or an overlay read from a file after the
+  // first frame point (Ski or Die's sound driver).
   let snap;
   if (profile.wrote !== null && profile.wrote !== undefined) {
-    const at = { game, after: profile.wrote, settle: 3e6 };
-    if (!irq?.pre) {
-      try { snap = oracleSnapshot(path, at); } catch (e) { if (!irq || !/no frame point/.test(e.message)) throw e; snap = null; }
+    const at = { game, after: profile.wrote, settle: 3e7 };
+    const take = () => {
+      let s = null;
+      if (!irq?.pre) {
+        try { s = oracleSnapshot(path, at); } catch (e) { if (!irq || !/no frame point/.test(e.message)) throw e; }
+      }
+      if (irq && (!s || irq.pre || irq.from < s.count)) {
+        if (!irq.pre) irq = profileWith({ ...irq, from: 1e300, pre: true });
+        s = oracleSnapshot(path, { ...at, irq: oracleIrq({ ...irq, from: 1e300 }), keys });
+      }
+      return s;
+    };
+    snap = take();
+    for (let round = 0; round < 4; round++) {
+      const late = (profile.firstRun ?? []).filter(([a, n, b0, b1]) => n > snap.count && (snap.mem[a] !== b0 || snap.mem[a + 1] !== b1));
+      if (!late.length) break;
+      at.after = Math.max(...late.map(([, n]) => n));
+      if (process.env.RC_DEBUG) console.error(`code not in place at ${snap.count} (${late.length} instructions): again after ${at.after}`);
+      snap = take();
     }
-    if (irq && (!snap || irq.from < snap.count)) {
-      if (!irq.pre) { irq = { ...irq, from: 1e300, pre: true }; profile = oracleProfile(path, { limit, game, keys, irq: oracleIrq(irq) }); save(); }
-      snap = oracleSnapshot(path, { ...at, irq: oracleIrq({ ...irq, from: 1e300 }), keys });
-      irq = { ...irq, from: snap.count, cs: snap.seg[1] };   // (its points are keyed as the C's: translateGame)
-    }
+    if (irq?.pre) irq = { ...irq, from: snap.count };
+    if (irq) irq = { ...irq, cs: snap.seg[1] };   // (its points are keyed as the C's, from the snapshot's segment: translateGame)
+    if (process.env.RC_DEBUG) console.error(`snapshot: ${snap.count} at ${snap.seg[1].toString(16)}:${snap.eip.toString(16)} (wrote ${profile.wrote})`);
   } else snap = oracleSnapshot(path, { at: 0, game });
   // The platform: MIRAGE's own numbers. The modes as its INT 10h AH=00h sets them, each on a fresh machine.
   const m = await mirageMachine(path, { game });
@@ -205,7 +251,7 @@ export function translateGame(prep, { structured = true, write = true } = {}) {
     name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
     profile: { ips: new Set((profile.ipsAfter ?? profile.ips).map(rekey)), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [rekey(+k), v.map(rekey)])) },
     keys: prep.keys ?? [], frameAt: prep.frameAt ?? null,
-    ...(irq ? { irq: { tick: irq.tick === null ? null : rekey(irq.tick), key: irq.key === null ? null : rekey(irq.key), biosTick: !!irq.biosTick }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
+    ...(irq ? { irq: { tick: irq.tick === null ? null : rekey(irq.tick), key: irq.key === null ? null : rekey(irq.key), biosTick: !!irq.biosTick, via1c: !!irq.via1c }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
   });
   if (irq && write && JSON.stringify(tr.irqPoints) !== JSON.stringify(irq.points)) throw new Error(`${prep.name}: the delivery points moved since the profile`);
   const file = `${prep.name}.c`;

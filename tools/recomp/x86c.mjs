@@ -720,7 +720,8 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
     const port = op < 0xe8 ? `${b8()}` : 'dx'; R.text = `out ${op < 0xe8 ? '0x' + (+port).toString(16) : 'dx'},${w === 8 ? 'al' : 'ax'}`;
     // A word OUT is the two bytes to the port and the next (MIRAGE's port table: the 16-bit write of
     // 3C8h is index then data).
-    const pit = port === 'dx' || +port === 0x40 || +port === 0x43 ? 'rc_ic=ic+ICK;' : '';
+    // (the count, for a write that reads the clock: the PIT's, channel 2's load and GATE)
+    const pit = port === 'dx' || +port === 0x40 || +port === 0x42 || +port === 0x43 || +port === 0x61 ? 'rc_ic=ic+ICK;' : '';
     gen = () => ({ c: pit + (w === 8 ? `rc_outp(${port},ax&0xff);` : `rc_outp(${port},ax&0xff);rc_outp((${port})+1,ax>>8);`) });
   } else if (op === 0xe8) {
     const rel = (w16() << 16) >> 16; const t = (end() + rel) & 0xffff;
@@ -761,11 +762,12 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
       else if (mr.reg === 5 && w === 8) gen = (live) => ({ c: `${d.pre}t2=${sx8('ax')}*${sx8(d.get)};ax=t2&0xffff;${live & (CF | OF) ? 'fC=fO=(t2!=((t2<<24)>>24));' : ''}${mulFlags('ax&0xff', 8, live)}`, ...U });
       else if (mr.reg === 5) gen = (live) => ({ c: `${d.pre}t2=${sx16('ax')}*${sx16(d.get)};ax=t2&0xffff;dx=(t2>>16)&0xffff;${live & (CF | OF) ? 'fC=fO=(t2!=((t2<<16)>>16));' : ''}${mulFlags('ax', 16, live)}`, ...U });
       // DIV/IDIV: a quotient that does not fit, or a zero divisor, is #DE -- MIRAGE would run the
-      // program's INT 0; the C stops instead (exit 5). The flags are undefined after them.
-      else if (mr.reg === 6 && w === 8) gen = () => ({ c: `${d.pre}t1=${d.get};if(!t1||ax/t1>0xff)${de(ip0)}t0=ax/t1;ax=t0|((ax%t1)<<8);`, def: ALL, undef: ALL });
-      else if (mr.reg === 6) gen = () => ({ c: `${d.pre}t1=${d.get};ux=((unsigned)dx<<16)|ax;if(!t1||ux/t1>0xffff)${de(ip0)}ax=ux/t1;dx=ux%t1;`, def: ALL, undef: ALL });
-      else if (w === 8) gen = () => ({ c: `${d.pre}t1=${sx8(d.get)};t3=${sx16('ax')};if(!t1)${de(ip0)}t0=t3/t1;if(t0>127||t0<-128)${de(ip0)}ax=(t0&0xff)|((t3%t1)&0xff)<<8;`, def: ALL, undef: ALL });
-      else gen = () => ({ c: `${d.pre}t1=${sx16(d.get)};t3=(int)(((unsigned)dx<<16)|ax);if(!t1||(t1==-1&&t3==(int)0x80000000u))${de(ip0)}t0=t3/t1;if(t0>32767||t0<-32768)${de(ip0)}ax=t0&0xffff;dx=(t3%t1)&0xffff;`, def: ALL, undef: ALL });
+      // program's INT 0; the C stops instead (exit 5). The flags, undefined in Intel's manual, are left
+      // as they were: MIRAGE's (src/cpu.js div8..idiv32), the oracle's.
+      else if (mr.reg === 6 && w === 8) gen = () => ({ c: `${d.pre}t1=${d.get};if(!t1||ax/t1>0xff)${de(ip0)}t0=ax/t1;ax=t0|((ax%t1)<<8);`, def: 0, undef: 0 });
+      else if (mr.reg === 6) gen = () => ({ c: `${d.pre}t1=${d.get};ux=((unsigned)dx<<16)|ax;if(!t1||ux/t1>0xffff)${de(ip0)}ax=ux/t1;dx=ux%t1;`, def: 0, undef: 0 });
+      else if (w === 8) gen = () => ({ c: `${d.pre}t1=${sx8(d.get)};t3=${sx16('ax')};if(!t1)${de(ip0)}t0=t3/t1;if(t0>127||t0<-128)${de(ip0)}ax=(t0&0xff)|((t3%t1)&0xff)<<8;`, def: 0, undef: 0 });
+      else gen = () => ({ c: `${d.pre}t1=${sx16(d.get)};t3=(int)(((unsigned)dx<<16)|ax);if(!t1||(t1==-1&&t3==(int)0x80000000u))${de(ip0)}t0=t3/t1;if(t0>32767||t0<-32768)${de(ip0)}ax=t0&0xffff;dx=(t3%t1)&0xffff;`, def: 0, undef: 0 });
     }
   } else if (op === 0xfe || op === 0xff) {
     const w = op === 0xfe ? 8 : 16; const mr = modrm();
@@ -969,8 +971,8 @@ function op32(m, ip0, I, end, modrm, R, { b8, s8, i32, espHi = 0 }) {
       };
       else if (mr.reg === 4) gen = (live) => ({ c: `${d.pre}q1=(unsigned long long)${eax.get}*(unsigned long long)${d.get};${eax.set('(unsigned)q1')}${edx.set('(unsigned)(q1>>32)')}${live & (CF | OF) ? 'fC=fO=((q1>>32)!=0);' : ''}${mulFlags('(unsigned)q1', 32, live)}`, def: ALL });
       else if (mr.reg === 5) gen = (live) => ({ c: `${d.pre}q0=(long long)(int)${eax.get}*(long long)(int)${d.get};${eax.set('(unsigned)q0')}${edx.set('(unsigned)((unsigned long long)q0>>32)')}${live & (CF | OF) ? 'fC=fO=(q0!=(long long)(int)q0);' : ''}${mulFlags('(unsigned)q0', 32, live)}`, def: ALL });
-      else if (mr.reg === 6) gen = () => ({ c: `${d.pre}u0=${d.get};q1=((unsigned long long)${edx.get}<<32)|${eax.get};if(!u0||q1/u0>0xffffffffull)${de(ip0)}u1=(unsigned)(q1/u0);u2=(unsigned)(q1%u0);${eax.set('u1')}${edx.set('u2')}`, def: ALL, undef: ALL });
-      else gen = () => ({ c: `${d.pre}q2=(long long)(int)${d.get};q0=(long long)(((unsigned long long)${edx.get}<<32)|${eax.get});if(!q2||(q2==-1&&q0==(-9223372036854775807LL-1)))${de(ip0)}q3=q0/q2;if(q3>2147483647LL||q3<-2147483648LL)${de(ip0)}${eax.set('(unsigned)q3')}${edx.set('(unsigned)(q0%q2)')}`, def: ALL, undef: ALL });
+      else if (mr.reg === 6) gen = () => ({ c: `${d.pre}u0=${d.get};q1=((unsigned long long)${edx.get}<<32)|${eax.get};if(!u0||q1/u0>0xffffffffull)${de(ip0)}u1=(unsigned)(q1/u0);u2=(unsigned)(q1%u0);${eax.set('u1')}${edx.set('u2')}`, def: 0, undef: 0 });
+      else gen = () => ({ c: `${d.pre}q2=(long long)(int)${d.get};q0=(long long)(((unsigned long long)${edx.get}<<32)|${eax.get});if(!q2||(q2==-1&&q0==(-9223372036854775807LL-1)))${de(ip0)}q3=q0/q2;if(q3>2147483647LL||q3<-2147483648LL)${de(ip0)}${eax.set('(unsigned)q3')}${edx.set('(unsigned)(q0%q2)')}`, def: 0, undef: 0 });
     } else if (op === 0x69 || op === 0x6b) {
       const mr = modrm(); const s = operand32(mr), r = R32(mr.reg); const v = op === 0x69 ? i32() : (s8() >>> 0);
       R.text = `imul ${r.text},${s.text},${H32(v)}`;
@@ -2448,7 +2450,7 @@ function handlerSource(handlers, state, biosTick = false) {
   else { printf("the timer's vector moved to %04x:%04x\\n", RW(0x22), RW(0x20)); return 3; } } }
 `;
   if (handlers[8]) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
-  ${handlers[8].via1c ? `if (RW(0x22) == 0xf000 && RW(0x70) == ${handlers[8].off} && RW(0x72) == cs) { RL(0x46c) = RL(0x46c) + 1; RC_SPILL8` : `if (RW(0x20) == ${handlers[8].off} && RW(0x22) == ${handlers[8].cs ?? 'cs'}) { rc_isr0 = 1; RC_SPILL8`} rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr8(); rc_inisr--; if (t0) return t0; RC_FILL8 } \\
+  ${handlers[8].via1c ? `if (RW(0x22) == 0xf000 && RW(0x70) == ${handlers[8].off} && RW(0x72) == ${handlers[8].cs ?? 'cs'}) { RL(0x46c) = RL(0x46c) + 1; RC_SPILL8` : `if (RW(0x20) == ${handlers[8].off} && RW(0x22) == ${handlers[8].cs ?? 'cs'}) { rc_isr0 = 1; RC_SPILL8`} rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr8(); rc_inisr--; if (t0) return t0; RC_FILL8 } \\
   else if (RW(0x22) == 0xf000 && RW(0x72) == 0xf000) RL(0x46c) = RL(0x46c) + 1; \\
   else { printf("the timer's vector moved to %04x:%04x\\n", RW(0x22), RW(0x20)); return 3; } } }
 `;
@@ -2831,7 +2833,7 @@ ${fpuShared ? `/* The x87, shared by the program's units (translateCom fpuShared
 static double rc_F[8] = { ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => (snap ? lit(snap.fpu.st[k]) : '0')).join(', ')} };
 static int rc_ft = ${snap ? snap.fpu.ftop : (state.ftop ?? 0)}, rc_fsw = ${snap ? snap.fpu.fsw : 0}, rc_fcw = ${snap ? snap.fpu.fcw : 0x37f};
 ` : ''}${sharedSource(handlers, functions, state, biosTick)}int rc_main(void) {
-${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] || biosTick ? `  rc_tnext = ${handlers[8] || biosTick ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0}; rc_portB = ${snap.kbd?.portB ?? 0};   /* the 8042 as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${platform?.planar ? '  rc_vinit();\n' : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
+${localDecls(body, entryValue(state, hi, snap), snap, state)}${handlers[8] || handlers[9] || biosTick ? `  rc_tnext = ${handlers[8] || biosTick ? snap.pit.next : 1e300}; rc_reload = ${snap.pit.reload}; rc_isr0 = ${snap.pic.isr & 1}; rc_isr1 = ${(snap.pic.isr >> 1) & 1}; rc_imr = ${snap.pic.imr}; rc_from = ${irqFrom ?? snap.count};   /* the timer and the PIC as the snapshot found them */\n` : ''}${handlers[9] ? `  rc_kbd = 1; rc_kdata = ${snap.kbd?.data ?? 0x9c}; rc_kobf = ${snap.kbd?.obf ? 1 : 0};   /* the 8042 as the snapshot found it */\n` : ''}${snap?.kbd ? `  rc_portB = ${snap.kbd.portB ?? 0};   /* the PPI's port B (61h) as the snapshot found it */\n` : ''}${game ? `  rc_cgaColor = ${snap?.cgaColor ?? 0};\n` : ''}${platform?.planar ? '  rc_vinit();\n' : ''}${snap ? snapRestore(snap, snapEnd) : `  /* What the program finds beside its image: ${ivt ? 'the interrupt table and BIOS data area as MIRAGE leaves them, ' : ''}its PSP${psp ? ' (DOS\'s)' : ' (INT 20h)'}, the image at 100h, and the zero word DOS pushes for a RET to reach it. */
 ${state.dac ? '  { int i; rc_out(0x3c8, 0); for (i = 0; i < 768; i++) rc_out(0x3c9, ENTRYDAC[i]); }   /* the DAC as MIRAGE\'s BIOS left it */\n' : ''}${ivt ? '  memcpy(MEM, LOWMEM, sizeof LOWMEM);\n' : ''}${psp ? '  memcpy(MEM + csb, PSP, 0x100);\n' : '  memset(MEM + csb, 0, 0x100);\n  MEM[csb] = 0xcd; MEM[csb + 1] = 0x20;\n'}  memcpy(MEM + csb + 0x100, IMAGE, sizeof IMAGE);
   RW(ssb + sp) = 0;
 `}${needIc ? '' : '  /* no instruction count: nothing reads it */\n'}${body.map((l) => `  ${l}`).join('\n')}

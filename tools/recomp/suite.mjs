@@ -1,10 +1,11 @@
-// suite.mjs — the recompiled intros held to MIRAGE, one after another (never in parallel: each run
-// is timed in guest instructions, but the machine is shared with other work): each intro translated,
+// suite.mjs — the recompiled intros held to MIRAGE, one after another by default (--jobs=N: N at a time,
+// each in its own processes -- runs are compared in guest instructions, never in time, so only the
+// wall clock changes; an intro's runs, keyed or not, stay in one worker: they share out/): each intro translated,
 // built natively (native.mjs) and under PRISM (run.mjs), its frames compared with MIRAGE's at the same
 // instruction count. Prints one line an intro and exits nonzero if any frame differs.
 //
-//   node tools/recomp/suite.mjs [--frames=30] [--native-only] [--prism-only] [intro ... | minigame | minikbd]
-import { spawnSync } from 'child_process';
+//   node tools/recomp/suite.mjs [--frames=30] [--jobs=1] [--native-only] [--prism-only] [intro ... | minigame | minikbd]
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
 import { HERE } from './common.mjs';
@@ -17,43 +18,76 @@ export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunc
  *  program that waits for its keys (INT 16h AH=00h), only run so. */
 export const KEYED = ['animate', 'omniscent', 'minitext'];
 /** The committed games and the frames each is held to (the local ones, games/, are run by hand). */
-const GAMES = { minigame: 300, minikbd: 300, miniexe: 100, minifar: 100, minivga: 99, miniega: 80, minitick: 59 };
+const GAMES = { minigame: 300, minikbd: 300, miniexe: 100, minifar: 100, minivga: 99, miniega: 80, minitick: 59, minisnap: 38, minihook: 41 };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
   const opt = (k, d) => { const a = args.find((x) => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : d; };
   const names = args.filter((a) => !a.startsWith('--'));
-  const frames = +opt('frames', 30);
+  const frames = +opt('frames', 30), jobs = Math.max(1, +opt('jobs', 1));
   const tools = [...(args.includes('--prism-only') ? [] : ['native.mjs']), ...(args.includes('--native-only') ? [] : ['run.mjs'])];
-  let bad = 0;
+  // (a child's output whole, as spawnSync gave it; killed at its timeout)
+  const run = (argv, timeout) => new Promise((resolve) => {
+    const c = spawn(process.execPath, argv, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    c.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
+    c.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+    const t = setTimeout(() => c.kill('SIGKILL'), timeout);
+    c.on('close', () => { clearTimeout(t); resolve({ stdout, stderr }); });
+  });
+  // Each row: [its key -- the out/ files it writes --, the work that prints it, how many runs differ].
+  const rows = [];
   const runs = (names.length ? names.filter((x) => !(x in GAMES)) : INTROS).map((n) => [n, null]);
   if (!names.length) for (const n of KEYED) runs.push([n, join(HERE, 'keys', `${n}.json`)]);
-  for (const [name, keys] of runs) {
+  for (const [name, keys] of runs) rows.push([name, async () => {
     const row = [keys ? `${name}+keys` : name];
+    let bad = 0;
     for (const tool of tools) {
-      const r = spawnSync(process.execPath, [join(HERE, tool), name, `--frames=${frames}`, ...(keys ? [`--keys=${keys}`] : [])], { encoding: 'utf8', timeout: 600000, maxBuffer: 1 << 26 });
+      const r = await run([join(HERE, tool), name, `--frames=${frames}`, ...(keys ? [`--keys=${keys}`] : [])], 600000);
       const m = /(\d+) frames \(last at instruction [\d.]+\): (\d+) identical/.exec(r.stdout);
       // plasma13 and xormunch count their first frame too; a keyed run ends at its ESC, where MIRAGE does.
       const ok = m && m[1] === m[2] && (keys ? /\(the same\)/.test(r.stdout) : +m[1] >= frames);
       if (!ok) bad++;
       row.push(`${tool === 'run.mjs' ? 'prism' : 'native'} ${m ? `${m[2]}/${m[1]}` : `failed (${(r.stderr || r.stdout).trim().split('\n').pop()})`}${ok ? '' : ' !'}`);
     }
-    console.log(row.join('  '));
-  }
+    return [row.join('  '), bad];
+  }]);
   // The committed games (game.mjs): minigame.asm -- the function model, a jump table, DOS files, CGA;
   // minikbd.asm -- its own INT 8 and INT 9, played from keys/minikbd.json.
   for (const [game, n] of Object.entries(GAMES)) {
     if (names.length ? !names.includes(game) : !n) continue;
-    const r = spawnSync(process.execPath, [join(HERE, 'game.mjs'), game, `--frames=${n}`], { encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 26 });
-    const row = [game];
-    for (const label of ['native', 'prism']) {
-      const m = new RegExp(`^${label}: (\\d+) frames \\(last at instruction [\\d.]+\\): (\\d+) identical`, 'm').exec(r.stdout);
-      const ok = m && +m[1] === n && m[1] === m[2];
-      if (!ok) bad++;
-      row.push(`${label} ${m ? `${m[2]}/${m[1]}` : `failed (${(r.stderr || r.stdout).trim().split('\n').pop()})`}${ok ? '' : ' !'}`);
-    }
-    console.log(row.join('  '));
+    rows.push([game, async () => {
+      const r = await run([join(HERE, 'game.mjs'), game, `--frames=${n}`], 900000);
+      const row = [game];
+      let bad = 0;
+      for (const label of ['native', 'prism']) {
+        const m = new RegExp(`^${label}: (\\d+) frames \\(last at instruction [\\d.]+\\): (\\d+) identical`, 'm').exec(r.stdout);
+        const ok = m && +m[1] === n && m[1] === m[2];
+        if (!ok) bad++;
+        row.push(`${label} ${m ? `${m[2]}/${m[1]}` : `failed (${(r.stderr || r.stdout).trim().split('\n').pop()})`}${ok ? '' : ' !'}`);
+      }
+      return [row.join('  '), bad];
+    }]);
   }
+  // The rows printed in their order, each once it and those before it are done; a worker takes the
+  // first row left whose key no other is running, else waits for one to finish.
+  const done = new Array(rows.length), left = rows.map((_, k) => k), busy = new Set();
+  let bad = 0, printed = 0, wake = () => {};
+  const flush = () => { while (printed < rows.length && done[printed]) { console.log(done[printed][0]); bad += done[printed][1]; printed++; } };
+  const worker = async () => {
+    while (left.length) {
+      const j = left.findIndex((k) => !busy.has(rows[k][0]));
+      if (j < 0) { await new Promise((r) => { const w = wake; wake = () => { w(); r(); }; }); continue; }
+      const [k] = left.splice(j, 1);
+      busy.add(rows[k][0]);
+      done[k] = await rows[k][1]();
+      busy.delete(rows[k][0]);
+      flush();
+      const w = wake; wake = () => {}; w();
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  flush();
   console.log(bad ? `${bad} runs differ from MIRAGE` : 'all identical to MIRAGE');
   process.exit(bad ? 1 : 0);
 }

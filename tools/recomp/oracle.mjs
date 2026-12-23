@@ -176,6 +176,7 @@ export function oracleSnapshot(path, { at = null, limit = 2e8, game = null, sett
       ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}), ...(keys && keys.length ? { RC_KEYS: JSON.stringify(keys) } : {}) }) });
   if (r.status !== 0) throw new Error(`oracle snapshot: ${r.stderr}`);
   const s = JSON.parse(r.stdout);
+  if (process.env.RC_DEBUG) for (const l of r.stderr.split('\n')) if (l.startsWith('settle')) console.error(l);
   s.mem = new Uint8Array(Buffer.from(s.mem, 'base64'));
   return s;
 }
@@ -219,26 +220,30 @@ async function profileMain(path, limit) {
   // When the program first points INT 8 and INT 9 into its own code (`hooked`), and where they point at the end.
   // A BIOS routine a handler chains to (F000, an HLE stub) is not the program's code: not `outside`.
   const vecIn = (v) => own(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8));
-  const hooked = { 8: null, 9: null };
+  const hooked = { 8: null, 9: null, 28: null };
   const ips = new Set(), ind = new Map(), ints = {}, files = [], modes = new Set();
   // CODE IT WROTE: the instructions it ran whose first byte is not what it was at the entry -- an
   // unpacker's (EXEPACK, LZEXE, PKLITE, a packed intro's) or a loader's work. From the 32nd on
   // (`wrote`, its count) the game is translated from a snapshot after it (game.mjs), not from its entry.
-  const entryMem = Uint8Array.from(u8.subarray(0, 0xa0000)), modSeen = new Set(), ipsAfter = new Set();
+  const entryMem = Uint8Array.from(u8.subarray(0, 0xa0000)), modSeen = new Set(), ipsAfter = new Set(), firstRun = [];
   let wrote = null;
   let outside = 0, beams = new Set(), planarSeen = false;
   const PFX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3]);
   const asciiz = (a) => { let s = ''; for (let k = 0; k < 128 && u8[a + k]; k++) s += String.fromCharCode(u8[a + k]); return s; };
   while (!m.fault() && !m.dos.programDone && cpu.cycles < limit) {
     if (m.poll) m.poll();
-    for (const v of [8, 9]) if (hooked[v] === null && vecIn(v)) hooked[v] = cpu.cycles;
+    for (const v of [8, 9, 0x1c]) if (hooked[v] === null && vecIn(v)) hooked[v] = cpu.cycles;
     let via = -1;
     if (!own(cpu.seg[1])) { if (cpu.seg[1] !== 0xf000) outside++; }
     else {
       const ip = cpu.eip & 0xffff, csb = cpu.seg[1] * 16;
       ips.add(key(cpu.seg[1], ip));
       if (wrote === null && u8[csb + ip] !== entryMem[csb + ip] && modSeen.add(csb + ip).size >= 32) wrote = cpu.cycles;
-      if (wrote !== null) ipsAfter.add(key(cpu.seg[1], ip));   // (what it ran from then on: what is translated)
+      if (wrote !== null && !ipsAfter.has(key(cpu.seg[1], ip))) {   // (what it ran from then on: what is translated)
+        ipsAfter.add(key(cpu.seg[1], ip));
+        // (and its first two bytes when it first ran, with the count: game.mjs takes the snapshot once they are in place)
+        firstRun.push([csb + ip, cpu.cycles, u8[csb + ip], u8[csb + ((ip + 1) & 0xffff)]]);
+      }
       let a = ip;
       while (PFX.has(u8[csb + a])) a = (a + 1) & 0xffff;
       const op = u8[csb + a], r = (u8[csb + ((a + 1) & 0xffff)] >> 3) & 7;
@@ -259,8 +264,8 @@ async function profileMain(path, limit) {
   }
   beams.add(JSON.stringify(beamOf(mc)));
   const vec = (v) => (vecIn(v) ? key(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8), u8[v * 4] | (u8[v * 4 + 1] << 8)) : null);
-  return { cs, limit, cycles: cpu.cycles, wrote, planar: planarSeen, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9),
-    ips: [...ips].sort((x, y) => x - y), ...(wrote !== null ? { ipsAfter: [...ipsAfter].sort((x, y) => x - y) } : {}), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
+  return { cs, limit, cycles: cpu.cycles, wrote, planar: planarSeen, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9), vec1c: vec(0x1c),
+    ips: [...ips].sort((x, y) => x - y), ...(wrote !== null ? { ipsAfter: [...ipsAfter].sort((x, y) => x - y), firstRun } : {}), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
     beams: [...beams].map((b) => JSON.parse(b)) };
 }
 
@@ -381,38 +386,57 @@ async function snapshotMain(path, at, limit) {
     // Pass 1: the count before the first frame point (cpu.cycles at an IN is the count before it, in
     // this one-instruction-a-block configuration).
     const m = delivery(await mirageMachine(path), ...deliveryEnv());
-    let hit = null;
+    let hit = null, loose = null;
     // RC_AFTER=n: the first frame point from count n on (a game that runs code it wrote: tools/recomp/game.mjs).
-    const after = +(process.env.RC_AFTER || 0), at_ = () => { if (hit === null && m.cpu.cycles >= after) hit = m.cpu.cycles; };
-    for (const p of [0x60, 0x3da]) { const prev = m.mc.portRead[p]; m.mc.portRead[p] = (q, s) => { at_(); return prev ? prev(q, s) : 0xff; }; }
+    // A program that reaches none -- it polls a joystick, DOS's keyboard, memory its handlers write -- is
+    // taken at its first IN from any port or call of INT 10h, 16h or 21h there instead (`loose`): where
+    // the C starts need not be a frame point, only code the program runs on from.
+    const after = +(process.env.RC_AFTER || 0), ok = () => m.cpu.cycles >= after;
+    const at_ = () => { if (hit === null && ok()) hit = m.cpu.cycles; }, any = () => { if (loose === null && ok()) loose = m.cpu.cycles; };
+    for (let p = 0; p < 0x400; p++) {
+      const prev = m.mc.portRead[p], fp = p === 0x60 || p === 0x3da;
+      m.mc.portRead[p] = (q, s) => { if (fp) at_(); any(); return prev ? prev(q, s) : 0xff; };
+    }
     for (const p of [0x3c8, 0x3c9]) { const prev = m.mc.portWrite[p]; m.mc.portWrite[p] = (q, s, v) => { at_(); if (prev) prev(q, s, v); }; }
-    const h16 = m.mc.intHandlers[0x16];
-    m.mc.intHandlers[0x16] = (c, mc) => { at_(); return h16(c, mc); };
+    for (const n of [0x10, 0x16, 0x21]) {
+      const h = m.mc.intHandlers[n];
+      m.mc.intHandlers[n] = (c, mc) => { if (n === 0x16) at_(); any(); return h(c, mc); };
+    }
     while (hit === null && !m.fault() && !m.dos.programDone && m.cpu.cycles < limit) m.runTo(m.cpu.cycles + 1000);
-    if (hit === null) throw new Error(`no frame point in ${limit} instructions${m.fault() ? `: ${m.fault().message}` : ''}`);
-    S = hit;
+    if (hit === null && loose === null) throw new Error(`no frame point in ${limit} instructions${m.fault() ? `: ${m.fault().message}` : ''}`);
+    S = hit ?? loose;
     // RC_SETTLE=n: then on, up to n instructions, to the first place in the program's code where the
-    // fewest return addresses are on its stack (x86c.mjs counts them the same way: a word that follows
-    // a CALL). A snapshot taken inside a routine called from a loop's body returns into that body, not
+    // fewest return addresses are on its stack (a word that follows a CALL, as x86c.mjs counts them). A snapshot taken inside a routine called from a loop's body returns into that body, not
     // through its head, and the program's graph is irreducible (animate); from the main loop it is not.
     const settle = +(process.env.RC_SETTLE || 0);
     if (settle) {
       const p = delivery(await mirageMachine(path), ...deliveryEnv());
       p.runTo(S);
-      const { cpu, mc } = p, u8 = mc.mem.u8, cs = cpu.seg[1];
+      // Counted in any of the program's segments (an .EXE's: its PSP up to video memory), far frames too
+      // -- a CS:IP pair after a far CALL, the near ones above it the caller's segment's.
+      const { cpu, mc } = p, u8 = mc.mem.u8, psp = p.dos.psp, own = (sg) => sg >= psp && sg < 0xa000;
       const depth = () => {
-        const ssb = cpu.seg[2] * 16, csb = cs * 16, sp = cpu.reg[4] & 0xffff, at = (x) => u8[(csb + (x & 0xffff)) & 0xfffff];
-        let d = 0;
-        for (let k = 0; k < 32; k++) {
-          const a = u8[(ssb + ((sp + 2 * k) & 0xffff)) & 0xfffff] | (u8[(ssb + ((sp + 2 * k + 1) & 0xffff)) & 0xfffff] << 8);
-          if (at(a - 3) === 0xe8 || (at(a - 2) === 0xff && ((at(a - 1) >> 3) & 7) === 2 && (at(a - 1) >> 6) === 3)) d++;
+        const ssb = cpu.seg[2] * 16, sp = cpu.reg[4] & 0xffff, w = (k) => u8[(ssb + sp + 2 * k) & 0xfffff] | (u8[(ssb + sp + 2 * k + 1) & 0xfffff] << 8);
+        let d = 0, cs = cpu.seg[1];
+        for (let k = 0; k < 128 && sp + 2 * k + 1 <= 0xffff; k++) {   // (128 words: a C function's locals sit between its return address and SP)
+          const a = w(k), at = (sg, x) => u8[(sg * 16 + (x & 0xffff)) & 0xfffff], rm = (sg, x) => (at(sg, x - 1) >> 3) & 7;
+          if (at(cs, a - 3) === 0xe8 || (at(cs, a - 2) === 0xff && rm(cs, a) === 2 && (at(cs, a - 1) >> 6) === 3)) { d++; continue; }
+          const sg = sp + 2 * k + 3 <= 0xffff ? w(k + 1) : -1;
+          if (!own(sg)) continue;
+          const mod = (x) => at(sg, x - 1) >> 6, r1 = (x) => at(sg, x - 1) & 7;
+          const farCall = at(sg, a - 5) === 0x9a
+            || (at(sg, a - 2) === 0xff && rm(sg, a) === 3 && mod(a) === 0 && r1(a) !== 6)
+            || (at(sg, a - 3) === 0xff && rm(sg, a - 1) === 3 && mod(a - 1) === 1)
+            || (at(sg, a - 4) === 0xff && rm(sg, a - 2) === 3 && (mod(a - 2) === 2 || (mod(a - 2) === 0 && r1(a - 2) === 6)));
+          if (farCall) { d++; k++; cs = sg; }
         }
         return d;
       };
       let best = Infinity;
       const end = S + settle;
-      while (!p.fault() && !p.dos.programDone && cpu.cycles < end) {
-        if (cpu.seg[1] === cs) { const d = depth(); if (d < best) { best = d; S = cpu.cycles; } }
+      while (!p.fault() && !p.dos.programDone && cpu.cycles < end && best > 0) {   // (none fewer than none)
+        // (SP odd: between the two halves of an INC SP, INC SP -- its words are not the stack's)
+        if (own(cpu.seg[1]) && !(cpu.reg[4] & 1)) { const d = depth(); if (d < best) { best = d; S = cpu.cycles; if (process.env.RC_DEBUG) console.error(`settle: depth ${d} at ${S}, ${cpu.seg[1].toString(16)}:${(cpu.eip & 0xffff).toString(16)}`); } }
         p.runTo(cpu.cycles + 1);
       }
     }

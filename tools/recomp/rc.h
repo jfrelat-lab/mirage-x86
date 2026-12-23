@@ -176,10 +176,19 @@ static void rc_portBw(int v) {
     rc_c2start = rc_c2now();
   }
 }
+/* Port 42h read: channel 2's count, LSB, MSB or the two in turn (the flip-flop its writes share). */
+static int rc_c2read(void) {
+  double r = rc_c2reload, e = rc_c2elapsed();
+  int count = (int)((long long)(!rc_ch2set ? r - fmod(rc_c2now(), r) : rc_c2mode <= 1 ? r - e : r - fmod(e, r)) & 0xffff), b;
+  if (rc_ch2set && rc_c2access == 1) return count & 0xff;
+  if (rc_ch2set && rc_c2access == 2) return (count >> 8) & 0xff;
+  b = rc_c2hi ? (count >> 8) & 0xff : count & 0xff;
+  rc_c2hi = !rc_c2hi;
+  return b;
+}
 static int rc_kport(int p) {
   if (p == 0x60) { rc_kobf = 0; return rc_kdata; }
   if (p == 0x64) return rc_kobf ? 0x1d : 0x1c;
-  if (p == 0x61) return (rc_portB & 0x0f) | ((((int)floor(RC_T / 18)) & 1) << 4) | (rc_out2() << 5);
   return rc_in(p);
 }
 /* The MPU-401 at 330h/331h as src/midi.js has it (omniscent's music): ready to receive always, data
@@ -339,6 +348,8 @@ static int rc_inx(int p) {
 #endif
   if (p == 0x331) return rc_mpuAck ? 0x00 : 0x80;
   if (p == 0x330) { if (rc_mpuAck) rc_mpuAck--; return 0xfe; }
+  if (p == 0x61) return (rc_portB & 0x0f) | ((((int)floor(RC_T / 18)) & 1) << 4) | (rc_out2() << 5);
+  if (p == 0x42) return rc_c2read();
   if (rc_kbd && p >= 0x60 && p <= 0x64) return rc_kport(p);
   return rc_in(p);
 }
@@ -499,6 +510,7 @@ static int rc_dosmem(rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, i;
 #define RC_ERR(c) { r->flags |= 1; r->ax = (c); return 0; }
   if (ah == 0x30) { r->ax = 5; r->bx = 0; r->cx = 0; return 0; }
+  if (ah == 0x62) { r->bx = RC_DOS_PSP; r->flags &= ~1; return 0; }   /* the PSP: the program's own */
   if (ah == 0x48) {
     int par = r->bx & 0xffff, cur = rc_mfloor, best = 0, at = -1, g0, g1;
     if (RC_DOS_FIT != 0 || rc_nal == 64) return 0x2100 | ah;
@@ -782,13 +794,34 @@ static void rc_dosOut(int c) {
   else if (RC_TEXT(MEM[0x449])) rc_ttyText(c, rc_attr);
   else putchar(c);
 }
+#ifdef RC_GAME
+/* INT 21h AH=2Ah and 2Ch, the date and the time, as src/dos.js derives them from the BIOS's tick count
+   (0040:006C, 1573040 a day) from 1990-01-01, a Monday. */
+static int rc_dostime(rc_regs *r) {
+  unsigned t = (unsigned)RL(0x46c);
+  if ((r->ax >> 8 & 0xff) == 0x2c) {
+    long long hs = (long long)(t % 1573040u) * 8640000 / 1573040;
+    r->cx = (int)(((hs / 360000) << 8) | ((hs / 6000) % 60));
+    r->dx = (int)((((hs / 100) % 60) << 8) | (hs % 100));
+  } else {
+    long long z = t / 1573040u + 7305 + 719468, era = z / 146097, doe = z - era * 146097;   /* days from 1970, then Hinnant's civil_from_days */
+    long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int d = (int)(doy - (153 * mp + 2) / 5 + 1), m = (int)(mp < 10 ? mp + 3 : mp - 9);
+    r->cx = (int)(y + (m <= 2));
+    r->dx = (m << 8) | d;
+    r->ax = (r->ax & 0xff00) | (int)((t / 1573040u + 1) % 7);
+  }
+  return 0;
+}
+#endif
 static int rc_bios(int n, rc_regs *r) {
   int ah = (r->ax >> 8) & 0xff, al = r->ax & 0xff, i;
 #ifdef RC_GAME
   if (n == 0x10 && (i = rc_video10(r)) >= 0) return i;
   if (n == 0x21 && ((ah >= 0x3c && ah <= 0x43) || r->ax == 0x4400)) return rc_dos21(r);
+  if (n == 0x21 && (ah == 0x2a || ah == 0x2c)) return rc_dostime(r);
 #ifdef RC_DOS_PSP
-  if (n == 0x21 && (ah == 0x30 || ah == 0x48 || ah == 0x49 || ah == 0x4a)) return rc_dosmem(r);
+  if (n == 0x21 && (ah == 0x30 || ah == 0x48 || ah == 0x49 || ah == 0x4a || ah == 0x62)) return rc_dosmem(r);
 #endif
 #endif
   if (n == 0x10) {
