@@ -26,10 +26,13 @@ const VTABLES = {
   IDirectSoundBuffer8: `${UNK} GetCaps:1 GetCurrentPosition:2 GetFormat:3 GetVolume:1 GetPan:1 GetFrequency:1 GetStatus:1
     Initialize:2 Lock:7 Play:3 SetCurrentPosition:1 SetFormat:1 SetVolume:1 SetPan:1 SetFrequency:1 Stop:0 Unlock:4 Restore:0
     SetFX:3 AcquireResources:3 GetObjectInPath:4`,
+  IDirectSound3DListener8: `${UNK} GetAllParameters:1 GetDistanceFactor:1 GetDopplerFactor:1 GetOrientation:2 GetPosition:1
+    GetRolloffFactor:1 GetVelocity:1 SetAllParameters:2 SetDistanceFactor:2 SetDopplerFactor:2 SetOrientation:7 SetPosition:4
+    SetRolloffFactor:2 SetVelocity:4 CommitDeferredSettings:0`,
 };
 const METHODS = Object.fromEntries(Object.entries(VTABLES).map(([i, s]) => [i, s.trim().split(/\s+/).map((t) => t.split(':'))]));
 
-export function dsoundApis() {
+export function dsoundApis(st = {}) {
   const objs = new Map(), vtables = new Map();
   const make = (x, iface, props) => {
     if (!vtables.has(iface)) {
@@ -43,8 +46,10 @@ export function dsoundApis() {
     return p;
   };
   const o = (p) => objs.get(p >>> 0);
-  // WAVEFORMATEX: tag, channels, rate, bytes a second, block align, bits.
-  const format = (x, p) => (p ? { tag: x.r16(p), ch: x.r16(p + 2), rate: x.r32(p + 4), align: x.r16(p + 12) || 4, bits: x.r16(p + 14) } : null);
+  // WAVEFORMATEX: tag, channels, rate, bytes a second, block align, bits; WAVEFORMATEXTENSIBLE's tag is its SubFormat's
+  // first dword (Masagin's PCM).
+  const tagOf = (x, p) => { const t = x.r16(p); return t === 0xfffe ? x.r32(p + 24) : t; };
+  const format = (x, p) => (p ? { tag: tagOf(x, p), ch: x.r16(p + 2), rate: x.r32(p + 4), align: x.r16(p + 12) || 4, bits: x.r16(p + 14) } : null);
   // The source frames the clock has played of `b` since `b.t0`, from frame `b.at` (a fraction kept).
   const played = (b, now) => b.at + (now - b.t0) * b.freq;
   // Where the play cursor is, in bytes, at guest time `now`; a buffer that does not loop stops at its end.
@@ -97,12 +102,21 @@ export function dsoundApis() {
     voices.add(b); b.playing = true;
   };
   const halt = (b) => { b.playing = false; voices.delete(b); };
+  // The listener (IDirectSound3DListener8, asked of a primary buffer with CTRL3D: fr-041 debris stops without it): DS3DLISTENER's
+  // fields kept as it is set -- position, velocity, front, top, then the distance, rolloff and doppler factors. No buffer
+  // here is a 3D one, so nothing is placed by it.
+  const LISTENER = '279afa84-4981-11ce-a521-0020af0be560', ONE = 0x3f800000;
+  const get3 = (at, n = 3) => (x, self, ...ps) => { ps.forEach((q, k) => { for (let i = 0; i < n; i++) x.w32(q + 4 * i, o(self).ds3d[at + k * n + i]); }); return S_OK; };
+  const set3 = (at, n = 3) => (x, self, ...v) => { for (let i = 0; i < n; i++) o(self).ds3d[at + i] = v[i]; return S_OK; };
   const unknown = {
     // IUnknown, IDirectSoundBuffer and IDirectSoundBuffer8 from a buffer: itself; the rest (IDirectSoundNotify,
     // IDirectSound3DBuffer, IKsPropertySet: Half-Life's engine asks) E_NOINTERFACE, so the program goes
     // without, rather than calling a method a vtable here does not have.
     QueryInterface: (x, self, riid, pp) => {
       const g = guid(x, riid);
+      if (g === LISTENER && pp && o(self).primary && (o(self).flags & CTRL3D)) {
+        x.abi.wr(pp, make(x, 'IDirectSound3DListener8', { ds3d: Uint32Array.of(0, 0, 0, 0, 0, 0, 0, 0, ONE, 0, ONE, 0, ONE, ONE, ONE) })); return S_OK;
+      }
       if (!SELF.has(g)) { if (pp) x.abi.wr(pp, 0); x.win.say(`dsound: QueryInterface(${g}): no such interface here`); return E_NOINTERFACE; }
       if (pp) x.abi.wr(pp, self); o(self).ref++; return S_OK;
     },
@@ -110,6 +124,13 @@ export function dsoundApis() {
     Release: (x, self) => { const ob = o(self); if (!ob) return 0; if (--ob.ref > 0) return ob.ref; if (ob.voice) { fix(x, ob); halt(ob); } objs.delete(self >>> 0); return 0; },
   };
   const IMPL = {
+    IDirectSound3DListener8: {
+      GetPosition: get3(0), GetVelocity: get3(3), GetOrientation: get3(6), GetDistanceFactor: get3(12, 1), GetRolloffFactor: get3(13, 1), GetDopplerFactor: get3(14, 1),
+      SetPosition: set3(0), SetVelocity: set3(3), SetOrientation: set3(6, 6), SetDistanceFactor: set3(12, 1), SetRolloffFactor: set3(13, 1), SetDopplerFactor: set3(14, 1),
+      GetAllParameters: (x, self, p) => { if (x.r32(p) < 64) return DSERR_INVALIDPARAM; o(self).ds3d.forEach((v, i) => x.w32(p + 4 + 4 * i, v)); return S_OK; },
+      SetAllParameters: (x, self, p) => { if (x.r32(p) < 64) return DSERR_INVALIDPARAM; for (let i = 0; i < 15; i++) o(self).ds3d[i] = x.r32(p + 4 + 4 * i); return S_OK; },
+      CommitDeferredSettings: () => S_OK,
+    },
     IDirectSound8: {
       // DSBUFFERDESC: size, flags, bytes, reserved, lpwfxFormat. DSBCAPS_PRIMARYBUFFER (1): the format holder.
       CreateSoundBuffer: (x, self, desc, pp) => {
@@ -203,6 +224,11 @@ export function dsoundApis() {
     DirectSoundCaptureEnumerateA: ['pp', () => S_OK, { ordinal: 7 }], DirectSoundCaptureEnumerateW: ['pp', () => S_OK, { ordinal: 8 }],
     DirectSoundCaptureCreate8: ['ppp', () => 0x88780078, { ordinal: 12 }],
   };
+  // CoCreateInstance's classes, DirectSound and DirectSound8 (BASS makes its device so, then calls Initialize).
+  st.coClasses ||= new Map();
+  for (const clsid of ['47d4d946-62e8-11cf-93bc-444553540000', '3901cc3f-84b5-4fa4-ba35-aa8172b8a09b']) {
+    st.coClasses.set(clsid, (x, iid, pp) => { const p = make(x, 'IDirectSound8', {}), hr = unknown.QueryInterface(x, p, iid, pp); unknown.Release(x, p); return hr; });
+  }
   let ord = 1000;
   for (const [iface, ms] of Object.entries(METHODS)) for (const [n, s] of ms) {
     const f = unknown[n] || IMPL[iface][n] || (() => { throw new Error(`mirage-win32: ${iface}::${n} is not implemented`); });

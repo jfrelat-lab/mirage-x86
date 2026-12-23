@@ -397,6 +397,7 @@ export function winmmPart(shared) {
       const now = x.lx.mono(), next = wave.queue.length && wave.t0 !== null ? wave.t0 + wave.queue[0].end / bps() : now + 0.01;
       return x.waitUntil(Math.max(next, now + 0.001));
     }],
+    waveOutGetVolume: ['pp', (x, h, p) => { if (p) x.w32(p, 0xffffffff); return 0; }],   // both channels full
     waveOutSetVolume: ['pu', () => 0], waveOutPause: ['p', () => 0], waveOutRestart: ['p', () => 0],
   };
   Object.assign(shared, { winmm });

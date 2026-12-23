@@ -35,6 +35,9 @@ export const SSE = {
   PMULLW: 98, PUNPCKLBW: 99, PUNPCKLWD: 100, PSRAW: 101, PSRLW: 102, PSLLW: 103, PMULUDQ: 104,
   // SSE2 bytes and words: the C runtime's string functions (strchr, strlen, memchr of Visual C++ 2015+).
   PCMPEQB: 105, PCMPEQW: 106, PCMPGTB: 107, PCMPGTW: 108, PMINUB: 109, PMAXUB: 110, PADDB: 111, PSUBB: 112, PUNPCKHBW: 113, PUNPCKHWD: 114,
+  // SSE2's saturated and multiplying ones (NumPy's loops), and CVTPD2DQ.
+  PACKSSWB: 115, PSUBUSB: 116, PSUBUSW: 117, PADDUSB: 118, PADDUSW: 119, PAVGW: 120, PMULHUW: 121, PMULHW: 122,
+  PSUBSB: 123, PSUBSW: 124, PMINSW: 125, PADDSB: 126, PADDSW: 127, PMAXSW: 128, PMADDWD: 129, PSADBW: 130, CVTPD2DQ: 131,
 };
 
 /**
@@ -64,6 +67,10 @@ export const SSE_TABLE = {
   '66f4': [SSE.PMULUDQ, X], 6660: [SSE.PUNPCKLBW, X], 6661: [SSE.PUNPCKLWD, X], 6662: [SSE.PUNPCKLDQ, X], '666a': [SSE.PUNPCKHDQ, X],
   '666c': [SSE.PUNPCKLQDQ, X], '666d': [SSE.PUNPCKHQDQ, X], 6670: [SSE.PSHUFD, X, 1],
   '66d1': [SSE.PSRLW, X], '66d2': [SSE.PSRLD, X], '66d3': [SSE.PSRLQ, X], '66e1': [SSE.PSRAW, X], '66e2': [SSE.PSRAD, X],
+  '6663': [SSE.PACKSSWB, X], '66d8': [SSE.PSUBUSB, X], '66d9': [SSE.PSUBUSW, X], '66dc': [SSE.PADDUSB, X], '66dd': [SSE.PADDUSW, X],
+  '66e3': [SSE.PAVGW, X], '66e4': [SSE.PMULHUW, X], '66e5': [SSE.PMULHW, X], '66e8': [SSE.PSUBSB, X], '66e9': [SSE.PSUBSW, X],
+  '66ea': [SSE.PMINSW, X], '66ec': [SSE.PADDSB, X], '66ed': [SSE.PADDSW, X], '66ee': [SSE.PMAXSW, X], '66f5': [SSE.PMADDWD, X],
+  '66f6': [SSE.PSADBW, X], F2e6: [SSE.CVTPD2DQ, X],
   '66f1': [SSE.PSLLW, X], '66f2': [SSE.PSLLD, X], '66f3': [SSE.PSLLQ, X],
 };
 
@@ -119,6 +126,7 @@ export const VEX = {
 };
 
 const sat8u = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+const sat8s = (v) => (v < -128 ? -128 : v > 127 ? 127 : v);
 const sat16s = (v) => (v < -32768 ? -32768 : v > 32767 ? 32767 : v);
 
 export function installSSE(cpu) {
@@ -404,6 +412,24 @@ export function installSSE(cpu) {
       case SSE.PCMPEQW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = u16[D * 2 + k] === u16[S * 2 + k] ? 0xffff : 0; return;
       case SSE.PCMPGTB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = (u8[D * 4 + k] << 24 >> 24) > (u8[S * 4 + k] << 24 >> 24) ? 255 : 0; return;
       case SSE.PCMPGTW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = i16[D * 2 + k] > i16[S * 2 + k] ? 0xffff : 0; return;
+      case SSE.PACKSSWB: { const t = []; for (let k = 0; k < 8; k++) { t[k] = sat8s(i16[D * 2 + k]); t[8 + k] = sat8s(i16[S * 2 + k]); } for (let k = 0; k < 16; k++) u8[D * 4 + k] = t[k]; return; }
+      case SSE.PSUBUSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.max(0, u8[D * 4 + k] - u8[S * 4 + k]); return;
+      case SSE.PSUBUSW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = Math.max(0, u16[D * 2 + k] - u16[S * 2 + k]); return;
+      case SSE.PADDUSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.min(255, u8[D * 4 + k] + u8[S * 4 + k]); return;
+      case SSE.PADDUSW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = Math.min(65535, u16[D * 2 + k] + u16[S * 2 + k]); return;
+      case SSE.PAVGW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = (u16[D * 2 + k] + u16[S * 2 + k] + 1) >> 1; return;
+      case SSE.PMULHUW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = Math.imul(u16[D * 2 + k], u16[S * 2 + k]) >>> 16; return;
+      case SSE.PMULHW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.imul(i16[D * 2 + k], i16[S * 2 + k]) >> 16; return;
+      case SSE.PSUBSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = sat8s((u8[D * 4 + k] << 24 >> 24) - (u8[S * 4 + k] << 24 >> 24)); return;
+      case SSE.PSUBSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = sat16s(i16[D * 2 + k] - i16[S * 2 + k]); return;
+      case SSE.PADDSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = sat8s((u8[D * 4 + k] << 24 >> 24) + (u8[S * 4 + k] << 24 >> 24)); return;
+      case SSE.PADDSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = sat16s(i16[D * 2 + k] + i16[S * 2 + k]); return;
+      case SSE.PMINSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.min(i16[D * 2 + k], i16[S * 2 + k]); return;
+      case SSE.PMAXSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.max(i16[D * 2 + k], i16[S * 2 + k]); return;
+      // -32768 four times over is 80000000h: the sum wraps, as the processor's does.
+      case SSE.PMADDWD: for (let k = 0; k < 4; k++) { const p = D * 2 + 2 * k, q = S * 2 + 2 * k; i32[D + k] = (i16[p] * i16[q] + i16[p + 1] * i16[q + 1]) | 0; } return;
+      case SSE.PSADBW: for (let h = 0; h < 2; h++) { let n = 0; for (let k = 8 * h; k < 8 * h + 8; k++) n += Math.abs(u8[D * 4 + k] - u8[S * 4 + k]); i32[D + 2 * h] = n; i32[D + 2 * h + 1] = 0; } return;
+      case SSE.CVTPD2DQ: { const a = toI32(X.round(d64[S / 2])), b = toI32(X.round(d64[S / 2 + 1])); i32[D] = a; i32[D + 1] = b; i32[D + 2] = 0; i32[D + 3] = 0; return; }
       case SSE.PMINUB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.min(u8[D * 4 + k], u8[S * 4 + k]); return;
       case SSE.PMAXUB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.max(u8[D * 4 + k], u8[S * 4 + k]); return;
       case SSE.PADDB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = u8[D * 4 + k] + u8[S * 4 + k]; return;

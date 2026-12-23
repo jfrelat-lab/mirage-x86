@@ -2119,7 +2119,7 @@ export class Recompiler {
           const o = modrm();
           if (NOFPUINLINE || rec.cpu.x87exact) {       // A/B fallback, or the 80-bit x87 (src/fpu-exact.js): runtime dispatch
             if (o.isReg) P(`cpu.fpuReg(${op},${o.reg},${o.rm});`);
-            else P(`cpu.fpuMem(${op},${o.reg},${memAddr(o)});`);
+            else P(`cpu.fpuMem(${op},${o.reg},${memAddr(o)}${wideEnv(op, o.reg)});`);
           } else {
             usesFPU = true;
             if (o.isReg) emitFPUReg(op, o.reg, o.rm);
@@ -2337,9 +2337,11 @@ export class Recompiler {
     // which is also the safety net for future opcodes. `cpu.fcmp`/`cpu.f2i` are the
     // shared compare / round-to-int helpers exported from fpu.js. (The string helpers
     // STe/setSTe/fpush/FPOP/arithE are defined before the decode loop.)
+    /** FLDENV, FNSTENV, FRSTOR and FNSAVE under a 32-bit operand size: the environment's 32-bit layout. */
+    function wideEnv(op, reg) { return opsize === 32 && (op === 0xd9 || op === 0xdd) && (reg === 4 || reg === 6) ? ',1' : ''; }
     function emitFPUMem(op, reg, o) {
       const a = memAddr(o);
-      const fb = () => { P(`cpu.fpuMem(${op},${reg},${a});`); fsync(); };
+      const fb = () => { P(`cpu.fpuMem(${op},${reg},${a}${wideEnv(op, reg)});`); fsync(); };
       if (op === 0xdf && (reg === 5 || reg === 7)) i64Seen = true;
       const smc = (len) => `if(cp[${a}>>>12]|cp[(${AM(`${a}+${len - 1}`)})>>>12])m._dirty(${a},${len});`;
       // The inline forms index the physical DataView with the address; under paging it is LINEAR, and
@@ -2350,9 +2352,9 @@ export class Recompiler {
           if (reg === 0) return fpush(`dv.getFloat32(${a},true)`);           // FLD m32
           if (reg === 2) return P(`dv.setFloat32(${a},${STe(0)},true);${smc(4)}`);        // FST m32
           if (reg === 3) return P(`dv.setFloat32(${a},${STe(0)},true);${smc(4)}${FPOP()}`); // FSTP m32
-          if (reg === 4) { P(`cpu.fldenv(${a});`); return fsync(); }                      // FLDENV
+          if (reg === 4) { P(`cpu.fldenv(${a}${wideEnv(op, reg)});`); return fsync(); }                      // FLDENV
           if (reg === 5) return P(`cpu.fldcw(m.r16(${a}));`);                // FLDCW
-          if (reg === 6) return P(`cpu.fnstenv(${a});`);                     // FNSTENV
+          if (reg === 6) return P(`cpu.fnstenv(${a}${wideEnv(op, reg)});`);                     // FNSTENV
           if (reg === 7) return P(`m.w16(${a},cpu.fcw);`);                   // FNSTCW (w16 does SMC)
           return fb();
         case 0xdd:                                                   // f64 load/store
@@ -2937,6 +2939,31 @@ export class Recompiler {
           P(`var ${w}=cpu.xmm.u8.slice(${s * 16},${s * 16 + 16});cpu.xmm.u8.set(${w},${o.reg * 16});`);
           for (let i = 0; i < 4; i++) { const from = hi + 2 * ((imm >> (2 * i)) & 3); P(`cpu.xmm.u8[${o.reg * 16 + hi + 2 * i}]=${w}[${from}];cpu.xmm.u8[${o.reg * 16 + hi + 2 * i + 1}]=${w}[${from + 1}];`); }
           return;
+        }
+        // MOVNTI m32, r32: a store.
+        if (k === 'c3') { const o = modrm(); if (o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; } canFault = true; P(rmW(o, 32, rR(o.reg, 32))); return; }
+        // MASKMOVQ / MASKMOVDQU: the bytes whose mask byte has its sign bit, to DS:EDI (one page's fault before any is written).
+        if (k === 'f7' || k === '66f7') {
+          const o = modrm(), a = NT(), file = p66 ? 'cpu.xmm.u8' : 'cpu.mm.u8', n = p66 ? 16 : 8;
+          if (!o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
+          canFault = true; if (!p66) { usesFPU = true; P(MM_ENTER); }
+          P(`var ${a}=${lin(segOv >= 0 ? segOv : DS, addr32 ? '(r[7]>>>0)' : '(r[7]&0xffff)')};for(var q=0;q<${n};q++)if(${file}[${o.rm * n}+q]&128)m.w8((${a}+q)>>>0,${file}[${o.reg * n}+q]);`);
+          if (!p66) fsync(); return;
+        }
+        // Between MMX and SSE2: CVTPI2PD xmm, mm/m64; CVTTPD2PI / CVTPD2PI mm, xmm/m128; MOVDQ2Q mm, xmm; MOVQ2DQ xmm, mm.
+        if (k === '662a') {
+          const o = modrm(), src = o.isReg ? -1 : xmmSrc(o, 8), a = NT(), b = NT(), lane = (i) => (o.isReg ? `cpu.mm.i32[${o.rm * 2 + i}]` : `cpu.xmm.i32[${src * 4 + i}]`);
+          usesFPU = true; P(`${o.isReg ? MM_ENTER : ''}var ${a}=${lane(0)},${b}=${lane(1)};cpu.xmm.d[${o.reg * 2}]=${a};cpu.xmm.d[${o.reg * 2 + 1}]=${b};`); fsync(); return;
+        }
+        if (k === '662c' || k === '662d') {
+          const o = modrm(), src = xmmSrc(o, 16);
+          usesFPU = true; P(`${MM_ENTER}cpu.xmm.op(${op2 === 0x2c ? SSE.CVTTPD2DQ : SSE.CVTPD2DQ},${XMM_SCRATCH},${src},0);cpu.mm.i32[${o.reg * 2}]=cpu.xmm.i32[${XMM_SCRATCH * 4}];cpu.mm.i32[${o.reg * 2 + 1}]=cpu.xmm.i32[${XMM_SCRATCH * 4 + 1}];`); fsync(); return;
+        }
+        if (k === 'F2d6' || k === 'F3d6') {
+          const o = modrm(); if (!o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
+          usesFPU = true; P(MM_ENTER);
+          for (let i = 0; i < 2; i++) P(k === 'F2d6' ? `cpu.mm.i32[${o.reg * 2 + i}]=cpu.xmm.i32[${o.rm * 4 + i}];` : `cpu.xmm.i32[${o.reg * 4 + i}]=cpu.mm.i32[${o.rm * 2 + i}];cpu.xmm.i32[${o.reg * 4 + 2 + i}]=0;`);
+          fsync(); return;
         }
         if (k === '66c4') {
           const o = modrm(), v = NT(); P(`var ${v}=${rmR(o, o.isReg ? 32 : 16)};`);

@@ -248,5 +248,11 @@ export function textMesh(font, ppem, text, deviation, extrusion) {
     for (let j = 0; j < n; j++) vtx(V[6 * (back + j)], V[6 * (back + j) + 1], z, 0, 0, extrusion === 0 ? 1 : -1);
     for (let j = backFaces, e = fi; j < e; j++) { const b = [F[3 * j], F[3 * j + 1], F[3 * j + 2]]; face(b[0] + n, b[f1] + n, b[f2] + n); }
   }
-  return { verts: V, faces: F, nVerts, nFaces, metrics };
+  return { verts: V, faces: F, nVerts, nFaces, points, metrics };
+}
+
+/** One character's outlines, in ems: [[{ x, y }, ...], ...] (wglUseFontOutlines' WGL_FONT_LINES). */
+export function glyphOutlines(font, ppem, ch, deviation) {
+  const d = deviation || 1 / font.em;
+  return createOutlines(font.glyph(ch.codePointAt(0), ppem).contours, font.em, d * d).map((ol) => ol.items.slice(0, ol.count));
 }

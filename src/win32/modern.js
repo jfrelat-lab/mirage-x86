@@ -22,6 +22,12 @@ export const putW = (x, buf, n, s) => { if (!buf || n <= 0) return 0; const t = 
 const putA = (x, buf, n, s) => { if (!buf || n <= 0) return 0; const t = s.slice(0, n - 1); x.write(buf, Uint8Array.from(t + '\0', (c) => c.charCodeAt(0) & 0xff)); return t.length; };
 
 export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, winmm }) {
+  // The calls queued to the running thread made now, in turn, from an alertable wait's frame (`pop` its arguments'
+  // bytes): that wait's answer; null when none is queued.
+  const apcs = (x, pop) => {
+    const q = st.apcs && st.apcs.get(x.lx.pid);
+    return q && q.length ? send(x, q.splice(0).map(([fn, data]) => ({ fn, args: [data] })), () => 0xc0, pop) : null;
+  };
   // A Latin-1 copy of a wide string on the heap, for the A function that answers its W twin; freed after.
   const withA = (x, w, fn) => {
     if (!w) return fn(0);
@@ -135,7 +141,15 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     DisableThreadLibraryCalls: ['p', (x, m) => { if (x.win.quiet) x.win.quiet.add(m); return 1; }],   // no DLL_THREAD_* for its DllMain (src/win32/threadcalls.js)
     OutputDebugStringW: ['p', () => 0],
     CreateEventW: ['puup', (x, sa, manual, initial, name) => withA(x, name, (n) => A(kernel32, 'CreateEventA')(x, sa, manual, initial, n))],
-    WaitForSingleObjectEx: ['puu', (x, h, ms) => A(kernel32, 'WaitForSingleObject')(x, h, ms)],
+    // An alertable wait or sleep runs the calls queued to its thread (QueueUserAPC) and ends: WAIT_IO_COMPLETION
+    // (C0h). They are looked at as the call is made again, a millisecond at a time.
+    SleepEx: ['ui', (x, ms, alert) => (alert ? apcs(x, 8) : null) ?? A(kernel32, 'Sleep')(x, ms)],
+    WaitForSingleObjectEx: ['pui', (x, h, ms, alert) => (alert ? apcs(x, 12) : null) ?? A(kernel32, 'WaitForSingleObject')(x, h, ms)],
+    QueueUserAPC: ['ppu', (x, fn, thread, data) => {
+      const tid = thread === -2 || thread >>> 0 === 0xfffffffe ? x.lx.pid : thread - 0x2000, q = (st.apcs ||= new Map());
+      if (!q.has(tid)) q.set(tid, []);
+      q.get(tid).push([fn, data]); return 1;
+    }],
     SetThreadExecutionState: ['u', () => 0x80000000],              // ES_CONTINUOUS: what it was
     // MEMORYSTATUSEX: 64 MiB of RAM, half of it free, a 2 GiB address space -- GlobalMemoryStatus's machine.
     GlobalMemoryStatusEx: ['p', (x, p) => {
@@ -399,6 +413,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
       for (const shift of [0, 1]) for (let vk = 8; vk < 0xe0; vk++) if (vkChar(vk, shift) === ch) return vk | (shift << 8);
       return 0xffff;
     }],
+    VkKeyScanW: ['u', (x, c) => (c > 0xff ? 0xffff : A(user32, 'VkKeyScanA')(x, c))],
     ToAscii: ['uuppu', (x, vk, scan, state, buf) => { const shift = state && (x.r8(state + 0x10) & 0x80), c = vkChar(vk, shift); if (!c) return 0; x.w16(buf, c.charCodeAt(0) & 0xff); return 1; }],
     ToAsciiEx: ['uuppup', (x, vk, scan, state, buf) => { const shift = state && (x.r8(state + 0x10) & 0x80), c = vkChar(vk, shift); if (!c) return 0; x.w16(buf, c.charCodeAt(0) & 0xff); return 1; }],
     // WNDCLASSEXA: its size, then a WNDCLASSA's fields, then the small icon.
@@ -532,7 +547,10 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     CLSIDFromString: ['pp', () => 0x800401f3],                      // CO_E_CLASSSTRING
     CoGetMalloc: ['up', (x, ctx, pp) => { if (pp) x.w32(pp, 0); return 0x80004001; }],   // E_NOTIMPL: no IMalloc here (CoTaskMemAlloc is)
   };
-  const oleaut32 = { SysFreeString: ['p', () => 0, { ordinal: 6 }] };
+  const oleaut32 = { SysFreeString: ['p', () => 0, { ordinal: 6 }],
+    // Pictures (JPEG, GIF, BMP) from a stream: none is read here (CTL_E_INVALIDPICTURE).
+    OleLoadPictureEx: ['puipuuup', (x, s, n, run, iid, w, h, f, pp) => { if (pp) x.w32(pp, 0); return 0x800a01e1; }, { ordinal: 401 }],
+    OleLoadPicture: ['puipp', (x, s, n, run, iid, pp) => { if (pp) x.w32(pp, 0); return 0x800a01e1; }, { ordinal: 418 }] };
   // ws2_32: Winsock 2 by the ordinals Winsock 1.1 gives the same functions (accept 1 ... WSAStartup 115)
   // -- wsock32's, a machine on a network with nobody else on it.
   /*
@@ -550,6 +568,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     // Files by their Unicode names and 64-bit sizes and positions (none reaches 4 GB here); devices,
     // overlapped I/O and other processes, none.
     CreateFileW: ['puupuup', (x, w, acc, share, sa, disp, flags, tpl) => withA(x, w, (a) => A(kernel32, 'CreateFileA')(x, a, acc, share, sa, disp, flags, tpl))],
+    CreateFileMappingW: ['ppuuup', (x, h, sa, prot, hi, lo, name) => withA(x, name, (n) => A(kernel32, 'CreateFileMappingA')(x, h, sa, prot, hi, lo, n))],
     CreateDirectoryW: ['pp', (x, w, sa) => withA(x, w, (a) => A(kernel32, 'CreateDirectoryA')(x, a, sa))],
     GetFileSizeEx: ['pp', (x, h, p) => { const lo = A(kernel32, 'GetFileSize')(x, h, 0); if (lo === 0xffffffff) return 0; x.w32(p, lo); x.w32(p + 4, 0); return 1; }],
     SetFilePointerEx: ['piipu', (x, h, lo, hi, out, how) => { const r = A(kernel32, 'SetFilePointer')(x, h, lo, 0, how); if (r === -1) return 0; if (out) { x.w32(out, r); x.w32(out + 4, 0); } return 1; }],
@@ -717,7 +736,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     QueryDepthSList: ['p', (x, head) => x.r16(head + 4)],
     RtlCaptureStackBackTrace: ['uupp', () => 0],
     // One locale, US English, by its Vista name and LCID.
-    EnumSystemLocalesW: ['pu', () => 1],
+    EnumSystemLocalesW: ['pu', () => 1], EnumSystemLocalesA: ['pu', () => 1], SetThreadAffinityMask: ['pu', () => 1],   // one processor: the previous mask, 1
     LocaleNameToLCID: ['pu', () => 0x409],
     LCMapStringEx: ['pupipippp', (x, name, flags, src, n, dst, max) => A(kernel32, 'LCMapStringW')(x, 0x409, flags, src, n, dst, max)],
   });

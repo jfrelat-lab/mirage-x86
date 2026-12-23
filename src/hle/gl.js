@@ -16,7 +16,7 @@ glTexCoord2f ff; glTexCoord1f f; glNormal3f fff; glMatrixMode u; glLoadIdentity 
 glFrustum dddddd; glOrtho dddddd; glViewport iiii; glEnable u; glDisable u; glBlendFunc uu; glLineWidth f; glPointSize f; glShadeModel u;
 glDepthFunc u; glDepthMask u; glLogicOp u; glCullFace u; glFrontFace u; glPushMatrix ; glPopMatrix ; glFlush ; glFinish ; glHint uu; glPolygonMode uu;
 glBindTexture uu; glTexParameteri uui; glTexParameterf uuf; glTexEnvi uui; glTexEnvf uuf; glAlphaFunc uf; glDepthRange dd;
-glTexSubImage2D uiiiiiuup; glReadPixels iiiiuup;
+glTexSubImage2D uiiiiiuup; glReadPixels iiiiuup; glGetTexImage uiuup;
 glPushAttrib u; glPopAttrib ; glPushClientAttrib u; glPopClientAttrib ; glPolygonOffset ff; glClipPlane up;
 glStencilMask u; glClearStencil i; glTexParameterfv uup; glBitmap iiffffp; glLineStipple iu;
 glPolygonStipple p; glDrawPixels iiuup; glCopyPixels iiiiu; glPixelZoom ff; glTexImage1D uiiiiuup;

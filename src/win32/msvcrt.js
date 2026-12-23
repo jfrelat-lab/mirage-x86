@@ -49,6 +49,8 @@ export function msvcrtPart(shared) {
     memset: ['piu', (x, p, v, n) => { x.write(p, new Uint8Array(n).fill(v)); return p; }, cd],
     memcpy: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }, cd],
     strlen: ['p', (x, p) => x.str(p).length, cd],
+    // _ftime(struct _timeb *): the seconds, the milliseconds, the time zone (UTC), no daylight saving.
+    _ftime: ['p', (x, p) => { const t = x.lx.now ? x.lx.now() : Date.now() / 1000; x.w32(p, Math.floor(t)); x.w16(p + 4, Math.floor((t % 1) * 1000)); x.w16(p + 6, 0); x.w16(p + 8, 0); return 0; }, cd],
     time: ['p', (x, p) => { const t = x.lx.now ? x.lx.now() : Math.floor(Date.now() / 1000); if (p) x.w32(p, t); return t; }, cd],
     clock: ['', (x) => ms(x), cd],
     // exit ends the process, whichever thread calls it, its other threads with it: java.exe's main thread

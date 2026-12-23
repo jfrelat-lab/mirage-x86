@@ -3,7 +3,8 @@
 //
 //   node tools/win32/run.mjs <program.exe> [arguments...]
 //   MIRAGE_W32STUBS=1               an import MIRAGE-WIN32 does not make yet stops the run, named, when called
-//                                   (=list: each such import also named at the start)
+//                                   (=list: each such import also named at the start), one asked by GetProcAddress too:
+//                                   a packed program's, which has its imports so
 //                                   (the loader itself refuses it): what a program calls, in its order
 //   MIRAGE_W32SHOTS=5,10 MIRAGE_W32SHOTPREFIX=/tmp/w   the screen (a GDI window's, on the card's framebuffer)
 //                                   at those guest seconds: <prefix>-<s>s.png
@@ -305,6 +306,7 @@ const winPath = inDir && !inDir.startsWith('..') ? `C:\\${inDir.replace(/\//g, '
 // or a quote in quotes, its quotes escaped and the backslashes before them doubled (sed's "s/^/> /" was two arguments).
 const quoteArg = (s) => (s !== '' && !/[ \t"]/.test(s) ? s : '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"');
 const loaded = loadPE(lx, mc.mem, mc.cpu, exe, { path: winPath, args: args.map(quoteArg).join(' '), apis, backend });
+if (process.env.MIRAGE_W32STUBS) { const w = loaded.win, p = w.proc; w.proc = (m, n) => p(m, n) || (m.name === "opengl32.dll" || m.base === loaded.win.base ? 0 : (w.say(`not made yet: ${m.name}!${n}`), w.missing(`${m.name}!${n}`))); }   // wglGetProcAddress's 0 is an answer
 const SEC = mc.cyclesPerSecond || 1e8, SECS = Number(process.env.MIRAGE_W32SECS) || 0;
 const LIMIT = SECS ? SECS * SEC : 2e10;
 // MIRAGE_W32WAV=<file.wav>: what waveOut played, recorded.
@@ -358,7 +360,7 @@ while (!lx.done && mc.cpu.cycles < LIMIT) {
     else if (a[0] === 'by') apis.input.mouseMove(Number(a[1]), Number(a[2]));   // by,dx,dy: a move of the captured mouse
     else { apis.input.mouseAt(Number(a[0]), Number(a[1])); if (a[2]) press(a[2]); }
   }
-  mc.runSlice(200000); record();
+  mc.runSlice(200000); if (mc.pending) await lx.settle(); record();
   while (SHOTS.length && mc.cpu.cycles >= SHOTS[0] * SEC) await shot(SHOTS.shift());
 }
 if (WAV) {

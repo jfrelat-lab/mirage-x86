@@ -322,18 +322,34 @@ export function installFPU(cpu) {
     return cpu.fprec(x / y);
   };
 
-  /** FNSTENV writes the 14-byte real-mode environment: control, status and tag words, then the FPU
-   *  instruction and data pointers. We keep no such pointers and write zeros — the oracle cases
-   *  declare those eight bytes uncomparable rather than letting them look equal. */
-  cpu.fnstenv = (a) => {
-    cpu.mem.w16(a, cpu.fcw); cpu.mem.w16(a + 2, cpu.fpuStatus()); cpu.mem.w16(a + 4, tagWord());
-    for (let k = 6; k < 14; k += 2) cpu.mem.w16(a + k, 0);
+  /** FNSTENV writes the environment: control, status and tag words, then the FPU instruction and data
+   *  pointers -- 14 bytes of 16-bit fields, or 28 of 32-bit ones under a 32-bit operand size (`wide`:
+   *  glibc's feclearexcept is FNSTENV, a change of the status word, FLDENV). We keep no such pointers and
+   *  write zeros — the oracle cases declare those bytes uncomparable rather than letting them look equal.
+   *  The high half of a 32-bit field is reserved, and set. Every exception is masked after it. */
+  cpu.fnstenv = (a, wide = 0) => {
+    const w = [cpu.fcw, cpu.fpuStatus(), tagWord()];
+    cpu.fcw |= 0x3f;
+    if (wide) { for (let k = 0; k < 7; k++) cpu.mem.w32((a + 4 * k) >>> 0, k < 3 ? (0xffff0000 | w[k]) >>> 0 : k === 6 ? 0xffff0000 : 0); return; }
+    for (let k = 0; k < 7; k++) cpu.mem.w16(a + 2 * k, k < 3 ? w[k] : 0);
   };
-  cpu.fldenv = (a) => {
-    cpu.fcw = cpu.mem.r16(a); const sw = cpu.mem.r16(a + 2);
-    cpu.fsw = sw & 0x47ff; cpu.ftop = (sw >> 11) & 7;
-    const tw = cpu.mem.r16(a + 4);
+  cpu.fldenv = (a, wide = 0) => {
+    const step = wide ? 4 : 2, cw = cpu.mem.r16(a), sw = cpu.mem.r16(a + step), tw = cpu.mem.r16(a + 2 * step);
+    cpu.fcw = cw; cpu.fsw = sw & 0x47ff; cpu.ftop = (sw >> 11) & 7;
     for (let p = 0; p < 8; p++) cpu.focc[p] = ((tw >> (p * 2)) & 3) !== 3 ? 1 : 0;
+  };
+  const fninit = () => { cpu.ftop = 0; cpu.fsw = 0; cpu.fcw = 0x037f; cpu.focc.fill(0); st.fill(0); if (x64s.n) { x64.fill(null); x64s.n = 0; } };
+  /** FNSAVE: the environment, the eight registers from ST(0), then FNINIT. FRSTOR reads them back. */
+  cpu.fnsave = (a, wide = 0) => {
+    cpu.fnstenv(a, wide); a += wide ? 28 : 14;
+    for (let k = 0; k < 8; k++) f80s((a + 10 * k) >>> 0, ST(k));
+    fninit();
+  };
+  cpu.frstor = (a, wide = 0) => {
+    const v = [], at = a + (wide ? 28 : 14);
+    for (let k = 0; k < 8; k++) v.push(f80l((at + 10 * k) >>> 0));
+    cpu.fldenv(a, wide);
+    for (let k = 0; k < 8; k++) { const p = (cpu.ftop + k) & 7; st[p] = v[k]; x64set(p, null, 0); }
   };
 
   // set condition codes from a compare (C3,C2,C0 in status word bits 14,10,8)
@@ -438,15 +454,15 @@ export function installFPU(cpu) {
   cpu.fcmp = setcc;
 
   // ---- memory-operand forms (op = D8..DF, reg = modrm.reg field) -----------
-  cpu.fpuMem = (op, reg, a) => {
+  cpu.fpuMem = (op, reg, a, wide = 0) => {      // `wide`: a 32-bit operand size, for the environment's layout
     switch (op) {
       case 0xd9:                                            // f32 load/store + control
         if (reg === 0) push(f32l(a));
         else if (reg === 2) f32s(a, ST(0));
         else if (reg === 3) { f32s(a, ST(0)); pop(); }
-        else if (reg === 4) cpu.fldenv(a);                  // fldenv
+        else if (reg === 4) cpu.fldenv(a, wide);            // fldenv
         else if (reg === 5) cpu.fldcw(cpu.mem.r16(a));      // fldcw
-        else if (reg === 6) cpu.fnstenv(a);                 // fnstenv
+        else if (reg === 6) cpu.fnstenv(a, wide);           // fnstenv
         else if (reg === 7) cpu.mem.w16(a, cpu.fcw);        // fnstcw
         else missMem(op, reg);
         return;
@@ -456,7 +472,9 @@ export function installFPU(cpu) {
         else if (reg === 3) { f64s(a, ST(0)); pop(); }
         else if (reg === 7) cpu.mem.w16(a, cpu.fpuStatus()); // fnstsw mem
         else if (reg === 1) { i64s(a, Math.trunc(ST(0))); x64set(cpu.ftop, null, 0); pop(); }   // fisttp m64
-        else missMem(op, reg);                              // 4 frstor, 6 fnsave
+        else if (reg === 4) cpu.frstor(a, wide);
+        else if (reg === 6) cpu.fnsave(a, wide);
+        else missMem(op, reg);
         return;
       case 0xdb:                                            // i32 load/store
         if (reg === 0) push(i32(a));
@@ -548,7 +566,7 @@ export function installFPU(cpu) {
         return;
       case 0xdb:
         if (b < 0xe0) return fcmov(b, true);                                 // fcmovnb/ne/nbe/nu
-        if (b === 0xe3) { cpu.ftop = 0; cpu.fsw = 0; cpu.fcw = 0x037f; cpu.focc.fill(0); st.fill(0); if (x64s.n) { x64.fill(null); x64s.n = 0; } return; }   // fninit (lattice runs it constantly: nothing more unless needed)
+        if (b === 0xe3) return fninit();                                     // lattice runs it constantly: nothing more unless needed
         if (b >= 0xe8 && b <= 0xef) return cmpi(ST(0), ST(b - 0xe8));        // fucomi st0,st(i)
         if (b >= 0xf0 && b <= 0xf7) return cmpi(ST(0), ST(b - 0xf0));        // fcomi  st0,st(i)
         if (b === 0xe2) { cpu.fsw &= ~0xff; return; }        // fnclex: the exception flags, ES and SF

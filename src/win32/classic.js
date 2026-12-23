@@ -315,7 +315,6 @@ export function classicApis({ st, wm }) {
     FatalAppExitA: ['up', (x, a, msg) => { throw new Error(`mirage-win32: FatalAppExit: ${x.str(msg)}`); }],
     SetConsoleCtrlHandler: ['pu', () => 1],
     WinExec: ['pu', () => 2],                                             // ERROR_FILE_NOT_FOUND: nothing else runs here
-    CreateFileMappingA: ['ppuuup', () => 0], OpenFileMappingA: ['uup', () => 0],
     // SYSTEM_INFO: an x86 with 4 KiB pages, one Pentium Pro-class processor, 64 KiB allocation granularity.
     // On x64 SYSTEM_INFO's two addresses and its processor mask are 8 bytes (48 in all), and the processor is
     // AMD64 (9, its type 8664): dlmalloc (SDL 2's allocator) reads the allocation granularity at 40.

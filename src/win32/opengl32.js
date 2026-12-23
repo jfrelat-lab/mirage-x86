@@ -1,5 +1,7 @@
 // opengl32.js — opengl32.dll (XP's 368 ordinals) and glu32.dll of src/win32/api.js.
 import { NOT } from './common.js';
+import { ppemForHeight } from './truetype.js';
+import { textMesh, glyphOutlines } from './textmesh.js';
 import { gl as glTable, glu as gluTable } from '../hle/gl.js';
 
 /*
@@ -109,6 +111,11 @@ export function opengl32Part(shared) {
     // (common.js fillGlyph), one bit a pixel; with no font, each list only advances.
     wglUseFontBitmapsA: ['puuu', (x, hdc, first, count, base) => fontLists(x, hdc, first, count, base)],
     wglUseFontBitmapsW: ['puuu', (x, hdc, first, count, base) => fontLists(x, hdc, first, count, base)],
+    // wglUseFontOutlines(hdc, first, count, listBase, deviation, extrusion, format, lpgmf): each character a list of
+    // polygons (format 1) or lines (0) in ems, its front face at z = 0 looking to +z, its sides and back behind it
+    // to -extrusion, then a translation by its advance; its metrics as GLYPHMETRICSFLOAT.
+    wglUseFontOutlinesA: ['puuuffup', (x, ...a) => outlineLists(x, ...a)],
+    wglUseFontOutlinesW: ['puuuffup', (x, ...a) => outlineLists(x, ...a)],
     wglSwapLayerBuffers: ['pu', (x) => gdi32.SwapBuffers[1](x)],
     wglSwapBuffers: ['p', (x) => gdi32.SwapBuffers[1](x)],              // opengl32's own name for it (Quake II's ref_gl asks it by GetProcAddress)
   });
@@ -129,6 +136,43 @@ export function opengl32Part(shared) {
       x.write(p, bits);
       try { gl.glBitmap[1](x, w, h, 0, m.descent, adv, 0, p); } finally { x.win.heapFree(p); }
       gl.glEndList[1](x);
+    }
+    return 1;
+  };
+  const outlineLists = (x, hdc, first, count, base, deviation, extrusion, format, pGM) => {
+    const gl = opengl32, call = (n, ...a) => gl[n][1](x, ...a);
+    if (!gl.glNewList || !gl.glNormal3f || !gl.glTranslatef) return 0;
+    const m = shared.textMetrics(hdc), font = m.font, ppem = font ? ppemForHeight(font, font.em) : 0;
+    for (let i = 0; i < count; i++) {
+      const ch = String.fromCharCode(first + i), g = font ? font.glyph(first + i, ppem) : null, em = font ? font.em : 1;
+      const adv = g ? g.cellIncX / em : 0.5;
+      call('glNewList', base + i, 0x1300);                             // GL_COMPILE
+      if (g && format === 0) {
+        for (const ol of glyphOutlines(font, ppem, ch, deviation)) {
+          call('glBegin', 2);                                          // GL_LINE_LOOP
+          for (const p of ol) call('glVertex3f', p.x, p.y, 0);
+          call('glEnd');
+        }
+      } else if (g) {
+        // D3DXCreateText's mesh is this one mirrored in z, for a left-handed system: the triangles turn over with it.
+        const t = textMesh(font, ppem, ch, deviation, extrusion);
+        if (t) {
+          call('glBegin', 4);                                          // GL_TRIANGLES
+          // Flat (no extrusion): the one face, already the right way round -- after the sides, before its double.
+          const from = extrusion ? 0 : 2 * t.points, to = extrusion ? t.nFaces : from + (t.nFaces - from) / 2;
+          for (let f = from; f < to; f++) {
+            const v = (extrusion ? [0, 2, 1] : [0, 1, 2]).map((k) => 6 * t.faces[3 * f + k]);
+            for (const o of v) {
+              call('glNormal3f', t.verts[o + 3], t.verts[o + 4], extrusion ? -t.verts[o + 5] : 1);
+              call('glVertex3f', t.verts[o], t.verts[o + 1], extrusion ? -t.verts[o + 2] - extrusion : 0);
+            }
+          }
+          call('glEnd');
+        }
+      }
+      call('glTranslatef', adv, 0, 0);
+      call('glEndList');
+      if (pGM) x.write(pGM + 24 * i, new Uint8Array(new Float32Array(g ? [g.blackBoxX / em, g.blackBoxY / em, g.originX / em, g.originY / em, adv, 0] : [0, 0, 0, 0, adv, 0]).buffer));
     }
     return 1;
   };

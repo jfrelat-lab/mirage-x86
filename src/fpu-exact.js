@@ -71,7 +71,9 @@ export function installFPUExact(cpu) {
     try { execX87(X, op); } catch (e) { if (e !== UNMODELLED) throw e; inDouble(double); }
     sync();
   };
-  cpu.fpuMem = (op, reg, a) => exec({ sub: ((op & 7) << 3) | reg, mem: true, addr: a >>> 0 }, () => fpuMemD(op, reg, a));
+  // The environment's 16-bit layout (FLDENV, FNSTENV, FRSTOR, FNSAVE in 16-bit code) is the double code's: cpu64 has only the other.
+  const env16 = (op, reg, wide) => !wide && (op === 0xd9 || op === 0xdd) && (reg === 4 || reg === 6);
+  cpu.fpuMem = (op, reg, a, wide = 0) => (env16(op, reg, wide) ? (pull(), inDouble(() => fpuMemD(op, reg, a, 0)), sync()) : exec({ sub: ((op & 7) << 3) | reg, mem: true, addr: a >>> 0 }, () => fpuMemD(op, reg, a, wide)));
   cpu.fpuReg = (op, reg, rm) => exec({ sub: ((op & 7) << 3) | reg, mem: false, rm }, () => fpuRegD(op, reg, rm));
   cpu.fpuExact = X;                          // the 80-bit state, for tests
 }

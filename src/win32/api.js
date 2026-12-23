@@ -16,12 +16,14 @@ import { d3d11Apis } from './d3d11.js';
 import { d3d9Apis } from './d3d9.js';
 import { ddrawApis } from './ddraw.js';
 import { dinputApis } from './dinput.js';
+import { streamApis } from './stream.js';
 import { dmusicApis } from './dmusic.js';
 import { dsoundApis } from './dsound.js';
 import { glideApis } from './glide.js';
 import { iopermApis } from './ioperm.js';
 import { mingwApis } from './mingw.js';
 import { modernApis } from './modern.js';
+import { gluTessApis } from './glutess.js';
 import { numbered, opengl32Part } from './opengl32.js';
 import { wsock32 } from './wsock32.js';
 import { windowStatePart, langIdOf, FONT_SUBSTITUTES, WIN32_GL_EXTENSIONS } from './common.js';
@@ -357,13 +359,18 @@ export function assemblePart(shared) {
     { dll: 'user32.dll', fns: user32 },
     { dll: 'gdi32.dll', fns: gdi32 },
     { dll: 'opengl32.dll', fns: numbered(opengl32) },
-    { dll: 'glu32.dll', fns: glu32 },
+    { dll: 'glu32.dll', fns: { ...glu32, ...gluTessApis({ send }) } },
     { dll: 'winmm.dll', fns: winmm },
     ...d3d9Apis(st),
     ...glideApis({ st }),                                             // glide2x.dll: 3dfx's Glide on OpenGL (src/win32/glide.js)
     ...dmusicApis(st, (name) => tables.readFile(name)),
-    dsoundApis(),
-    dinputApis(),
+    dsoundApis(st),
+    ...dinputApis(st),
+    // The Audio Compression Manager with no codec installed: no conversion opens (ACMERR_NOTPOSSIBLE). FMOD and
+    // BASS import it for the .WAV formats their own decoders leave.
+    { dll: 'msacm32.dll', fns: Object.fromEntries(Object.entries({ acmStreamOpen: 'ppppuuuu', acmStreamClose: 'pu', acmStreamSize: 'pupu', acmStreamConvert: 'ppu',
+      acmStreamPrepareHeader: 'ppu', acmStreamUnprepareHeader: 'ppu', acmStreamReset: 'pu', acmFormatSuggest: 'pppuu', acmMetrics: 'pup', acmFormatEnumA: 'pppuu', acmFormatTagDetailsA: 'ppu', acmDriverOpen: 'ppu' }).map(([n, s]) => [n, [s, () => 512]]).concat([
+        ['acmDriverEnum', ['ppu', () => 0]], ['acmDriverClose', ['pu', () => 0]], ['acmGetVersion', ['', () => 0x04000000]]])) },   // no driver to call back with
     ddrawApis(st, wm, send),
     { dll: 'wsock32.dll', fns: wsock32 },
     // comctl32: the common controls are registered (InitCommonControls, ordinal 17); none is drawn here.
@@ -406,12 +413,13 @@ export function assemblePart(shared) {
     // or written to it, as on a machine where the program never ran.
     { dll: 'advapi32.dll', fns: { ...modern.advapi32, ...classic.advapi32 } },
     { dll: 'version.dll', fns: classic.version },
-    { dll: 'ole32.dll', fns: { ...modern.ole32, ...classic.ole32 } },   // a registry in memory (src/win32/classic.js)
+    { dll: 'ole32.dll', fns: { ...modern.ole32, ...classic.ole32, ...streamApis(kernel32) } },   // a registry in memory (src/win32/classic.js)
     // What SDL 2 and a program of the 2010s reach for beyond them (src/win32/modern.js); Winsock 2 is
     // Winsock 1.1's functions by the same ordinals.
     { dll: 'shell32.dll', fns: { ...modern.shell32, ...classic.shell32 } }, { dll: 'imm32.dll', fns: { ...modern.imm32, ...classic.imm32 } },
     { dll: 'shlwapi.dll', fns: classic.shlwapi }, { dll: 'setupapi.dll', fns: modern.setupapi },
-    { dll: 'oleaut32.dll', fns: modern.oleaut32 }, { dll: 'ws2_32.dll', fns: wsock32 },
+    { dll: 'oleaut32.dll', fns: modern.oleaut32 }, { dll: 'olepro32.dll', fns: { OleLoadPicture: [...modern.oleaut32.OleLoadPicture.slice(0, 2), { ordinal: 251 }] } },
+    { dll: 'ws2_32.dll', fns: wsock32 },
     { dll: 'wldap32.dll', fns: { ldap_initA: ['pi', () => 0, { cdecl: true }] } },   // libcurl links with it: no directory server here
     // The Universal C Runtime and vcruntime140 of Visual C++ 2015 and later (src/win32/ucrt.js).
     // Direct3D 11 and DXGI (src/win32/d3d11.js); wininet, dwmapi, gdiplus, dbghelp (src/win32/modern.js).

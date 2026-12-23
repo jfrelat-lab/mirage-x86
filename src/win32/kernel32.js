@@ -14,6 +14,12 @@ export function kernel32Part(shared) {
   // frees 64 KiB twelve thousand times by its first mission, and regions never reused climbed past
   // 50000000h, where its DLLs are -- storm.dll's code read as zeros under the fresh pages.
   let vaNext = 0x30000000;
+  const flushView = (x, p, v) => { if (v.write && v.f.bytes) { const n = Math.min(v.size, v.f.size - v.lo); if (n > 0) v.f.bytes.set(x.bytes(p, n), v.lo); } };
+  const globals = new Set();                                          // GlobalAlloc's and LocalAlloc's blocks
+  const globalAlloc = (x, flags, n) => { const p = x.win.heapAlloc(n); if (flags & 0x40) x.write(p, new Uint8Array(n)); globals.add(p); return p; };
+  const globalFree = (x, p) => { if (globals.delete(p >>> 0)) x.win.heapFree(p >>> 0); return 0; };
+  // Without GMEM_MODIFY (80h: its attributes alone, its size kept).
+  const globalReAlloc = (x, p, n, flags) => { if (flags & 0x80) return p; const q = reAlloc(x, p, n, flags & 0x40); if (globals.delete(p >>> 0) || !p) globals.add(q); return q; };
   const vaRegions = new Map(), vaFree = [];                          // base -> size; [base, size], by base
   /*
    * A wait's time-out: WAIT_TIMEOUT (102h) once `ms` have passed since the wait began, a millisecond at a
@@ -137,13 +143,16 @@ export function kernel32Part(shared) {
     HeapFree: ['pup', (x, heap, flags, p) => { x.win.heapFree(p); return 1; }],
     HeapSize: ['pup', (x, heap, flags, p) => x.win.heapSize(p)],
     HeapReAlloc: ['puup', (x, heap, flags, p, n) => reAlloc(x, p, n, flags & 8)],
-    GlobalAlloc: ['uu', (x, flags, n) => x.win.heapAlloc(n)],
-    LocalAlloc: ['uu', (x, flags, n) => x.win.heapAlloc(n)],
-    GlobalFree: ['p', () => 0], LocalFree: ['p', () => 0],
+    // GMEM_ZEROINIT (40h) as HEAP_ZERO_MEMORY. Freed blocks go back to the heap (farbrausch's texture generators
+    // allocate a megabyte at a time through LocalAlloc: never freed, they filled it); only a block these gave
+    // is one, freed once: a pointer of another origin is left alone.
+    GlobalAlloc: ['uu', (x, flags, n) => globalAlloc(x, flags, n)],
+    LocalAlloc: ['uu', (x, flags, n) => globalAlloc(x, flags, n)],
+    GlobalFree: ['p', (x, p) => globalFree(x, p)], LocalFree: ['p', (x, p) => globalFree(x, p)],
     // LocalReAlloc / GlobalReAlloc(handle, size, flags): handles are pointers here (LMEM_FIXED), so as
     // HeapReAlloc; LMEM_ZEROINIT (40h) zeroes what grows.
-    LocalReAlloc: ['puu', (x, p, n, flags) => reAlloc(x, p, n, flags & 0x40)],
-    GlobalReAlloc: ['puu', (x, p, n, flags) => reAlloc(x, p, n, flags & 0x40)],
+    LocalReAlloc: ['puu', (x, p, n, flags) => globalReAlloc(x, p, n, flags)],
+    GlobalReAlloc: ['puu', (x, p, n, flags) => globalReAlloc(x, p, n, flags)],
     LocalSize: ['p', (x, h) => x.win.heapSize(h)],
     // Threads run in turn with the main one (src/linux.js's queue: a switch at a call that waits, or
     // after 20 ms of the guest's time). A thread's handle is its id plus 2000h; it is signalled when it ends.
@@ -553,8 +562,37 @@ export function kernel32Part(shared) {
     ReadConsoleInputA: ['ppup', (x, h, buf, n, p) => { if (p) x.w32(p, 0); return 1; }],
     WriteConsoleInputA: ['ppup', () => 0], GetConsoleScreenBufferInfo: ['pp', () => 0], ReadConsoleOutputCharacterA: ['ppuup', () => 0],
     SetConsoleWindowInfo: ['pip', () => 0], SetConsoleScreenBufferSize: ['pu', () => 0], GetLargestConsoleWindowSize: ['p', () => 0],
-    // Memory shared with a parent process (WinQuake's -HFILE, from id's launcher): no file mapping here.
-    MapViewOfFile: ['puuuu', () => 0], UnmapViewOfFile: ['p', () => 1],
+    /*
+     * File mappings: a view is a region of its own (VirtualAlloc's) holding the file's bytes from the offset on
+     * (farbrausch's Masagin reads its 19 MB package so), written back when a view that may write is unmapped;
+     * with no file (INVALID_HANDLE_VALUE), memory every view of the mapping shares, found again by its name.
+     */
+    CreateFileMappingA: ['ppuuup', (x, h, sa, prot, hi, lo, pName) => {
+      const name = pName ? x.str(pName) : '', maps = (st.fileMaps ||= new Map());
+      for (const [k, m] of maps) if (name && m.name === name) { setError(x, 183); return k; }   // ERROR_ALREADY_EXISTS
+      const file = h >>> 0 === 0xffffffff ? null : st.files[h - 0x4000];
+      if (file === undefined) { setError(x, 6); return 0; }           // ERROR_INVALID_HANDLE
+      const size = lo || (file ? file.f.size : 0);
+      if (!size) { setError(x, file ? 1006 : 87); return 0; }         // ERROR_FILE_INVALID: an empty file; no size
+      const k = 0x320000 + 4 * maps.size; maps.set(k, { name, f: file && file.f, size, at: 0 }); setError(x, 0); return k;
+    }],
+    OpenFileMappingA: ['uup', (x, acc, inh, pName) => { const name = x.str(pName); for (const [k, m] of st.fileMaps || []) if (m.name === name) return k; setError(x, 2); return 0; }],
+    MapViewOfFile: ['puuuu', (x, h, access, hi, lo, n) => {
+      const m = st.fileMaps && st.fileMaps.get(h);
+      if (!m) { setError(x, 6); return 0; }
+      if (!m.f) return (m.at ||= kernel32.VirtualAlloc[1](x, 0, m.size)) + lo;
+      const size = n || m.size - lo; if (lo + size > m.size) { setError(x, 5); return 0; }   // ERROR_ACCESS_DENIED
+      const p = kernel32.VirtualAlloc[1](x, 0, size);
+      if (m.f.bytes) x.write(p, m.f.bytes.subarray(lo, Math.min(lo + size, m.f.size)));
+      (st.fileViews ||= new Map()).set(p, { f: m.f, lo, size, write: (access & 2) !== 0 });   // FILE_MAP_WRITE
+      return p;
+    }],
+    UnmapViewOfFile: ['p', (x, p) => {
+      const v = st.fileViews && st.fileViews.get(p >>> 0);
+      if (v) { st.fileViews.delete(p >>> 0); flushView(x, p, v); kernel32.VirtualFree[1](x, p, 0, 0x8000); }
+      return 1;
+    }],
+    FlushViewOfFile: ['pu', (x, p) => { const v = st.fileViews && st.fileViews.get(p >>> 0); if (v) flushView(x, p, v); return 1; }],
     // The first of several objects to be signalled: an event set, or a thread ended, as WaitForSingleObject.
     // Any of them (the first signalled), or with bWaitAll all of them at once -- StarCraft waits so for
     // its loads, and went on with the first one done, drawing a sprite not read yet.

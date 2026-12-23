@@ -3221,7 +3221,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         sharedIn(f.node, pgoff * PAGE, pgoff * PAGE + len);
         src = f.node.data.subarray(Math.min(pgoff * PAGE, f.node.size), Math.min(pgoff * PAGE + len, f.node.size));
         // An ELF file's head, mapped by the dynamic loader: where its symbols are (lx.symbol).
-        if (pgoff === 0 && src[0] === 0x7f && src[1] === 0x45 && src[2] === 0x4c && src[3] === 0x46) lx.elfMaps = [...lx.elfMaps.filter((e) => e.at !== at), { at, data: f.node.data }];
+        if (pgoff === 0 && src[0] === 0x7f && src[1] === 0x45 && src[2] === 0x4c && src[3] === 0x46) lx.elfMaps = [...lx.elfMaps.filter((e) => e.at !== at), { at, data: f.node.data, path: f.path }];
       }
       // Memory to write, not kept in reserve (MAP_NORESERVE, PROT_NONE): refused when next to none is left; larger than
       // what is free, it is the program's to fill a little of.

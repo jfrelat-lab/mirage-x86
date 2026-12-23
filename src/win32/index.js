@@ -295,7 +295,9 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   // imports two hundred functions of War3Demo.exe by ordinal.
   // (Read only when the directory lies in the image, and given up on a fault: Crinkler's packed intros
   // keep other bytes where the directory's entry would be.)
-  if (h.dirs[0] && h.dirs[0].rva && h.dirs[0].rva + 40 <= h.sizeImage) { try { Object.assign(exeMod, readExports(base, h)); } catch { /* no exports */ } }
+  const ownExports = () => { if (h.dirs[0] && h.dirs[0].rva && h.dirs[0].rva + 40 <= h.sizeImage) { try { Object.assign(exeMod, readExports(base, h)); } catch { /* no exports */ } } };
+  ownExports();
+  const find = (mod, name) => (typeof name === 'number' ? mod.byOrdinal.get(name) : mod.exports.get(name)) || 0;
   modules.set(exeMod.name.toLowerCase(), exeMod);
   bindImports(base, h, exeMod.name);
   addTls(base, h);
@@ -353,9 +355,12 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
     /** Whether a system DLL of that name is made here (ddraw.dll, dsound.dll...): it is "in" system32. */
     made: (name) => images.has(name.toLowerCase().replace(/^.*[\\/]/, '')),
     base, path, args, modules, loaded, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, createThread, threadEnding,
+    /** A stub for a function not made here, which stops the program, named, when it is called. */
+    missing,
     quiet: new Set(),                                                 // DisableThreadLibraryCalls' modules (src/win32/threadcalls.js)
     /** GetProcAddress: an export by name or ordinal, 0 when there is none. */
-    proc: (mod, name) => (typeof name === 'number' ? mod.byOrdinal.get(name) : mod.exports.get(name)) || 0,
+    // The program's own, read again on a miss: a packed one's are there once it is unpacked (UPX: .the .popular .demo).
+    proc: (mod, name) => find(mod, name) || (mod === exeMod ? (ownExports(), find(mod, name)) : 0),
     moduleAt: (b) => [...modules.values(), exeMod].find((m) => m.base === b >>> 0) || null,
     /** The module whose image holds address `a` (VirtualQuery's AllocationBase), or null. */
     moduleHolding: (a) => [...modules.values(), exeMod].find((m) => a >>> 0 >= m.base && a >>> 0 < m.base + m.size) || null,

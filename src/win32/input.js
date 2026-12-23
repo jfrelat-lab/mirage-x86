@@ -110,13 +110,15 @@ export function inputPart(shared) {
     key(down, scan, ext = false) {
       const vk = scanToVk(scan, ext), alt = vk === 0x12;
       if (down) st.keys.add(vk); else st.keys.delete(vk);
+      if (st.di) st.di.key(down, scan, ext);
       // To the window with the focus: the main one, or another (Half-Life's engine window, over its launcher).
       const to = st.focus && st.focus !== st.hwnd && win(st.focus) && !win(st.focus).dead ? { hwnd: st.focus } : {};
       st.msgs.push({ msg: (alt ? 0x104 : 0x100) + (down ? 0 : 1), wp: vk, lp: (1 | (scan & 0xff) << 16 | (ext ? 1 << 24 : 0) | (down ? 0 : 0xc0000000)) >>> 0, ...to });
     },
-    captures: () => captured() || rawGrab(),
+    captures: () => captured() || rawGrab() || !!(st.di && st.di.exclusive()),
     leave() { st.pointerIn = false; wm.moveCursor(); },             // the pointer left the screen: no cursor drawn
     mouseAt(X, Y) {                                                 // free: a point of the screen
+      if (st.di && st.mouseX !== undefined) st.di.move((X | 0) - st.mouseX, (Y | 0) - st.mouseY);
       st.mouseX = X | 0; st.mouseY = Y | 0; st.pointerIn = true;
       if (wm.popup) { const r = wm.popupHit(X, Y); const h = r === null ? -1 : r; if (h !== wm.popup.hover) { wm.popup.hover = h; wm.redraw(); return; } }
       wm.moveCursor();
@@ -124,6 +126,7 @@ export function inputPart(shared) {
       if (!free() || wm.hit(X, Y) === 'client') postMouse(0x200, st.buttons | 0);
     },
     mouseMove(dx, dy) {                                             // captured: a move
+      if (st.di) st.di.move(dx | 0, dy | 0);
       let X = (st.mouseX ?? (st.w >> 1)) + dx, Y = (st.mouseY ?? (st.h >> 1)) + dy;
       if (st.clip) { X = Math.max(st.clip.l, Math.min(st.clip.r - 1, X)); Y = Math.max(st.clip.t, Math.min(st.clip.b - 1, Y)); }
       st.mouseX = X; st.mouseY = Y;
@@ -178,6 +181,7 @@ export function inputPart(shared) {
       }
       st.buttons = down ? (st.buttons | 0) | bit : (st.buttons | 0) & ~bit;
       rawInput(0, 0, [1, 4, 0x10][b] << (down ? 0 : 1));
+      if (st.di) st.di.button(b, down);
       postMouse(msg, st.buttons);
     },
   };

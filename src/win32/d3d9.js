@@ -46,6 +46,7 @@ const VTABLES = {
     DrawRectPatch:3 DrawTriPatch:3 DeletePatch:1 CreateQuery:2`,
   IDirect3DTexture9: `${BASETEX} GetLevelDesc:2 GetSurfaceLevel:2 LockRect:4 UnlockRect:1 AddDirtyRect:1`,
   IDirect3DCubeTexture9: `${BASETEX} GetLevelDesc:2 GetCubeMapSurface:3 LockRect:5 UnlockRect:2 AddDirtyRect:2`,
+  IDirect3DVolumeTexture9: `${BASETEX} GetLevelDesc:2 GetVolumeLevel:2 LockBox:4 UnlockBox:1 AddDirtyBox:1`,
   IDirect3DSurface9: `${RES} GetContainer:2 GetDesc:1 LockRect:3 UnlockRect:0 GetDC:1 ReleaseDC:1`,
   IDirect3DSwapChain9: `${UNK} Present:5 GetFrontBufferData:1 GetBackBuffer:3 GetRasterStatus:1 GetDisplayMode:1 GetDevice:1 GetPresentParameters:1`,
   IDirect3DVertexBuffer9: `${RES} Lock:4 Unlock:0 GetDesc:1`,
@@ -105,6 +106,7 @@ Object.assign(VTABLES, {
     DeletePixelShader:1 SetPixelShaderConstant:3 GetPixelShaderConstant:3 GetPixelShaderFunction:3 DrawRectPatch:3
     DrawTriPatch:3 DeletePatch:1`,
   IDirect3DTexture8: `${BASETEX8} GetLevelDesc:2 GetSurfaceLevel:2 LockRect:4 UnlockRect:1 AddDirtyRect:1`,
+  IDirect3DVolumeTexture8: `${BASETEX8} GetLevelDesc:2 GetVolumeLevel:2 LockBox:4 UnlockBox:1 AddDirtyBox:1`,
   IDirect3DCubeTexture8: `${BASETEX8} GetLevelDesc:2 GetCubeMapSurface:3 LockRect:5 UnlockRect:2 AddDirtyRect:2`,
   IDirect3DSurface8: `${UNK} GetDevice:1 SetPrivateData:4 GetPrivateData:3 FreePrivateData:1 GetContainer:2 GetDesc:1 LockRect:3 UnlockRect:0`,
   IDirect3DSwapChain8: `${UNK} Present:4 GetBackBuffer:3`,
@@ -421,7 +423,7 @@ export function d3d9Apis(st) {
     GetDevice: (x, self, pp) => { const d = o(self).devPtr; o(d).ref++; x.abi.wr(pp, d); return S_OK; },
     SetPrivateData: () => S_OK, GetPrivateData: () => D3DERR_NOTAVAILABLE, FreePrivateData: () => S_OK,
     SetPriority: () => 0, GetPriority: () => 0, PreLoad: () => 0,
-    GetType: (x, self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
+    GetType: (x, self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DVolumeTexture9: 4, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
     SetLOD: () => 0, GetLOD: () => 0, GetLevelCount: (x, self) => o(self).levels,
     SetAutoGenFilterType: () => S_OK, GetAutoGenFilterType: () => 2, GenerateMipSubLevels: () => 0,
   };
@@ -461,11 +463,7 @@ export function d3d9Apis(st) {
     UnlockRect: (x, self, l) => { const t = o(self); return unlockRect(x, t.lv[l], (r, b, pitch) => { captured(x, t, l, -1, b); t.dev.textureWrite(t.h, l, null, b, pitch); }); },
     AddDirtyRect: () => S_OK,
   };
-  /*
-   * Cube textures: six faces of square levels, locked face by face. PRISM's model has none yet, so a cube
-   * keeps its faces here and draws nothing: .kkrieger makes one before its first frame, and what its
-   * texture generator writes still reaches the capture (backend.textureCapture) like any texture's.
-   */
+  // Cube textures: six faces of square levels, locked face by face.
   const swapChain = {
     Present: (x, self, a, b, c, d, flags) => device.Present(x, o(self).devPtr, a, b, c, d),
     GetBackBuffer: (x, self, i, type, pp) => device.GetBackBuffer(x, o(self).devPtr, 0, i, type, pp),
@@ -477,10 +475,30 @@ export function d3d9Apis(st) {
   };
   const cube = {
     GetLevelDesc: (x, self, l, p) => { const t = o(self), [w] = levelSize(t, l); return surfDesc(x, p, { format: t.format, usage: t.usage, pool: t.pool, w, h: w }); },
-    GetCubeMapSurface: () => D3DERR_NOTAVAILABLE,
+    GetCubeMapSurface: (x, self, face, l, pp) => {
+      const t = o(self), k = face * 32 + l, [w] = levelSize(t, l); t.surfaces ??= [];
+      if (!t.surfaces[k] || !objs.has(t.surfaces[k])) {
+        t.surfaces[k] = make(x, 'IDirect3DSurface9', { h: t.dev.getCubeMapSurface(t.h, face, l), dev: t.dev, devPtr: t.devPtr, tex: self, face, level: l, w, h2: w, format: t.format, usage: t.usage, pool: t.pool });
+        o(t.surfaces[k]).ref = 0;
+      }
+      o(t.surfaces[k]).ref++; x.abi.wr(pp, t.surfaces[k]); return S_OK;
+    },
     LockRect: (x, self, face, l, pLocked, pRect) => { const t = o(self), k = face * 32 + l; t.lv ??= []; const [w] = levelSize(t, l); t.lv[k] ??= { w, h: w, format: t.format }; return lockRect(x, t.lv[k], pLocked, pRect); },
-    UnlockRect: (x, self, face, l) => { const t = o(self); return unlockRect(x, t.lv[face * 32 + l], (r, b) => captured(x, t, l, face, b)); },
+    UnlockRect: (x, self, face, l) => { const t = o(self); return unlockRect(x, t.lv[face * 32 + l], (r, b, pitch) => { captured(x, t, l, face, b); t.dev.textureWrite(t.h, l, null, b, pitch, face); }); },
     AddDirtyRect: () => S_OK,
+  };
+  // Volume textures (fr-041 debris): a level locked whole or by a box, its slices one after another in guest memory.
+  const volSize = (t, l) => [...levelSize(t, l), Math.max(1, t.d >> l)];
+  const volume = {
+    GetLevelDesc: (x, self, l, p) => { const t = o(self), [w, hh, d] = volSize(t, l); [t.format, 4, t.usage, t.pool, w, hh, d].forEach((v, i) => x.w32(p + 4 * i, v)); return S_OK; },   // D3DVOLUME_DESC
+    LockBox: (x, self, l, pLocked, pBox) => {
+      const t = o(self), [w, hh, d] = volSize(t, l), bpp = BPP[t.format] || 4, row = w * bpp, slice = row * hh;
+      const lv = (t.lv ??= [])[l] ??= { mem: galloc(x, slice * d) };
+      const at = pBox ? x.r32(pBox + 16) * slice + x.r32(pBox + 4) * row + x.r32(pBox) * bpp : 0;   // D3DBOX: left, top, right, bottom, front, back
+      x.w32(pLocked, row); x.w32(pLocked + 4, slice); x.abi.wr(pLocked + 8, lv.mem + at); return S_OK;   // D3DLOCKED_BOX
+    },
+    UnlockBox: (x, self, l) => { const t = o(self), [w, hh, d] = volSize(t, l), row = w * (BPP[t.format] || 4); t.dev.volumeWrite(t.h, l, x.bytes(t.lv[l].mem, row * hh * d), row, row * hh); return S_OK; },
+    AddDirtyBox: () => S_OK,
   };
   // What a program wrote into a texture, as it unlocks it: for tools that compare it (tools/win32/run.mjs
   // MIRAGE_W32TEX), through the backend; nothing when the backend does not ask.
@@ -499,7 +517,7 @@ export function d3d9Apis(st) {
       if (!s.tex) { const { bytes, pitch } = s.dev.surfaceRead(s.h); for (let y = 0; y < s.h2; y++) x.write(lk.mem + y * s.w * (BPP[s.format] || 4), bytes.subarray(y * pitch, y * pitch + s.w * (BPP[s.format] || 4))); }
       return r;
     },
-    UnlockRect: (x, self) => { const s = o(self); return unlockRect(x, s.lk, (r, b, pitch) => { if (s.tex) { captured(x, o(s.tex), s.level, -1, b); o(s.tex).dev.textureWrite(o(s.tex).h, s.level, null, b, pitch); } }); },
+    UnlockRect: (x, self) => { const s = o(self); return unlockRect(x, s.lk, (r, b, pitch) => { if (s.tex) { captured(x, o(s.tex), s.level, -1, b); o(s.tex).dev.textureWrite(o(s.tex).h, s.level, null, b, pitch, s.face); } }); },
     GetDC: NOT('IDirect3DSurface9', 'GetDC'), ReleaseDC: NOT('IDirect3DSurface9', 'ReleaseDC'),
   };
   const buffer = {
@@ -602,9 +620,13 @@ export function d3d9Apis(st) {
       return S_OK;
     },
     GetRenderTargetData: (x, self, src, dst) => { D(self).stretchRect(o(src).h, null, o(dst).h, null, 0); return S_OK; },
+    CreateVolumeTexture: (x, self, w, hh, d, levels, usage, fmt, pool, pp) => {
+      let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
+      x.abi.wr(pp, res(x, self, 'IDirect3DVolumeTexture9', D(self).createVolumeTexture(w, hh, d, levels, usage, fmt), { w, h2: hh, d, levels: n, usage, format: fmt, pool })); return S_OK;
+    },
     CreateCubeTexture: (x, self, edge, levels, usage, fmt, pool, pp) => {
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
-      x.abi.wr(pp, res(x, self, 'IDirect3DCubeTexture9', null, { id: 0x10000 + texSeq, w: edge, h2: edge, levels: n, usage, format: fmt, pool })); return S_OK;
+      x.abi.wr(pp, res(x, self, 'IDirect3DCubeTexture9', D(self).createCubeTexture(edge, levels, usage, fmt), { id: 0x10000 + texSeq, w: edge, h2: edge, levels: n, usage, format: fmt, pool })); return S_OK;
     },
     CreateVertexBuffer: (x, self, len, usage, fvf, pool, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DVertexBuffer9', D(self).createVertexBuffer(len, usage, fvf, pool), { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
     CreateIndexBuffer: (x, self, len, usage, fmt, pool, pp) => { x.abi.wr(pp, res(x, self, 'IDirect3DIndexBuffer9', D(self).createIndexBuffer(len, usage, fmt, pool), { length: len, usage, pool, format: fmt })); return S_OK; },
@@ -1267,6 +1289,7 @@ export function d3d9Apis(st) {
     GetRasterStatus: (x, self, p) => device.GetRasterStatus(x, self, 0, p),
     SetGammaRamp: () => 0, GetGammaRamp: (x, self, p) => device.GetGammaRamp(x, self, 0, p),
     CreateTexture: (x, self, w, hh, l, u, f, pool, pp) => device.CreateTexture(x, self, w, hh, l, u, f, pool, pp),
+    CreateVolumeTexture: (x, self, w, hh, d, l, u, f, pool, pp) => device.CreateVolumeTexture(x, self, w, hh, d, l, u, f, pool, pp),
     CreateCubeTexture: (x, self, e, l, u, f, pool, pp) => device.CreateCubeTexture(x, self, e, l, u, f, pool, pp),
     CreateVertexBuffer: (x, self, n, u, fvf, pool, pp) => device.CreateVertexBuffer(x, self, n, u, fvf, pool, pp),
     CreateIndexBuffer: (x, self, n, u, f, pool, pp) => device.CreateIndexBuffer(x, self, n, u, f, pool, pp),
@@ -1321,13 +1344,13 @@ export function d3d9Apis(st) {
     GetBackBuffer: (x, self, i, type, pp) => device.GetBackBuffer(x, o(self).devPtr, 0, i, type, pp),
   };
   const IMPL8 = {
-    IDirect3D8: d3d8, IDirect3DDevice8: device8, IDirect3DTexture8: texture8, IDirect3DCubeTexture8: cube8, IDirect3DSurface8: surface8,
+    IDirect3D8: d3d8, IDirect3DDevice8: device8, IDirect3DTexture8: texture8, IDirect3DCubeTexture8: cube8, IDirect3DVolumeTexture8: { ...resource, ...volume }, IDirect3DSurface8: surface8,
     IDirect3DSwapChain8: swapChain8, IDirect3DVertexBuffer8: { ...resource, ...buffer }, IDirect3DIndexBuffer8: { ...resource, ...buffer },
   };
 
   // ---- the DLLs: each method a stub of d3d9.dll's, named for its interface ------------------------------
   const IMPL = {
-    IDirect3D9: d3d9, IDirect3DDevice9: device, IDirect3DTexture9: { ...resource, ...texture }, IDirect3DCubeTexture9: { ...resource, ...cube }, IDirect3DSwapChain9: swapChain, IDirect3DSurface9: { ...resource, ...surface },
+    IDirect3D9: d3d9, IDirect3DDevice9: device, IDirect3DTexture9: { ...resource, ...texture }, IDirect3DCubeTexture9: { ...resource, ...cube }, IDirect3DVolumeTexture9: { ...resource, ...volume }, IDirect3DSwapChain9: swapChain, IDirect3DSurface9: { ...resource, ...surface },
     IDirect3DVertexBuffer9: { ...resource, ...buffer }, IDirect3DIndexBuffer9: { ...resource, ...buffer },
     IDirect3DVertexShader9: shaderObj, IDirect3DPixelShader9: shaderObj, IDirect3DVertexDeclaration9: shaderObj, IDirect3DQuery9: query,
     ID3DXBuffer: xbuffer, ID3DXConstantTable: ctab, ID3DXMesh: mesh, ID3DXSkinInfo: skin, ID3DXTextureShader: textureShader, ID3DXMatrixStack: matrixStack,

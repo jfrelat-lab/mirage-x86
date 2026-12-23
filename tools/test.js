@@ -5027,6 +5027,18 @@ await (async () => { let got;
     got = [lx.done && lx.status, fpuMem, walks < 50, stack, reads < 50, (mc.rec.heat.get(0x080480a1) || 0) < 10, mc.rec.blockPages.length === 1 << 20].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: a synthesizer\'s loops under paging with no slow path (55, as Docker i386)', got, '55 0 true 0 true true true'); })();
+// FNSAVE, FRSTOR, FNSTENV and FLDENV in both layouts: 14 bytes of 16-bit fields, or 28 of 32-bit ones under a 32-bit
+// operand size (glibc's feclearexcept cleared nothing: numpy warned of a division by zero at every operation).
+await (async () => { const { installFPUExact } = await import('../src/fpu-exact.js'), got = [];
+  for (const exact of [false, true]) for (const wide of [true, false]) {
+    const step = wide ? 4 : 2, p = wide ? [0x66] : [], env = (op, r, a) => [...p, op, r << 3 | 6, a, 0];
+    const { mc, cpu } = run([0xdb, 0xe3, 0xd9, 0xeb, 0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xf9,   // fninit; fldpi; fld1; fldz; fdivp: a zero divide
+      ...env(0xdd, 6, 0x80), 0xdf, 0xe0, 0x89, 0xc3, ...env(0xdd, 4, 0x80),                 // fnsave; fnstsw ax; mov bx,ax; frstor
+      ...env(0xd9, 6, 0x10), 0x83, 0x26, 0x10 + step, 0, 0xc0, ...env(0xd9, 4, 0x10), 0xf4],  // fnstenv; and word [status],0ffc0h; fldenv
+      exact ? ({ mc }) => { installFPUExact(mc.cpu); } : undefined), m = mc.mem;
+    got.push([cpu.bx, m.r16(0x2080 + step).toString(16), m.r16(0x2080 + 2 * step).toString(16), cpu.fpuStatus().toString(16), cpu.fst[cpu.ftop], cpu.fst[(cpu.ftop + 1) & 7].toFixed(3)].join(','));
+  }
+  eq('x87: the environment stored and loaded in its 32-bit and 16-bit layouts', [...new Set(got)].join(' '), '0,3004,2fff,3000,Infinity,3.142'); })();
 // tools/linux/sideexit.asm: three loops in one block, the first starting past the block's head, the
 // next closed by LOOP, the last branching forward past one instruction. Under paging each turns
 // inside the block, opened at its target, and a taken forward branch leaves by a side exit, which
@@ -5262,6 +5274,33 @@ await (async () => { let got;
     got = [out.split('\n').length - 1, createHash('md5').update(out).digest('hex')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('MMX with SSE: PMAXSW and the other integer additions as Docker i386 computes them', got, '39 b9e5b8c27f62c01835f6db8c0636cf15'); })();
+// tools/linux/sse2int.asm: SSE2's saturated and multiplying byte and word operations on XMM, CVTPD2DQ, the moves between
+// MMX and XMM, MOVNTI and the masked moves -- the 1168 bytes Docker i386 writes (NumPy's histogram stopped on PACKSSWB: #UD).
+await (async () => { let got;
+  try { const hex = (                                   // nasm -f bin tools/linux/sse2int.asm
+    '7f454c4601010100000000000000000002000300010000005480040834000000000000000000000034002000010000000000000001000000' +
+    '000000000080040800800408b0030000b02300000700000000100000bfb0830408be50830408f30f6f06660f634610f30f7f07f30f6f06f3' +
+    '0f6f6e10660f63c5f30f7f471083c720f30f6f06660fd84610f30f7f07f30f6f06f30f6f6e10660fd8c5f30f7f471083c720f30f6f06660f' +
+    'd94610f30f7f07f30f6f06f30f6f6e10660fd9c5f30f7f471083c720f30f6f06660fdc4610f30f7f07f30f6f06f30f6f6e10660fdcc5f30f' +
+    '7f471083c720f30f6f06660fdd4610f30f7f07f30f6f06f30f6f6e10660fddc5f30f7f471083c720f30f6f06660fe34610f30f7f07f30f6f' +
+    '06f30f6f6e10660fe3c5f30f7f471083c720f30f6f06660fe44610f30f7f07f30f6f06f30f6f6e10660fe4c5f30f7f471083c720f30f6f06' +
+    '660fe54610f30f7f07f30f6f06f30f6f6e10660fe5c5f30f7f471083c720f30f6f06660fe84610f30f7f07f30f6f06f30f6f6e10660fe8c5' +
+    'f30f7f471083c720f30f6f06660fe94610f30f7f07f30f6f06f30f6f6e10660fe9c5f30f7f471083c720f30f6f06660fea4610f30f7f07f3' +
+    '0f6f06f30f6f6e10660feac5f30f7f471083c720f30f6f06660fec4610f30f7f07f30f6f06f30f6f6e10660fecc5f30f7f471083c720f30f' +
+    '6f06660fed4610f30f7f07f30f6f06f30f6f6e10660fedc5f30f7f471083c720f30f6f06660fee4610f30f7f07f30f6f06f30f6f6e10660f' +
+    'eec5f30f7f471083c720f30f6f06660ff54610f30f7f07f30f6f06f30f6f6e10660ff5c5f30f7f471083c720f30f6f06660ff64610f30f7f' +
+    '07f30f6f06f30f6f6e10660ff6c5f30f7f471083c72083c62081fe908304080f82d1fdfffff20fe60d90830408f30f7f0ff20fe60da08304' +
+    '08f30f7f4f1083c720660f2d0d90830408660f2c1590830408f30fd6d1f30f7f17660f6f1d50830408f20fd6db0f7f5f100f7f571883c720' +
+    '660f2ae1f30f7f27660f2a2550830408f30f7f671083c720b8785634120fc30783c710660f6f0d50830408660f6f1560830408660ff7ca83' +
+    'c7100f6f25588304080ff7dc0f7783c71089fa81eab0830408b9b0830408bb01000000b804000000cd80b80100000031dbcd809090909090' +
+    '9090909090909090ff7f00807f00800080ff7fff3412dcfe008000800100ffff807fff802143ed0f0080008000800080ff7fff7fffff0000' +
+    '00800080ff7fff7fff7fff7fffff010000000000000004400000000000000cc0000000205fa00242000000000000e0bf');
+    const mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4' }), out = [], lx = installLinux(mc, { onOutput: (fd, b) => out.push(...b) });
+    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/SSE2INT']);
+    for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000);
+    got = [out.length, createHash('md5').update(Uint8Array.from(out)).digest('hex'), lx.status].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('SSE2 integers on XMM, MMX to XMM and the masked moves, as Docker i386 computes them', got, '1168 48e156d91b7123b02cb2d7ca0710b6fd 0'); })();
 // tools/linux/mmxsse2.asm: the quadword instructions SSE2 added to the MMX registers -- PADDQ, PSUBQ, PMULUDQ
 // on every ordered pair of five quadwords and from memory: 90 lines, as Docker i386 prints them (their MD5).
 // OpenSSL's bn-586 multiplies with them when CPUID says SSE2: Ruby's `require 'openssl'` stopped on PMULUDQ (#UD).
@@ -7426,6 +7465,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   // the baseline (yorig the descent), moving the raster position by the advance -- Bunker Era 64k's help line,
   // which the stub that answered 1 left out. A font with one glyph, 'A': a square x 100..600, y 0..700 of 1000;
   // at 10 pixels an em (ascent 9, descent 3), a 7x12 cell with 5x7 pixels set, the advance 7.
+  let outlineFont;
   try { const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
     const head = new Array(54).fill(0); head.splice(18, 2, ...be16(1000));
     const os2 = new Array(78).fill(0); os2.splice(74, 4, ...be16(900, 300));
@@ -7437,6 +7477,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     let at = 12 + 16 * names.length;
     for (const n of names) { ttf.push(...[...n].map((c) => c.charCodeAt(0)), 0, 0, 0, 0, ...be16(at >>> 16, at & 0xffff, 0, tables[n].length)); at += tables[n].length; }
     for (const n of names) ttf.push(...tables[n]);
+    outlineFont = Uint8Array.from(ttf);
     const calls = [], gl = { glNewList: ['uu', (x, n) => { calls.push(`list ${n}`); }], glEndList: ['', () => { calls.push('end'); }],
       glBitmap: ['iiffffp', (x, w, h, xo, yo, xm, ym, p) => { let set = 0; for (const b of x.bytes(p, (((w + 31) >> 5) << 2) * h)) for (let k = b; k; k &= k - 1) set++; calls.push(`bitmap ${w}x${h} ${xo},${yo} +${xm},${ym} ${set}`); }] };
     const { fn, x, str } = await w32('', { fonts: { 'times new roman': Uint8Array.from(ttf) }, gl }), g = (n) => fn('gdi32.dll', n), dc = g('CreateCompatibleDC')(0);
@@ -7445,6 +7486,127 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = calls.join(' ') || 'none';
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: wglUseFontBitmapsA makes a glBitmap list per character', got, 'list 1000 bitmap 7x12 0,3 +7,0 35 end');
+  // wglUseFontOutlinesA (Kings of the Playground, Frameskool): the same glyph as polygons, 0.5 em deep -- its front at
+  // z = 0 facing +z and counter-clockwise, its back at -0.5, four sides; flat, the front alone; as lines, its outline.
+  try { const calls = [], P = []; let n = [0, 0, 0];
+    const gl = { glNewList: ['uu', () => {}], glEndList: ['', () => { calls.push('end'); }], glBegin: ['u', (x, m) => { P.length = 0; calls.push(`begin ${m}`); }],
+      glNormal3f: ['fff', (x, ...a) => { n = a; }], glVertex3f: ['fff', (x, ...a) => { P.push([...a, ...n]); }], glTranslatef: ['fff', (x, a) => { calls.push(`+${a.toFixed(1)}`); }],
+      glEnd: ['', () => { let front = 0, back = 0, sides = 0, zs = new Set();
+        for (let i = 0; i + 2 < P.length; i += 3) { const [a, b, c] = P.slice(i, i + 3), A = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+          for (const p of [a, b, c]) zs.add(p[2]); if (a[5] === 1) front += A; else if (a[5] === -1) back += A; else sides++; }
+        calls.push(`${P.length} v, front ${front.toFixed(2)} back ${back.toFixed(2)} sides ${sides} z ${[...zs].map((z) => z || 0).sort().join('/')}`); }] };
+    const { fn, x } = await w32('', { fonts: { 'times new roman': outlineFont }, gl }), g = (k) => fn('gdi32.dll', k), dc = g('CreateCompatibleDC')(0), gmf = x.win.heapAlloc(24);
+    const lf = x.win.heapAlloc(60); x.write(lf, new Uint8Array(60)); x.w32(lf, -10); x.write(lf + 28, new TextEncoder().encode('Times\0')); g('SelectObject')(dc, g('CreateFontIndirectA')(lf));
+    const o = fn('opengl32.dll', 'wglUseFontOutlinesA'); o(dc, 0x41, 1, 1000, 0, 0.5, 1, gmf); o(dc, 0x41, 1, 1000, 0, 0, 1, 0); o(dc, 0x41, 1, 1000, 0, 0, 0, 0);
+    got = calls.join(' ') + ' | ' + [0, 1, 4].map((k) => x.f32(gmf + 4 * k).toFixed(1)).join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: wglUseFontOutlinesA makes a list of polygons or lines per character', got, 'begin 4 36 v, front 0.24 back -0.24 sides 8 z -0.5/0 +0.6 end begin 4 6 v, front 0.24 back 0.00 sides 0 z 0 +0.6 end begin 2 4 v, front -0.12 back 0.00 sides 0 z 0 +0.6 end | 0.4,0.6,0.6');
+  // GlobalFree and LocalFree give their blocks back (.the .product's textures, a megabyte each, filled the heap), once, and
+  // only what GlobalAlloc or LocalAlloc gave; a block handed out again is cleared for GMEM_ZEROINIT.
+  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), seen = new Set();
+    for (let i = 0; i < 600; i++) { const p = k(i & 1 ? 'LocalAlloc' : 'GlobalAlloc')(0, 0x100000); seen.add(p); k(i & 1 ? 'LocalFree' : 'GlobalFree')(p); }
+    const a = k('GlobalAlloc')(0, 64); x.w32(a, 7); k('GlobalFree')(a); k('GlobalFree')(a);
+    const b = k('GlobalAlloc')(0x40, 64), c = k('GlobalAlloc')(0, 64), other = x.win.heapAlloc(64); k('LocalFree')(other);
+    got = [seen.size, a === b, x.r32(b), b !== c, x.win.heapAlloc(64) !== other].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: GlobalFree and LocalFree give blocks back to the heap, once', got, '1,true,0,true,true');
+  // A file mapped at an offset, its view written back; memory with no file shared by its name (Masagin maps its package).
+  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), buf = x.win.heapAlloc(16), n = x.win.heapAlloc(4);
+    const h = k('CreateFileA')(str('C:\\m.pak'), 0xc0000000, 3, 0, 2, 0x80, 0); x.write(buf, Uint8Array.of(1, 2, 3, 4, 5, 6)); k('WriteFile')(h, buf, 6, n, 0);
+    const m = k('CreateFileMappingA')(h, 0, 4, 0, 0, 0), v = k('MapViewOfFile')(m, 2, 0, 2, 0), read = [...x.bytes(v, 4)].join('');
+    x.write(v + 1, Uint8Array.of(9)); k('UnmapViewOfFile')(v); const w = k('MapViewOfFile')(m, 4, 0, 0, 6);
+    const s1 = k('CreateFileMappingA')(-1, 0, 4, 0, 4096, str('shared')), p1 = k('MapViewOfFile')(s1, 2, 0, 0, 0); x.w32(p1, 42);
+    const s2 = k('CreateFileMappingA')(-1, 0, 4, 0, 4096, str('shared')), e = k('GetLastError')();
+    got = [read, [...x.bytes(w, 6)].join(''), x.r32(k('MapViewOfFile')(s2, 2, 0, 0, 0)), e, k('MapViewOfFile')(m, 4, 0, 4, 8), k('CreateFileMappingA')(0x4fff, 0, 2, 0, 0, 0)].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a file mapped, written back; a named mapping shared', got, '3456,123956,42,183,0,0');
+  // CreateStreamOnHGlobal: an IStream on a block, written past its end, sought and read (Chaos Theory).
+  try { const { fn, x } = await w32(), o = (n) => fn('ole32.dll', n), buf = x.win.heapAlloc(72), n = x.win.heapAlloc(8);
+    o('CreateStreamOnHGlobal')(0, 1, n); const s = x.r32(n), vt = x.r32(s); x.write(buf, Uint8Array.of(1, 2, 3, 4));
+    for (let i = 0; i < 3; i++) o('IStream::Write')(s, buf, 4, n);
+    o('IStream::Seek')(s, -5, -1, 2, n); const at = x.r32(n); o('IStream::Read')(s, buf, 72, n); const k = x.r32(n), bytes = [...x.bytes(buf, k)].join('');
+    o('IStream::Stat')(s, buf, 1); got = [at, k, bytes, x.r32(buf + 8), x.r32(vt + 12) === x.win.modules.get('ole32.dll').exports.get('IStream::Read'), o('IStream::Release')(s)].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: CreateStreamOnHGlobal\'s stream written, sought and read', got, '7,5,41234,12,true,0');
+  // QueueUserAPC: the call is made from the thread's next alertable wait, which then ends (BASS's streams); not from another.
+  try { const { fn, x, mc } = await w32(), k = (n) => fn('kernel32.dll', n), esp = mc.cpu.reg[4] >>> 0;
+    k('QueueUserAPC')(0x401234, k('GetCurrentThread')(), 77); const plain = (k('SleepEx')(0, 0), mc.cpu.eip >>> 0);
+    k('SleepEx')(0, 1); got = [plain !== 0x401234, (mc.cpu.eip >>> 0).toString(16), x.r32((mc.cpu.reg[4] >>> 0) + 4), (mc.cpu.reg[4] >>> 0) < esp].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: QueueUserAPC\'s call made by an alertable sleep', got, 'true,401234,77,true');
+  // BASS makes its DirectSound device by CoCreateInstance; FMOD asks the ACM for its drivers through a function that must be there.
+  try { const { fn, x, apis } = await w32(), id = x.win.heapAlloc(16), unk = x.win.heapAlloc(16), pp = x.win.heapAlloc(4);
+    x.write(id, Uint8Array.of(0x46, 0xd9, 0xd4, 0x47, 0xe8, 0x62, 0xcf, 0x11, 0x93, 0xbc, 0x44, 0x45, 0x53, 0x54, 0, 0)); x.write(unk, Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46));
+    const hr = fn('ole32.dll', 'CoCreateInstance')(id, 0, 1, unk, pp), o = x.r32(pp), init = o && x.r32(x.r32(o) + 40) === x.win.modules.get('dsound.dll').exports.get('IDirectSound8::Initialize');
+    got = [hr, init, fn('dsound.dll', 'IDirectSound8::Release')(o), fn('msacm32.dll', 'acmDriverEnum')(0x401000, 0, 0), typeof apis.find((d) => d.dll === 'opengl32.dll').fns.glGetTexImage[1]].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: DirectSound by CoCreateInstance, no ACM driver to enumerate', got, '0,true,0,0,function');
+  // GLU's tessellator (fr-041 debris): a square's corners back through the program's vertex callback, stdcall, as a fan;
+  // two crossing edges give the combine callback, whose answer is the vertex passed on.
+  try { const { fn, x, mc, lx } = await w32(), g = (n) => fn('glu32.dll', n), abi = x.abi, calls = [];
+    g('gluNewTess')(); await lx.hostWait; lx.hostWait = null;
+    const t = g('gluNewTess')(), back = fn('user32.dll', 'mirageReturn');
+    for (const [w, f] of [[100100, 0x401100], [100101, 0x401200], [100102, 0x401300], [100105, 0x401400]]) g('gluTessCallback')(t, w, f);
+    // The program's side: each call entered is read off the stack, answered, and returned from as its RET n would.
+    const pump = () => { for (let i = 0; i < 64; i++) { const f = mc.cpu.eip >>> 0, sp = abi.sp(), n = { 0x401100: 1, 0x401200: 1, 0x401300: 0, 0x401400: 4 }[f]; if (n === undefined) return;
+      const a = Array.from({ length: n }, (_, k) => x.r32(sp + 4 + 4 * k));
+      calls.push(f === 0x401100 ? `b${a[0]}` : f === 0x401200 ? `v${a[0]}` : f === 0x401300 ? 'e' : `c${x.f64(a[0])},${x.f64(a[0] + 8)}`); if (f === 0x401400) x.w32(a[3], 99);
+      mc.cpu.eip = 0; abi.setSp(sp + 4 + 4 * n - 4); abi.wr(abi.sp(), 0); back(); } };
+    const v = x.win.heapAlloc(24), sp0 = abi.sp();
+    const poly = (pts) => { g('gluTessBeginPolygon')(t, 0); g('gluTessBeginContour')(t); pts.forEach(([a, b], i) => { x.write(v, new Uint8Array(new Float64Array([a, b, 0]).buffer)); g('gluTessVertex')(t, v, i + 1); }); g('gluTessEndContour')(t);
+      calls.length = 0; abi.setSp(sp0); g('gluTessEndPolygon')(t); pump(); return calls.join(' '); };
+    got = [poly([[0, 0], [2, 0], [2, 2], [0, 2]]), poly([[0, 0], [2, 2], [2, 0], [0, 2]])].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: GLU\'s tessellator calls the program back', got, 'b6 v1 v2 v3 v4 e | c1,1 b4 v99 v4 v1 v2 v99 v3 e');
+  // DirectInput 8's keyboard and mouse (.the .popular .demo leaves without them): the state, the buffered events, not before Acquire.
+  try { const { fn, x, apis } = await w32(), d = (n) => fn('dinput8.dll', n), pp = x.win.heapAlloc(4), id = x.win.heapAlloc(16), buf = x.win.heapAlloc(256), n = x.win.heapAlloc(4), prop = x.win.heapAlloc(20);
+    d('DirectInput8Create')(0, 0x800, 0, pp, 0); const di = x.r32(pp), open = (g) => { x.w32(id, g); d('IDirectInput8A::CreateDevice')(di, id, pp, 0); return x.r32(pp); }, D = (n) => d(`IDirectInputDevice8A::${n}`);
+    const kb = open(0x6f1d2b61), ms = open(0x6f1d2b60), none = open(0x12345678), early = D('GetDeviceState')(kb, 256, buf) >>> 0;
+    x.w32(prop + 16, 8); D('SetProperty')(kb, 1, prop); D('Acquire')(kb); D('Acquire')(ms); const inp = apis.input;
+    inp.key(true, 0x1c); inp.key(true, 0x1c); inp.key(true, 0x48, true); inp.key(false, 0x1c); inp.mouseAt(10, 10); inp.mouseAt(15, 7);
+    D('GetDeviceState')(kb, 256, buf); const keys = [...x.bytes(buf, 256)].flatMap((v, i) => (v ? [i.toString(16)] : [])).join('+');
+    x.w32(n, 10); D('GetDeviceData')(kb, 20, buf, n, 0); const ev = Array.from({ length: x.r32(n) }, (_, i) => x.r32(buf + 20 * i).toString(16) + ':' + x.r32(buf + 20 * i + 4)).join(' ');
+    D('GetDeviceState')(ms, 16, buf); const mv = [x.r32(buf) | 0, x.r32(buf + 4) | 0]; D('GetDeviceState')(ms, 16, buf);
+    got = [none, early.toString(16), keys, ev, mv.join(','), x.r32(buf)].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: DirectInput 8\'s keyboard and mouse', got, '0 | 8007000c | c8 | 1c:128 c8:128 1c:0 | 5,-3 | 0');
+  // A sound buffer whose format is WAVEFORMATEXTENSIBLE's PCM (Masagin waited for ever without it), not its float.
+  try { const { fn, x } = await w32(), d = (n) => fn('dsound.dll', n), pp = x.win.heapAlloc(4), desc = x.win.heapAlloc(36), f = x.win.heapAlloc(40);
+    d('DirectSoundCreate8')(0, pp, 0); const ds = x.r32(pp); x.write(desc, new Uint8Array(36)); x.w32(desc, 36); x.w32(desc + 8, 4096); x.w32(desc + 16, f);
+    const made = (sub) => { x.write(f, new Uint8Array(40)); [0x0002fffe, 44100, 176400, 0x00100004, 0x00100016, 3, sub].forEach((v, i) => x.w32(f + 4 * i, v)); return d('IDirectSound8::CreateSoundBuffer')(ds, desc, pp, 0) >>> 0; };
+    got = [made(1), made(3).toString(16)].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a sound buffer in WAVEFORMATEXTENSIBLE', got, '0,80070057');
+  // The 3D listener of a primary buffer (fr-041 debris): its settings kept, one front axis after the other; not a secondary's.
+  try { const { fn, x } = await w32(), d = (n) => fn('dsound.dll', n), L = (n) => d(`IDirectSound3DListener8::${n}`), pp = x.win.heapAlloc(4), desc = x.win.heapAlloc(36), id = x.win.heapAlloc(16), q = x.win.heapAlloc(64);
+    d('DirectSoundCreate8')(0, pp, 0); const ds = x.r32(pp); x.write(desc, new Uint8Array(36)); x.w32(desc, 36); x.w32(desc + 4, 0x11); d('IDirectSound8::CreateSoundBuffer')(ds, desc, pp, 0); const b = x.r32(pp);
+    [0x279afa84, 0x11ce4981].forEach((v, i) => x.w32(id + 4 * i, v)); x.write(id + 8, Uint8Array.of(0xa5, 0x21, 0, 0x20, 0xaf, 0x0b, 0xe5, 0x60));
+    const hr = d('IDirectSoundBuffer8::QueryInterface')(b, id, pp), l = x.r32(pp); L('SetPosition')(l, 1, 2, 3, 0); L('SetOrientation')(l, 4, 5, 6, 7, 8, 9, 0); L('SetRolloffFactor')(l, 10, 0);
+    x.w32(q, 64); L('GetAllParameters')(l, q); const all = Array.from({ length: 15 }, (_, i) => x.r32(q + 4 + 4 * i).toString(16)).join(' '); L('GetOrientation')(l, q, q + 12);
+    got = [hr, all, x.r32(q + 12)].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: DirectSound\'s 3D listener', got, '0 | 1 2 3 0 0 0 4 5 6 7 8 9 3f800000 a 3f800000 | 7');
+  // The program's own exports, there once it is unpacked (a UPX-packed exe): GetProcAddress reads them again on a miss.
+  try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
+    const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc), exe = new Uint8Array(1024), v = new DataView(exe.buffer);   // a header alone, its export directory at 1100h, zeros yet
+    exe.set([0x4d, 0x5a]); v.setUint32(0x3c, 0x40, true); exe.set([0x50, 0x45, 0, 0, 0x4c, 1, 0, 0], 0x40); v.setUint16(0x54, 0xe0, true); v.setUint16(0x58, 0x10b, true);
+    [[28, 0x400000], [32, 0x1000], [36, 0x200], [56, 0x2000], [60, 0x200], [92, 16], [96, 0x1100], [100, 0x60]].forEach(([o, n]) => v.setUint32(0x58 + o, n, true));
+    const apis = win32Apis(), { x } = loadPE(lx, mc.mem, mc.cpu, exe, { apis, backend: traceBackend() }), h = x.win.base, k = (n) => (...a) => apis.find((d) => d.dll === 'kernel32.dll').fns[n][1](x, ...a);
+    const str = (t) => { const b = new TextEncoder().encode(t + '\0'), q = x.win.heapAlloc(b.length); x.write(q, b); return q; }, before = k('GetProcAddress')(h, str('OpAll'));
+    [0, 0, 0, 0, 1, 1, 1, 0x1140, 0x1144, 0x1148].forEach((n, i) => x.w32(h + 0x1100 + 4 * i, n)); x.w32(h + 0x1140, 0x1234); x.w32(h + 0x1144, 0x1150); x.w32(h + 0x1148, 0); x.write(h + 0x1150, new TextEncoder().encode('OpAll\0'));
+    got = [before, (k('GetProcAddress')(h, str('OpAll')) - h).toString(16)].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a packed program\'s own exports found once unpacked', got, '0,1234');
+  // Direct3D 9's volume textures (fr-041 debris) and cube textures: a box or a face locked, written, handed to the device.
+  try { const { fn, x } = await w32(), d = (n) => fn('d3d9.dll', n), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), box = x.win.heapAlloc(24), lk = x.win.heapAlloc(12);
+    x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1); d('IDirect3D9::CreateDevice')(d('Direct3DCreate9')(32), 0, 1, 0, 0x40, pp, out); const dev = x.r32(out), rec = x.backend.d3d9().device.last;
+    d('IDirect3DDevice9::CreateVolumeTexture')(dev, 4, 4, 2, 0, 0, 21, 1, out, 0); const v = x.r32(out), levels = d('IDirect3DVolumeTexture9::GetLevelCount')(v);
+    [1, 2, 2, 3, 1, 2].forEach((n, i) => x.w32(box + 4 * i, n)); d('IDirect3DVolumeTexture9::LockBox')(v, 0, lk, box, 0); const row = x.r32(lk), slice = x.r32(lk + 4); x.w32(x.r32(lk + 8), 0x01020304); d('IDirect3DVolumeTexture9::UnlockBox')(v, 0);
+    const [, l, bytes, rp, sp] = rec.volumeWrite, at = bytes.findIndex((b) => b);
+    d('IDirect3DDevice9::CreateCubeTexture')(dev, 4, 1, 0, 21, 1, out, 0); const c = x.r32(out); d('IDirect3DCubeTexture9::LockRect')(c, 3, 0, lk, 0, 0); d('IDirect3DCubeTexture9::UnlockRect')(c, 3, 0);
+    got = [levels, row, slice, l, bytes.length, rp, sp, at, `face ${rec.textureWrite[5]}`].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Direct3D 9\'s volume and cube textures written', got, '3,16,64,0,128,16,64,100,face 3');
   // A Windows image's desktop: at least its own `machine.desktop`, side by side with the page's list (Bunker Era's
   // 1280x720 window overflowed 1024x768), and on a card that holds it (1920x1080 asked 8 MiB of 4: a black screen).
   try { const { desktopFor, cardFor } = await import('../src/linux.js');

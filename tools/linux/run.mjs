@@ -63,19 +63,19 @@ if (SPEC) {                                    // an OASIS image's layers (tools
 // time and an older one's year); it then runs with the guest's cycles, or the wall clock.
 lx.epoch = Math.floor(Date.now() / 1000);
 if (!process.stdin.isTTY) { try { lx.stdin = new Uint8Array(readFileSync(0)); } catch { /* no stdin */ } }
-// MIRAGE_LXHLE=sdl12,gl,glu,asound,x11: libSDL-1.2.so.0, libGL.so.1, libGLU.so.1, libasound.so.2 (and libX11.so.6) made in JavaScript (src/hle) in
+// MIRAGE_LXHLE=sdl12,sdl2,gl,glu,asound,x11: libSDL-1.2.so.0, libGL.so.1, libGLU.so.1, libasound.so.2 (and libX11.so.6) made in JavaScript (src/hle) in
 // /usr/lib, on a backend that records (src/hle/trace.js); what they were asked is printed at the end.
 let hleTrace = null;
 if (process.env.MIRAGE_LXHLE) {
   const { installHLE } = await import('../../src/hle/index.js');
   const { traceBackend } = await import('../../src/hle/trace.js');
-  const { sdl12 } = await import('../../src/hle/sdl12.js');
+  const { sdl12 } = await import('../../src/hle/sdl12.js'), { sdl2 } = await import('../../src/hle/sdl2.js');
   const { gl, glu, glut } = await import('../../src/hle/gl.js');
   const { asound } = await import('../../src/hle/asound.js');
   const { fxmesa, glide } = await import('../../src/hle/fxmesa.js');
   const { prismM } = await import('../../src/hle/prism-gl.js');
   const M = prismM(lx, mc.mem); M.gl = { resize() {} };                    // an OpenGL window of SDL's, on the recorder
-  const pick = { sdl12: () => sdl12(lx, mc.mem, M, { onFrame: (f) => { lx.xframe = f; hleTrace.swap(); } }), gl, glu, glut, asound, fxmesa: () => fxmesa(gl()), glide };
+  const pick = { sdl12: () => sdl12(lx, mc.mem, M, { onFrame: (f) => { lx.xframe = f; hleTrace.swap(); } }), sdl2: () => sdl2(lx, mc.mem, M), gl, glu, glut, asound, fxmesa: () => fxmesa(gl()), glide };
   hleTrace = traceBackend();
   const libs = (await Promise.all(process.env.MIRAGE_LXHLE.split(',').map((n) => pick[n] && pick[n]()))).filter(Boolean);
   // x11: libX11.so.6 and libXext.so.6 on PRISM's Xlib (src/hle/x11.js), not recorded: the program's own X
@@ -154,6 +154,8 @@ lx.wasmWait = true;                             // a WebAssembly program's reads
 // MIRAGE_LXPROF=1: what the run is made of, by program -- each slice's instructions and host time charged to
 // the program it began in (its argv, as execve gave it): x86 programs count instructions, an HLE node host
 // time (its JavaScript runs on the host's engine, the machine waiting); a summary on stderr at the end.
+// MIRAGE_LXPROF=lib: by library and function besides (libprof.mjs), from MIRAGE_LXPROFFROM guest seconds on.
+const LIBS = process.env.MIRAGE_LXPROF === 'lib' ? (await import('./libprof.mjs')).libProfile(mc, lx) : null, LIBSFROM = (Number(process.env.MIRAGE_LXPROFFROM) || 0) * (mc.cyclesPerSecond || 1e8);
 const PROF = process.env.MIRAGE_LXPROF ? new Map() : null, labels = new Map();
 if (PROF) {
   const load0 = lx.load;
@@ -161,7 +163,7 @@ if (PROF) {
 }
 while (!lx.done && mc.cpu.cycles < LIMIT) {
   const c0 = mc.cpu.cycles, t0 = PROF ? performance.now() : 0, who = PROF ? labels.get(lx.pid) || lx.exe : null;
-  mc.runSlice(200000); if (mc.pending) await lx.settle();
+  mc.runSlice(LIBS ? 20011 : 200000); if (LIBS && !lx.done && mc.cpu.cycles >= LIBSFROM) LIBS.tick(); if (mc.pending) await lx.settle();
   if (PROF) { let e = PROF.get(who); if (!e) PROF.set(who, e = { n: 0, ms: 0, slices: 0 }); e.n += mc.cpu.cycles - c0; e.ms += performance.now() - t0; e.slices++; }
   if (shoot) shoot(); record();
 }
@@ -170,6 +172,7 @@ if (PROF) {
   console.error(`mirage-linux: profile -- ${(N / 1e6).toFixed(0)} M instructions, ${(MS / 1000).toFixed(1)} s of host time, ${all.length} programs`);
   for (const [k, e] of all.sort((a, b) => b[1].ms - a[1].ms).slice(0, 40)) console.error(`${(e.ms / 1000).toFixed(1).padStart(8)} s ${(e.n / 1e6).toFixed(0).padStart(8)} M ${String(e.slices).padStart(7)} slices  ${k}`);
 }
+if (LIBS) console.error(LIBS.report());
 if (process.env.MIRAGE_LXSTATS) {               // what a benchmark's score is made of: instructions and host time
   const n = mc.cpu.cycles - cyc0, s = (performance.now() - hostT0) / 1000;
   const x64 = lx.x64 && lx.x64.cpu, d = x64 ? x64.rec && x64.rec.stats : null;   // an x86-64 program: cpu64's count (instructions retired)
