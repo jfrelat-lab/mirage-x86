@@ -1,4 +1,5 @@
 // opengl32.js — opengl32.dll (XP's 368 ordinals) and glu32.dll of src/win32/api.js.
+import { GL_MORE } from '../hle/x11-more.js';
 import { NOT } from './common.js';
 import { ppemForHeight } from './truetype.js';
 import { textMesh, glyphOutlines } from './textmesh.js';
@@ -76,6 +77,7 @@ export function opengl32Part(shared) {
   const { gl, gdi32, st, glu } = shared;
   // ---- opengl32 and glu32: src/hle/gl.js's GL, stdcall; wgl ------------------------------------------
   const opengl32 = { ...(gl || glTable().fns) };
+  if (!gl) for (const [name, sig] of Object.entries(GL_MORE)) opengl32[name] ||= [sig, (x, ...a) => x.backend.gl(name, a)];   // the recorder's
   delete opengl32.glXGetProcAddress; delete opengl32.glXGetProcAddressARB;
   // A 64-bit program's arrays of strings (glShaderSource's char**, its second argument the count) hold 8-byte
   // pointers, which PRISM's GL reads as 4-byte ones: narrowed into a 4-byte array on the heap first, as

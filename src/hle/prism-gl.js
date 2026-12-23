@@ -74,6 +74,23 @@ export function prismEntries(M, table) {
 }
 
 /**
+ * The entry points of PRISM's gl.js that MIRAGE's own table (src/hle/gl.js) does not name, added to `fns` with the
+ * parameters `builtins` (gl.js's glBuiltins) declares: glPixelTransferi, ARB_vertex_program's. A short or a byte takes its
+ * value from the low bits of its stack slot, whatever the program left above.
+ */
+export function addBuiltins(fns, M, builtins) {
+  const T = new Proxy({ ptr: () => 'p' }, { get: (o, k) => o[k] ?? k }), num = (r) => (typeof r === 'number' ? r : undefined);
+  const LETTER = { INT: 'i', UINT: 'u', FLOAT: 'f', DOUBLE: 'd', p: 'p', SHORT: 'i', CHAR: 'i', SCHAR: 'i', USHORT: 'u', UCHAR: 'u' };
+  const LOW = { SHORT: (v) => (v << 16) >> 16, CHAR: (v) => (v << 24) >> 24, SCHAR: (v) => (v << 24) >> 24, USHORT: (v) => v & 0xffff, UCHAR: (v) => v & 0xff };
+  for (const [name, { params }] of Object.entries(builtins(T))) {
+    const f = M.rt[name];
+    if (fns[name] || !f || !name.startsWith('gl') || name.startsWith('glX') || params.some((p) => !LETTER[p])) continue;
+    fns[name] = [params.map((p) => LETTER[p]).join(''), params.some((p) => LOW[p])
+      ? (x, ...a) => num(f(...a.map((v, i) => (LOW[params[i]] ? LOW[params[i]](v) : v)))) : (x, ...a) => num(f(...a))];
+  }
+}
+
+/**
  * The libraries an image's `machine.hle` names (sdl12, gl, glu, asound) for linuxrun.js: libGL.so.1 and
  * libGLU.so.1 whose entry points hand their raw arguments (pointers as guest addresses) to PRISM's
  * gl.js and glu.js, libSDL-1.2.so.0 (sdl12.js) whose OpenGL window is gl.js's framebuffer, libasound.so.2.
@@ -96,7 +113,8 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   if (names.includes('glx-64') && !names.includes('x11-64')) throw new Error('machine.hle: glx-64 needs x11-64 (its window is an X one)');
   if (names.includes('x11') && names.includes('x11-64')) throw new Error('machine.hle: x11 and x11-64 are one X server each: one of them');
   const { createD3D9 } = noGL ? {} : await import('../../vendor/prism/src/env/d3d9.js');
-  const gl = noGL ? null : (await import('../../vendor/prism/src/env/gl.js')).installGL(M, { backend: 'webgl', extensions, version });
+  const { installGL, glBuiltins } = noGL ? {} : await import('../../vendor/prism/src/env/gl.js');
+  const gl = noGL ? null : installGL(M, { backend: 'webgl', extensions, version });
   if (!noGL) (await import('../../vendor/prism/src/env/glu.js')).installGlu(M);
   // `shown`: the page has taken the last frame. A swap chain with one frame in flight: the program's
   // next swap waits for it, so a frame the GPU takes longer to draw than the guest to issue (Absolute
@@ -202,7 +220,8 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   const GLX64 = names.includes('glx-64') ? await (await import('./gl64.js')).glxLibrary64(lx, mem, M, X64, { onSwap: () => backend.swap() }) : null;
   // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
   const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
-  const make = { sdl12: () => SDL, sdl2: () => SDL2, gl: () => viaPrism(glTable()), glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
+  const libGL = () => { const lib = viaPrism(glTable()); addBuiltins(lib.fns, M, glBuiltins); return lib; };
+  const make = { sdl12: () => SDL, sdl2: () => SDL2, gl: libGL, glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
     glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => [...X.libs, xinput()], glx: () => GLX,
     'x11-64': () => X64.libs.map((l) => ({ ...l, x64: true })), 'glx-64': () => [{ ...GLX64, x64: true }],
     'rt-64': () => ({ ...RT64, x64: true }) };

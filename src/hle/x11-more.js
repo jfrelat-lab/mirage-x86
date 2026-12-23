@@ -34,7 +34,7 @@ const XLIB = {
 // GL 1.1's entry points gl.js may not have (some came in PRISM 03050d1): color index mode, the gets of rarely
 // read state, pixel maps and transfer, logic ops -- name and signature (src/hle/gl.js's letters). gl.js's own
 // when it has one, else a call that changes nothing.
-const GL_MORE = Object.fromEntries(`glAreTexturesResident ipp; glClearIndex f; glEdgeFlag u; glEdgeFlagv p; glFogiv up; glGetClipPlane up;
+export const GL_MORE = Object.fromEntries(`glAreTexturesResident ipp; glClearIndex f; glEdgeFlag u; glEdgeFlagv p; glFogiv up; glGetClipPlane up;
   glGetLightfv uup; glGetLightiv uup; glGetMapdv uup; glGetMapfv uup; glGetMapiv uup; glGetMaterialiv uup; glGetPixelMapfv up;
   glGetPixelMapuiv up; glGetPixelMapusv up; glGetPolygonStipple p; glGetTexEnvfv uup; glGetTexEnviv uup; glGetTexGendv uup;
   glGetTexGenfv uup; glGetTexGeniv uup; glGetTexImage uiuup; glGetTexParameterfv uup; glGetTexParameteriv uup; glIndexMask u;

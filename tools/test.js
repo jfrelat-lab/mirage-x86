@@ -8037,6 +8037,14 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: MCI opens a video on the disk and notifies its end', got, '0 true 0 1 3b9 1 263');
+  // PRISM's GL entry points that MIRAGE's table does not name reach a program too, with the parameters gl.js declares
+  // (Lifeforce's glPixelTransferi and ARB programs); a short comes from the low half of its stack slot.
+  try { const { addBuiltins } = await import('../src/hle/prism-gl.js'), { glBuiltins } = await import('../vendor/prism/src/env/gl.js'), { gl } = await import('../src/hle/gl.js');
+    const fns = { ...gl().fns }, was = fns.glClear, M = { rt: new Proxy({}, { get: (o, k) => (k === 'glIsProgramARB' ? undefined : (...a) => a[0]) }) };
+    const missing = !fns.glPixelTransferi; addBuiltins(fns, M, glBuiltins);
+    got = [missing, fns.glPixelTransferi[0], fns.glVertexAttribPointerARB[0], fns.glIndexs[1](null, 0x12348001), fns.glClear === was, fns.glIsProgramARB].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: every GL entry point PRISM declares is a program\'s', got, 'true ui uiuuip -32767 true ');
   /*
    * AVIFile (src/win32/vfw.js) on a file of Microsoft Video 1 in 16 bits, 8 by 4, two frames: a block of two colours
    * and one of two for each quarter; then the first block left and the second one filled. Frame 0 again after frame 1,
