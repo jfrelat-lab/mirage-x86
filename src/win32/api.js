@@ -378,7 +378,7 @@ export function assemblePart(shared) {
     ...d3d9Apis(st),
     ...glideApis({ st }),                                             // glide2x.dll: 3dfx's Glide on OpenGL (src/win32/glide.js)
     ...dmusicApis(st, (name) => tables.readFile(name)),
-    dsoundApis(st),
+    dsoundApis(st, send),
     ...dinputApis(st),
     // The Audio Compression Manager with no codec installed: no conversion opens (ACMERR_NOTPOSSIBLE). FMOD and
     // BASS import it for the .WAV formats their own decoders leave.

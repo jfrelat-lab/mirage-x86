@@ -8937,6 +8937,19 @@ await (async () => { let got;
     got = [await runPE(prog(false)), await runPE(prog(true))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a critical section entered and left in kernel32\'s x86 code; one held elsewhere waits', got, '1 running'); })();
+// DirectSoundEnumerateA lists the primary driver (GUID NULL) then the card, and stops when the callback answers FALSE:
+// FMOD 3 finds no sound where none is listed (ASD's Lifeforce). The callback adds 1 for a NULL GUID, 16 for another.
+await (async () => { let got;
+  try {
+    const prog = (more) => mkPE({ imports: [{ dll: 'dsound.dll', names: ['DirectSoundEnumerateA'] }, { dll: 'kernel32.dll', names: ['ExitProcess'] }], code: (at) => {
+      const img = new Uint8Array(0x500), n = le(at.d(0x400));
+      img.set([0x6a, 0, 0x68, ...le(at.d(0x100)), 0xff, 0x15, ...le(at.iat['dsound.dll!DirectSoundEnumerateA']), 0x03, 0x05, ...n, 0x50, 0xff, 0x15, ...le(at.iat['kernel32.dll!ExitProcess']), 0xf4]);
+      img.set([0x31, 0xc0, 0x83, 0x7c, 0x24, 4, 0, 0x74, 4, 0xb0, 16, 0xeb, 2, 0xb0, 1, 0x01, 0x05, ...n, 0xb8, more, 0, 0, 0, 0xc2, 16, 0], 0x100);
+      return img;
+    } });
+    got = [await runPE(prog(1)), await runPE(prog(0))].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: DirectSoundEnumerate lists the primary driver and the card', got, '17 1'); })();
 // The C runtime's smallest functions in x86 code (src/win32/crt-x86.js): abs, fabs and _ftol answer with no trap, and
 // _ftol goes to the JavaScript for what a dword does not hold. Each result is added up, EDX's too; the traps are counted.
 await (async () => { let got;

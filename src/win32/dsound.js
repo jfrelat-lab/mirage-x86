@@ -13,6 +13,7 @@ import { createMixer, makeVoice, seekVoice } from '../../vendor/prism/src/env/ds
 const S_OK = 0, E_NOINTERFACE = 0x80004002, DSERR_INVALIDPARAM = 0x80070057, DSERR_CONTROLUNAVAIL = 0x8878001e, DSERR_INVALIDCALL = 0x88780032;
 const PRIMARY = 1, CTRL3D = 0x10, CTRLFREQUENCY = 0x20, CTRLPAN = 0x40, CTRLVOLUME = 0x80;   // DSBCAPS_
 const RATE = 44100;
+const CARD = Uint8Array.of(0x4d, 0x49, 0x52, 0x41, 0x47, 0x45, 0x11, 0xd2, 0x80, 0, 0, 0x53, 0x4f, 0x55, 0x4e, 0x44);   // the sound card's GUID
 
 const UNK = 'QueryInterface:2 AddRef:0 Release:0';
 // A GUID as the registry writes it; the interfaces an object here is: IUnknown, IDirectSound(8), IDirectSoundBuffer(8).
@@ -32,7 +33,7 @@ const VTABLES = {
 };
 const METHODS = Object.fromEntries(Object.entries(VTABLES).map(([i, s]) => [i, s.trim().split(/\s+/).map((t) => t.split(':'))]));
 
-export function dsoundApis(st = {}) {
+export function dsoundApis(st = {}, send = null) {
   const objs = new Map(), vtables = new Map();
   const make = (x, iface, props) => {
     if (!vtables.has(iface)) {
@@ -213,13 +214,27 @@ export function dsoundApis(st = {}) {
     },
   };
   const sigOf = (s) => 'p' + 'u'.repeat(+s);
+  const enumerate = (x, cb, ctx, wide) => {
+    if (!cb) return DSERR_INVALIDPARAM;
+    const p = x.win.heapAlloc(256), at = {};
+    let o = 16;
+    x.write(p, CARD);
+    for (const s of ['Primary Sound Driver', '', 'MIRAGE Sound', 'mirage.drv']) {
+      at[s] = p + o; x.write(p + o, Uint8Array.from({ length: (s.length + 1) * wide }, (_, i) => (i % wide ? 0 : s.charCodeAt(i / wide) || 0)));
+      o += (s.length + 1) * wide;
+    }
+    const pop = 8, done = () => { x.win.heapFree(p); return S_OK; };
+    return send(x, [{ fn: cb, args: [0, at['Primary Sound Driver'], at[''], ctx] }], (more) => (more
+      ? send(x, [{ fn: cb, args: [p, at['MIRAGE Sound'], at['mirage.drv'], ctx] }], done, pop) : done()), pop);
+  };
   const fns = {
     // DirectSoundCreate8(guid, ppDS8, outer) and DirectSoundCreate: the one device.
     DirectSoundCreate8: ['ppp', (x, guid, pp) => { x.abi.wr(pp, make(x, 'IDirectSound8', {})); return S_OK; }, { ordinal: 11 }],
     DirectSoundCreate: ['ppp', (x, guid, pp) => { x.abi.wr(pp, make(x, 'IDirectSound8', {})); return S_OK; }, { ordinal: 1 }],
-    // The devices, listed: none beyond the default one a NULL GUID opens (SDL 2 opens that one). No
-    // capture device: DSERR_NODRIVER. SDL 2 takes DirectSound only when all four are exported.
-    DirectSoundEnumerateA: ['pp', () => S_OK, { ordinal: 2 }], DirectSoundEnumerateW: ['pp', () => S_OK, { ordinal: 3 }],
+    // DirectSoundEnumerate(callback(GUID, description, module, context), context): the primary driver (GUID NULL), then
+    // the card, until the callback answers FALSE. FMOD 3 finds no sound without one (ASD's Lifeforce). No capture
+    // device: DSERR_NODRIVER. SDL 2 takes DirectSound only when all four are exported.
+    DirectSoundEnumerateA: ['pp', (x, cb, ctx) => enumerate(x, cb, ctx, 1), { ordinal: 2 }], DirectSoundEnumerateW: ['pp', (x, cb, ctx) => enumerate(x, cb, ctx, 2), { ordinal: 3 }],
     DirectSoundCaptureCreate: ['ppp', () => 0x88780078, { ordinal: 6 }],
     DirectSoundCaptureEnumerateA: ['pp', () => S_OK, { ordinal: 7 }], DirectSoundCaptureEnumerateW: ['pp', () => S_OK, { ordinal: 8 }],
     DirectSoundCaptureCreate8: ['ppp', () => 0x88780078, { ordinal: 12 }],
