@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-23
 
+- Programs that make and drop large OpenGL buffers no longer run out of memory: Craft for Windows stopped after 42 seconds.
 - More Windows demos start and play: Candytron, Poem to a Horse, .the .popular .demo, .the .product, Masagin -- 3D sound devices, tessellated text, volume textures, keyboards and mice read through DirectInput 8.
 - Games translated ahead of time to C play on past what was recorded: most of the paths and jump tables the recording never took are translated too.
 - NumPy, from Debian's 32-bit packages, computes on MIRAGE: the SSE2 instructions it needs are all there, and 32-bit programs can clear their floating-point exceptions.

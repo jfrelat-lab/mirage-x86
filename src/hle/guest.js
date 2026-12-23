@@ -45,14 +45,19 @@ export function pagedGuest(lx, mem) {
   const fill = (p, n, v) => pages(p, n, (a, q, i, k) => { if (a >= 0) { u8.fill(v, a, a + k); touched(q, k); } });
 
   // ---- memory for what a library hands its caller ----
-  const spaces = new WeakMap();                               // page map -> { at, end, size: address -> bytes, free: bytes -> addresses, code }
-  const space = () => { let s = spaces.get(lx.pages); if (!s) spaces.set(lx.pages, s = { at: 0, end: 0, size: new Map(), free: new Map(), code: new Map() }); return s; };
+  const spaces = new WeakMap();                               // page map -> { at, end, size: address -> bytes, free: bytes -> addresses, big: large blocks freed, kept, code }
+  const space = () => { let s = spaces.get(lx.pages); if (!s) spaces.set(lx.pages, s = { at: 0, end: 0, size: new Map(), free: new Map(), big: [], kept: 0, code: new Map() }); return s; };
+  // A large block has pages of its own (lx.alloc). Freed, the last few megabytes are kept, for a caller that asks for
+  // the same size at each frame; older ones go back to the machine. Kept by exact size for ever, the vertex buffers of
+  // Craft's terrain, no two alike, filled the machine's memory in 42 seconds.
+  const BIG = 0x10000, KEEP = 4 << 20;
   const malloc = (n) => {
     n = (Math.max(1, n) + 15) & ~15;
-    const s = space(), back = s.free.get(n);
+    const s = space(), back = s.free.get(n), i = n >= BIG ? s.big.findIndex((b) => b.n === n) : -1;
     let p;
-    if (back && back.length) { p = back.pop(); fill(p, n, 0); }
-    else if (n >= 0x10000) p = lx.alloc(n);
+    if (i >= 0) { p = s.big.splice(i, 1)[0].p; s.kept -= n; fill(p, n, 0); }
+    else if (back && back.length) { p = back.pop(); fill(p, n, 0); }
+    else if (n >= BIG) p = lx.alloc(n);
     else { if (s.at + n > s.end) { s.at = lx.alloc(0x10000); s.end = s.at + 0x10000; } p = s.at; s.at += n; }
     s.size.set(p, n);
     return p;
@@ -62,6 +67,11 @@ export function pagedGuest(lx, mem) {
     const s = space(), n = s.size.get(p);
     if (n === undefined) return;
     s.size.delete(p);
+    if (n >= BIG) {
+      s.big.push({ p, n }); s.kept += n;
+      while (s.kept > KEEP) { const b = s.big.shift(); s.kept -= b.n; lx.release(b.p, b.p + b.n); }
+      return;
+    }
     const l = s.free.get(n); if (l) l.push(p); else s.free.set(n, [p]);
   };
   /** Code made in the process once per address space: `key`'s, its bytes `make()`'s. */

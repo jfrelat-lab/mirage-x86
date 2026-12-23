@@ -5763,6 +5763,15 @@ await (async () => { let got;
       call('XShmQueryExtension', d), pending, x.r32(ev) === call('XShmGetEventBase', d), X.libs.map((l) => `${l.dir}/${l.soname}`).join(',')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: Xlib in JavaScript as XFree86 3.3 lays it out: Display, Screen, Visual, the XImage functions, MIT-SHM', got, '0 true 3 1 true 320 true 1 1 true /usr/X11R6/lib/libX11.so.6,/usr/X11R6/lib/libXext.so.6'); })();
+// src/hle/guest.js's malloc: large blocks of sizes that never repeat, each freed before the next, stay in the memory
+// they had (Craft's vertex buffers ran a 128 MiB machine out of memory); one of the size just freed is that one, zeroed.
+await (async () => { let got;
+  try { const { prismM } = await import('../src/hle/prism-gl.js'), mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), G = prismM(lx, mc.mem).guest;
+    for (let i = 0; i < 100; i++) { const p = G.malloc(0x80000 + 0x1000 * i); G.set32(p + 0x7fffc, i); G.free(p); }
+    const p = G.malloc(0x20000); G.set32(p, 5); G.free(p); const q = G.malloc(0x20000);
+    got = `${q === p} ${G.get32(q)} ${lx.pages.size * 4096 <= 6 << 20}`;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: a library\'s large blocks give their pages back when freed', got, 'true 0 true'); })();
 // src/hle/guest.js, the guest interface of PRISM's modules over a process's pages: values and copies across a
 // page whose next frame is elsewhere (view() is null there, the bytes where the frames follow), a write to a page
 // of translated code telling the recompiler, freed memory given again zeroed; and callThen -- XIfEvent's
