@@ -22,6 +22,16 @@
 #include <math.h>
 
 typedef struct { int ax, bx, cx, dx, si, di, bp, es, ds, flags; } rc_regs;
+/* RC_COVERAGE: the instructions of code MIRAGE never ran (x86c.mjs's static closure, its tables) that
+   ran here, counted by address, printed at the end -- what a free-key run held to MIRAGE exercised. */
+#ifdef RC_COVERAGE
+static unsigned char rc_cov[0x20000];
+static void rc_covEnd(void) { int i, n = 0; for (i = 0; i < 0x20000; i++) n += __builtin_popcount(rc_cov[i]); fprintf(stderr, "coverage: %d instructions MIRAGE's profile never ran\n", n); }
+__attribute__((constructor)) static void rc_covInit(void) { atexit(rc_covEnd); }
+#define RC_COVER(a) (rc_cov[((a) >> 3) & 0x1ffff] |= 1 << ((a) & 7));
+#else
+#define RC_COVER(a)
+#endif
 /* RC_TRACE: built with -DRC_TRACE_ON, each block head between the counts rc_trFrom and rc_trTo prints
    its count, address and registers (tools/recomp/trace.mjs holds them to MIRAGE's). */
 #ifdef RC_TRACE_ON
@@ -61,6 +71,7 @@ static void rc_setmode(int ax) {
 #define rc_liveBios(take) (-1)
 #define rc_idle()
 #define rc_waitClk(ic, t)
+#define rc_pace(ic) 0
 #else
 extern unsigned char rc_mem[];
 #define MEM rc_mem
@@ -79,6 +90,10 @@ int rc_liveScan(void);
 int rc_liveHave(void);
 int rc_liveBios(int take);
 void rc_idle(void);
+/* The picture shown and the window's events read at most `fps` times a second, from the play mode's
+   clock: a game that neither reads the keyboard's port nor waits (a loop on its own timer's count) is
+   seen and heard too. */
+void rc_show(void);
 #define rc_keyLive() rc_liveHave()
 /* The play mode's clock, in instructions as the rest counts them: from the count it starts at, on at
    MIRAGE's rate (RC_PITBASE instructions a PIT period) of real time. A tick is due, the beam where it
@@ -87,6 +102,7 @@ void rc_idle(void);
 static double rc_pT0 = -1;
 static double rc_playT(double ic) {
   double t = rc_seconds() * (RC_PITBASE * 1193182.0 / 65536.0);
+  rc_show();
   if (rc_pT0 < 0) rc_pT0 = ic - t;
   return rc_pT0 + t;
 }
@@ -94,6 +110,15 @@ static double rc_playT(double ic) {
 static double rc_clk(double ic) { return rc_play ? rc_playT(ic) : ic; }
 /* A HLT on the real clock: until the tick it waits for is due. */
 static void rc_waitClk(double ic, double t) { while (rc_playT(ic) < t) rc_idle(); }
+/* A program that runs ahead of the real clock (a delay loop that counts, no tick awaited) held back to
+   MIRAGE's rate, looked at every eighth of a PIT period: its delivery points (rc_keyDue) are where. */
+static double rc_paceAt;
+static int rc_pace(double ic) {
+  if (ic < rc_paceAt) return 0;
+  rc_paceAt = ic + RC_PITBASE / 8;
+  while (rc_playT(ic) + RC_PITBASE / 8 < ic) rc_idle();
+  return 0;
+}
 #endif
 #define RC_ENTRY
 #endif
@@ -165,7 +190,7 @@ extern const double RC_KAT[], RC_BAT[];
 extern const unsigned char RC_KSCAN[];
 extern const int RC_BKEY[], RC_NKEYS, RC_NBKEYS;
 /* The next scancode due (x86c.mjs RC_KEY): the script's at its count, or the play mode's live ones. */
-static int rc_keyDue(double ic) { return rc_play ? rc_keyLive() : rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic; }
+static int rc_keyDue(double ic) { return rc_play ? rc_pace(ic) | rc_keyLive() : rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic; }
 static int rc_keyTake(void) { return rc_play ? rc_liveScan() : RC_KSCAN[rc_kq++]; }
 /* The PIT's channel 2 behind port 61h's bit 5, as src/bios.js runs it: before any control word a
    free-running square wave of the reload; after one, the 8254's modes 0-3 with GATE (port B bit 0),
@@ -861,6 +886,8 @@ static int rc_bios(int n, rc_regs *r) {
   if (n == 0x10 && (i = rc_video10(r)) >= 0) return i;
   if (n == 0x21 && ((ah >= 0x3c && ah <= 0x43) || r->ax == 0x4400)) return rc_dos21(r);
   if (n == 0x21 && (ah == 0x2a || ah == 0x2c)) return rc_dostime(r);
+  /* AH=0Dh (a disk reset, a game saving its scores): a function src/dos.js leaves to its default, AL 0 and the flags kept. */
+  if (n == 0x21 && ah == 0x0d) { r->ax &= 0xff00; return 0; }
 #ifdef RC_DOS_PSP
   if (n == 0x21 && (ah == 0x30 || ah == 0x48 || ah == 0x49 || ah == 0x4a || ah == 0x62)) return rc_dosmem(r);
 #endif
@@ -983,6 +1010,9 @@ static int rc_bios(int n, rc_regs *r) {
   if (n == 0x11) { r->ax = RW(0x410); return 0; }   /* the equipment word, from the BIOS data area */
   if (n == 0x1a && ah == 0x00) {                     /* the BIOS's tick count (src/rtc.js): CX:DX, AL 0, CF clear */
     r->cx = RW(0x46e); r->dx = RW(0x46c); r->ax &= 0xff00; r->flags &= ~1; return 0;
+  }
+  if (n == 0x1a && ah == 0x01) {                     /* the tick count set (src/rtc.js): from CX:DX, midnight's flag cleared */
+    RW(0x46e) = r->cx; RW(0x46c) = r->dx; MEM[0x470] = 0; r->ax &= 0x00ff; r->flags &= ~1; return 0;
   }
   if (n == 0x13) {
     /* The disk BIOS with no drive attached, as MIRAGE runs a game (src/disk.js): A:'s reset succeeds,

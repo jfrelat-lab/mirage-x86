@@ -5,6 +5,8 @@
 //   node tools/recomp/game.mjs loderun [--frames=600] [--every=1] [--native-only] [--prism-only] [--keys=<name>|none]
 //   node tools/recomp/game.mjs loderun --bench [--frames=200] [--warmup=50]
 //   node tools/recomp/game.mjs loderun --play       the native executable in a window, at the game's own pace
+//   node tools/recomp/game.mjs loderun --free=<seed> translated from its own profile, then given random keys
+//                                                   (the same in MIRAGE): code its profile never ran, held to MIRAGE
 //
 // What a game needs beyond an intro, and where it is:
 //   * THE PROFILE (oracle.mjs oracleProfile): MIRAGE runs the game as the oracle does -- one instruction a
@@ -35,7 +37,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, rmSync
 import { execFileSync, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join, basename } from 'path';
-import { HERE, ROOT, OUT, loadKeys } from './common.mjs';
+import { HERE, ROOT, OUT, loadKeys, expandKeys } from './common.mjs';
 import { translateCom } from './x86c.mjs';
 import { oracleProfile, oracleSnapshot, oracleHashes, frameHash, mirageMachine, iretVectors, textMode, textFrame, planarFrame, noVbeModes, vgaModes } from './oracle.mjs';
 import { writePNG, dac6to8 } from '../frame.mjs';
@@ -55,6 +57,9 @@ export const GAMES = {
   digger: { dir: 'DIGGER', prog: 'digger.com', video: 'cga', limit: 40e6, frameAt: 0x4939, keys: 'digger' },
   // minikbd.asm, committed: a game's own INT 8 and INT 9 (DIGGER's needs), played from keys/minikbd.json.
   minikbd: { src: 'minikbd.asm', dir: 'MINIKBD', prog: 'MINIKBD.COM', video: 'cga', limit: 5e6, frameAt: 0x103, keys: 'minikbd' },
+  // miniclos.asm, committed: code the profile (no key pressed) never runs, behind its keys -- the static
+  // closure's (x86c.mjs opts.closure), played by tools/recomp/play.mjs.
+  miniclos: { src: 'miniclos.asm', dir: 'MINICLOS', prog: 'MINICLOS.COM', video: 'cga', limit: 2e6 },
   // Alley Cat (IBM/SynSoft, 1984): an .EXE (relocated by DOS's loader, its data in a segment of its
   // own), CGA mode 4, its own INT 9, and its pace from the BIOS's clock (INT 1Ah polled): the BIOS's
   // ticks delivered to it. Its frame point: the head of its game loop (155h), once a game cycle.
@@ -236,7 +241,19 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   if (!cached || cached.tag !== tag) save();
   if (profile.outside) throw new Error(`${name}: MIRAGE ran ${profile.outside} instructions outside its code segment: not modelled`);
   if (profile.beams.length !== 1) throw new Error(`${name}: the beam changed during the profile (${profile.beams.length} settings): not modelled`);
-  return { ...prep0, ...platformOf(profile), profile, irq };
+  // THE MEMORY AT THE PROFILE'S END (the static closure, x86c.mjs): the bytes the program wrote by then --
+  // a table it fills after the snapshot (read there when the snapshot's does not hold the targets MIRAGE
+  // saw), and code bytes that changed (a path into them stops: written code).
+  const ef = `${pf}.end`, etag = JSON.stringify({ tag, irq: oracleIrq(irq), snap: snap.count });
+  let endMem = null;
+  if (!g.src && existsSync(ef) && existsSync(`${ef}.tag`) && readFileSync(`${ef}.tag`, 'utf8') === etag) endMem = new Uint8Array(readFileSync(ef));
+  else {
+    // (a program that ends within the profile: its memory where it ended)
+    const at = profile.done && profile.cycles < limit ? profile.cycles : limit;
+    endMem = oracleSnapshot(path, { at, limit: at + 1e7, game, irq: oracleIrq(irq), keys }).mem;
+    if (!g.src) { writeFileSync(ef, endMem); writeFileSync(`${ef}.tag`, etag); }
+  }
+  return { ...prep0, ...platformOf(profile), profile, irq, endMem };
 }
 
 /** The interrupts as the oracle delivers them (oracle.mjs delivery): which ones, from when, where. */
@@ -251,12 +268,13 @@ export function translateGame(prep, { structured = true, write = true } = {}) {
   // (an unpacker's entry is not the code it unpacked): the same addresses, keyed from there.
   const rekey = (k) => { const sg = k >= 0x10000 ? Math.floor(k / 0x10000) : profile.cs, off = k & 0xffff; return sg === snap.seg[1] ? off : sg * 0x10000 + off; };
   const tr = translateCom(new Uint8Array(0), state, {
-    name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, platform: prep.platform, game: prep.game,
+    name: prep.name, count: true, structured, sync: null, allCalls: true, snapshot: snap, closure: !process.env.RC_NOCLOSURE, tables: !process.env.RC_NOTABLES, endMem: prep.endMem ?? null, tableLog: prep.tableLog ?? null, platform: prep.platform, game: prep.game,
     profile: { ips: new Set((profile.ipsAfter ?? profile.ips).map(rekey)), ind: new Map(Object.entries(profile.ind).map(([k, v]) => [rekey(+k), v.map(rekey)])) },
     keys: prep.keys ?? [], frameAt: prep.frameAt ?? null,
     ...(irq ? { irq: { tick: irq.tick === null ? null : rekey(irq.tick), key: irq.key === null ? null : rekey(irq.key), biosTick: !!irq.biosTick, via1c: !!irq.via1c }, kbd: irq.key !== null, irqFrom: irq.from } : {}),
   });
-  if (irq && write && JSON.stringify(tr.irqPoints) !== JSON.stringify(irq.points)) throw new Error(`${prep.name}: the delivery points moved since the profile`);
+  // (a build without the closure or the tables, play.mjs's, to show where it stops: not held to MIRAGE)
+  if (irq && write && !process.env.RC_NOCLOSURE && !process.env.RC_NOTABLES && JSON.stringify(tr.irqPoints) !== JSON.stringify(irq.points)) throw new Error(`${prep.name}: the delivery points moved since the profile`);
   const file = `${prep.name}.c`;
   if (!write) return { tr, file, ms: performance.now() - t0 };
   writeFileSync(join(OUT, file), tr.c);
@@ -365,6 +383,19 @@ function compare(prep, rows) {
   return { same, first };
 }
 
+/** A random key script (common.mjs expandKeys): presses of the keys games use, seeded, over `span` instructions. */
+export function freeKeys(seed, span) {
+  let x = (seed >>> 0) || 1;
+  const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+  const names = ['right', 'left', 'up', 'down', 'space', 'enter', 'y', 'n', '1', '2', 'f1', 'j', 'k', 'l', 'i', 'z', 'x', 'esc'];
+  const list = [];
+  for (let at = Math.floor(span * 0.02); at < span;) {
+    list.push({ at, key: names[Math.floor(rnd() * names.length)], hold: Math.floor(span * (0.001 + rnd() * 0.01)) });
+    at += Math.floor(span * (0.005 + rnd() * 0.03));
+  }
+  return expandKeys(list);
+}
+
 const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -377,6 +408,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const keysName = ((k) => (k === 'none' ? '' : k))(opt('keys', GAMES[name]?.keys ?? ''));
   const prep = await prepareGame(name, { limit: opt('limit') ? +opt('limit') : undefined, keysName,
     keys: keysName ? loadKeys(existsSync(keysName) ? keysName : join(HERE, 'keys', `${keysName}.json`)) : null });
+  // FREE KEYS (--free=<seed>): the translation is of the profile's run, the C and MIRAGE given other keys --
+  // random presses (seeded) at random counts, so that the C runs code its profile never ran (the static
+  // closure, the tables) and is held to MIRAGE frame by frame all the same.
+  if (opt('free')) prep.keys = freeKeys(+opt('free'), +opt('span', prep.profile.limit));
   if (flag('play')) {
     const { exe } = buildGameNative(prep);
     console.log(`${name}: ${exe}`);
@@ -406,7 +441,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   };
   let ok = true;
   if (!flag('prism-only')) {
-    const b = buildGameNative(prep);
+    const b = buildGameNative(prep, { defines: opt('free') ? ['RC_COVERAGE'] : [] });   // (free keys: what of the code MIRAGE's profile never ran they reach)
     const { tr } = b;
     console.log(`${name}: ${tr.nInsns} instructions, ${tr.functions.length} functions, ${tr.nBlocks} blocks, ${tr.mode}; summaries settled in ${tr.rounds} rounds; ${tr.c.length} bytes of C; `
       + `profile ${prep.profile.ips.length} instructions over ${prep.profile.limit}; translate ${b.ms.translate.toFixed(0)} ms, clang ${b.ms.clang.toFixed(0)} ms`);

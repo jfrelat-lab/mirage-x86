@@ -406,6 +406,14 @@ static void present(void) {
     if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) keyEvent(e.key.keysym.scancode, e.type == SDL_KEYDOWN);
   }
 }
+void rc_show(void) {
+  static int in;
+  Uint64 now;
+  if (!rc_play || in) return;
+  now = SDL_GetPerformanceCounter();
+  if (now - shown < SDL_GetPerformanceFrequency() / fps) return;
+  in = 1; shown = now; frame++; present(); in = 0;
+}
 /* A program waiting (INT 16h AH=00h with no key, a HLT on the real clock): the window kept alive. */
 void rc_idle(void) {
   Uint64 now = SDL_GetPerformanceCounter();
