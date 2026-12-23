@@ -25,9 +25,11 @@ typedef struct { int ax, bx, cx, dx, si, di, bp, es, ds, flags; } rc_regs;
 /* RC_COVERAGE: the instructions of code MIRAGE never ran (x86c.mjs's static closure, its tables) that
    ran here, counted by address, printed at the end -- what a free-key run held to MIRAGE exercised. */
 #ifdef RC_COVERAGE
-static unsigned char rc_cov[0x20000];
+/* (one count for the program: the generated file and rc_sdl.c both include this, the weak symbols one) */
+__attribute__((weak)) unsigned char rc_cov[0x20000];
+__attribute__((weak)) int rc_covOn;
 static void rc_covEnd(void) { int i, n = 0; for (i = 0; i < 0x20000; i++) n += __builtin_popcount(rc_cov[i]); fprintf(stderr, "coverage: %d instructions MIRAGE's profile never ran\n", n); }
-__attribute__((constructor)) static void rc_covInit(void) { atexit(rc_covEnd); }
+__attribute__((constructor)) static void rc_covInit(void) { if (!rc_covOn++) atexit(rc_covEnd); }
 #define RC_COVER(a) (rc_cov[((a) >> 3) & 0x1ffff] |= 1 << ((a) & 7));
 #else
 #define RC_COVER(a)
@@ -94,6 +96,8 @@ void rc_idle(void);
    clock: a game that neither reads the keyboard's port nor waits (a loop on its own timer's count) is
    seen and heard too. */
 void rc_show(void);
+/* A frame point, for the search (RC_SEARCH below; nothing otherwise). */
+void rc_searchFrame(int frame);
 #define rc_keyLive() rc_liveHave()
 /* The play mode's clock, in instructions as the rest counts them: from the count it starts at, on at
    MIRAGE's rate (RC_PITBASE instructions a PIT period) of real time. A tick is due, the beam where it
@@ -186,9 +190,107 @@ static double rc_from;        /* nothing is delivered before this count (the ora
 static int rc_kbd, rc_kq, rc_kirq, rc_kobf, rc_kdata = 0x9c, rc_portB, rc_ch2set, rc_bhead, rc_btail;
 /* The instructions INT 16h AH=00h waited for its key (the program's count goes on by them: x86c.mjs). */
 static double rc_waited;
+#ifndef RC_SEARCH
 extern const double RC_KAT[], RC_BAT[];
 extern const unsigned char RC_KSCAN[];
 extern const int RC_BKEY[], RC_NKEYS, RC_NBKEYS;
+#else
+/* THE SEARCH (RC_SEARCH, tools/recomp/search.mjs): the keys are not the translator's but the driver's,
+   appended as the run goes -- always at or after the count where they are given, so the tables read
+   as a script would have. The tables are the same ones a script fills (x86c.mjs keyTables). */
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <poll.h>
+#define RC_SMAX 262144
+double RC_KAT[RC_SMAX], RC_BAT[RC_SMAX];
+unsigned char RC_KSCAN[RC_SMAX];
+int RC_BKEY[RC_SMAX], RC_NKEYS, RC_NBKEYS;
+/* Each state of the search is a process parked at a frame point: FORK copies it whole -- the low
+   megabyte, the C stack the frame point is deep in, every static of this file and rc_sdl.c -- for
+   the price of the pages it writes after. Each parked process reads its own FIFO (RC_SEARCH's
+   directory, s<id>); every one answers on fd 3, one at a time (the driver waits for each answer).
+     f <id>            fork: the copy parks as state <id> ("ok <id>"), this one stays parked
+     k <at> <scan> [<bios word>]   a scancode at a count (and the BIOS queue's word), appended
+     g <n>             go: run n frame points, then park ("at <id> <frame> <ic>")
+     G <ic>            go to the first frame point at or after that count, then park
+     m <addr> <len>    memory, hex ("m <hex>")
+     d <path>          the low megabyte to a file ("ok")
+     q                 end, silently
+   A run that ends (the program's end, an exit 3 or 6) answers "end <id> <frame> <ic>" (its reason on
+   stdout, unbuffered). A parked process reaps its ended children as it waits, and ends when its
+   stdin (a pipe the driver holds and never writes) closes: no state outlives the driver. How many
+   live at once is the driver's to bound (search.mjs Machine's cap). */
+static int rc_sIn = -1, rc_sId, rc_sLeft;
+static double rc_sUntil;
+static char rc_sDir[400];
+static void rc_sSay(const char *t) { size_t n = strlen(t), o = 0; while (o < n) { ssize_t k = write(3, t + o, n - o); if (k <= 0) break; o += (size_t)k; } }
+static void rc_sOpen(void) {
+  char p[460];
+  snprintf(p, sizeof p, "%s/s%d", rc_sDir, rc_sId);
+  mkfifo(p, 0600);
+  rc_sIn = open(p, O_RDWR);
+}
+static double rc_sFrame;
+static void rc_sEnd(void) { char t[100]; snprintf(t, sizeof t, "end %d %.17g %.17g\n", rc_sId, rc_sFrame, rc_ic); rc_sSay(t); }
+static int rc_sLine(char *b, int n) {
+  int i = 0; char c;
+  for (;;) {
+    struct pollfd p[2] = { { rc_sIn, POLLIN, 0 }, { 0, POLLIN, 0 } };
+    while (waitpid(-1, NULL, WNOHANG) > 0) {}
+    if (poll(p, 2, 500) < 0) continue;
+    if (p[1].revents) _exit(0);              /* the driver is gone (its pipe closed, or written to) */
+    if (!(p[0].revents & POLLIN)) continue;
+    if (read(rc_sIn, &c, 1) != 1) return 0;
+    if (c == '\n') { b[i] = 0; return 1; }
+    if (i < n - 1) b[i++] = c;
+  }
+}
+void rc_searchFrame(int frame) {
+  char b[512], t[600];
+  rc_sFrame = frame;
+  if (rc_sIn < 0) {
+    const char *d = getenv("RC_SEARCH");
+    if (!d) return;
+    snprintf(rc_sDir, sizeof rc_sDir, "%s", d);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    signal(SIGCHLD, SIG_IGN);
+    rc_sOpen();
+    atexit(rc_sEnd);
+  } else if (rc_sUntil > 0) { if (rc_ic < rc_sUntil) return; rc_sUntil = 0; }
+  else if (rc_sLeft > 0 && --rc_sLeft > 0) return;
+  snprintf(t, sizeof t, "at %d %d %.17g\n", rc_sId, frame, rc_ic); rc_sSay(t);
+  while (rc_sLine(b, sizeof b)) {
+    if (b[0] == 'f') {
+      int id = atoi(b + 2);
+      pid_t pid = fork();
+      if (pid == 0) { close(rc_sIn); rc_sId = id; rc_sOpen(); snprintf(t, sizeof t, "ok %d\n", id); rc_sSay(t); }
+    } else if (b[0] == 'k') {
+      double at; int scan, word = -1;
+      if (sscanf(b + 2, "%lf %d %d", &at, &scan, &word) >= 2 && RC_NKEYS < RC_SMAX) {
+        RC_KAT[RC_NKEYS] = at; RC_KSCAN[RC_NKEYS++] = (unsigned char)scan;
+        if (word >= 0 && RC_NBKEYS < RC_SMAX) { RC_BAT[RC_NBKEYS] = at; RC_BKEY[RC_NBKEYS++] = word; }
+      }
+    } else if (b[0] == 'g') { rc_sLeft = atoi(b + 2); if (rc_sLeft > 0) return; }
+    else if (b[0] == 'G') { rc_sUntil = atof(b + 2); if (rc_sUntil > rc_ic) return; rc_sUntil = 0; snprintf(t, sizeof t, "at %d %d %.17g\n", rc_sId, frame, rc_ic); rc_sSay(t); }
+    else if (b[0] == 'm') {
+      unsigned a = 0, n = 0, i; size_t o;
+      static char hx[2 * 65536 + 8];
+      sscanf(b + 2, "%u %u", &a, &n); if (n > 65536) n = 65536;
+      memcpy(hx, "m ", 2); o = 2;
+      for (i = 0; i < n; i++) { static const char *H = "0123456789abcdef"; unsigned char v = MEM[(a + i) & 0xfffff]; hx[o++] = H[v >> 4]; hx[o++] = H[v & 15]; }
+      hx[o++] = '\n'; hx[o] = 0; rc_sSay(hx);
+    } else if (b[0] == 'd') {
+      FILE *f = fopen(b + 2, "wb"); if (f) { fwrite(MEM, 1, 0x100000, f); fclose(f); }
+      rc_sSay("ok\n");
+    } else if (b[0] == 'D') { snprintf(t, sizeof t, "D %d %d %d %d %d %.17g\n", RC_NKEYS, RC_NBKEYS, rc_bhead, rc_btail, rc_kq, rc_ic); rc_sSay(t); }
+    else if (b[0] == 'q') _exit(0);
+  }
+  _exit(0);
+}
+#endif
 /* The next scancode due (x86c.mjs RC_KEY): the script's at its count, or the play mode's live ones. */
 static int rc_keyDue(double ic) { return rc_play ? rc_pace(ic) | rc_keyLive() : rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic; }
 static int rc_keyTake(void) { return rc_play ? rc_liveScan() : RC_KSCAN[rc_kq++]; }

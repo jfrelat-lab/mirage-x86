@@ -451,6 +451,9 @@ static void writeFrame(const char *dir, int n, int ppm) {
   fclose(f);
 }
 
+/* The search's hook at each frame point (rc.h RC_SEARCH, which defines it): none otherwise. */
+__attribute__((weak)) void rc_searchFrame(int frame) { (void)frame; }
+
 int rc_in(int port) {
   if (port == 0x3c9) { int v = dac[dacR * 3 + latchR]; if (++latchR == 3) { latchR = 0; dacR = (dacR + 1) & 0xff; } return v; }
   if (port != 0x60) return 0xff;
@@ -464,6 +467,7 @@ int rc_in(int port) {
     double ms = last ? (double)(now - last) * 1000.0 / (double)SDL_GetPerformanceFrequency() : 0;
     int i;
     frame++;
+    rc_searchFrame(frame);
     if (frame % every && frame < frames) return key;   /* --every=K: only each K-th poll is a frame */
     if (dumpDir) writeFrame(dumpDir, frame, 0);
     if (frame == memFrame) { FILE *f = fopen(memPath, "wb"); if (f) { fwrite(rc_mem, 1, 0x100000, f); fclose(f); } }

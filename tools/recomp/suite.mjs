@@ -4,7 +4,7 @@
 // built natively (native.mjs) and under PRISM (run.mjs), its frames compared with MIRAGE's at the same
 // instruction count. Prints one line an intro and exits nonzero if any frame differs.
 //
-//   node tools/recomp/suite.mjs [--frames=30] [--jobs=1] [--native-only] [--prism-only] [intro ... | minigame | minikbd | window | play | sound]
+//   node tools/recomp/suite.mjs [--frames=30] [--jobs=1] [--native-only] [--prism-only] [intro ... | minigame | minikbd | window | play | sound | search]
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
@@ -38,7 +38,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   });
   // Each row: [its key -- the out/ files it writes --, the work that prints it, how many runs differ].
   const rows = [];
-  const runs = (names.length ? names.filter((x) => !(x in GAMES) && x !== 'window' && x !== 'play' && x !== 'sound') : INTROS).map((n) => [n, null]);
+  const runs = (names.length ? names.filter((x) => !(x in GAMES) && x !== 'window' && x !== 'play' && x !== 'sound' && x !== 'search') : INTROS).map((n) => [n, null]);
   if (!names.length) for (const n of KEYED) runs.push([n, join(HERE, 'keys', `${n}.json`)]);
   for (const [name, keys] of runs) rows.push([name, async () => {
     const row = [keys ? `${name}+keys` : name];
@@ -117,6 +117,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       console.log(`sound ${line}`);
       if (/ !$/.test(line) || !/identical to src\/audio\.js pull\(\)/.test(line)) bad++;
     }
+  }
+  // The search (search.mjs --test): minisrch's states taken up again as a straight run has them, the
+  // maze solved by a seeded search, the play MIRAGE's frame by frame.
+  if (!names.length || names.includes('search')) {
+    const r = await run([join(HERE, 'search.mjs'), '--test'], 900000);
+    const lines = r.stdout.trim().split('\n').filter((x) => /^(ok|FAILED):/.test(x));
+    for (const l of lines) { console.log(`search ${l}`); if (/^FAILED/.test(l)) bad++; }
+    if (lines.length < 5) { console.log(`search failed (${(r.stderr || r.stdout).trim().split('\n').pop()}) !`); bad++; }
   }
   console.log(bad ? `${bad} runs differ from MIRAGE` : 'all identical to MIRAGE');
   process.exit(bad ? 1 : 0);

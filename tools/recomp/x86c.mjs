@@ -2846,12 +2846,14 @@ ${h.body.map((l) => `  ${l}`).join('\n')}
  *  ASCII code, for the BIOS's queue (INT 16h) -- src/keyboard.js feeds both at a key press. */
 function keyTables(keys) {
   const hw = keys, bios = keys.filter((k) => k.ascii !== undefined && k.ascii !== null);
-  return `const double RC_KAT[${Math.max(1, hw.length)}] = { ${hw.map((k) => k.at).join(',') || '0'} };
+  return `#ifndef RC_SEARCH
+const double RC_KAT[${Math.max(1, hw.length)}] = { ${hw.map((k) => k.at).join(',') || '0'} };
 const unsigned char RC_KSCAN[${Math.max(1, hw.length)}] = { ${hw.map((k) => k.scan).join(',') || '0'} };
 const int RC_NKEYS = ${hw.length};
 const double RC_BAT[${Math.max(1, bios.length)}] = { ${bios.map((k) => k.at).join(',') || '0'} };
 const int RC_BKEY[${Math.max(1, bios.length)}] = { ${bios.map((k) => (k.scan << 8) | k.ascii).join(',') || '0'} };
 const int RC_NBKEYS = ${bios.length};
+#endif
 `;
 }
 

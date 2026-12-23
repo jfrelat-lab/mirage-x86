@@ -68,7 +68,7 @@ export async function prepare(name) {
  * `hold` instructions later. Sorted by count.
  */
 export const KEYS = { esc: [0x01, 0x1b], enter: [0x1c, 0x0d], space: [0x39, 0x20], up: [0x48, 0], down: [0x50, 0], left: [0x4b, 0], right: [0x4d, 0],
-  f1: [0x3b, 0], ...Object.fromEntries([...'1234567890'].map((c, i) => [c, [0x02 + i, c.charCodeAt(0)]])), ...Object.fromEntries([...'qwertyuiop'].map((c, i) => [c, [0x10 + i, c.charCodeAt(0)]])),
+  ...Object.fromEntries([...Array(10)].map((_, i) => [`f${i + 1}`, [0x3b + i, 0]])), ...Object.fromEntries([...'1234567890'].map((c, i) => [c, [0x02 + i, c.charCodeAt(0)]])), ...Object.fromEntries([...'qwertyuiop'].map((c, i) => [c, [0x10 + i, c.charCodeAt(0)]])),
   ...Object.fromEntries([...'asdfghjkl'].map((c, i) => [c, [0x1e + i, c.charCodeAt(0)]])), ...Object.fromEntries([...'zxcvbnm'].map((c, i) => [c, [0x2c + i, c.charCodeAt(0)]])) };
 export function expandKeys(list) {
   const out = [];

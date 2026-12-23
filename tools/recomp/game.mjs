@@ -6,6 +6,7 @@
 //   node tools/recomp/game.mjs loderun --bench [--frames=200] [--warmup=50]
 //   node tools/recomp/game.mjs loderun --play       the native executable in a window, at the game's own pace
 //   node tools/recomp/game.mjs loderun --free=<seed> translated from its own profile, then given random keys
+//   node tools/recomp/game.mjs loderun --with=<keys.json>   ... then given a file's keys (search.mjs's plays)
 //                                                   (the same in MIRAGE): code its profile never ran, held to MIRAGE
 //
 // What a game needs beyond an intro, and where it is:
@@ -60,6 +61,8 @@ export const GAMES = {
   // miniclos.asm, committed: code the profile (no key pressed) never runs, behind its keys -- the static
   // closure's (x86c.mjs opts.closure), played by tools/recomp/play.mjs.
   miniclos: { src: 'miniclos.asm', dir: 'MINICLOS', prog: 'MINICLOS.COM', video: 'cga', limit: 2e6 },
+  // minisrch.asm, committed: a maze the search (search.mjs, goals/minisrch.mjs) solves; no key profiled.
+  minisrch: { src: 'minisrch.asm', dir: 'MINISRCH', prog: 'MINISRCH.COM', video: 'cga', limit: 2e6 },
   // Alley Cat (IBM/SynSoft, 1984): an .EXE (relocated by DOS's loader, its data in a segment of its
   // own), CGA mode 4, its own INT 9, and its pace from the BIOS's clock (INT 1Ah polled): the BIOS's
   // ticks delivered to it. Its frame point: the head of its game loop (155h), once a game cycle.
@@ -412,6 +415,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   // random presses (seeded) at random counts, so that the C runs code its profile never ran (the static
   // closure, the tables) and is held to MIRAGE frame by frame all the same.
   if (opt('free')) prep.keys = freeKeys(+opt('free'), +opt('span', prep.profile.limit));
+  // --with=<keys.json>: the same, the keys a file's (a play search.mjs found), held to MIRAGE as well.
+  if (opt('with')) prep.keys = loadKeys(opt('with'));
   if (flag('play')) {
     const { exe } = buildGameNative(prep);
     console.log(`${name}: ${exe}`);
@@ -441,7 +446,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   };
   let ok = true;
   if (!flag('prism-only')) {
-    const b = buildGameNative(prep, { defines: opt('free') ? ['RC_COVERAGE'] : [] });   // (free keys: what of the code MIRAGE's profile never ran they reach)
+    const b = buildGameNative(prep, { defines: opt('free') || opt('with') ? ['RC_COVERAGE'] : [] });   // (free keys: what of the code MIRAGE's profile never ran they reach)
     const { tr } = b;
     console.log(`${name}: ${tr.nInsns} instructions, ${tr.functions.length} functions, ${tr.nBlocks} blocks, ${tr.mode}; summaries settled in ${tr.rounds} rounds; ${tr.c.length} bytes of C; `
       + `profile ${prep.profile.ips.length} instructions over ${prep.profile.limit}; translate ${b.ms.translate.toFixed(0)} ms, clang ${b.ms.clang.toFixed(0)} ms`);
