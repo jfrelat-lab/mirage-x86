@@ -8037,6 +8037,27 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: MCI opens a video on the disk and notifies its end', got, '0 true 0 1 3b9 1 263');
+  /*
+   * AVIFile (src/win32/vfw.js) on a file of Microsoft Video 1 in 16 bits, 8 by 4, two frames: a block of two colours
+   * and one of two for each quarter; then the first block left and the second one filled. Frame 0 again after frame 1,
+   * the pixels as B, G, R rows from the bottom. And Visual C++ 2005's runtimes, made here when the program has none.
+   */
+  try { const words = (...v) => Uint8Array.from(v.flatMap((n) => [n & 255, n >> 8]));
+    const ck = (id, body) => Uint8Array.from([...new TextEncoder().encode(id), ...words(body.length, 0), ...body]);
+    const list = (t, ...parts) => ck('LIST', Uint8Array.from([...new TextEncoder().encode(t), ...parts.flatMap((p) => [...p])]));
+    const bih = words(40, 0, 8, 0, 4, 0, 1, 16, 0x5243, 0x4d41, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    const movi = list('movi', ck('00dc', words(0x0001, 0x001f, 0x03e0, 0x0001, 0xfc00, 1, 2, 3, 4, 5, 6, 7, 0)), ck('00dc', words(0x8401, 0xffff, 0)));
+    const avi = ck('RIFF', Uint8Array.from([...new TextEncoder().encode('AVI '), ...list('hdrl', list('strl', ck('strh', Uint8Array.from([...new TextEncoder().encode('vidsmsvc'), ...new Uint8Array(48)])), ck('strf', bih))), ...movi]));
+    const { fn, x, str } = await w32('', { files: { 'face.avi': avi, 'no.avi': new Uint8Array(64) } }), v = (n) => fn('avifil32.dll', n), p = x.win.heapAlloc(4), info = x.win.heapAlloc(140);
+    const r = [v('AVIFileOpenA')(p, str('no.avi'), 0, 0) !== 0, v('AVIFileOpenA')(p, str('face.avi'), 0, 0)], file = x.r32(p);
+    r.push(v('AVIFileGetStream')(file, p, 0x73646976, 0)); const s = x.r32(p); v('AVIFileRelease')(file);
+    v('AVIStreamInfoA')(s, info, 140); r.push(x.r32(info + 32), x.r32(info + 60), x.r32(info + 64));
+    const g = v('AVIStreamGetFrameOpen')(s, 0), at = (n) => { const d = v('AVIStreamGetFrame')(g, n); return [0, 1, 4, 5, 6].map((i) => [...x.bytes(d + 40 + 3 * i, 3)].map((b) => b.toString(16)).join('.')).join(','); };
+    const first = at(0); r.push(first, at(1), at(0) === first, v('AVIStreamGetFrame')(g, 2));
+    for (const d of ['msvcr80.dll', 'msvcp80.dll', 'vcomp.dll', 'none80.dll']) r.push(!!x.win.load(d));
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: AVIFile reads Video 1 in 16 bits, Visual C++ 2005\'s runtimes are here', got, 'true 0 0 2 8 4 ff.0.0,0.ff.0,0.0.ff,8.0.0,18.0.0 ff.0.0,0.ff.0,ff.ff.ff,ff.ff.ff,ff.ff.ff true 0 true true true false');
   // DrawTextA with DT_WORDBREAK measures (DT_CALCRECT) the lines the words fill: Half-Life's message box
   // drew its 105 characters on one line, out of its 320 pixels.
   try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), hdc = 0x1001;

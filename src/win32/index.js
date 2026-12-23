@@ -145,14 +145,17 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
       table.push({ name: `${api.dll}!${name}`, sig, fn });
       return { name: opt.noName ? null : name, ordinal: opt.ordinal, id: table.length - 1, pop: opt.cdecl ? null : argBytes(sig), data: !!opt.data, size: opt.size || 0, keepEax: !!opt.keepEax, x86: opt.x86 || null };
     });
-    images.set(key, { name: api.dll, fns });
+    images.set(key, { name: api.dll, fns, spare: !!api.spare });
   }
   const load = (name) => {
     let key = name.toLowerCase().replace(/^.*[\\/]/, '');
     if (!/\.[a-z0-9]+$/.test(key)) key += '.dll';
     if (modules.has(key)) return modules.get(key);
     const img = images.get(key);
-    if (!img) return loadFile(key, /^[a-z]:\\/i.test(name) ? name : null);
+    if (!img || img.spare) {                                             // a spare one: the program's own first, Visual C++'s runtimes
+      const m = loadFile(key, /^[a-z]:\\/i.test(name) ? name : null);
+      if (m || !img) return m;
+    }
     const mb = BASES[key] || (0x60000000 + modules.size * 0x100000);
     const d = makeDll(img.name, img.fns, mb);
     mapBytes(mb, d.bytes);

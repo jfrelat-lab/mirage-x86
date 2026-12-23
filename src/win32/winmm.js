@@ -115,7 +115,7 @@ export function winmmPart(shared) {
     has: (id) => videos.has(id),
     open: (x, file, parent) => {
       const f = diskFile(file); if (!f || !f.bytes) return 0;
-      const avi = parseAvi(f.bytes.subarray(0, f.size));
+      let avi = parseAvi(f.bytes.subarray(0, f.size)); if (avi && avi.codec === 'cram16') avi = null;
       if (!avi) x.win.say(`MCI: ${file}: not a video this player draws (8-bit, uncompressed or RLE8)`);
       const id = ++videoNext;
       videos.set(id, { avi, parent: parent || st.hwnd, idx: avi ? new Uint8Array(avi.w * avi.h) : null, pal: avi ? avi.palette.slice() : null, at: 0, t0: 0, playing: false, notify: 0 });

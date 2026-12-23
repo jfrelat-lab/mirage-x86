@@ -4,8 +4,9 @@
 //
 // What is made: 8-bit video, uncompressed ('00db', a bottom-up DIB) or RLE8 ('00dc', drawn over the frame
 // before it, as a delta frame leaves what it skips), its palette from the stream's format and changed by
-// '00pc' chunks (AVIPALCHANGE); one PCM audio stream, its chunks put end to end. Other codecs (Cinepak,
-// Video 1, Indeo) are not here: such a file is refused when opened.
+// '00pc' chunks (AVIPALCHANGE); one PCM audio stream, its chunks put end to end. And Microsoft Video 1 in 16 bits
+// ('CRAM', codec cram16), which AVIFile reads (vfw.js) and MCI's player does not. Other codecs (Cinepak,
+// Indeo) are not here: such a file is refused when opened.
 
 const fourcc = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
 
@@ -44,8 +45,9 @@ export function parseAvi(b) {
   };
   walk(12, b.length, false);
   const vs = streams.find((s) => s.type === 'vids'), as = streams.find((s) => s.type === 'auds');
-  if (!vs || vs.bits !== 8 || !(vs.comp === 0 || vs.comp === 1)) return null;      // BI_RGB or BI_RLE8, 8 bits
-  out.codec = vs.comp === 1 ? 'rle8' : 'dib8';
+  const cram = vs && vs.bits === 16 && [0x4d415243, 0x4356534d, 0x6d617263, 0x6376736d].includes(vs.comp) && !(out.w & 3) && !(out.h & 3);   // 'CRAM', 'MSVC'
+  if (!vs || !(cram || (vs.bits === 8 && (vs.comp === 0 || vs.comp === 1)))) return null;      // BI_RGB or BI_RLE8, 8 bits
+  out.codec = cram ? 'cram16' : vs.comp === 1 ? 'rle8' : 'dib8'; out.handler = vs.comp;
   if (as && as.tag === 1 && (as.sbits === 8 || as.sbits === 16) && audio.length) {
     const n = audio.reduce((a, c) => a + c.length, 0), data = new Uint8Array(n);
     let o = 0; for (const c of audio) { data.set(c, o); o += c.length; }
@@ -83,5 +85,24 @@ export function decodeFrame(f, idx, w, h, palette) {
     else if (c === 1) break;
     else if (c === 2) { x += d[p++]; y += d[p++]; }
     else { for (let k = 0; k < c; k++) { const v = d[p++]; if (x < w) idx[row(y) + x++] = v; } if (c & 1) p++; }
+  }
+}
+
+/**
+ * One frame of Microsoft Video 1 in 16 bits onto `px` (w x h pixels of 5-5-5, top row first): blocks of 4 by 4 from
+ * the bottom left, each a run left as it was, one colour, two chosen by 16 bits, or two for each quarter.
+ */
+export function decodeCram16(d, px, w, h) {
+  let p = 0, skip = 0;
+  const u16 = () => { const v = d[p] | (d[p + 1] << 8); p += 2; return v; };
+  for (let by = h - 1; by >= 3; by -= 4) for (let bx = 0; bx < w; bx += 4) {
+    if (skip) { skip--; continue; }
+    if (p + 2 > d.length) return;
+    const v = u16();
+    if ((v & 0xfc00) === 0x8400) { skip = Math.max(0, (v & 0x3ff) - 1); continue; }
+    if (v & 0x8000) { for (let y = 0; y < 4; y++) px.fill(v, (by - y) * w + bx, (by - y) * w + bx + 4); continue; }
+    const c = [u16(), u16()], quarters = c[0] & 0x8000;
+    if (quarters) for (let i = 0; i < 6; i++) c.push(u16());
+    for (let y = 0, f = v; y < 4; y++) for (let x = 0; x < 4; x++, f >>= 1) px[(by - y) * w + bx + x] = c[(quarters ? ((y & 2) << 1) + (x & 2) : 0) + ((f & 1) ^ 1)];
   }
 }

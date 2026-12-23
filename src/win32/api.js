@@ -33,6 +33,7 @@ import { user32Part, user32MorePart } from './user32.js';
 import { gdi32Part, gdi32MorePart } from './gdi32.js';
 import { winmmPart } from './winmm.js';
 import { msvcrtPart } from './msvcrt.js';
+import { vfwApis } from './vfw.js';
 import { inputPart } from './input.js';
 
 export { FONT_SUBSTITUTES, langIdOf, WIN32_GL_EXTENSIONS };
@@ -334,11 +335,24 @@ export function assemblePart(shared) {
     x.win.spawn(f.bytes.subarray(0, f.size), full, line, ret);
     return ret;
   };
+  const vfw = vfwApis(st);
   const tables = [
     { dll: 'msimg32.dll', fns: msimg32 }, { dll: 'mpr.dll', fns: mpr }, { dll: 'iphlpapi.dll', fns: iphlpapi },
     // msvcrt.dll: its own functions, and the Universal CRT's (src/win32/ucrt.js) for the rest, as crtdll.dll's
     // below -- Winamp 2 and its plugins import some 150 of them (strcmp, fopen, sscanf, _beginthreadex...).
     { dll: 'msvcrt.dll', fns: { ...Object.assign({}, ...ucrt.map((t) => t.fns)), ...msvcrt } },
+    /*
+     * Visual C++ 2005's runtimes, which its programs find in Windows' side-by-side store rather than beside them (OpenCV
+     * 1.1's DLLs): msvcrt's functions; the C++ library's string, destroyed without giving its memory back; and OpenMP
+     * with one processor: a parallel region is called once, by the thread that comes to it.
+     */
+    { dll: 'msvcr80.dll', spare: true, fns: { ...Object.assign({}, ...ucrt.map((t) => t.fns)), ...msvcrt,
+      _malloc_crt: msvcrt.malloc, _encode_pointer: ['p', (x, p) => p, { cdecl: true }], _decode_pointer: ['p', (x, p) => p, { cdecl: true }], _encoded_null: ['', () => 0, { cdecl: true }],
+      __CppXcptFilter: ['up', () => 0, { cdecl: true }], _crt_debugger_hook: ['i', () => 0, { cdecl: true }], __clean_type_info_names_internal: ['p', () => 0, { cdecl: true }] } },
+    { dll: 'msvcp80.dll', spare: true, fns: { '??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ': ['', () => 0, { cdecl: true, x86: () => Uint8Array.of(0xc3) }] } },
+    { dll: 'vcomp.dll', spare: true, fns: {
+      omp_get_num_procs: ['', () => 1, { cdecl: true }], omp_get_max_threads: ['', () => 1, { cdecl: true }], omp_get_num_threads: ['', () => 1, { cdecl: true }], omp_get_thread_num: ['', () => 0, { cdecl: true }],
+      _vcomp_fork: ['iip', (x, parallel, n, fn) => send(x, [{ fn, args: Array.from({ length: n }, (_, i) => x.r32(x.abi.argAt(3 + i))) }], () => 0, null), { cdecl: true }] } },
     /*
      * crtdll.dll, the C runtime of Windows NT 3.x's own programs (NT 3.51's Solitaire): msvcrt's functions
      * under its names -- __GetMainArgs, and _acmdln_dll, _fmode_dll, _commode_dll as DATA exports. SEH's
@@ -386,10 +400,9 @@ export function assemblePart(shared) {
       GetFileTitleA: ['ppu', (x, path, buf, n) => { const t = x.str(path, 260).split(/[\\/:]/).pop(); if (!buf || n <= t.length) return t.length + 1; x.write(buf, new TextEncoder().encode(t + '\0')); return 0; }] } },
     /*
      * Video for Windows: DrawDib draws a DIB to a DC as StretchDIBits does (a size of -1: the DIB's own) --
-     * AVS, Winamp's visualisation, shows its frames so. AVIFile opens no file here (AVIERR_FILEOPEN): AVS's
-     * AVI player effect stays blank.
+     * AVS, Winamp's visualisation, shows its frames so. AVIFile reads the videos avi.js decodes (src/win32/vfw.js).
      */
-    { dll: 'msvfw32.dll', fns: {
+    { dll: 'msvfw32.dll', fns: { ...vfw.msvfw32,
       DrawDibOpen: ['', () => 0xdd01], DrawDibClose: ['p', () => 1],
       DrawDibDraw: ['ppiiiipppiiiiu', (x, hdd, hdc, dx, dy, dw, dh, bmi, bits, sx, sy, sw, sh) => {
         const w = x.r32(bmi + 4) | 0, h = Math.abs(x.r32(bmi + 8) | 0);
@@ -397,11 +410,7 @@ export function assemblePart(shared) {
         if (dw === -1 || dh === -1) { dw = sw; dh = sh; }
         gdi32.StretchDIBits[1](x, hdc, dx, dy, dw, dh, sx, sy, sw, sh, bits, bmi, 0, 0xcc0020); return 1;
       }] } },
-    { dll: 'avifil32.dll', fns: {
-      AVIFileInit: ['', () => 0], AVIFileExit: ['', () => 0],
-      AVIStreamOpenFromFileA: ['ppuuup', (x, out) => { if (out) x.w32(out, 0); return 0x80044067; }],   // AVIERR_FILEOPEN
-      AVIStreamRelease: ['p', () => 0], AVIStreamLength: ['p', () => -1],
-      AVIStreamGetFrameOpen: ['pp', () => 0], AVIStreamGetFrame: ['pi', () => 0], AVIStreamGetFrameClose: ['p', () => 0] } },
+    { dll: 'avifil32.dll', fns: vfw.avifil32 }, { dll: 'avicap32.dll', fns: vfw.avicap32 },
     // CRYPT32: certificates and signed messages, none trusted here -- Flash Player 8 checks its updates'
     // signatures with them; a failure is an unsigned file.
     { dll: 'crypt32.dll', fns: {

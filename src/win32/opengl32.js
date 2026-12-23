@@ -102,6 +102,7 @@ export function opengl32Part(shared) {
       return 1;
     }],
     wglDeleteContext: ['p', () => 1],
+    wglShareLists: ['pp', () => 1],                                    // every context is the one there is
     wglGetCurrentDC: ['', () => (st.mode ? st.hdc : 0)], wglGetCurrentContext: ['', () => (st.mode ? st.hglrc : 0)],   // after wglMakeCurrent
     wglGetProcAddress: ['p', (x, name) => x.win.proc(x.win.modules.get('opengl32.dll'), x.str(name))],
     // wglUseFontBitmaps(hdc, first, count, listBase): display list listBase + i draws character first + i of the
