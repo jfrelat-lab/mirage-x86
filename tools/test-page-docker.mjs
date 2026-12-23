@@ -15,8 +15,8 @@
 //
 // It needs the network (AWS's public registry) and Chrome: without either it says so and is skipped (exit 0).
 import { spawn } from 'child_process';
-import { mkdtempSync, existsSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { existsSync } from 'fs';
+import { startChrome } from './chrome-profile.mjs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -37,10 +37,9 @@ try {
 const port = 9000 + Math.floor(Math.random() * 700);                 // not 8763, nor another session's
 const server = spawn(process.execPath, [join(ROOT, 'tools', 'oasis.mjs'), 'serve', '--static'], { env: { ...process.env, OASIS_PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] });
 const base = await new Promise((ok, no) => { server.stdout.on('data', (d) => { const m = String(d).match(/http:\/\/\S+?\/machines\.html/); if (m) ok(m[0]); }); server.on('exit', () => no(new Error('the server ended'))); });
-const profile = mkdtempSync(join(tmpdir(), 'mirage-docker-page-'));
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port + 1}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
-  '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' });
-const quit = () => { try { chrome.kill('SIGKILL'); } catch {} try { server.kill('SIGKILL'); } catch {} try { rmSync(profile, { recursive: true, force: true }); } catch {} };
+const chrome = startChrome(CHROME, ['--headless=new', `--remote-debugging-port=${port + 1}`, '--no-first-run', '--no-default-browser-check',
+  '--window-size=1280,900', 'about:blank']);
+const quit = () => { try { chrome.kill('SIGKILL'); } catch {} try { server.kill('SIGKILL'); } catch {} };
 process.on('exit', quit);
 
 let target = null;

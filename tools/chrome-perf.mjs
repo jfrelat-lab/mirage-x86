@@ -19,10 +19,7 @@
 // the start is the user gesture the page waits for before it starts the sound.
 // Each second: guest instructions executed (M/s), animation frames, the share of the main thread the
 // page's code took, and the guest's own clock (PIT ticks delivered). Then the top of a JS profile.
-import { spawn } from 'child_process';
-import { mkdtempSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { startChrome } from './chrome-profile.mjs';
 
 const [url, secsArg, profFromArg, profSecsArg] = process.argv.slice(2);
 if (!url) { console.error('usage: node tools/chrome-perf.mjs <url> [seconds] [profileFrom] [profileSecs]'); process.exit(2); }
@@ -30,9 +27,8 @@ const SECS = Number(secsArg) || 40, PROF_FROM = Number(profFromArg ?? 20), PROF_
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 9300 + Math.floor(Math.random() * 600);
 
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'chperf-'))}`,
-  '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', '--autoplay-policy=no-user-gesture-required', 'about:blank'],
-{ stdio: 'ignore' });
+const chrome = startChrome(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`,
+  '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', '--autoplay-policy=no-user-gesture-required', 'about:blank']);
 const kill = () => { try { chrome.kill('SIGKILL'); } catch {} };
 process.on('exit', kill);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

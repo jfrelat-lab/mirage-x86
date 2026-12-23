@@ -6,16 +6,14 @@
 //
 //   node tools/oasis.mjs serve (OASIS_PORT=<port>), then node tools/ruby/irb-page.mjs http://127.0.0.1:<port>
 //   SHOT=<file.png> keeps the page as it ends.
-import { spawn } from 'child_process';
-import { mkdtempSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { writeFileSync } from 'fs';
+import { startChrome } from '../chrome-profile.mjs';
 
 const base = process.argv[2] || 'http://127.0.0.1:8791';
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 9300 + Math.floor(Math.random() * 600);
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'irbpage-'))}`,
-  '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' });
+const chrome = startChrome(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, 
+  '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', 'about:blank']);
 process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch {} });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let target = null;
