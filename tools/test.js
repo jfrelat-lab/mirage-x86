@@ -8937,6 +8937,31 @@ await (async () => { let got;
     got = [await runPE(prog(false)), await runPE(prog(true))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a critical section entered and left in kernel32\'s x86 code; one held elsewhere waits', got, '1 running'); })();
+// The C runtime's smallest functions in x86 code (src/win32/crt-x86.js): abs, fabs and _ftol answer with no trap, and
+// _ftol goes to the JavaScript for what a dword does not hold. Each result is added up, EDX's too; the traps are counted.
+await (async () => { let got;
+  try {
+    const exe = mkPE({ imports: [{ dll: 'msvcrt.dll', names: ['abs', 'fabs', '_ftol'] }, { dll: 'kernel32.dll', names: ['ExitProcess'] }], code: (at) => {
+      const I = (n) => [0xff, 0x15, ...le(at.iat[n])], dbl = [-3.7, 2.5, 5e9, -5e9, -2147483648, 1e300], img = new Uint8Array(0x500), dv = new DataView(img.buffer);
+      const code = [0x31, 0xdb];                                                                      // ebx = 0
+      for (const v of [-5, 7, -2147483648]) code.push(0x68, ...le(v), ...I('msvcrt.dll!abs'), 0x59, 0x01, 0xc3);
+      dbl.forEach((v, i) => { dv.setFloat64(0x400 + 8 * i, v, true);
+        code.push(0xdd, 0x05, ...le(at.d(0x400 + 8 * i)), ...I('msvcrt.dll!_ftol'), 0x69, 0xdb, 31, 0, 0, 0, 0x01, 0xc3, 0x01, 0xd3); });   // ebx = ebx * 31 + eax + edx
+      code.push(0xff, 0x35, ...le(at.d(0x404)), 0xff, 0x35, ...le(at.d(0x400)), ...I('msvcrt.dll!fabs'), 0x59, 0x59, ...I('msvcrt.dll!_ftol'), 0x01, 0xc3,
+        0x53, ...I('kernel32.dll!ExitProcess'), 0xf4);
+      img.set(code); return img;
+    } });
+    const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
+    const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), traps = {}; installBIOS(mc); const lx = installLinux(mc);
+    loadPE(lx, mc.mem, mc.cpu, exe, { apis: win32Apis({ files: {} }), backend: traceBackend() });
+    const hle = lx.hle; lx.hle = (id) => { const n = lx.hleTable[id].name.replace(/.*!/, ''); traps[n] = (traps[n] || 0) + 1; return hle(id); };
+    let regs = 0; const end = lx.hleTable.find((f) => /!ExitProcess$/.test(f.name)), fn = end.fn; end.fn = (x, code) => { regs = code | 0; return fn(x, code); };
+    for (let i = 0; i < 50 && !lx.done; i++) mc.runSlice(20000);
+    let want = (5 + 7 + -2147483648) | 0;
+    for (const v of [-3, 2, 5000000000, -5000000000, -2147483648, null]) { const q = v === null ? 1n << 63n : BigInt.asUintN(64, BigInt(v)); want = (Math.imul(want, 31) + Number(q & 0xffffffffn) + Number(q >> 32n)) | 0; }
+    got = [regs === ((want + 3) | 0), traps.abs || 0, traps.fabs || 0, traps._ftol].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: abs, fabs and _ftol run as x86 code, _ftol\'s big values in the JavaScript', got, 'true 0 0 4'); })();
 // SendMessage to another thread's window runs on that thread, as Windows runs it: a second thread sends WM_USER
 // (wParam 5) to the main thread's window and waits; the main thread, in GetMessageA, runs the procedure, which
 // answers wParam * 3 and notes whether GetCurrentThreadId was the main thread's (100). Then the sender posts

@@ -8,6 +8,8 @@
 // A FILE is never read through its fields by these programs (the runtime's own code reads them, and the
 // runtime is here), so its 32 bytes only carry an index.
 
+import { ABS, FABS } from './crt-x86.js';
+
 const cd = { cdecl: true };
 // A pointer written where the program keeps one (an end pointer, an out parameter): 8 bytes on x64 (src/win64/abi.js).
 const wp = (x, a, v) => (x.abi ? x.abi.wr(a, v) : x.w32(a, v));
@@ -435,7 +437,7 @@ export function ucrtApis({ st, send }) {
     lround: ['d', (x, v) => Math.sign(v) * Math.round(Math.abs(v)) | 0, cd], lroundf: ['f', (x, v) => Math.sign(v) * Math.round(Math.abs(v)) | 0, cd],
     sqrt: ['d', D(Math.sqrt), cd], sin: ['d', D(Math.sin), cd], cos: ['d', D(Math.cos), cd], tan: ['d', D(Math.tan), cd], atan: ['d', D(Math.atan), cd],
     atan2: ['dd', D(Math.atan2), cd], pow: ['dd', D(Math.pow), cd], exp: ['d', D(Math.exp), cd], log: ['d', D(Math.log), cd], log10: ['d', D(Math.log10), cd],
-    fabs: ['d', D(Math.abs), cd], fmod: ['dd', D((a, b) => a % b), cd], asin: ['d', D(Math.asin), cd], acos: ['d', D(Math.acos), cd],
+    fabs: ['d', D(Math.abs), FABS], fmod: ['dd', D((a, b) => a % b), cd], asin: ['d', D(Math.asin), cd], acos: ['d', D(Math.acos), cd],
     sqrtf: ['f', F(Math.sqrt), cd], sinf: ['f', F(Math.sin), cd], cosf: ['f', F(Math.cos), cd], powf: ['ff', F(Math.pow), cd], fmodf: ['ff', F((a, b) => a % b), cd],
     _CIatan2: ['', (x) => { const b = x.fpop(), a = x.fpop(); return { st0: Math.atan2(a, b) }; }, cd],
     _CIfmod: ['', (x) => { const b = x.fpop(), a = x.fpop(); return { st0: a % b }; }, cd],
@@ -620,7 +622,7 @@ export function ucrtApis({ st, send }) {
     }, cd],
   };
   const utility = {
-    abs: ['i', (x, v) => Math.abs(v | 0), cd], labs: ['i', (x, v) => Math.abs(v | 0), cd],
+    abs: ['i', (x, v) => Math.abs(v | 0), ABS], labs: ['i', (x, v) => Math.abs(v | 0), ABS],
     rand: ['', () => { st.crtSeed = (Math.imul(st.crtSeed ?? 1, 214013) + 2531011) >>> 0; return (st.crtSeed >>> 16) & 0x7fff; }, cd],
     srand: ['u', (x, s) => { st.crtSeed = s >>> 0; return 0; }, cd],
     // rand_s(&v): a "secure" random number -- from a fixed seed here, so that a run is the same each time.

@@ -1,5 +1,6 @@
 // msvcrt.js — msvcrt.dll of src/win32/api.js: its own functions, beside the Universal CRT's (src/win32/ucrt.js).
 import { ucrtApis } from './ucrt.js';
+import { ABS, FABS, FTOL } from './crt-x86.js';
 
 // A part of win32Apis (src/win32/api.js): its code as it was there, the names it reads from the parts before it
 // (and after it, bound once they exist) taken from `shared`, the ones others read put back in it.
@@ -24,14 +25,14 @@ export function msvcrtPart(shared) {
     rand: ['', () => { seed = (Math.imul(seed, 214013) + 2531011) >>> 0; return (seed >>> 16) & 0x7fff; }, cd],
     srand: ['u', (x, s) => { seed = s >>> 0; return 0; }, cd],
     sin: ['d', D(Math.sin), cd], cos: ['d', D(Math.cos), cd], tan: ['d', D(Math.tan), cd], sqrt: ['d', D(Math.sqrt), cd],
-    atan: ['d', D(Math.atan), cd], exp: ['d', D(Math.exp), cd], log: ['d', D(Math.log), cd], fabs: ['d', D(Math.abs), cd],
+    atan: ['d', D(Math.atan), cd], exp: ['d', D(Math.exp), cd], log: ['d', D(Math.log), cd], fabs: ['d', D(Math.abs), FABS],
     floor: ['d', D(Math.floor), cd], ceil: ['d', D(Math.ceil), cd], pow: ['dd', D(Math.pow), cd], atan2: ['dd', D(Math.atan2), cd],
     fmod: ['dd', D((a, b) => a % b), cd],
     _CIsin: ['', CI(Math.sin), cd], _CIcos: ['', CI(Math.cos), cd], _CItan: ['', CI(Math.tan), cd], _CIsqrt: ['', CI(Math.sqrt), cd], _CIacos: ['', CI(Math.acos), cd], _CIasin: ['', CI(Math.asin), cd],
     _CIexp: ['', CI(Math.exp), cd], _CIlog: ['', CI(Math.log), cd], _CIatan: ['', CI(Math.atan), cd], _CIpow: ['', CI2(Math.pow), cd],
     _CIatan2: ['', CI2(Math.atan2), cd], _CIfmod: ['', CI2((a, b) => a % b), cd],
-    _ftol: ['', ftol, cd], _ftol2: ['', ftol, cd], _ftol2_sse: ['', ftol, cd],
-    abs: ['i', (x, v) => Math.abs(v), cd],
+    _ftol: ['', ftol, FTOL], _ftol2: ['', ftol, FTOL], _ftol2_sse: ['', ftol, FTOL],
+    abs: ['i', (x, v) => Math.abs(v), ABS],
     // C++'s operator new and delete (and their [] forms) by their decorated names, as malloc and free: the
     // COM DLLs Winamp's setup registers (CDDBControlWinamp.dll) allocate with them.
     '??2@YAPAXI@Z': ['u', (x, n) => x.win.heapAlloc(Math.max(1, n)), cd], '??_U@YAPAXI@Z': ['u', (x, n) => x.win.heapAlloc(Math.max(1, n)), cd],
