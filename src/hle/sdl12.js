@@ -141,18 +141,6 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
       return v;
     };
 
-    const withAlpha = (s) => {
-      const f = s ? G.get32(s + S_FORMAT) : 0;
-      if (f && G.get8(f + F_BYTES) > 1 && G.get32(f + F_MASK + 12)) G.set32(s, (G.get32(s) | SDL_SRCALPHA) >>> 0);
-      return s;
-    };
-    // SDL_pixels.c: with no masks a format deeper than 8 bits is R-G-B from the top, a third of its bits each (green the
-    // rest), and no alpha: Frozen Bubble's background, copied back over each bubble as it moves.
-    const masksOf = (depth, r, g, b, a) => {
-      if (r || g || b || depth <= 8) return [r, g, b, a];
-      const d = Math.min(depth, 24), n = Math.floor(d / 3), mid = n + d % 3, m = (bits, at) => (((1 << bits) - 1) << at) >>> 0;
-      return [m(n, n + mid), m(mid, n), m(n, 0), a];
-    };
     return {
       SDL_RWFromFile: (name, mode) => { const path = G.cstr(name); return opened(api.SDL_RWFromFile(name, mode), () => M.files.find(path) || new Uint8Array(0)); },
       SDL_RWFromMem: (mem, size) => opened(api.SDL_RWFromMem(mem, size), () => G.copyIn(mem, size)),
@@ -182,14 +170,6 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
 
       // SDL 1.2's conversions to the screen: its own format (the colour key and per-surface alpha kept), or
       // 32 bits with an alpha channel in the screen's order, where a colour key becomes transparent pixels.
-      // SDL_surface.c: a surface made with an alpha mask has SDL_SRCALPHA from the start, so it blends with no
-      // SDL_SetAlpha -- Frozen Bubble's rotated cannons and its text do.
-      SDL_CreateRGBSurface: (flags, w, h, depth, ...m) => withAlpha(api.SDL_CreateRGBSurface(flags, w, h, depth, ...masksOf(depth, ...m))),
-      // By the format's own masks, alpha too: SDL_Pango writes its text into a surface whose alpha is the low byte.
-      SDL_MapRGBA: (fmt, ...c) => (!fmt || G.get8(fmt + F_BYTES) < 2 ? api.SDL_MapRGBA(fmt, ...c)
-        : c.reduce((v, n, i) => v | ((((n & 0xff) >>> G.get8(fmt + F_LOSS + i)) << G.get8(fmt + F_SHIFT + i)) & G.get32(fmt + F_MASK + 4 * i)), 0) >>> 0),
-      SDL_CreateRGBSurfaceFrom: (pixels, w, h, depth, pitch, ...m) => withAlpha(api.SDL_CreateRGBSurfaceFrom(pixels, w, h, depth, pitch, ...masksOf(depth, ...m))),
-      SDL_ConvertSurface: (...a) => withAlpha(api.SDL_ConvertSurface(...a)),
       SDL_DisplayFormat: (s) => {
         if (!s || !state.surface) { st.setError('No video mode has been set'); return 0; }
         return api.SDL_ConvertSurface(s, G.get32(state.surface + S_FORMAT), 0);
