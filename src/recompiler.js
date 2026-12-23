@@ -421,7 +421,7 @@ export class Recompiler {
     this.memo = new Map();             // key -> [{ snap, tmpl }]
     this.memoBytes = 0; this.memoCap = MEMO_BYTES;   // the source the memo holds, and its bound
     this.heldCap = HELD_BYTES; this.heldKeep = HELD_KEEP; this.heldStep = HELD_STEP; this.fresh = 0;   // see _trim; the source translated since it last looked
-    this.poison = 0;               // tests: the flags of a write left out are set instead (1), or cleared (-1) (tools/fuzz-cold.js)
+    this.poison = 0;               // tests: the flags of a write left out are set instead (1), or cleared (-1), or none is left out (2) (tools/fuzz-cold.js)
     this.flagLive = !NOFLAGLIVE;   // flags across blocks (translate, FLIVE)
     this.coldHot = NOCOLD ? 0 : COLD_HOT;   // instructions a block is interpreted for before it is compiled (cold.js); 0: compiled at once
     this.epoch = 0;                // bumped by each CR3 load under paging; see _revalidate (ROADMAP D8)
@@ -1791,6 +1791,8 @@ export class Recompiler {
     while (!ended && count - segBase < maxOps) {
       pruneEip();
       if (follows && starts.has(ip)) break;                // a followed jump ran into code already here
+      // Code read on past a way out may never run: a page not there is not to be faulted on yet.
+      if (count > 0 && pfRestart && this.cpu.udToGuest && (ip & 4095) > 4081 && this._frame((ip + 15) >>> 0) === -1) break;
       while (skips.length && skips[skips.length - 1].t <= ip) {
         const k = skips[skips.length - 1];
         if (k.t < ip) break;                                // landed inside an instruction: retranslated below
@@ -2430,7 +2432,7 @@ export class Recompiler {
         const n = instrs[i];
         if (n.store) live |= scan;
         scan = (scan & ~n.def) | n.scan;
-        if (n.flagIdx >= 0 && (n.def & live) === 0) out[n.flagIdx] = rec.poison === 0 ? '' : rec.poison > 0 ? `cpu.flags|=${flagBits(n.def)};` : `cpu.flags&=${~flagBits(n.def)};`;
+        if (n.flagIdx >= 0 && (n.def & live) === 0 && rec.poison !== 2) out[n.flagIdx] = rec.poison === 0 ? '' : rec.poison > 0 ? `cpu.flags|=${flagBits(n.def)};` : `cpu.flags&=${~flagBits(n.def)};`;
         live = (live & ~n.def) | n.use;
       }
     }

@@ -11563,6 +11563,16 @@ await (async () => {
   }
   eq('a remembered exit whose code is rewritten: the new code, and the flags it reads', got.join(', '), 'true 0, true 17, true 0, true 17');
 })();
+// A block read on past a way out into a page that is not there: no fault before that code runs.  10ff4: cmp eax,ebx / je 10100, the page's end
+await (async () => {
+  const got = [], mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4' }), lx = installLinux(mc), { cpu, mem, rec } = mc; let end = '';
+  lx.prepareSpace(); lx.mapRange(0x10000, 0x12000, true); lx.enterUser(0x10000, 0x10800); rec.coldHot = 0;
+  cpu.softInt = () => { end = 'int'; mc.blocked = true; }; mc.protInt = (v) => { end = `fault ${v} ${cpu.cr2.toString(16)}`; mc.blocked = true; };
+  lx.wrBytes(0x10100, Uint8Array.from([0xcd, 0x80])); lx.wrBytes(0x10ff4, Uint8Array.from([0x39, 0xd8, 0x0f, 0x84, 0x04, 0xf1, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90]));
+  mem.dv.setUint32((mem.dv.getUint32(cpu.cr3, true) & ~4095) + 0x11 * 4, 0, true); cpu.setCR3(cpu.cr3);
+  for (const eax of [7, 1]) { cpu.reg[0] = eax; cpu.reg[3] = 7; cpu.eip = 0x10ff4; end = ''; mc.blocked = false; for (let i = 0; i < 20 && !end; i++) rec.run(mc, 100); got.push(end); }
+  eq('a block ending where the next page is not there: a fault only when the code goes on into it', got.join(', '), 'int, fault 14 11000'); rec.reset();
+})();
 // The CPU and the recompiler gain no field while a program runs (cpu.js says why). fuzz-cold's programs multiply, divide,
 // fault, rewrite themselves; compiled and interpreted.
 await (async () => {

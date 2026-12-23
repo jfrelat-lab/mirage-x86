@@ -157,11 +157,14 @@ export function fuzzPrograms(programs, seed = 0x2545f491) {
       }
       return r;
     };
+    rec.poison = 2;                                              // what cold.js leaves to the recompiler runs compiled here too
     const want = go(Infinity, 1); instructions += want.count; faulted += want.faults;
     // A store that rewrites a later instruction of its own block, into one that reads flags the block had shown dead,
     // finds them stale: the dead-flag pass has always taken the code it translated as it stood. Such a program differs
     // without the flags across blocks too, and is left aside. A flag not computed is set, then cleared (rec.poison),
-    // so that none is right by chance both times.
+    // so that none is right by chance both times. With every flag computed (poison 2), all of them must end alike.
+    const flow = go(0, 3, want), off = Object.keys(want).filter((k) => want[k] !== flow[k]);
+    if (off.length) bad.push({ it, name: 'all flags', code: Buffer.from(code).toString('hex'), start, regs: regs.map((v) => (v >>> 0).toString(16)).join(' '), flags: flags.toString(16), diff: off.map((k) => `${k}: ${String(flow[k]).slice(0, 90)}, not ${String(want[k]).slice(0, 90)}`) });
     rec.flagLive = false; const plain = [1, -1].every((p) => { rec.poison = p; return same(want, go(0, 3, want)) && same(want, go(30, 4, want)); }); rec.flagLive = true;
     if (!plain) { stale++; continue; }
     for (const [name, hot, times, p] of [['compiled', 0, 3, 1], ['compiled', 0, 3, -1], ['warm', 30, 4, 1], ['warm', 30, 4, -1]]) {
