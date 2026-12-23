@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - htop, from Debian's package, joins the Linux images: MIRAGE's own processes, live. /proc now describes each process, and the text console knows the function keys and what full-screen programs ask of it.
 - Linux programs: Ctrl-C or a signal reaches a program busy computing, a command started in the background runs after the shell has carried on, and running out of memory is an error the program sees instead of the machine's end.
 - Craft, Michael Fogleman's Minecraft-like, runs from its author's own Windows build.
+- Programs compiled by PRISM receive signals as on Linux: handlers, masks, interrupted waits. A sleep that a signal ends says what was left of it, and 64-bit programs have their alarm and interval timers.
 - 64-bit programs that hash or multiply large numbers (SHA-512, BLAKE2, big integers) run noticeably faster.
 
 ## 2026-12-22

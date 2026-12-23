@@ -36,6 +36,10 @@ function start(init, win32) {
       ctrl[9] = code; store(ctrl, ST, DONE); notify(ctrl, ST);
       for (;;) wait(ctrl, ST, DONE);                                       // the machine ends the thread
     },
+    // The signals it catches and has not looked at yet, 1-32 and 33-64 a bit each (src/linux.js takeHle): `sigwords`
+    // to look at cheaply, signals() takes them.
+    sigwords: new Int32Array(init.sab, 40, 2),
+    signals: () => [Atomics.exchange(ctrl, 10, 0), Atomics.exchange(ctrl, 11, 0)],
   };
   // A display (PRISM's format 2: src/env/webhost.js's control block and the guest's memory, both shared)
   // when the kernel has a screen to give it (lx.onDisplay, the page's): handed to the page once, before main.

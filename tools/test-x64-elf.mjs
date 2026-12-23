@@ -108,6 +108,7 @@ const CASES = [
   { name: 'files' },
   { name: 'hop' },
   { name: 'events' },
+  { name: 'napsig' },
   { name: 'mapspace', untraced: true },   // 96 times the same three calls
   { name: 'maplock', untraced: true },   // two processes whose calls interleave
   { name: 'sort' },

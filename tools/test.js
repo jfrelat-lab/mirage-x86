@@ -4509,6 +4509,17 @@ await (async () => { const hex = (                                         // na
   lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/w/SIGLOOP']);
   for (let i = 0; i < 1000 && !lx.done; i++) mc.runSlice(20000);
   eq('linux: a caught signal reaches a process that makes no system call', new TextDecoder().decode(Uint8Array.from(lx.stdout)), 'caught\nended 7\n'); })();
+// tools/linux/napsig.asm: a nanosleep a signal ends says what was left of it (0 before; Linux exits with 20).
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/napsig.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '0000000001000000000000000080040800800408ce000000ce0000000700000000100000b843000000bb0e000000b99e' +
+    '80040831d2cd80b86800000031dbb9ae80040831d2cd80b8a2000000bbbe800408b9c6800408cd808b1dc680040883f8' +
+    'fc750383c310b801000000cd80c39d80040800000000000000000000000000000000000000000000000050c300000500' +
+    '0000000000000000000000000000');
+  const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+  lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/w/NAPSIG']);
+  for (let i = 0; i < 1000 && !lx.done; i++) mc.runSlice(20000);
+  eq('linux: a sleep a signal ends says what was left of it', lx.done ? lx.status : -1, 20); })();
 // After a fork the parent runs on first, as on Linux: `prog & echo $!` writes the pid before prog's output (Lua's ^C test
 // reads it so). fork; the parent writes "p" and waits, the child writes "c".
 await (async () => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
@@ -10761,6 +10772,66 @@ await (async () => {
     mc.rec.reset();
   } catch (e) { got = String(e.message || e).slice(0, 160); }
   eq('prism: an HLE node spawns a PRISM program from a copy it wrote', got, JSON.stringify(['["[f: 21 bytes, fd 1]\\nun deux trois\\nquatre\\n      2       4      21 f\\n      2       4      21 total\\n","",0]\n', 0])); })();
+// Signals of a PRISM process (its tests/kernel/ksig.c, the contract in its docs/ARCHITECTURE.md "Signals"): handlers in a loop
+// that calls nothing, SA_RESTART and EINTR, masks, sigsuspend, what a sleep had left, the ends by a signal. The expectation
+// is i386 Linux's own output (gcc -O1 in the oracle container), its status 128 + a fatal signal.
+await (async () => { let got = '';
+  try {
+    const { mkdtempSync, readFileSync: rd, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { spawnSync: sp } = await import('node:child_process'), { join } = await import('node:path'), { fileURLToPath } = await import('node:url');
+    const dir = mkdtempSync(join(tmpdir(), 'ksig-')), exe = join(dir, 'ksig');
+    const b = sp(process.execPath, ['--stack-size=7000', 'tools/hle.mjs', 'build', 'tests/kernel/ksig.c', '-o', exe], { cwd: fileURLToPath(new URL('../vendor/prism/', import.meta.url)), encoding: 'utf8' });
+    if (b.status !== 0) throw new Error(`ksig not built: ${(b.stderr || '').slice(-100)}`);
+    const bytes = new Uint8Array(rd(exe)); rmSync(dir, { recursive: true, force: true });
+    for (const c of ['all', 'die', 'twice']) {
+      const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+      lx.mkdir('/w'); lx.load(bytes, ['/w/ksig', c]);
+      for (let i = 0; i < 4000 && !lx.done; i++) { mc.runSlice(20000); if (mc.pending) await lx.settle(); }
+      got += `== ${c}\n${new TextDecoder().decode(Uint8Array.from(lx.stdout))}status ${lx.done ? (lx.signal ? 128 + lx.signal : lx.status) : 'not done'}\n`; mc.rec.reset();
+    }
+  } catch (e) { got += String(e.message || e).slice(0, 160); }
+  eq('prism: a PRISM process\'s signals, as i386 Linux', got,
+    '== all\n' +
+    'a loop that calls nothing\n' +
+    '  hits 1 sig 14\n' +
+    'a computation interrupted keeps its result\n' +
+    '  sum 3865559552 hits 1\n' +
+    'read, with SA_RESTART and without\n' +
+    '  1 x errno 0\n' +
+    '  -1 errno 4\n' +
+    '  1 x\n' +
+    'two at once\n' +
+    '  pending 1 1 0\n' +
+    '  neither masks the other: <2><1>\n' +
+    '  the first masks the second: <1><2>\n' +
+    'one raised inside another\n' +
+    '  free: <n<2>1>\n' +
+    '  masked: <n1><2>\n' +
+    'sigsuspend and pause\n' +
+    '  held 0\n' +
+    '  -1 1 hits 1 still blocked 1\n' +
+    '  -1 1 sig 14\n' +
+    'nanosleep and sleep\n' +
+    '  -1 1 left 4\n' +
+    '  sleep left 1\n' +
+    '  alarm had 20\n' +
+    'a handler that jumps out\n' +
+    '  longjmp: blocked 1\n' +
+    '  siglongjmp, saved: blocked 0\n' +
+    '  siglongjmp, not saved: blocked 1\n' +
+    'dispositions\n' +
+    '  signal gives back 1\n' +
+    '  ignored\n' +
+    '  1 1 1 0\n' +
+    '  SIGKILL 1 1\n' +
+    '  siginfo 12 12 1\n' +
+    '  reset 1\n' +
+    'end\n' +
+    'status 0\n' +
+    '== die\n' +
+    'status 142\n' +
+    '== twice\n' +
+    'once\n' +
+    'status 138\n'); })();
 // HLE processes and the guest's clock, while every other process waits: (1) one computing has the host's
 // time it spends taken as the guest's, up to the first deadline -- not the clock taken to that deadline at
 // once (a parent's 3 s timer fired before its child's 1e8 additions were done); (2) one that asked a call

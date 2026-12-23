@@ -95,7 +95,7 @@ export const SYSCALL_NAMES = {
   0: 'read', 1: 'write', 2: 'open', 3: 'close', 4: 'stat', 5: 'fstat', 6: 'lstat', 7: 'poll', 8: 'lseek', 9: 'mmap', 26: 'msync', 76: 'truncate',
   10: 'mprotect', 11: 'munmap', 12: 'brk', 13: 'rt_sigaction', 14: 'rt_sigprocmask', 16: 'ioctl', 17: 'pread64',
   18: 'pwrite64', 19: 'readv', 20: 'writev', 295: 'preadv', 296: 'pwritev', 327: 'preadv2', 328: 'pwritev2', 21: 'access', 22: 'pipe', 24: 'sched_yield', 25: 'mremap', 28: 'madvise', 34: 'pause', 127: 'rt_sigpending', 130: 'rt_sigsuspend',
-  32: 'dup', 33: 'dup2', 35: 'nanosleep', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 73: 'flock', 74: 'fsync',
+  32: 'dup', 33: 'dup2', 35: 'nanosleep', 36: 'getitimer', 37: 'alarm', 38: 'setitimer', 15: 'rt_sigreturn', 39: 'getpid', 40: 'sendfile', 56: 'clone', 57: 'fork', 58: 'vfork', 59: 'execve', 61: 'wait4', 60: 'exit', 62: 'kill', 63: 'uname', 72: 'fcntl', 73: 'flock', 74: 'fsync',
   75: 'fdatasync', 76: 'truncate', 77: 'ftruncate', 285: 'fallocate', 253: 'inotify_init', 254: 'inotify_add_watch', 255: 'inotify_rm_watch', 294: 'inotify_init1', 79: 'getcwd', 80: 'chdir', 82: 'rename', 83: 'mkdir', 84: 'rmdir',
   85: 'creat', 86: 'link', 87: 'unlink', 88: 'symlink', 89: 'readlink', 90: 'chmod', 95: 'umask', 96: 'gettimeofday',
   97: 'getrlimit', 102: 'getuid', 104: 'getgid', 107: 'geteuid', 108: 'getegid', 110: 'getppid', 131: 'sigaltstack',
@@ -288,6 +288,8 @@ export function installLinux64(lx, machine, opts = {}) {
       if (h === 0) { lx.exit(0, s); return true; }
       if (waiting !== undefined) {
         k.sigwaits.delete(lx.pid);
+        if (waiting === 35 || waiting === 230) lx.leftOver(407, 0, waiting === 230 ? c.get64(6) & 1 : 0, 0, Number(waiting === 35 ? c.get64(6) : c.get64(10)) >>> 0);
+        lx.wake = null;                                                         // the next wait's deadline is its own
         if (waiting === 202) endFutexWait();                                    // a restart is a new wait: the word read again
         if (!((lx.sigInfo[s] || { flags: 0 }).flags & SA_RESTART && RESTARTS.has(waiting))) { c.rip += 2; c.set64(0, -EINTR); }
       }
@@ -407,6 +409,8 @@ export function installLinux64(lx, machine, opts = {}) {
     const f = SYS[n]; if (!f) return -ENOSYS;
     try { const r = f(...a.map((x) => x >>> 0)); return r === undefined ? 0 : r; } catch (e) { if (typeof e === 'number') return -e; throw e; }
   };
+  /** An i386 struct itimerval at `from` -> x86-64's at `to`. */
+  const timerOut = (to, from) => { for (let i = 0; i < 4; i++) wr(to + 8 * i, le(8, [rd32(from + 4 * i) >>> 0])); };
   /** i386 struct stat64 (96 bytes, at SCRATCH) -> x86-64 struct stat (144 bytes) at `buf`. */
   const statOut = (r, buf) => {
     if (r < 0) return r;
@@ -589,6 +593,15 @@ export function installLinux64(lx, machine, opts = {}) {
       if (offIn) wr(offIn, le(8, [oi + w])); else if (w < r) call(19, inp, (w - r) >>> 0, 1);
       if (offOut) wr(offOut, le(8, [oo + w]));
       return w;
+    },
+    // getitimer, alarm, setitimer: struct itimerval in 64-bit words here, 32-bit ones in linux.js's.
+    36: (a) => { const r = call(105, a[0], SCRATCH); if (r === 0) timerOut(a[1], SCRATCH); return r; },
+    37: (a) => call(27, a[0]),
+    38: (a) => {
+      if (a[1]) for (let i = 0; i < 4; i++) wr(SCRATCH + 4 * i, lx.rdBytes(a[1] + 8 * i, 4));
+      const r = call(104, a[0], a[1] ? SCRATCH : 0, a[2] ? SCRATCH + 16 : 0);
+      if (r === 0 && a[2]) timerOut(a[2], SCRATCH + 16);
+      return r;
     },
     35: (a) => call(407, 1, 0, a[0], a[1]),                                     // nanosleep: a timespec64 already
     39: () => call(20), 110: () => call(64), 186: () => call(224),             // getpid, getppid, gettid
@@ -927,7 +940,7 @@ export function installLinux64(lx, machine, opts = {}) {
    *  slices; the lockstep harness after each block, on both machines. */
   k.preempt = () => {
     if (lx.done || k.cpu.rip === STOP) return;
-    if (lx.procs.length) {
+    if (lx.procs.length || lx.alarmAt !== null || lx.ptimers.size) {             // its alarm and timers too; k.deliver takes the signals
       const sw = lx.switches;
       tick(k.cpu); machine.preempt();
       if (lx.switches !== sw) k.blockRun = 0;                                   // it was computing, not waiting: not everyone waits

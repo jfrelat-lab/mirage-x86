@@ -662,10 +662,50 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const canBlock = !lx.nodeAsync && typeof window === 'undefined';
     let w = null;
     const copyIn = (bytes) => { for (let i = 0; i < bytes.length;) { const a = WASM_BUF + i, p = phys(a), n = Math.min(bytes.length - i, 0x1000 - (a & 0xfff)); mem.u8.set(bytes.subarray(i, i + n), p); if (mem.codePage[a >>> 12]) mem._dirty(a, n); i += n; } };
+    // A paused machine is woken by its Worker's next call, by a signal (lx.poke: ^C on a program that computes),
+    // or when an alarm falls due.
     const pause = () => {
-      const r = Atomics.waitAsync(w.ctrl, 0, NODE_RUN);
-      machine.pending = Promise.race([r.async ? r.value : Promise.resolve(), w.failure]);
+      const r = Atomics.waitAsync(w.ctrl, 0, NODE_RUN), t0 = performance.now(), due = firstWake();
+      let timer = null;
+      const wakes = [r.async ? r.value : Promise.resolve(), w.failure, new Promise((res) => { lx.poke = res; })];
+      if (due !== Infinity) wakes.push(new Promise((res) => { timer = setTimeout(res, Math.max(0, Math.min(1e9, (due - lx.mono()) * 1000))); }));
+      machine.pending = Promise.race(wakes).finally(() => { lx.poke = null; clearTimeout(timer); if (due !== Infinity) charge(t0); });
       return PAUSE;
+    };
+    // The guest's clock stands still while a Worker computes alone: an alarm it set needs the time it took.
+    const charge = (t0) => { if (!lx.realTime) cpu.cycles += Math.ceil((performance.now() - t0) / 1000 * (machine.cyclesPerSecond || 1e8)); };
+    /*
+     * Signals of an HLE process. No frame can be built in a JavaScript program: a caught signal the mask lets
+     * through sets its bit in two words of the control block (10: signals 1-32, 11: 33-64), which the program looks
+     * at after each call and at its loops' back edges, and it runs its own handler (src/prism/worker.js signals).
+     * Defaults are taken here, computing or not. `call`: the number of its call that waits, answered -EINTR, or
+     * -512 (Linux's ERESTARTSYS) when it is to be made again after the handler. Returns that answer, 0 when the
+     * process has ended, undefined when nothing was taken.
+     */
+    const once = new Map();                                              // SA_RESETHAND: what a reset handler was, while its bit is not taken
+    const takeHle = (call) => {
+      let ans;
+      for (let s; (s = deliverable());) {
+        lx.sigPend.delete(s);
+        const h = lx.sigHandlers[s] || 0, info = lx.sigInfo[s] || { flags: 0 }, [lo, hi] = bitOf(s);
+        if (h === 1 || (h === 0 && DEFAULT_IGNORE.has(s))) continue;
+        if (h === 0) { exit(0, s); return 0; }
+        ans ??= (info.flags & SA_RESTART) && RESTARTABLE.has(call) ? -512 : -E.EINTR;
+        if (info.flags & SA_RESETHAND) { once.set(s, [h, info]); lx.sigHandlers[s] = 0; lx.sigInfo[s] = undefined; }
+        Atomics.or(w.ctrl, 10, lo); Atomics.or(w.ctrl, 11, hi);
+      }
+      if (ans !== undefined && call !== undefined) { lx.wake = null; if (lx.sigSaved) { lx.sigBlocked = lx.sigSaved; lx.sigSaved = null; } }   // sigsuspend's own mask ends with it
+      return ans;
+    };
+    // A mask that now blocks a signal whose bit is set, not looked at yet: it is pending again.
+    const untake = () => {
+      for (let s = 1; s <= 64; s++) {
+        const [lo, hi] = bitOf(s), i = lo ? 10 : 11, b = lo || hi;
+        if (!(Atomics.load(w.ctrl, i) & b) || !blockedSig(lx.sigBlocked, s)) continue;
+        Atomics.and(w.ctrl, i, ~b); lx.sigPend.add(s);
+        if (once.has(s)) { const [h, info] = once.get(s); lx.sigHandlers[s] = h; lx.sigInfo[s] = info; }
+      }
+      once.clear();
     };
     const handler = () => {
       if (!w) {
@@ -682,11 +722,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         const s = Atomics.load(c, 0);
         if (served && SERVE_MS !== Infinity && performance.now() - since > SERVE_MS) return lx.procs.length ? BLOCK : pause();   // its call, if any, at the next turn
         if (s === NODE_RUN) {
+          checkAlarm(); checkTimers();
+          if (lx.sigPend.size && takeHle() === 0) return undefined;     // it computes: its default ends it, a handler's bit waits for it to look
           if (nodes().length > 1) {                                   // other nodes: they run meanwhile
             if (served) { const t = performance.now(); while (Atomics.load(c, 0) === NODE_RUN && performance.now() - t < 0.3); served = false; if (Atomics.load(c, 0) !== NODE_RUN) continue; }
             return BLOCK;
           }
-          if (canBlock && Atomics.wait(c, 0, NODE_RUN, 50) !== 'timed-out') continue;
+          if (canBlock) { const t0 = performance.now(); if (Atomics.wait(c, 0, NODE_RUN, 50) !== 'timed-out') continue; if (firstWake() !== Infinity) charge(t0); }
           // A page cannot block: a call served, it watches a moment for the next one (npm makes tens of
           // thousands, most within microseconds of the last) rather than give the thread back and be woken
           // through Atomics.waitAsync and the machine's loop, two tasks of the page's each time.
@@ -709,10 +751,19 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
           else r = SYS[n] ? SYS[n](a, b, d, c[5] >>> 0, c[6] >>> 0, c[7] >>> 0) : -E.ENOSYS;
         }
         catch (e) { if (typeof e === 'number') r = -e; else throw e; }
-        if (r === BLOCK) { handler.waits = true; return BLOCK; }       // in the kernel: its REQ stays, tried at each turn
+        if (r === BLOCK) {                                               // in the kernel: its REQ stays, tried at each turn, until a signal
+          if (lx.sigPend.size && deliverable()) leftOver(n, a, b, d, c[5] >>> 0);
+          const by = lx.sigPend.size ? takeHle(n) : undefined;
+          if (by === 0) return undefined;
+          if (by === undefined) { handler.waits = true; return BLOCK; }
+          r = by;
+        }
         lx.wake = null;
         if (n === NODE_SPAWN) sw = lx.switches;                           // it ran the child's execve, and came back
-        if (lx.sigPend.size && !lx.done && lx.switches === sw) takeSignals();   // a signal's default (its own kill): no handler of node's is x86 code
+        if (!lx.done && lx.switches === sw) {
+          if (n === 175 || n === 126) untake();
+          if (lx.sigPend.size) takeHle();
+        }
         if (lx.switches !== sw || lx.done) return undefined;               // it ended this process (kill, exit)
         if (top) w.buf.set(rdBytes(WASM_BUF, top));
         c[9] = r === undefined ? 0 : r; handler.waits = false; Atomics.store(c, 0, NODE_RUN); Atomics.notify(c, 0);
@@ -976,9 +1027,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   machine.preempt = () => {
     // The alarm, POSIX timers and another process's kill reach a process that computes without system calls (PHP's
     // max_execution_time loop, ^C on a script's `while true`): taken here, between blocks; one stopped at its int 80h takes them in the call, which knows how it waits.
-    if (!lx.done && (lx.alarmAt !== null || lx.ptimers.size || (lx.sigPend.size && !(lx.x64 && lx.x64.active)))) {   // x86-64's: linux64.js's preempt
+    if (!lx.done && (lx.alarmAt !== null || lx.ptimers.size || lx.sigPend.size)) {
       checkAlarm(); checkTimers();
-      if (lx.sigPend.size && deliverable() && !(rd8(cpu.eip) === 0xcd && rd8(cpu.eip + 1) === 0x80)) takeSignals();
+      if (lx.sigPend.size && !(lx.x64 && lx.x64.active) && deliverable() && !(rd8(cpu.eip) === 0xcd && rd8(cpu.eip + 1) === 0x80)) takeSignals();
     }
     if (lx.procs.length && !lx.done && cpu.cycles - lx.sliceStart > QUANTUM()) { lx.blockRun = 0; yieldTo(); }
   };
@@ -2023,6 +2074,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (h === 1 || (h === 0 && DEFAULT_IGNORE.has(sig))) return;         // ignored
     if (t !== lx && h === 0) { endOther(t, sig); return; }                // its default: the end
     t.sigPend.add(sig);
+    if (t === lx && lx.poke) lx.poke();                                  // its Worker computes and the machine sleeps on it
   };
   /** Another process ends by a signal: its pages back, its status to its parent. */
   const endOther = (q, sig) => {
@@ -2091,6 +2143,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (h === 0) { exit(0, s); return true; }
       let eax = cpu.reg[0] >>> 0;
       if (waiting !== undefined) {
+        leftOver(waiting, cpu.reg[3] >>> 0, cpu.reg[1] >>> 0, cpu.reg[2] >>> 0, cpu.reg[6] >>> 0);
         lx.wake = null;
         const info = lx.sigInfo[s] || { flags: 0 };
         if ((info.flags & SA_RESTART) && RESTARTABLE.has(waiting)) eax = waiting;   // the call again, from its int 80h
@@ -3540,6 +3593,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (rem) for (let i = 0; i < 2 * word; i += 4) wr32(rem + i, 0);
     if (secs <= 0) lx.yieldAfter = true;                                 // once its 0 is returned
     return 0;
+  };
+  /** A sleep a signal ends (nanosleep, clock_nanosleep): what was left of it, where its caller asks for it. */
+  const leftOver = lx.leftOver = (n, a, b, c, d) => {
+    const rem = n === 162 ? b : (n === 267 || n === 407) && !(b & 1) ? d : 0;
+    if (!rem || lx.wake === null) return;
+    const left = Math.max(0, lx.wake - lx.mono()), s = Math.floor(left);
+    wr32(rem, s); if (n === 407) wr32(rem + 4, 0);
+    wr32(rem + (n === 407 ? 8 : 4), Math.floor((left - s) * 1e9)); if (n === 407) wr32(rem + 12, 0);
   };
   /** clock_nanosleep's length: `t` itself, or with TIMER_ABSTIME what is left to `t` on clock `id` (0 CLOCK_REALTIME). */
   const until = (id, flags, t) => (flags & 1 ? t - (id === 0 ? lx.now() : lx.mono()) : t);
