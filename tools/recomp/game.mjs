@@ -105,6 +105,9 @@ const IDLE_KEY = 0x9c;
 const CLANG = process.env.CC ?? '/usr/bin/clang';
 const SDL2_CONFIG = process.env.SDL2_CONFIG ?? '/opt/homebrew/bin/sdl2-config';
 
+/** A game's own key script (GAMES[name].keys), as prepareGame takes it. */
+export const gameKeys = (name) => (GAMES[name]?.keys ? { keysName: GAMES[name].keys, keys: loadKeys(join(HERE, 'keys', `${GAMES[name].keys}.json`)) } : {});
+
 /** Everything the translation takes from MIRAGE: the profile, the snapshot, the platform's tables. */
 export async function prepareGame(name, { limit, keys = null, keysName = '' } = {}) {
   const g = GAMES[name];
@@ -258,6 +261,7 @@ export function translateGame(prep, { structured = true, write = true } = {}) {
   if (!write) return { tr, file, ms: performance.now() - t0 };
   writeFileSync(join(OUT, file), tr.c);
   writeFileSync(join(OUT, 'rc.h'), readFileSync(join(HERE, 'rc.h')));
+  writeFileSync(join(OUT, 'rc_sound.h'), readFileSync(join(HERE, 'rc_sound.h')));
   return { tr, file, ms: performance.now() - t0 };
 }
 
@@ -267,7 +271,7 @@ export function buildGameNative(prep, { defines = [], suffix = '', structured = 
   const exe = join(OUT, `rc_${prep.name}${suffix}`);
   const t0 = performance.now();
   execFileSync(CLANG, ['-O2', '-ffp-contract=off', '-fwrapv', '-fno-strict-aliasing', '-Wall', '-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-const-variable', '-Wno-unused-function',
-    '-Wno-unused-but-set-variable', '-Wno-parentheses-equality', ...defines.map((d) => `-D${d}`), '-o', exe, join(OUT, file), join(HERE, 'native', 'rc_sdl.c'), ...sdl], { stdio: ['ignore', 'inherit', 'inherit'] });
+    '-Wno-unused-but-set-variable', '-Wno-parentheses-equality', ...defines.map((d) => `-D${d}`), `-DRC_FONT="${join(HERE, '..', '..', 'assets', 'vga-rom-8x16.bin')}"`, '-o', exe, join(OUT, file), join(HERE, 'native', 'rc_sdl.c'), ...sdl], { stdio: ['ignore', 'inherit', 'inherit'] });
   return { exe, tr, ms: { translate: ms, clang: performance.now() - t0 } };
 }
 

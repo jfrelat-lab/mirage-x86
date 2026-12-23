@@ -44,8 +44,10 @@ import { mkdirSync } from 'fs';
 export function build(name, prep, opts = {}) {
   const { tr, file, ms: tms } = translate(name, prep, opts);
   const t1 = performance.now();
+  // The sound's files (rc_sound.h: RC_SNDLOG, RC_OPLRAW), if this process names them, are the program's environment.
+  const senv = Object.fromEntries(['RC_SNDLOG', 'RC_OPLRAW'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
   const { program } = buildTarget({ name: `recomp/${name}`, dir: OUT, units: { list: [file] }, defines: { RC_PRISM: '1' },
-    env: ['stdio', 'go32', 'ports', 'vgadac'], compile: { memory: 16 } }, { root: OUT });
+    env: { stdio: { env: senv }, go32: {}, ports: {}, vgadac: {} }, compile: { memory: 16 } }, { root: OUT });
   const t2 = performance.now();
   if (program.failures?.length) throw new Error(`PRISM refused: ${program.failures.map((f) => `${f.fn}: ${f.message}`).join('; ')}`);
   if (program.undefined?.length) throw new Error(`PRISM: undefined ${program.undefined.map((u) => u.name).join(', ')}`);
@@ -131,6 +133,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(`${got.length} frames (last at instruction ${got.at(-1)?.ic}): ${same} identical to MIRAGE at the same instruction count; exit code ${r.code}`
       + `${first ? `; first difference at frame ${first.i} (instruction ${first.ic})` : ''}`);
     // The program's own end (rc.h rc_end), held to MIRAGE's: the same count.
+    // What the C's sound made (rc_sound.h), as rc_sdl.c prints it at the end of the native build's run.
+    const sym = (s) => program.M.mod.symbols.get(s)?.addr, dv = program.M.mod.dv;
+    if (sym('rc_oplHash') !== undefined) console.log(`sound: OPL ${dv.getFloat64(sym('rc_oplCount'), true)} samples ${dv.getUint32(sym('rc_oplHash'), true).toString(16).padStart(8, '0')}, `
+      + `speaker ${dv.getFloat64(sym('rc_spkCount'), true)} changes ${dv.getUint32(sym('rc_spkHash'), true).toString(16).padStart(8, '0')}`);
     const end = /END ([\d.]+)$/m.exec(r.stdout ?? '');
     if (end) {
       const k = oracleHashes(prep.path, [+end[1] + 1], { irq: tr.irq, keys: prep.keys })[0];

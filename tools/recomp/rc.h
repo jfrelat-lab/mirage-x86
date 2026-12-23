@@ -54,6 +54,13 @@ static void rc_setmode(int ax) {
 }
 #define RC_ENTRY int main(void) { return rc_main(); } void rc_end(void) { printf("END %.17g\n", rc_ic); exit(0); }
 #define RC_T rc_ic
+#define rc_play 0
+#define rc_clk(ic) (ic)
+#define rc_keyLive() 0
+#define rc_liveScan() (-1)
+#define rc_liveBios(take) (-1)
+#define rc_idle()
+#define rc_waitClk(ic, t)
 #else
 extern unsigned char rc_mem[];
 #define MEM rc_mem
@@ -65,7 +72,29 @@ void rc_setmode(int ax);
    period), so the program runs at its own speed rather than as fast as the host goes. */
 extern int rc_play;
 double rc_seconds(void);
-#define RC_T (rc_play ? rc_seconds() * (RC_PITBASE * 1193182.0 / 65536.0) : rc_ic)
+/* The play mode's keyboard (rc_sdl.c): the bytes the keyboard sent, in turn (-1: none), whether one
+   waits, and INT 16h's queue of (scan, ascii) words (take 0: a look only); rc_idle keeps the window
+   alive while the program waits. */
+int rc_liveScan(void);
+int rc_liveHave(void);
+int rc_liveBios(int take);
+void rc_idle(void);
+#define rc_keyLive() rc_liveHave()
+/* The play mode's clock, in instructions as the rest counts them: from the count it starts at, on at
+   MIRAGE's rate (RC_PITBASE instructions a PIT period) of real time. A tick is due, the beam where it
+   is, by it; rc_clk(ic) is the count itself outside the play mode. */
+#ifdef RC_PITBASE
+static double rc_pT0 = -1;
+static double rc_playT(double ic) {
+  double t = rc_seconds() * (RC_PITBASE * 1193182.0 / 65536.0);
+  if (rc_pT0 < 0) rc_pT0 = ic - t;
+  return rc_pT0 + t;
+}
+#define RC_T (rc_play ? rc_playT(rc_ic) : rc_ic)
+static double rc_clk(double ic) { return rc_play ? rc_playT(ic) : ic; }
+/* A HLT on the real clock: until the tick it waits for is due. */
+static void rc_waitClk(double ic, double t) { while (rc_playT(ic) < t) rc_idle(); }
+#endif
 #define RC_ENTRY
 #endif
 
@@ -135,6 +164,9 @@ static double rc_waited;
 extern const double RC_KAT[], RC_BAT[];
 extern const unsigned char RC_KSCAN[];
 extern const int RC_BKEY[], RC_NKEYS, RC_NBKEYS;
+/* The next scancode due (x86c.mjs RC_KEY): the script's at its count, or the play mode's live ones. */
+static int rc_keyDue(double ic) { return rc_play ? rc_keyLive() : rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic; }
+static int rc_keyTake(void) { return rc_play ? rc_liveScan() : RC_KSCAN[rc_kq++]; }
 /* The PIT's channel 2 behind port 61h's bit 5, as src/bios.js runs it: before any control word a
    free-running square wave of the reload; after one, the 8254's modes 0-3 with GATE (port B bit 0),
    the count in PIT clocks (RC_PITBASE instructions to 65536 of them). */
@@ -339,7 +371,9 @@ static int rc_hexv(int c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
 #define rc_vin(p) (-1)
 #define rc_vbeam() rc_beam()
 #endif
+static void rc_sndFrame(void);   /* rc_sound.h */
 static int rc_inx(int p) {
+  if (p == 0x60) rc_sndFrame();
   if (RC_VPORT(p)) { int v = rc_vin(p); return v < 0 ? 0xff : v; }   /* (3D4h reads nothing: FFh) */
   if (RC_OPLBASE(p)) return rc_oplStatus();
   if (RC_OPLBASE(p - 1)) return 0xff;
@@ -393,6 +427,7 @@ static int rc_pitr(void) {
 #else
 #define rc_inp(p) ((p) == 0x3da ? rc_vbeam() : (p) == 0x40 ? rc_pitr() : rc_inx(p))
 #endif
+#include "rc_sound.h"
 static void rc_outp(int p, int v) {
   if (RC_VPORT(p) && rc_vout(p, v)) { rc_out(p, v); return; }
   if (p == 0x43 && ((v >> 6) & 3) == 2) rc_c2control(v);
@@ -408,6 +443,7 @@ static void rc_outp(int p, int v) {
   /* ICW1; a non-specific EOI (the highest in service: IRQ0, else IRQ1), or a specific one */
   else if (p == 0x20) { if (v & 0x10) rc_isr0 = rc_isr1 = rc_imr = 0; else if (!(v & 0x08) && ((v >> 5) & 7) == 1) { if (rc_isr0) rc_isr0 = 0; else rc_isr1 = 0; } else if ((v & 0xe7) == 0x60) rc_isr0 = 0; else if ((v & 0xe7) == 0x61) rc_isr1 = 0; }
   else if (p == 0x21) rc_imr = v & 0xff;
+  if (p == 0x61 || p == 0x42 || p == 0x43 || (p >= 0x388 && p <= 0x38b) || (p >= 0x220 && p <= 0x229)) rc_sndOut(p, v);   /* the sound (rc_sound.h) */
   /* Timer 0 is modelled here (rc_pitw) and so is the BIOS's clock it drives: PRISM's own PIT (its env
      ports, pit.js) is not told, since it sets 0040:006C from its host clock at a latch command. */
   if (p == 0x40 || (p == 0x43 && ((v >> 6) & 3) == 0)) return;
@@ -426,12 +462,17 @@ static int rc_inw(int p) {
 
 /* A frame point of a program that does not poll the keyboard: the platform's port 60h read is the
    frame (the harness samples there), and an answer of 1 (ESC) means the run is over. */
+#if defined(RC_GAME)
+#define rc_sync() (rc_in(0x60) == 1 && !rc_play)   /* (playing, Esc is the game's key: the window's close ends it) */
+#else
 #define rc_sync() (rc_in(0x60) == 1)
+#endif
 
 /* Mode 13h's DAC as MIRAGE's BIOS loads it (src/bios.js loadModeDAC), emitted by the translator. */
 extern const unsigned char RC_DAC13[768];
 /* The text modes' DAC (src/bios.js loadModeDAC, modes 0-3). */
 extern const unsigned char RC_DAC3[768];
+extern const unsigned char RC_ATC3[17], RC_ATC13[17];
 /* The ROM fonts at the offsets in F000 where MIRAGE's BIOS stages them (INT 10h AX=1130h), emitted by
    the translator; an offset of -1: not known. */
 extern const unsigned char RC_FONT8[], RC_FONT14[], RC_FONT16[];
@@ -842,6 +883,7 @@ static int rc_bios(int n, rc_regs *r) {
       if (!(al & 0x80)) { for (i = 0; i < 80 * 25; i++) RW(0xb8000 + i * 2) = 0x0720; MEM[0x450] = 0; MEM[0x451] = 0; }
       rc_out(0x3c8, 0);
       for (i = 0; i < 768; i++) rc_out(0x3c9, RC_DAC3[i]);
+      if (RC_ATC3[0]) memcpy(rc_atc, RC_ATC3 + 1, 16);
       return 0;
     }
     if (ah == 0x00) {
@@ -850,6 +892,7 @@ static int rc_bios(int n, rc_regs *r) {
         if (!(al & 0x80)) memset(MEM + 0xa0000, 0, 64000);
         rc_out(0x3c8, 0);
         for (i = 0; i < 768; i++) rc_out(0x3c9, RC_DAC13[i]);
+        if (RC_ATC13[0]) memcpy(rc_atc, RC_ATC13 + 1, 16);
       }
       MEM[0x449] = al & 0x7f;
       return 0;
@@ -949,6 +992,13 @@ static int rc_bios(int n, rc_regs *r) {
     r->ax = (r->ax & 0xff) | (code << 8);
     if (code) r->flags |= 1; else r->flags &= ~1;
     return 0;
+  }
+  if (n == 0x16 && rc_play && (ah == 0x00 || ah == 0x10 || ah == 0x01 || ah == 0x11)) {
+    /* Playing: the keys typed, src/keyboard.js's keyQueue; AH=00h waits for one, the window alive. */
+    int k;
+    if (ah == 0x01 || ah == 0x11) { rc_in(0x60); k = rc_liveBios(0); if (k < 0) r->flags |= 0x40; else { r->ax = k; r->flags &= ~0x40; } return 0; }
+    while ((k = rc_liveBios(1)) < 0) rc_idle();
+    r->ax = k; return 0;
   }
   if (n == 0x16) {
     /* The scripted keys' BIOS side (RC_BAT/RC_BKEY): MIRAGE's keyQueue, which src/keyboard.js fills

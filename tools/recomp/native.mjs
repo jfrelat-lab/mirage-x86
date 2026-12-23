@@ -30,7 +30,7 @@ export function buildNative(name, prep, opts = {}, { defines = [], suffix = '' }
   const sdl = execFileSync(SDL2_CONFIG, ['--cflags', '--libs'], { encoding: 'utf8' }).trim().split(/\s+/);
   const exe = join(OUT, `rc_${file.replace(/\.c$/, '')}${suffix}`);
   const t0 = performance.now();
-  execFileSync(CLANG, ['-O2', '-ffp-contract=off', '-fwrapv', '-fno-strict-aliasing', '-Wall', '-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-const-variable', '-Wno-unused-function', ...defines.map((d) => `-D${d}`), '-o', exe,
+  execFileSync(CLANG, ['-O2', '-ffp-contract=off', '-fwrapv', '-fno-strict-aliasing', '-Wall', '-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-const-variable', '-Wno-unused-function', ...defines.map((d) => `-D${d}`), `-DRC_FONT="${join(HERE, '..', '..', 'assets', 'vga-rom-8x16.bin')}"`, '-o', exe,
     join(OUT, file), join(HERE, 'native', 'rc_sdl.c'), ...sdl], { stdio: ['ignore', 'inherit', 'inherit'] });
   return { exe, tr, ms: performance.now() - t0 };
 }

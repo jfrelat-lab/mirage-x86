@@ -42,7 +42,9 @@ export async function prepare(name) {
   const t = await mirageMachine(path);
   t.cpu.ax = 3;
   t.mc.intHandlers[0x10](t.cpu, t.mc);
-  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)), dac3: Array.from(t.mc.bios.dac.subarray(0, 768)), iret: iretVectors(m.mc), noVbe: await noVbeModes(path) };
+  const platform = { bcdAX: !!m.cpu.profile?.bcdAdjustsAX, pitBase: p.mc.pitBase, beam: beamOf(p.mc), dac13: Array.from(p.mc.bios.dac.subarray(0, 768)), dac3: Array.from(t.mc.bios.dac.subarray(0, 768)),
+    // the attribute registers (the sixteen colours of text and CGA) at the entry and after each mode set
+    atc0: Array.from(m.mc.vga.palette), atc3: Array.from(t.mc.vga.palette), atc13: Array.from(p.mc.vga.palette), iret: iretVectors(m.mc), noVbe: await noVbeModes(path) };
   // The ROM fonts INT 10h AX=1130h hands out, where MIRAGE's BIOS stages them (src/bios.js stageFont):
   // the C copies the same bytes to the same F000 offsets when a program asks (rc.h rc_bios).
   // Without a font loaded MIRAGE's BIOS draws no text in the graphics modes, and leaves the screen as
@@ -220,6 +222,7 @@ function translateOnce(name, prep, { count = true, structured = true, volatile =
   const file = `${name}${count ? '' : '-nc'}${structured ? '' : '-goto'}${tag}.c`;
   writeFileSync(join(OUT, file), tr.c);
   writeFileSync(join(OUT, 'rc.h'), readFileSync(join(HERE, 'rc.h')));
+  writeFileSync(join(OUT, 'rc_sound.h'), readFileSync(join(HERE, 'rc_sound.h')));
   return { tr, file, ms };
 }
 

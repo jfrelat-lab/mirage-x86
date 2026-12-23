@@ -812,7 +812,8 @@ function translateInsn1(m, ip0, vol, entryFlags, opts = {}) {
     // own INT 8 or 1Ch the tick would run its code: not modelled; with IF clear MIRAGE halts for good.
     R.text = 'hlt'; R.io = true;
     gen = () => ({ c: `if(!fI||RW(0x22)!=0xf000||RW(0x72)!=0xf000){printf("${hex(ip0)}: hlt %s\\n",fI?"with a timer handler of its own":"with IF clear");return 5;}`
-      + `d0=ic+ICK+1;d1=d0<rc_htn?rc_htn:d0;if(d1-rc_htn>8.0*RC_PITBASE)rc_htn=d1;rc_htn+=RC_PITBASE;RL(0x46c)++;ic+=d1-d0;` });
+      + `if(rc_play){d0=rc_clk(ic+ICK+1);if(d0-rc_htn>8.0*RC_PITBASE)rc_htn=d0;rc_waitClk(ic,rc_htn);rc_htn+=RC_PITBASE;RL(0x46c)++;}`   // (playing: on the real clock)
+      + `else{d0=ic+ICK+1;d1=d0<rc_htn?rc_htn:d0;if(d1-rc_htn>8.0*RC_PITBASE)rc_htn=d1;rc_htn+=RC_PITBASE;RL(0x46c)++;ic+=d1-d0;}` });
   } else refuse(ip0, `opcode ${hex(op, 2)}`);
 
   R.len = (end() - ip0) & 0xffff;
@@ -1721,7 +1722,7 @@ export function translateCom(com, state, opts = {}) {
     // (not in service, not masked) and the handler, with this block's address on the stack.
     if (checkIps && checkIps.has(b.ip)) {
       const df = dfAt.get(L) === -1 ? 'fD' : dfAt.get(L) === 1 ? 1 : 0;
-      lines.push(irq.key != null ? `RC_IRQS(${b.ip},${df});` : `if(ic>=rc_tnext&&fI&&!rc_inisr&&ic>=rc_from)RC_TICK(${b.ip},${df});`);
+      lines.push(irq.key != null ? `RC_IRQS(${b.ip},${df});` : `if(rc_clk(ic)>=rc_tnext&&fI&&!rc_inisr&&ic>=rc_from)RC_TICK(${b.ip},${df});`);
     }
     lines.push(`RC_TRACE(${b.ip});`);
     if (needIc) lines.push(`ic+=${b.n};`);
@@ -1738,7 +1739,7 @@ export function translateCom(com, state, opts = {}) {
         if (collect && !opts._final) c = '';
         else if (!opts.optimisticShift) { wantOptimistic = true; c = ''; } else throw e;
       }
-      c = c.replace('ICK', `${k - b.n}`);   // the instructions of this block not yet retired
+      c = c.replaceAll('ICK', `${k - b.n}`);   // the instructions of this block not yet retired
       const last = k === b.n - 1;
       const [fall, taken] = N.succ;
       if (R.kind === 'jcc' || R.kind === 'jcxz') term = { kind: 'cond', cond: R.cond, taken, fall };
@@ -2287,6 +2288,8 @@ static const unsigned char SNAPDAC[768] = {
 ${byteRows(snap.dac)}
 };
 static int rc_hex(int c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
+/* The sound's writes MIRAGE made before the snapshot (count, port, value): made again at the start. */
+static const double SNAPSND[][3] = { ${(snap.snd ?? []).map(([c, p, v]) => `{${c},${p},${v}}`).join(',') || '{0,0,0}'} };
 `;
 }
 function snapRestore(snap, end) {
@@ -2300,8 +2303,10 @@ function snapRestore(snap, end) {
     rc_setmode(0x${hex(snap.mode | 0x80, 2)});
     rc_out(0x3c8, 0);
     for (i = 0; i < 768; i++) rc_out(0x3c9, SNAPDAC[i]);
-    rc_pitMode = ${p.mode}; rc_pitAccess = ${p.access}; rc_pitTicks = ${p.ticks}; rc_pitLoad = ${p.load}; rc_pitReadHi = ${p.readHi}; rc_pitHiNext = ${p.hiNext}; rc_pitLo = ${p.lo ?? 0};
+${snap.vga?.crtc ? `    { static const unsigned char cr[0x19] = { ${snap.vga.crtc.slice(0, 0x19).join(',')} }; for (i = 0; i < 0x19; i++) { rc_out(0x3d4, i); rc_out(0x3d5, cr[i]); } rc_out(0x3d4, ${snap.vga.crtcIdx ?? 0}); }   /* the CRTC (the platform's picture) */
+` : ''}    rc_pitMode = ${p.mode}; rc_pitAccess = ${p.access}; rc_pitTicks = ${p.ticks}; rc_pitLoad = ${p.load}; rc_pitReadHi = ${p.readHi}; rc_pitHiNext = ${p.hiNext}; rc_pitLo = ${p.lo ?? 0};
     rc_attr = ${snap.attr ?? 7};   /* the BIOS's attribute, its teletype's and DOS's output's */
+    rc_sndPre(SNAPSND, ${(snap.snd ?? []).length}, ${snap.count});${snap.kbd ? ` rc_portB = ${snap.kbd.portB ?? 0};` : ''}
   }
 `;
 }
@@ -2329,7 +2334,7 @@ const int RC_NVMODES = ${vmodes.length};
 static const int VSPAN[][3] = { ${table.join(',') || '{0,0,0}'} };
 static const char VHEX[] =
 ${rows.join('\n') || '  ""'};
-unsigned char *rc_vptr[4];
+unsigned char *rc_vptr[8];
 static void rc_vinit(void) {
   static const unsigned char crtc[0x19] = ${arr(v.crtc)}, gc[9] = ${arr(v.gc)}, atc[5] = ${arr(v.atc)}, latch[4] = ${arr(v.latch)};
   int k, i;
@@ -2339,6 +2344,7 @@ static void rc_vinit(void) {
   rc_vmapMask = ${v.mapMask}; rc_vmemMode = ${v.memMode}; rc_vseqIdx = ${v.seqIdx}; rc_vgcIdx = ${v.gcIdx}; rc_vatcIdx = ${v.atcIdx}; rc_vatcFlip = ${v.atcFlip}; rc_vatcPas = ${v.atcPas};
   rc_vcrtcIdx = ${v.crtcIdx}; rc_overscan = ${v.overscan ?? 0}; rc_vplanar = ${v.planar ? 1 : 0}; rc_vmodeX = ${v.modeX ? 1 : 0}; rc_vmode = ${v.mode}; rc_vpl = rc_vplanar || rc_vmodeX;
   rc_vptr[0] = rc_vplanes; rc_vptr[1] = rc_vcrtc; rc_vptr[2] = rc_vatc; rc_vptr[3] = (unsigned char *)&rc_vpl;
+  rc_vptr[4] = rc_vgc; rc_vptr[5] = (unsigned char *)&rc_vmemMode; rc_vptr[6] = (unsigned char *)&rc_vmodeX; rc_vptr[7] = (unsigned char *)&rc_vplanar;
 }
 `;
 }
@@ -2445,21 +2451,21 @@ function handlerSource(handlers, state, biosTick = false) {
   }
   // The BIOS's own tick (biosTick: the program has no INT 8 or 1Ch of its own, and reads the BIOS's
   // clock): MIRAGE's tickTimer with its vectors -- 0040:006C bumped, the EOI sent, no code run.
-  if (!handlers[8] && biosTick) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
+  if (!handlers[8] && biosTick) out += `#define RC_TICK(IP, DF) { if (rc_clk(ic) - rc_tnext > 8 * rc_reload) rc_tnext = rc_clk(ic); rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
   if (RW(0x22) == 0xf000 && RW(0x72) == 0xf000) RL(0x46c) = RL(0x46c) + 1; \\
   else { printf("the timer's vector moved to %04x:%04x\\n", RW(0x22), RW(0x20)); return 3; } } }
 `;
-  if (handlers[8]) out += `#define RC_TICK(IP, DF) { if (ic - rc_tnext > 8 * rc_reload) rc_tnext = ic; rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
+  if (handlers[8]) out += `#define RC_TICK(IP, DF) { if (rc_clk(ic) - rc_tnext > 8 * rc_reload) rc_tnext = rc_clk(ic); rc_tnext += rc_reload; if (!rc_isr0 && !(rc_imr & 1)) { \\
   ${handlers[8].via1c ? `if (RW(0x22) == 0xf000 && RW(0x70) == ${handlers[8].off} && RW(0x72) == ${handlers[8].cs ?? 'cs'}) { RL(0x46c) = RL(0x46c) + 1; RC_SPILL8` : `if (RW(0x20) == ${handlers[8].off} && RW(0x22) == ${handlers[8].cs ?? 'cs'}) { rc_isr0 = 1; RC_SPILL8`} rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr8(); rc_inisr--; if (t0) return t0; RC_FILL8 } \\
   else if (RW(0x22) == 0xf000 && RW(0x72) == 0xf000) RL(0x46c) = RL(0x46c) + 1; \\
   else { printf("the timer's vector moved to %04x:%04x\\n", RW(0x22), RW(0x20)); return 3; } } }
 `;
   if (handlers[9]) out += `#define RC_KEY(IP, DF) { t1 = 0; \\
-  if (!rc_kirq && rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic && !rc_kobf) { t1 = 1; if (RW(0x26) == 0xf000) rc_kq++; else { rc_kdata = RC_KSCAN[rc_kq++]; rc_kobf = 1; rc_kirq = 1; } } \\
+  if (!rc_kirq && rc_keyDue(ic) && !rc_kobf) { t1 = 1; if (RW(0x26) == 0xf000) (void)rc_keyTake(); else { rc_kdata = rc_keyTake(); rc_kobf = 1; rc_kirq = 1; } } \\
   if (rc_kirq && !rc_isr0 && !rc_isr1 && !(rc_imr & 2)) { \\
     if (RW(0x24) == ${handlers[9].off} && RW(0x26) == ${handlers[9].cs ?? 'cs'}) { t1 = 1; rc_kirq = 0; rc_isr1 = 1; RC_SPILL9 rc_S.ip = (IP); rc_S.df = (DF); rc_inisr++; t0 = rc_isr9(); rc_inisr--; if (t0) return t0; RC_FILL9 } \\
     else { printf("the keyboard's vector moved to %04x:%04x\\n", RW(0x26), RW(0x24)); return 3; } } }
-#define RC_IRQS(IP, DF) if (!rc_inisr && ic >= rc_from) for (;;) { ${handlers[8] || biosTick ? 'if (ic >= rc_tnext && fI) { RC_TICK(IP, DF) continue; } ' : ''}if (fI && (rc_kirq || (rc_kq < RC_NKEYS && RC_KAT[rc_kq] <= ic))) { RC_KEY(IP, DF) if (t1) continue; } break; }
+#define RC_IRQS(IP, DF) if (!rc_inisr && ic >= rc_from) for (;;) { ${handlers[8] || biosTick ? 'if (rc_clk(ic) >= rc_tnext && fI) { RC_TICK(IP, DF) continue; } ' : ''}if (fI && (rc_kirq || rc_keyDue(ic))) { RC_KEY(IP, DF) if (t1) continue; } break; }
 `;
   out += `#define RC_IRET { t0 = RW(ssb + sp); sp = (sp + 2) & 0xffff; t1 = RW(ssb + sp); sp = (sp + 2) & 0xffff; t2 = RW(ssb + sp); sp = (sp + 2) & 0xffff; \\
   if (t0 != rc_S.ip || t1 != rc_ics) { printf("iret to %04x:%04x, not to the interrupted %04x:%04x\\n", t1, t0, rc_ics, rc_S.ip); return 3; } \\
@@ -2740,8 +2746,9 @@ static const unsigned char IMAGE[${image.length}] = {
 ${byteRows(image)}
 };
 ${ivt ? `static const unsigned char LOWMEM[${ivt.length}] = {\n${byteRows(ivt)}\n};\n` : ''}${psp ? `static const unsigned char PSP[256] = {\n${byteRows(psp)}\n};\n` : ''}${snap ? snapData(snap, snapEnd, !!game) : ''}${game ? gameTables(game) : ''}int rc_video = ${game?.video === 'cga' ? 1 : 0};
-unsigned char rc_atc[16] = { ${(snap?.atc ?? new Array(16).fill(0)).join(',')} };
-${platform?.planar ? vgaTables(snap?.vga ?? platform.vga0, platform.vmodes ?? []) : 'unsigned char *rc_vptr[4];\n'}${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
+unsigned char rc_atc[16] = { ${(snap?.atc ?? platform?.atc0 ?? new Array(16).fill(0)).join(',')} };
+const unsigned char RC_ATC3[17] = { ${platform?.atc3 ? `1,${platform.atc3.join(',')}` : '0'} }, RC_ATC13[17] = { ${platform?.atc13 ? `1,${platform.atc13.join(',')}` : '0'} };   /* (first 1: MIRAGE's, after its mode set) */
+${platform?.planar ? vgaTables(snap?.vga ?? platform.vga0, platform.vmodes ?? []) : 'unsigned char *rc_vptr[8];\n'}${!snap && state.dac ? `static const unsigned char ENTRYDAC[768] = {\n${byteRows(state.dac)}\n};\n` : ''}const unsigned char RC_DAC13[768] = {
 ${byteRows(dac13)}
 };
 const unsigned char RC_DAC3[768] = {

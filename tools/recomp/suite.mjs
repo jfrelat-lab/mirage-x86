@@ -4,14 +4,15 @@
 // built natively (native.mjs) and under PRISM (run.mjs), its frames compared with MIRAGE's at the same
 // instruction count. Prints one line an intro and exits nonzero if any frame differs.
 //
-//   node tools/recomp/suite.mjs [--frames=30] [--jobs=1] [--native-only] [--prism-only] [intro ... | minigame | minikbd]
+//   node tools/recomp/suite.mjs [--frames=30] [--jobs=1] [--native-only] [--prism-only] [intro ... | minigame | minikbd | window | play | sound]
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
+import { existsSync } from 'fs';
 import { HERE } from './common.mjs';
 
 export const INTROS = ['tube', 'lattice', 'kaneda', 'puls', 'plasma13', 'xormunch', 'above', 'chaosequ', 'dirojed', 'endless', 'intoanew',
-  'intro256', 'mirrors', 'paralaxa', 'rv256', 'upup', 'warp', 'worm', '256bytef', 'qblove', 'animate', 'omniscent', 'mini1c',
+  'intro256', 'mirrors', 'paralaxa', 'rv256', 'upup', 'warp', 'worm', '256bytef', 'qblove', 'animate', 'omniscent', 'mini1c', 'minisnd',
   '256b', 'intro', 'nibble', 'symetrie', 'difze', 'revitro', 'paleozoa', 'freality', 'soullost', 'abstract', 'HELIUM', 'HEAVEN', 'mars'];
 /** Intros run again with a key script (keys/<name>.json): their own INT 9 handler fed, then ESC -- the
  *  frames identical and the program ending at MIRAGE's count. minitext.asm, committed: a text-mode
@@ -37,7 +38,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   });
   // Each row: [its key -- the out/ files it writes --, the work that prints it, how many runs differ].
   const rows = [];
-  const runs = (names.length ? names.filter((x) => !(x in GAMES)) : INTROS).map((n) => [n, null]);
+  const runs = (names.length ? names.filter((x) => !(x in GAMES) && x !== 'window' && x !== 'play' && x !== 'sound') : INTROS).map((n) => [n, null]);
   if (!names.length) for (const n of KEYED) runs.push([n, join(HERE, 'keys', `${n}.json`)]);
   for (const [name, keys] of runs) rows.push([name, async () => {
     const row = [keys ? `${name}+keys` : name];
@@ -88,6 +89,35 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   };
   await Promise.all(Array.from({ length: jobs }, worker));
   flush();
+  // The native window and the play mode, after the rest (they build the same programs again): the
+  // window's picture against MIRAGE's page for each kind -- mode 13h (tube, minivga), the planar
+  // 16 colours then Mode X (miniega), CGA (minigame), text with its cursor (minitext), mode 13h with its CRTC tweaked from a snapshot (minisnd) -- and the play
+  // mode's keyboard, clock and close (play.mjs).
+  if (!names.length || names.includes('window')) {
+    for (const [name, shots] of [['tube', '2,10,30'], ['minivga', '2,30,99'], ['miniega', '2,30,45,60,79'], ['minigame', '2,30,300'], ['minitext', '1,5,17,20'], ['minisnd', '2,30,200']]) {
+      const r = await run([join(HERE, 'window.mjs'), name, `--shots=${shots}`], 900000);
+      const line = r.stdout.trim().split('\n').find((l) => l.startsWith(`${name}:`)) ?? `${name}: failed (${(r.stderr || r.stdout).trim().split('\n').pop()})`;
+      const ok = /^[^:]+: frame/.test(line) && !/ !$/.test(line) && !/wrong|reached/.test(line);
+      console.log(`window ${line.replace(/ \(\d+ on a neighbour\)/g, '')}${ok || / !$/.test(line) ? '' : ' !'}`);
+      if (!ok) bad++;
+    }
+  }
+  if (!names.length || names.includes('play')) {
+    const r = await run([join(HERE, 'play.mjs')], 900000);
+    for (const l of r.stdout.trim().split('\n').filter((x) => /^\S+  (ok|FAILED)/.test(x))) { console.log(`play ${l}`); if (/FAILED/.test(l)) bad++; }
+    if (!/ok:/.test(r.stdout)) { console.log(`play failed (${(r.stderr || r.stdout).trim().split('\n').pop()}) !`); bad++; }
+  }
+  // The sound (sound.mjs): minisnd's writes to the OPL and the speaker at MIRAGE's counts, the OPL's
+  // samples src/opl.js's and the mix src/audio.js's, PRISM's the native build's; revitro, the corpus's
+  // speaker, where its file is.
+  if (!names.length || names.includes('sound')) {
+    for (const [name, frames] of [['minisnd', 264], ...(existsSync(join(HERE, '..', '..', 'intros', 'revitro.com')) ? [['revitro', 300]] : [])]) {
+      const r = await run([join(HERE, 'sound.mjs'), name, `--frames=${frames}`], 900000);
+      const line = r.stdout.trim().split('\n').find((l) => l.startsWith(`${name}:`)) ?? `${name}: failed (${(r.stderr || r.stdout).trim().split('\n').pop()}) !`;
+      console.log(`sound ${line}`);
+      if (/ !$/.test(line) || !/identical to src\/audio\.js pull\(\)/.test(line)) bad++;
+    }
+  }
   console.log(bad ? `${bad} runs differ from MIRAGE` : 'all identical to MIRAGE');
   process.exit(bad ? 1 : 0);
 }

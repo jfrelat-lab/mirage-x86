@@ -62,6 +62,18 @@ export function oracleHashes(path, counts, { keep = [], irq = null, game = null,
   return JSON.parse(r.stdout);
 }
 
+/**
+ * MIRAGE's PICTURE at each count, as src/video.js draws it on the page (its renderer itself, on a canvas
+ * that only holds the pixels): [{ at, w, h, rgba (base64) }]. `vframes[k]` is the renderer's frame
+ * count there (its blink and cursor), the C window's at that frame (tools/recomp/window.mjs).
+ */
+export function oracleRGB(path, counts, vframes, { irq = null, game = null, keys = null } = {}) {
+  const r = spawnSync(process.execPath, [SELF, path, counts.join(','), counts.join(',')], {
+    encoding: 'utf8', maxBuffer: 1 << 30, env: childEnv(game, { RC_RGB: vframes.join(','), ...(irq ? { RC_IRQ: JSON.stringify(irq) } : {}), ...(keys && keys.length ? { RC_KEYS: JSON.stringify(keys) } : {}) }) });
+  if (r.status !== 0) throw new Error(`oracle: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
 /** In-process: the machine, its entry state, and a function running it to an exact count. */
 export async function mirageMachine(path, { game = gameOf() } = {}) {
   const { Machine } = await import('../../src/machine.js');
@@ -380,6 +392,16 @@ async function valuesMain(path, addrs, limit) {
 }
 
 const deliveryEnv = () => [process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null, process.env.RC_KEYS ? JSON.parse(process.env.RC_KEYS) : []];
+/** Every write to a sound port (61h, 42h, channel 2's control words at 43h, the OPL's 388h-38Bh,
+ *  220h-223h, 228h-229h) to `fn(count, port, value)`, before the machine's own handler takes it. */
+function soundWrites(m, fn) {
+  const snd = (p) => p === 0x61 || p === 0x42 || p === 0x43 || (p >= 0x388 && p <= 0x38b) || (p >= 0x220 && p <= 0x223) || p === 0x228 || p === 0x229;
+  for (let p = 0; p < 0x400; p++) if (snd(p)) {
+    const prev = m.mc.portWrite[p];
+    m.mc.portWrite[p] = (q, sz, v) => { v &= 0xff; if (q !== 0x43 || ((v >> 6) & 3) === 2) fn(m.cpu.cycles, q, v); return prev ? prev(q, sz, v) : undefined; };
+  }
+}
+
 async function snapshotMain(path, at, limit) {
   let S = at;
   if (S === null) {
@@ -442,6 +464,8 @@ async function snapshotMain(path, at, limit) {
     }
   }
   const m = delivery(await mirageMachine(path), ...deliveryEnv());
+  const snd = [];   // the sound's writes before the snapshot: the C makes them again at its start (rc_sound.h rc_sndPre)
+  soundWrites(m, (c, p, v) => snd.push([c, p, v]));
   m.runTo(S);
   const { cpu, mc } = m;
   if (cpu.cycles !== S) throw new Error(`stopped at ${cpu.cycles}, not ${S}`);
@@ -456,7 +480,7 @@ async function snapshotMain(path, at, limit) {
     pic: { isr: mc.pic ? mc.pic.master.isr : 0, imr: mc.pic ? mc.pic.master.imr : 0 },
     dac: Array.from(mc.bios.dac.subarray(0, 768)), mode: mc.mem.r8(0x449), planar: !!mc.bios.planar, beam: beamOf(mc),
     vga: vgaState(mc), atc: Array.from(mc.vga.palette), cgaColor: mc.bios.cga.color, attr: mc.bios.attr, kbd: { data: mc.kb.data, obf: mc.kb.obf ? 1 : 0, portB: mc.ppi.portB },
-    mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'),
+    mem: Buffer.from(mc.mem.u8.subarray(0, 0x100000)).toString('base64'), snd,
   };
 }
 
@@ -474,9 +498,24 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF && process.argv[3] === 
   const keep = new Set((keepList || '').split(',').filter(Boolean).map(Number));
   const m = await mirageMachine(resolve(path));
   delivery(m, process.env.RC_IRQ ? JSON.parse(process.env.RC_IRQ) : null, process.env.RC_KEYS ? JSON.parse(process.env.RC_KEYS) : []);
+  // RC_SNDLOG=file: every write to a sound port, "count port value" (rc_sound.h writes the C's the same way).
+  if (process.env.RC_SNDLOG) {
+    const { writeFileSync: wf, appendFileSync: af } = await import('fs');
+    const f = process.env.RC_SNDLOG; wf(f, '');
+    soundWrites(m, (c, p, v) => af(f, `${c} ${p.toString(16)} ${v.toString(16)}\n`));
+  }
   const rows = [];
-  for (const n of counts) {
+  let video = null;
+  const vframes = process.env.RC_RGB ? process.env.RC_RGB.split(',').map(Number) : null;
+  if (vframes) {
+    const { Video } = await import('../../src/video.js');
+    const canvas = { width: 0, height: 0, getContext: () => ({ createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }) };
+    // (the page's font for the picture; the machine is left as the frames' oracle has it)
+    video = new Video(m.mc, canvas); video.font = m.mc.font ?? new Uint8Array(readFileSync(new URL('../../assets/vga-rom-8x16.bin', import.meta.url)));
+  }
+  for (const [k, n] of counts.entries()) {
     const at = m.runTo(n);
+    if (video) { video.frame = vframes[k] - 1; video.render(); rows.push({ at, w: video.imgW, h: video.imgH, rgba: Buffer.from(video.image.data.buffer).toString('base64') }); if (at !== n) break; continue; }
     const { fb, dac } = m.frame();
     rows.push({ at, hash: at === n ? frameHash(fb, dac) : null, fault: m.fault() ? String(m.fault().message) : null, done: !!m.dos.programDone,
       ...(keep.has(n) ? { fb: Buffer.from(fb).toString('base64'), dac: Buffer.from(dac).toString('base64') } : {}),
