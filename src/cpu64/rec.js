@@ -40,7 +40,7 @@
 import { K, STR } from './decode.js';
 import { quick } from './quick.js';
 import {
-  out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
+  out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulHi, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, CF, ZF, SF, OF, PF, AF, DF, ARITH, PARITY,
 } from './alu.js';
 import { pint, pshift, unpack, pack, arith32, arith64, sqrt32, sqrt64, f32to64, f64to32, toI32, rint, execSSE } from './sse.js';
@@ -499,7 +499,7 @@ export class Rec64 {
 
 // What generated code calls, by name.
 const HELPERS = {
-  out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulU32, mulS32, mulU64, mulS64, divide,
+  out, alu, add, sub, shift, shiftd, shl64, shr64, sar64, szp, mulHi, mulS32, mulU64, mulS64, divide,
   bsf32, bsr32, bswap32, A, AX, strOp, pint, pshift, unpack, pack, arith32, arith64, sqrt32, sqrt64, f32to64, f64to32, toI32, rint, execSSE, PARITY,
 };
 const HELPER_NAMES = Object.keys(HELPERS), HELPER_VALUES = Object.values(HELPERS);
@@ -1212,11 +1212,15 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
           body.push(setE(op, a, sz, r, rh, op.next));
           break;
         }
-        if (!flagsLive && sz === 32 && c > 0 && op.sub !== 2 && op.sub !== 3) {
-          const e = { 0: `(${d[0]} << ${c}) | (${d[0]} >>> ${32 - c})`, 1: `(${d[0]} >>> ${c}) | (${d[0]} << ${32 - c})`,
-            4: `${d[0]} << ${c}`, 6: `${d[0]} << ${c}`, 5: `(${d[0]} >>> ${c}) | 0`, 7: `${d[0]} >> ${c}` }[op.sub];
-          body.push(`const ${r} = ${e}, ${r}h = 0;`);
-        } else if (!flagsLive && sz === 64 && c >= 0 && (op.sub >= 4)) {
+        if (c > 0 && sz >= 32 && op.sub < 2) {                // ROL, ROR: ROR by c is ROL by sz - c; only CF and OF change
+          const [l, h] = d, s = op.sub === 0 ? c : sz - c, n = s & 31, rot = (x, y) => (n ? `(${x} << ${n}) | (${y} >>> ${32 - n})` : x);
+          const rh = sz === 64 ? `${r}h` : '0', top = sz === 64 ? rh : r;
+          body.push(sz === 32 ? `const ${r} = ${rot(l, l)};` : s < 32 ? `const ${r} = ${rot(l, h)}, ${rh} = ${rot(h, l)};` : `const ${r} = ${rot(h, l)}, ${rh} = ${rot(l, h)};`);
+          if (flagsLive) body.push(`F = (F & ~${CF | OF}) | ${op.sub === 0 ? `(${r} & 1) | (((${top} >>> 31) ^ (${r} & 1)) !== 0 ? ${OF} : 0)` : `(${top} >>> 31) | (((${top} >>> 31) ^ ((${top} >>> 30) & 1)) !== 0 ? ${OF} : 0)`};`);
+          body.push(setE(op, a, sz, r, rh, op.next));
+          break;
+        }
+        if (!flagsLive && sz === 64 && c >= 0 && (op.sub >= 4)) {
           const f = { 4: 'shl64', 6: 'shl64', 5: 'shr64', 7: 'sar64' }[op.sub];
           body.push(`const ${r} = ${f}(${d[0]}, ${d[1]}, ${c}), ${r}h = out.h;`);
         } else {
@@ -1238,7 +1242,7 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
           body.push(setReg(0, 16, p, '0'), setReg(2, 16, `${p} >> 16`, '0'));
           ovf = sg ? `((${p} << 16) >> 16) !== ${p}` : `(${p} >>> 16) !== 0`; fz = `szp(16, ${p}, 0)`;
         } else if (sz === 32) {
-          body.push(`const ${p} = ${sg ? 'mulS32' : 'mulU32'}(${l0}, ${s[0]}), ${p}h = out.h;`);
+          body.push(sg ? `const ${p} = mulS32(${l0}, ${s[0]}), ${p}h = out.h;` : `const ${p} = Math.imul(${l0}, ${s[0]}), ${p}h = mulHi(${l0}, ${s[0]});`);
           body.push(`${l0} = ${p}; ${h0} = 0; ${l2} = ${p}h; ${h2} = 0;`);
           ovf = sg ? `${p}h !== (${p} >> 31)` : `${p}h !== 0`; fz = `szp(32, ${p}, 0)`;
         } else {
@@ -1273,7 +1277,7 @@ else { ${n === 4 ? `cpu.wr(${c.slow}, 32, ${e[0]}, 0);` : n === 8 ? `cpu.wr(${c.
           if (flagsLive) body.push(`F = (F & ~${ARITH}) | szp(32, ${r}, 0) | (${s[0]} * ${b[0]} !== ${r} ? ${CF | OF} : 0);`);
         } else if (!flagsLive) {
           // The low 64 bits of the product: lo*lo in full, the cross terms' low halves into the high half.
-          body.push(`const ${r} = mulU32(${s[0]}, ${b[0]}), ${r}h = (out.h + Math.imul(${s[0]}, ${b[1]}) + Math.imul(${s[1]}, ${b[0]})) | 0;`);
+          body.push(`const ${r} = Math.imul(${s[0]}, ${b[0]}), ${r}h = (mulHi(${s[0]}, ${b[0]}) + Math.imul(${s[0]}, ${b[1]}) + Math.imul(${s[1]}, ${b[0]})) | 0;`);
           body.push(setReg(op.reg, 64, r, `${r}h`));
         } else {
           body.push(`const ${r} = mulS64(${s[0]}, ${s[1]}, ${b[0]}, ${b[1]}), ${r}h = out.h;`);

@@ -3,6 +3,10 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-23
+
+- 64-bit programs that hash or multiply large numbers (SHA-512, BLAKE2, big integers) run noticeably faster.
+
 ## 2026-12-22
 
 - Large programs on Linux and booted systems no longer slow to a crawl after a while: the code MIRAGE has finished with is given back to the browser.

@@ -69,6 +69,16 @@ export const REC_CASES = [
   { n: 'flags: CMP, PXOR XMM1,XMM1, SETZ', code: [0x39, 0xfe, 0x66, 0x0f, 0xef, 0xc9, 0x0f, 0x94, 0xc1], regs: { [RSI]: 1, [RDI]: 1 }, want: [RCX, 1] },
   { n: 'PSHUFD XMM0,XMM0,0x1B (source and destination one register)', code: [0x66, 0x0f, 0x70, 0xc0, 0x1b], regs: {}, x0: [1, 2, 3, 4] },
   { n: 'PSRLQ XMM0,64 and PSLLQ XMM0,64 (counts past 63 clear)', code: [0x66, 0x0f, 0x73, 0xd0, 0x40, 0x66, 0x0f, 0x73, 0xf1, 0x40], regs: {}, x0: [1, 2, 3, 4] },
+  // Constant rotates and the 64-bit product, written out inline: every count about a half, the flags read, then dead (XOR ECX,ECX after).
+  ...[0xc0, 0xc8].flatMap((rm) => [1, 8, 31, 32, 33, 47, 63].flatMap((c) => [0x48, 0x90].flatMap((rex) => (rex === 0x90 && (c & 31) === 0 ? [] : [[], [0x31, 0xc9]].map((dead) => (
+    { n: `${rm === 0xc0 ? 'ROL' : 'ROR'} ${rex === 0x48 ? 'RAX' : 'EAX'},${c}${dead.length ? ', flags dead' : ''}`, code: [rex, 0xc1, rm, c, ...dead], regs: { [RAX]: [0x89abcdef | 0, 0x71234567], [RCX]: 5 } })))))),
+  ...[[-1, -1], [1, 0], [-1, 0], [0, -1], [0x85ebca87 | 0, 0x9e3779b1 | 0], [0x10000, 0x10000], [-2147483648, -2147483648]].flatMap((x) => [[], [0x31, 0xc9]].flatMap((dead) => [
+    { n: `IMUL RAX,RDX by ${x}${dead.length ? ', flags dead' : ''}`, code: [0x48, 0x0f, 0xaf, 0xc2, ...dead], regs: { [RAX]: [-1, 0x7fffffff], 2: x, [RCX]: 5 } },
+    { n: `MUL RDX by ${x}${dead.length ? ', flags dead' : ''}`, code: [0x48, 0xf7, 0xe2, ...dead], regs: { [RAX]: [-1, 0x7fffffff], 2: x, [RCX]: 5 } },
+    { n: `MUL EDX by ${x}${dead.length ? ', flags dead' : ''}`, code: [0xf7, 0xe2, ...dead], regs: { [RAX]: [0x9e3779b1 | 0, 7], 2: x, [RCX]: 5 } }])),
+  // The high half where the double product falls just below its multiple of 2^32.
+  { n: 'MUL ECX, a double product just below 2^53', code: [0xf7, 0xe1], regs: { [RAX]: [-3, 0], [RCX]: 0x200001 }, wants: [[2, 0x200000, 0]] },
+  { n: 'IMUL RAX,RCX, the same, flags dead', code: [0x48, 0x0f, 0xaf, 0xc1, 0x31, 0xd2], regs: { [RAX]: [-3, 0], [RCX]: 0x200001 }, wants: [[RAX, -0x600003, 0x200000]] },
 ];
 
 // ---- flag fusion (rec.js planFusion, fusedCond) ----

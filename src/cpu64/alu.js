@@ -7,7 +7,7 @@
 // generates, or inline them, without a CPU object in hand.
 //
 // Carries: a 32-bit half is added as unsigned doubles ((a >>> 0) + (b >>> 0) + c) — exact below
-// 2^53 — and the carry is the comparison with 2^32. Products go through 16-bit limbs (mulU32), so
+// 2^53 — and the carry is the comparison with 2^32. A product's high half comes from the double one (mulHi), so
 // every partial product is exact; 128/64 division is shift-and-subtract on 32-bit limbs, with a
 // double fast path when the operands are below 2^53.
 
@@ -205,22 +205,25 @@ export function shiftd(left, sz, dl, dh, sl, sh, c, flags) {
 }
 // ---- multiplication ----------------------------------------------------------------------------
 
+/**
+ * The high half (int32) of the unsigned 32x32 -> 64 product. The double product is off by at most 2^10; less the low half
+ * (Math.imul's) the exact one is a multiple of 2^32, so the nearest is it. The 0.5 is needed: 0xfffffffd * 0x200001 comes
+ * out just below 2^53.
+ */
+export const mulHi = (a, b) => ((a >>> 0) * (b >>> 0) - (Math.imul(a, b) >>> 0)) / TWO32 + 0.5 | 0;
+
 /** Unsigned 32x32 -> 64: low half returned (int32), high half in out.h (int32). */
 export function mulU32(a, b) {
-  a >>>= 0; b >>>= 0;
-  const al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
-  const ll = al * bl, mid = al * bh + ah * bl, hh = ah * bh;
-  const m = Math.floor(mid / 65536), t = ll + (mid - m * 65536) * 65536;
-  out.h = (hh + m + (t >= TWO32 ? 1 : 0)) | 0;
-  return t | 0;
+  out.h = mulHi(a, b);
+  return Math.imul(a, b);
 }
 
 /** Unsigned 64x64 -> 128: limb 0 returned; limbs 1..3 in out.h, out.w2, out.w3 (all int32). */
 export function mulU64(al, ah, bl, bh) {
-  const p0l = mulU32(al, bl), p0h = out.h >>> 0;
-  const p1l = mulU32(al, bh) >>> 0, p1h = out.h >>> 0;
-  const p2l = mulU32(ah, bl) >>> 0, p2h = out.h >>> 0;
-  const p3l = mulU32(ah, bh) >>> 0, p3h = out.h >>> 0;
+  const p0l = Math.imul(al, bl), p0h = mulHi(al, bl) >>> 0;
+  const p1l = Math.imul(al, bh) >>> 0, p1h = mulHi(al, bh) >>> 0;
+  const p2l = Math.imul(ah, bl) >>> 0, p2h = mulHi(ah, bl) >>> 0;
+  const p3l = Math.imul(ah, bh) >>> 0, p3h = mulHi(ah, bh) >>> 0;
   const s1 = p0h + p1l + p2l, c1 = Math.floor(s1 / TWO32);
   const s2 = p1h + p2h + p3l + c1, c2 = Math.floor(s2 / TWO32);
   out.h = s1 | 0; out.w2 = s2 | 0; out.w3 = (p3h + c2) | 0;
