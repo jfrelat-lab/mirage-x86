@@ -157,12 +157,14 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
     for (let n = 1 + Math.floor(r() * 8); n > 0; n--) {
       const a = last !== null && r() < 0.5 ? last : Math.floor(r() * goal.actions.length);
       const act = goal.actions[a];
-      let until = st.ic + goal.step;
-      if (act) {   // pressed `goal.repeat` times over the step: a game may read its keys only at some of its polls
+      // (an action may have a step and a repeat of its own: a dig lasts longer than a walk)
+      const step = act?.step ?? goal.step, repeat = act?.repeat ?? goal.repeat ?? 1;
+      let until = st.ic + step;
+      if (act?.key || act?.scan) {   // pressed `repeat` times over the step: a game may read its keys only at some of its polls
         const prev = script.at(-1), at = Math.max(Math.floor(st.ic) + 1, prev ? prev.at + prev.hold + 1 : 0);
         const es = [];
-        for (let k = 0, n = goal.repeat ?? 1; k < n; k++) es.push(entry(act, at + Math.floor((k * goal.step) / n), goal.hold));
-        m.keys(id, es.flatMap(expand)); script = [...script, ...es]; until = Math.max(until, at + goal.step);
+        for (let k = 0; k < repeat; k++) es.push(entry(act, at + Math.floor((k * Math.min(step, goal.step)) / repeat), goal.hold));
+        m.keys(id, es.flatMap(expand)); script = [...script, ...es]; until = Math.max(until, at + step);
       }
       last = a;
       st = await m.until(id, until);
