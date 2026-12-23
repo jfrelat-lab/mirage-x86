@@ -42,9 +42,14 @@ export const MODULES = Object.fromEntries([
   ['_multibytecodec', { src: ['cjkcodecs/multibytecodec.c'] }], ['unicodedata', { src: ['unicodedata.c'] }],
   ['fcntl', { src: ['fcntlmodule.c'] }], ['grp', { src: ['grpmodule.c'] }], ['mmap', { src: ['mmapmodule.c'] }],
   ['_posixsubprocess', { src: ['_posixsubprocess.c'] }], ['resource', { src: ['resource.c'] }], ['select', { src: ['selectmodule.c'] }],
-  ['_socket', { src: ['socketmodule.c'] }], ['syslog', { src: ['syslogmodule.c'] }], ['termios', { src: ['termios.c'] }],
+  ['_socket', { src: ['socketmodule.c'], own: 'names.c', defines: { getaddrinfo: 'mirage_getaddrinfo', gethostbyname: 'mirage_gethostbyname' }, ownDefines: {} }], ['syslog', { src: ['syslogmodule.c'] }], ['termios', { src: ['termios.c'] }],
   ['_sqlite3', { src: ['blob', 'connection', 'cursor', 'microprotocols', 'module', 'prepare_protocol', 'row', 'statement', 'util'].map((n) => `_sqlite/${n}.c`), lib: ['sqlite/sqlite3.c'], include: ['sqlite', `${M}/_sqlite`],
     libDefines: { SQLITE_THREADSAFE: '0', SQLITE_OMIT_LOAD_EXTENSION: '1', SQLITE_ENABLE_COLUMN_METADATA: '1', SQLITE_ENABLE_MATH_FUNCTIONS: '1', SQLITE_ENABLE_FTS4: '1', SQLITE_ENABLE_FTS5: '1', SQLITE_ENABLE_RTREE: '1' } }],
+  // OpenSSL 3.5.9, configured by tools/python-corpus/openssl.sh: the files of libssl and libcrypto _ssl.c needs
+  ['_ssl', { src: ['_ssl.c'], lib: [...JSON.parse(readFileSync(new URL('./openssl.json', import.meta.url), 'utf8')).map((f) => `openssl/${f}`)],
+    include: ['include', '', 'providers/common/include', 'providers/implementations/include', 'crypto', 'crypto/modes', 'providers/fips/include', 'providers/common/include/prov'].map((d) => join('openssl', d)),
+    libDefines: { OPENSSL_USE_NODELETE: '1', L_ENDIAN: '1', OPENSSL_PIC: '1', OPENSSLDIR: '"/etc/ssl"', ENGINESDIR: '"/usr/local/lib/engines-3"', MODULESDIR: '"/usr/local/lib/ossl-modules"', OPENSSL_BUILDING_OPENSSL: '1', NDEBUG: '1', _Noreturn: '',
+      '__atomic_is_lock_free(n,p)': '1', '__atomic_and_fetch(p,v,o)': '(*(p)&=(v))', '__atomic_or_fetch(p,v,o)': '(*(p)|=(v))' } }],
 ]);
 
 // What the vendored PRISM (0555424) lacks, supplied here in C until it has it; each item's reproducer is in
@@ -54,6 +59,8 @@ const PYCONFIG = `
 /* strerror_r is GNU's (it returns the text) and __GLIBC__ is not defined, so CPython would read an unfilled buffer */
 #undef _Py_HAVE_STRERROR_R
 #define EISCONN 106
+/* a C11 word PRISM does not read, which OpenSSL's headers use */
+#define _Noreturn
 /* os.dup2 is compiled for a system that has it */
 #define F_DUPFD 0
 #define TCOOFF 0
@@ -132,7 +139,7 @@ for (const n of names) {
     units.push(at);
     if (own) unitDefines[at.toLowerCase()] = own;
   }
-  if (m.own) { const f = own_(m.own, ENDIAN + readFileSync(join(dirname(fileURLToPath(import.meta.url)), m.own), 'utf8')); units.push(f); unitDefines[f.toLowerCase()] = { Py_BUILD_CORE_BUILTIN: '1', ...m.defines }; }
+  if (m.own) { const f = own_(m.own, ENDIAN + readFileSync(join(dirname(fileURLToPath(import.meta.url)), m.own), 'utf8')); units.push(f); unitDefines[f.toLowerCase()] = m.ownDefines || { Py_BUILD_CORE_BUILTIN: '1', ...m.defines }; }
   for (const i of m.include || []) if (!include.includes(i)) include.push(i);
 }
 let c = readFileSync(join(dir, 'Python-3.15.2-generated/Modules/config.c'), 'utf8');

@@ -105,7 +105,7 @@ export const SYSCALL_NAMES = {
   293: 'pipe2', 302: 'prlimit64', 318: 'getrandom', 319: 'memfd_create', 322: 'execveat', 324: 'membarrier', 332: 'statx', 334: 'rseq', 247: 'waitid', 434: 'pidfd_open', 439: 'faccessat2', 157: 'prctl',
   213: 'epoll_create', 291: 'epoll_create1', 233: 'epoll_ctl', 232: 'epoll_wait', 281: 'epoll_pwait', 284: 'eventfd', 290: 'eventfd2',
   41: 'socket', 53: 'socketpair', 49: 'bind', 42: 'connect', 50: 'listen', 43: 'accept', 288: 'accept4', 51: 'getsockname', 52: 'getpeername',
-  54: 'setsockopt', 55: 'getsockopt', 44: 'sendto', 45: 'recvfrom', 48: 'shutdown', 46: 'sendmsg', 47: 'recvmsg',
+  54: 'setsockopt', 55: 'getsockopt', 44: 'sendto', 45: 'recvfrom', 48: 'shutdown', 46: 'sendmsg', 307: 'sendmmsg', 47: 'recvmsg',
   109: 'setpgid', 111: 'getpgrp', 112: 'setsid', 121: 'getpgid', 124: 'getsid', 105: 'setuid', 106: 'setgid', 113: 'setreuid', 114: 'setregid',
   115: 'getgroups', 116: 'setgroups', 117: 'setresuid', 118: 'getresuid', 119: 'setresgid', 120: 'getresgid', 91: 'fchmod', 268: 'fchmodat',
   92: 'chown', 93: 'fchown', 94: 'lchown', 260: 'fchownat', 280: 'utimensat', 98: 'getrusage', 271: 'ppoll', 23: 'select', 270: 'pselect6',
@@ -745,7 +745,16 @@ export function installLinux64(lx, machine, opts = {}) {
     45: (a) => call(371, a[0], a[1], a[2], a[3], a[4], a[5]),                              // recvfrom
     48: (a) => call(373, a[0], a[1]),                                                       // shutdown
     46: (a) => msg(a[1], false) || call(370, a[0], SCRATCH + 0x200, a[2]),                 // sendmsg
-    47: (a) => { const r = msg(a[1], true) || call(372, a[0], SCRATCH + 0x200, a[2]); if (typeof r === 'number' && r >= 0) wr(a[1] + 48, le(4, [0])); return r; },   // recvmsg: no ancillary data, no flags
+    47: (a) => {                                                                // recvmsg: no ancillary data
+      const r = msg(a[1], true) || call(372, a[0], SCRATCH + 0x200, a[2]);
+      if (typeof r === 'number' && r >= 0) { wr(a[1] + 8, le(4, [rd32(SCRATCH + 0x204)])); wr(a[1] + 40, le(4, [0, 0])); wr(a[1] + 48, le(4, [rd32(SCRATCH + 0x218)])); }
+      return r;
+    },
+    307: (a) => {                                                               // sendmmsg: struct mmsghdr is 64 bytes
+      let n = 0;
+      for (; n < a[2]; n++) { const m = a[1] + 64 * n, r = msg(m, false) || call(370, a[0], SCRATCH + 0x200, a[3]); if (typeof r !== 'number' || r < 0) return n || r; wr(m + 56, le(4, [r])); }
+      return n;
+    },
     // Process groups and sessions (a shell's job control; Go's os/exec with Setsid, its telemetry child), identities
     // (the 32-bit uid calls of i386: the same ints), owners and modes.
     109: (a) => call(57, a[0], a[1]), 111: () => call(65), 112: () => call(66),  // setpgid, getpgrp, setsid
@@ -795,6 +804,8 @@ export function installLinux64(lx, machine, opts = {}) {
       if (lx.sigPend.size && takeSignals(c, n)) { k.blockRun = 0; k.waiting.delete(lx.pid); if (lx.done) { k.cpu.rip = STOP; c.rip = STOP; } return; }
       if (lx.procs.length && ++k.blockRun <= lx.procs.length) { lx.yieldTo(); return; }
       k.blockRun = 0;                                                           // every process waits
+      const net = k.pausable && lx.netWait((d) => { k.skew += d; machine.cpu.cycles += d; });
+      if (net) { k.paused = c.rip; c.rip = STOP; machine.pending = net; return; }   // the host's network: awaited, as linux.js's
       const w = lx.firstWake();
       if (w === Infinity || lx.realTime) {
         // Input, or the wall clock: the machine's loop gives the time back and runs again later (the page's, run.mjs's),

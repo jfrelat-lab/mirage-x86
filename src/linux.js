@@ -17,6 +17,7 @@
 import { installMidi } from './midi.js';
 import { snapHook, snapExternal } from './snapshot.js';
 import { wasiImports, WasiExit, WAIT, isWasm } from './wasi.js';
+import { machineNet } from './net.js';
 import { guestFetchTarget, guestPostTarget, MAX_POST } from './oasis-hosts.js';
 import { startNode, hleKind, prismDraws, prismWin32, FETCH as NODE_FETCH, SPAWN as NODE_SPAWN, WAIT as NODE_WAIT, RUN as NODE_RUN, REQ as NODE_REQ, DONE as NODE_DONE, FAIL as NODE_FAIL } from './node/host.js';
 
@@ -2533,7 +2534,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     req >>>= 0;
     if (req === 0x5421) { const on = rd32(arg) !== 0; f.flags = ((f.flags || 0) & ~0x800) | (on ? 0x800 : 0); return 0; }   // FIONBIO
     if (req === 0x541b && (f.sk || f.pp || f.pipe !== undefined)) {                                                       // FIONREAD
-      wr32(arg, f.sk ? f.sk.rx.length : f.pp ? (f.rd ? f.pp.buf.length : 0) : Math.max(0, lx.stdin.length - lx.stdinPos)); return 0;
+      wr32(arg, f.sk ? (f.sk.dgram ? (f.sk.dq.length ? f.sk.dq[0].bytes.length : 0) : f.sk.rx.length) : f.pp ? (f.rd ? f.pp.buf.length : 0) : Math.max(0, lx.stdin.length - lx.stdinPos)); return 0;
     }
     if (req === 0x5451) { lx.cloexec.add(fd); return 0; }                // FIOCLEX
     if (req === 0x5450) { lx.cloexec.delete(fd); return 0; }             // FIONCLEX
@@ -2603,6 +2604,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // machine's one table of ports (x86, WASI and node's servers meet there, and so will the bridges to
   // the outside: tools/linux/tcpsock.asm, Docker: 15). 127.0.0.0/8 and 0.0.0.0 only: anything else is
   // a network the machine does not have (ENETUNREACH). An unbound socket gets an ephemeral port.
+  // With a network (lx.connectNet: src/net.js), an address elsewhere is the host's to reach: the socket's
+  // peer is one the host holds, `far` its connection, the socket 'connecting' until the host says. And
+  // datagrams exist (`dgram`, dq: { from, bytes }): on the loopback, and to a name server, answered here.
+  lx.net = null; lx.farSocks = new Set(); lx.udp = new Map();
+  lx.connectNet = (transport) => { lx.net = machineNet(transport); };
   lx.abstract = new Map();
   lx.ports = new Map(); lx.portNext = 32768;
   lx.shm = new Map(); lx.shmNext = 1;
@@ -2615,8 +2621,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (fam === 2) {
       if (len < 8) return -E.EINVAL;
       const ip = [4, 5, 6, 7].map((k) => rd8(addr + k));
-      if (ip[0] !== 127 && ip.some((x) => x)) return -101;   // ENETUNREACH: only the loopback
-      return { inet: true, port: (rd8(addr + 2) << 8) | rd8(addr + 3), any: !ip.some((x) => x) };
+      const far = ip[0] !== 127 && ip.some((x) => x);
+      if (far && !lx.net) return -101;                       // ENETUNREACH: only the loopback
+      return { inet: true, port: (rd8(addr + 2) << 8) | rd8(addr + 3), any: !ip.some((x) => x), ...(far ? { far, ip } : {}) };
     }
     if (fam !== 1) return -97;                                // EAFNOSUPPORT
     if (rd8(addr + 2) === 0) return { abstract: true, name: new TextDecoder('latin1').decode(rdBytes(addr + 3, Math.max(0, len - 3))) };
@@ -2626,7 +2633,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (!addr || !lenp) return 0;
     if (sk.inet) {                                            // sockaddr_in: AF_INET, the port, 127.0.0.1 (0.0.0.0 bound to any)
       const n = sk.name || { port: 0, any: true }, b = new Uint8Array(16);
-      b[0] = 2; b[2] = n.port >> 8; b[3] = n.port & 255; if (!n.any) b[4] = 127, b[7] = 1;
+      b[0] = 2; b[2] = n.port >> 8; b[3] = n.port & 255; if (n.ip) b.set(n.ip, 4); else if (!n.any) b[4] = 127, b[7] = 1;
       const room = rd32(lenp); wrBytes(addr, b.subarray(0, Math.min(room, 16))); wr32(lenp, 16);
       return 0;
     }
@@ -2637,16 +2644,46 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     return 0;
   };
   const sockFd = (fd) => { const f = fdOf(fd); if (!f.sk) throw 88; return f; };   // ENOTSOCK
-  const newSock = (inet = false) => ({ st: 'new', rx: [], peer: null, q: [], name: null, shutRd: false, shutWr: false, inet });
+  const newSock = (inet = false) => ({ st: 'new', rx: [], peer: null, q: [], name: null, shutRd: false, shutWr: false, inet, dgram: false, dq: [], dest: null, from: null, far: null, dialing: false, held: false, err: 0 });
+  /** What the host still holds for sockets no descriptor does: given back (a close, an exit). */
+  const sweepFar = () => { for (const sk of lx.farSocks) if (!sockOpen(sk)) { lx.farSocks.delete(sk); sk.far.close(); } };
+  const FAR_FULL = 1 << 20;                                  // bytes waiting to be read before the host is asked to hold on
+  const farConnect = (sk, a) => {
+    sweepFar();
+    const h = newSock(true); h.hostOpen = true; h.name = a;
+    if (!sk.name) { const r = inetBind(sk, 0, false); if (r) return r; }
+    sk.name = { ...sk.name, any: false, ip: [10, 0, 2, 15] };
+    sk.st = 'connecting'; sk.dialing = true; sk.err = 0; sk.peer = h;
+    sk.far = lx.net.connect(a.ip.join('.'), a.port, {
+      open: () => { sk.st = h.st = 'connected'; },
+      data: (b) => { for (const x of b) sk.rx.push(x); if (sk.rx.length > FAR_FULL && !sk.held) { sk.held = true; sk.far.pause(); } },
+      end: () => { h.shutWr = true; },
+      error: (e) => { sk.err = e; h.hostOpen = false; if (sk.st === 'connecting') { sk.st = 'new'; sk.peer = null; } },
+    });
+    lx.farSocks.add(sk);
+    return 0;
+  };
+  /** A datagram sent: to a socket of the loopback, or to a name server (port 53, wherever), answered by the host's names. */
+  const dgSend = (sk, bytes, to) => {
+    if (!to) return -89;                                     // EDESTADDRREQ
+    if (!sk.name) { const r = inetBind(sk, 0, false); if (r) return r; }
+    const near = to.far ? null : lx.udp.get(to.port);
+    if (near && sockOpen(near)) near.dq.push({ from: { inet: true, port: sk.name.port, any: false }, bytes });
+    else if (to.port === 53 && lx.net) lx.net.dns(bytes, (b) => { sk.dq.push({ from: { ...to, any: false }, bytes: b }); });
+    else return to.far ? -101 : -111;
+    return bytes.length;
+  };
   // A port free: none in the table, or its socket closed since (a server started again binds at once).
-  const portFree = (p) => { const o = lx.ports.get(p); return !o || !sockOpen(o); };
-  const ephemeral = () => { for (let i = 0; i < 28232; i++) { const p = lx.portNext; lx.portNext = p >= 60999 ? 32768 : p + 1; if (portFree(p)) return p; } return 0; };
-  const inetBind = (sk, port, any) => { if (!port) port = ephemeral(); if (!port || !portFree(port)) return -98; lx.ports.set(port, sk); sk.name = { inet: true, port, any }; return 0; };
+  const portFree = (p, table = lx.ports) => { const o = table.get(p); return !o || !sockOpen(o); };
+  const ephemeral = (table) => { for (let i = 0; i < 28232; i++) { const p = lx.portNext; lx.portNext = p >= 60999 ? 32768 : p + 1; if (portFree(p, table)) return p; } return 0; };
+  const inetBind = (sk, port, any) => { const table = sk.dgram ? lx.udp : lx.ports; if (!port) port = ephemeral(table); if (!port || !portFree(port, table)) return -98; table.set(port, sk); sk.name = { inet: true, port, any }; return 0; };
   const NET = {
     socket: (dom, type) => {
       if (dom !== 1 && dom !== 2) return -97;                // EAFNOSUPPORT: Unix and IPv4
-      if ((type & 0xf) !== 1) return -94;                    // ESOCKTNOSUPPORT: streams only
-      return newFd({ sk: newSock(dom === 2), flags: 2 | (type & 0x800) }, 0, (type & 0x80000) !== 0);
+      const dgram = (type & 0xf) === 2 && dom === 2 && !!lx.net;
+      if ((type & 0xf) !== 1 && !dgram) return -94;          // ESOCKTNOSUPPORT: streams, and datagrams with a network
+      const sk = newSock(dom === 2); sk.dgram = dgram;
+      return newFd({ sk, flags: 2 | (type & 0x800) }, 0, (type & 0x80000) !== 0);
     },
     socketpair: (dom, type, proto, sv) => {
       if (dom !== 1) return -97;
@@ -2658,6 +2695,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     bind: (fd, addr, len) => {
       const f = sockFd(fd), a = sockAddr(addr, len); if (typeof a === 'number') return a; if (!a) return -E.EINVAL;
       if (!!a.inet !== f.sk.inet) return -97;
+      if (a.far) return -99;                                 // EADDRNOTAVAIL
       if (a.inet) return f.sk.name ? -E.EINVAL : inetBind(f.sk, a.port, a.any);
       if (a.abstract) { if (lx.abstract.has(a.name)) return -98; lx.abstract.set(a.name, f.sk); }   // EADDRINUSE
       else {
@@ -2673,6 +2711,16 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       const f = sockFd(fd), a = sockAddr(addr, len); if (typeof a === 'number') return a; if (!a) return -E.EINVAL;
       let target;
       if (!!a.inet !== f.sk.inet) return -97;
+      if (f.sk.dgram) { f.sk.dest = a; if (!f.sk.name) { const r = inetBind(f.sk, 0, false); if (r) return r; } return 0; }
+      if (f.sk.dialing) {                                    // the call made again, or a second one, on a connection asked of the host
+        if (f.sk.st === 'connecting') return f.flags & 0x800 ? -114 : BLOCK;   // EALREADY
+        f.sk.dialing = false; const e = f.sk.err; f.sk.err = 0; return -e;
+      }
+      if (a.far) {
+        if (f.sk.st !== 'new') return -106;                  // EISCONN
+        if (f.etQuiet) f.etQuiet &= ~4;                      // epoll's writable is an edge again
+        const r = farConnect(f.sk, a); return r || (f.flags & 0x800 ? -115 : BLOCK);   // EINPROGRESS
+      }
       if (a.inet) {
         target = lx.ports.get(a.port);
         if (!target || target.st !== 'listening' || !sockOpen(target)) return -111;   // ECONNREFUSED
@@ -2695,13 +2743,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       return newFd({ sk, flags: 2 | (flags & 0x800) }, 0, (flags & 0x80000) !== 0);
     },
     getsockname: (fd, addr, lenp) => putAddr(sockFd(fd).sk, addr, lenp),
-    getpeername: (fd, addr, lenp) => { const f = sockFd(fd); if (!f.sk.peer) return -107; return putAddr(f.sk.peer, addr, lenp); },   // ENOTCONN
-    shutdown: (fd, how) => { const f = sockFd(fd); if (how !== 1) f.sk.shutRd = true; if (how !== 0) f.sk.shutWr = true; return 0; },
+    getpeername: (fd, addr, lenp) => { const f = sockFd(fd); if (f.sk.dgram && f.sk.dest) return putAddr({ inet: true, name: f.sk.dest }, addr, lenp); if (!f.sk.peer || f.sk.st === 'connecting') return -107; return putAddr(f.sk.peer, addr, lenp); },   // ENOTCONN
+    shutdown: (fd, how) => { const f = sockFd(fd); if (how !== 1) f.sk.shutRd = true; if (how !== 0) { f.sk.shutWr = true; if (f.sk.far) f.sk.far.end(); } return 0; },
     setsockopt: () => 0,
     getsockopt: (fd, level, opt, val, lenp) => {
-      sockFd(fd);
+      const { sk } = sockFd(fd);
+      if (level === 1 && opt === 4 && val && sk.err) { wr32(val, sk.err); if (lenp) wr32(lenp, 4); sk.err = 0; return 0; }   // SO_ERROR, once
       if (level === 1 && opt === 17 && val) { wr32(val, lx.pid); wr32(val + 4, 0); wr32(val + 8, 0); if (lenp) wr32(lenp, 12); return 0; }   // SO_PEERCRED
-      if (val) wr32(val, opt === 3 ? 1 : 0); if (lenp) wr32(lenp, 4); return 0;   // SO_TYPE: stream; SO_ERROR: none
+      if (val) wr32(val, opt === 3 ? (sk.dgram ? 2 : 1) : 0); if (lenp) wr32(lenp, 4); return 0;   // SO_TYPE: stream; SO_ERROR: none
     },
   };
   /*
@@ -2732,33 +2781,63 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const recvWith = (flags, fn) => { recvFlags = flags; peeked = 0; try { return fn(); } finally { recvFlags = 0; } };
   const sockRead = (f, n) => {
     const sk = f.sk;
+    if (sk.dgram) {
+      const d = sk.dq[0]; if (!d) return (f.flags & 0x800) || (recvFlags & 0x40) ? -E.EAGAIN : BLOCK;
+      sk.from = d.from; if (!(recvFlags & 2)) sk.dq.shift();
+      return d.bytes.slice(0, n);
+    }
+    if (sk.st === 'connecting') return (f.flags & 0x800) || (recvFlags & 0x40) ? -E.EAGAIN : BLOCK;
     if (sk.st !== 'connected') return -107;
     if (!sk.rx.length) {
+      if (sk.err) { const e = sk.err; sk.err = 0; return -e; }
       const peer = sk.peer;
       if (sk.shutRd || !peer || peer.shutWr || !sockOpen(peer)) return 0;   // the end
       return (f.flags & 0x800) || (recvFlags & 0x40) ? -E.EAGAIN : BLOCK;
     }
     if (recvFlags & 2) { const b = Uint8Array.from(sk.rx.slice(peeked, peeked + n)); peeked += b.length; return b; }
-    return Uint8Array.from(sk.rx.splice(0, n));
+    const got = Uint8Array.from(sk.rx.splice(0, n));
+    if (sk.held && sk.rx.length < FAR_FULL / 4) { sk.held = false; sk.far.resume(); }
+    return got;
+  };
+  /** recvfrom's and recvmsg's address: a datagram's sender; a stream has none to say. */
+  const putFrom = (fd, addr, lenp) => { const { sk } = fdOf(fd); if (!addr || !lenp) return; if (sk && sk.dgram && sk.from) putAddr({ inet: true, name: sk.from }, addr, lenp); else wr32(lenp, 0); };
+  /** sendto and sendmsg on datagrams; null for a stream, written as any descriptor. */
+  const sendDgram = (fd, bytes, addr, len) => {
+    const { sk } = fdOf(fd); if (!sk || !sk.dgram) return null;
+    const a = addr ? sockAddr(addr, len) : sk.dest; if (typeof a === 'number') return a;
+    return dgSend(sk, bytes, a);
+  };
+  const iovBytes = (iov, cnt) => { const parts = []; for (let i = 0; i < cnt; i++) for (const b of rdBytes(rd32(iov + 8 * i), rd32(iov + 8 * i + 4))) parts.push(b); return Uint8Array.from(parts); };
+  const sendMsg = (fd, msg) => { const { iov, cnt } = msgIov(msg), { sk } = fdOf(fd); return sk && sk.dgram ? sendDgram(fd, iovBytes(iov, cnt), rd32(msg), rd32(msg + 4)) : SYS[146](fd, iov, cnt); };
+  const recvMsg = (fd, msg, flags) => {
+    const { iov, cnt } = msgIov(msg), f = fdOf(fd); wr32(msg + 20, 0);   // no ancillary data
+    if (!f.sk || !f.sk.dgram) return recvWith(flags, () => SYS[145](fd, iov, cnt));
+    const d = recvWith(flags, () => sockRead(f, 65536)); if (typeof d !== 'object') return d;
+    let at = 0; for (let i = 0; i < cnt && at < d.length; i++) { const part = d.subarray(at, at + rd32(iov + 8 * i + 4)); wrBytes(rd32(iov + 8 * i), part); at += part.length; }   // one datagram over the whole iovec
+    putFrom(fd, rd32(msg), msg + 4); wr32(msg + 24, at < d.length ? 0x20 : 0);   // MSG_TRUNC
+    return at;
   };
   const sockWrite = (f, bytes) => {
     const sk = f.sk;
+    if (sk.dgram) return dgSend(sk, Uint8Array.from(bytes), sk.dest);
+    if (sk.st === 'connecting') return f.flags & 0x800 ? -E.EAGAIN : BLOCK;
     if (sk.st !== 'connected') return -107;
     if (sk.shutWr || !sk.peer || !sockOpen(sk.peer)) return -32;   // EPIPE
-    for (const b of bytes) sk.peer.rx.push(b);
+    if (sk.far) sk.far.write(Uint8Array.from(bytes));
+    else for (const b of bytes) sk.peer.rx.push(b);
     return bytes.length;
   };
-  const sockReady = (f) => f.sk.st === 'listening' ? f.sk.q.length > 0 : f.sk.rx.length > 0 || !f.sk.peer || f.sk.peer.shutWr || !sockOpen(f.sk.peer);
+  const fdWritable = (f) => !(f.sk && f.sk.st === 'connecting');
+  const sockReady = (f) => f.sk.dgram ? f.sk.dq.length > 0 : f.sk.st === 'connecting' ? false : f.sk.st === 'listening' ? f.sk.q.length > 0 : f.sk.rx.length > 0 || !f.sk.peer || f.sk.peer.shutWr || !sockOpen(f.sk.peer);
   const msgIov = (msg) => ({ iov: rd32(msg + 8), cnt: rd32(msg + 12) });   // struct msghdr: name, namelen, iov, iovlen, control...
   const NETCALL = {                                         // socketcall's numbers (linux/net.h)
     1: (a) => NET.socket(a[0], a[1], a[2]), 2: (a) => NET.bind(a[0], a[1], a[2]), 3: (a) => NET.connect(a[0], a[1], a[2]),
     4: (a) => NET.listen(a[0], a[1]), 5: (a) => NET.accept(a[0], a[1], a[2]), 6: (a) => NET.getsockname(a[0], a[1], a[2]),
     7: (a) => NET.getpeername(a[0], a[1], a[2]), 8: (a) => NET.socketpair(a[0], a[1], a[2], a[3]),
     9: (a) => doWrite(a[0], rdBytes(a[1], a[2])), 10: (a) => recvWith(a[3], () => doRead(a[0], a[1], a[2])),                       // send, recv
-    11: (a) => doWrite(a[0], rdBytes(a[1], a[2])), 12: (a) => { const r = recvWith(a[3], () => doRead(a[0], a[1], a[2])); if (typeof r === 'number' && r >= 0 && a[4] && a[5]) wr32(a[5], 0); return r; },   // sendto, recvfrom
+    11: (a) => sendDgram(a[0], rdBytes(a[1], a[2]), a[4], a[5]) ?? doWrite(a[0], rdBytes(a[1], a[2])), 12: (a) => { const r = recvWith(a[3], () => doRead(a[0], a[1], a[2])); if (typeof r === 'number' && r >= 0) putFrom(a[0], a[4], a[5]); return r; },   // sendto, recvfrom
     13: (a) => NET.shutdown(a[0], a[1]), 14: (a) => NET.setsockopt(), 15: (a) => NET.getsockopt(a[0], a[1], a[2], a[3], a[4]),
-    16: (a) => { const { iov, cnt } = msgIov(a[1]); return SYS[146](a[0], iov, cnt); },                       // sendmsg
-    17: (a) => { const { iov, cnt } = msgIov(a[1]); wr32(a[1] + 20, 0); return recvWith(a[2], () => SYS[145](a[0], iov, cnt)); },   // recvmsg: no ancillary data
+    16: (a) => sendMsg(a[0], a[1]), 17: (a) => recvMsg(a[0], a[1], a[2]),
     18: (a) => NET.accept(a[0], a[1], a[2], a[3]),                                                            // accept4
   };
   /** Whether a read of `f` would not wait: what poll, select and epoll_wait each ask. */
@@ -2775,14 +2854,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * Taken as level, Go's poller woke for ever on a pipe's write end, always writable.
    * EPOLLIN 1, EPOLLOUT 4, EPOLLERR 8, EPOLLHUP 10h; struct epoll_event is 12 bytes on i386 (packed).
    */
-  const etAvail = (f) => (f.pp ? f.pp.buf.length : f.sk ? (f.sk.st === 'listening' ? f.sk.q.length : f.sk.rx.length) : f.efd ? f.efd.count : f.ino ? f.ino.q.length : 0);
+  const etAvail = (f) => (f.pp ? f.pp.buf.length : f.sk ? (f.sk.st === 'listening' ? f.sk.q.length : f.sk.dgram ? f.sk.dq.length : f.sk.rx.length) : f.efd ? f.efd.count : f.ino ? f.ino.q.length : 0);
   const epReady = (ep) => {
     const out = [];
     for (const [fd, e] of ep.list) {
       const f = e.file; if (e.off || (fds[fd] !== f && !fds.includes(f))) continue;   // the open file's entry, not its number's: gone with its last descriptor
       let rev = 0;
       if ((e.events & 1) && fdReadable(f)) rev |= 1;
-      if (e.events & 4) rev |= 4;
+      if ((e.events & 4) && fdWritable(f)) rev |= 4;
+      if (f.sk && f.sk.err) rev |= 8;
       if (f.sk && f.sk.st === 'connected' && (!f.sk.peer || !sockOpen(f.sk.peer))) rev |= 0x10;
       if (e.events & 0x80000000) {                                        // EPOLLET: what was reported waits for a new edge
         if ((f.etQuiet & 1) && etAvail(f) > (f.etLen || 0)) f.etQuiet &= ~1;
@@ -2815,7 +2895,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       else if (f) {
         const readable = fdReadable(f);
         if ((ev & 1) && readable) rev |= 1;
-        if (ev & 4) rev |= 4;
+        if ((ev & 4) && fdWritable(f)) rev |= 4;
+        if (f.sk && f.sk.err) rev |= 8;
         if (f.sk && f.sk.st === 'connected' && (!f.sk.peer || !sockOpen(f.sk.peer))) rev |= 0x10;
         if (f.node && (f.node.dev === 'tty' || f.node.dev === 'mice')) waitsOnInput = true;
       }
@@ -2833,7 +2914,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     let ready = 0;
     const has = (fd) => { const f = fds[fd]; return f ? fdReadable(f) : false; };
     const writes = [];
-    for (const [set, test] of [[inp, has], [outp, (fd) => !!fds[fd]], [exp, () => false]]) {
+    for (const [set, test] of [[inp, has], [outp, (fd) => !!fds[fd] && fdWritable(fds[fd])], [exp, () => false]]) {
       if (!set) continue;
       for (let w = 0; w < Math.ceil(n / 32); w++) {
         let bits = rd32(set + w * 4), keep = 0;
@@ -3540,8 +3621,13 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     359: (a, b, c) => NET.socket(a, b, c), 360: (a, b, c, d) => NET.socketpair(a, b, c, d), 361: (a, b, c) => NET.bind(a, b, c),
     362: (a, b, c) => NET.connect(a, b, c), 363: (a, b) => NET.listen(a, b), 364: (a, b, c, d) => NET.accept(a, b, c, d),
     365: (a, b, c, d, e) => NET.getsockopt(a, b, c, d, e), 366: () => 0, 367: (a, b, c) => NET.getsockname(a, b, c),
-    368: (a, b, c) => NET.getpeername(a, b, c), 369: (fd, buf, n) => doWrite(fd, rdBytes(buf, n)), 371: (fd, buf, n, fl, src, lenp) => { const r = recvWith(fl, () => doRead(fd, buf, n)); if (typeof r === 'number' && r >= 0 && src && lenp) wr32(lenp, 0); return r; },
-    370: (fd, msg) => { const { iov, cnt } = msgIov(msg); return SYS[146](fd, iov, cnt); },
+    368: (a, b, c) => NET.getpeername(a, b, c), 369: (...a) => NETCALL[11](a), 371: (...a) => NETCALL[12](a),
+    370: (fd, msg) => sendMsg(fd, msg),
+    345: (fd, vec, n) => {                                                 // sendmmsg (glibc's resolver: the A and the AAAA query at once)
+      let k = 0;
+      for (; k < n; k++) { const r = sendMsg(fd, vec + 32 * k); if (r === BLOCK || r < 0) return k || r; wr32(vec + 32 * k + 28, r); }
+      return k;
+    },
     372: (fd, msg, flags) => NETCALL[17]([fd, msg, flags]),
     373: (a, b) => NET.shutdown(a, b),
     308: (n, inp, outp, exp, ts) => select(n, inp, outp, exp, ts, true),   // pselect6 (readline waits for keys with it): a timespec
@@ -3622,6 +3708,18 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     for (const q of lx.procs) for (const t of [q.wake, q.alarmAt]) if (t !== null && t !== undefined && t < w) w = t;
     for (const m of [lx.ptimers, ...lx.procs.map((q) => q.ptimers)]) if (m) for (const t of m.values()) if (t.next && t.next < w) w = t.next;   // POSIX timers
     return w;
+  };
+  /*
+   * Everyone waits and the host's network may have something to come: the machine awaits it, a key, or the first
+   * deadline (50 ms at most), the time it took being the guest's too -- a program's timeout is on what the network
+   * takes. null when nothing is expected of the host.
+   */
+  lx.netWait = (charge = (n) => { cpu.cycles += n; }) => {
+    if (!lx.net) return null;
+    sweepFar(); if (!lx.net.busy()) return null;
+    const due = firstWake(), t0 = performance.now(); let timer;
+    return Promise.race([lx.net.next(), new Promise((r) => { lx.poke = r; }), new Promise((r) => { timer = setTimeout(r, Math.max(0, Math.min(50, (due - lx.mono()) * 1000))); })])
+      .finally(() => { clearTimeout(timer); lx.poke = null; if (!lx.realTime) charge(Math.ceil((performance.now() - t0) / 1000 * (machine.cyclesPerSecond || 1e8))); });
   };
   lx.firstWake = firstWake;                                            // the page: when to run the machine again
   // The identity calls' rules (kernel/sys.c): -1 leaves an id as it is; a process that is not root may
@@ -3719,6 +3817,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (lx.nodeAsks()) { if (lx.procs.length) yieldTo(); return; }     // ...but a node's call is to be served
       const busy = lx.nodesBusy();
       if (busy) { machine.pending = busy; cpu.tbudget = 0; return; }       // ...but a node runs its JavaScript
+      const net = lx.netWait();
+      if (net) { machine.pending = net; cpu.tbudget = 0; return; }
       const w = firstWake();
       if (w !== Infinity && !lx.realTime) {                              // a deadline: the guest's clock goes to it
         const cps = machine.cyclesPerSecond || 1e8, at = Math.ceil(w * cps);

@@ -5,6 +5,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-23
 
+- Linux programs run from the command line can reach the Internet with `--net`: names, TCP and their own encryption; this computer and its local network stay out of reach.
+- Python compiled by PRISM has its `ssl` module: httpx works, and HTTPS from Python itself.
 - Programs that make and drop large OpenGL buffers no longer run out of memory: Craft for Windows stopped after 42 seconds.
 - More Windows demos start and play: Candytron, Poem to a Horse, .the .popular .demo, .the .product, Masagin -- 3D sound devices, tessellated text, volume textures, keyboards and mice read through DirectInput 8.
 - Games translated ahead of time to C play on past what was recorded: most of the paths and jump tables the recording never took are translated too.

@@ -20,6 +20,7 @@
 //   node tools/oasis.mjs index                      write oasis/index.json, the list oasis.html reads
 //       --window      in a window of its own: the system's Chrome or Edge in app mode, else the browser
 //       --terminal    in this terminal: its output on stdout, our stdin as its keyboard
+//       --net         a Linux program in the terminal reaches the Internet (TCP, names); --net=all: this machine and its network too
 //       --serve       a window's page, served without opening it (prints the URL; for tests)
 //       (default: the image's `output`)
 //
@@ -664,7 +665,7 @@ function ready(img) {
 export { findImage, listImages, linuxRoot, hostOver, untar, undeb, indexText, isLocal, dosDir, dockerLayer, ready, cacheDir };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, name, ...rest] = process.argv.slice(2);
-  const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));
+  const flags = rest.filter((a) => a === '--window' || a === '--terminal' || a === '--serve' || a === '--net' || a === '--net=all'), args = rest.filter((a) => !flags.includes(a) && !a.startsWith('--user='));
   try {
     if (cmd === 'list') for (const n of listImages()) { const m = findImage(n); console.log(`${n.padEnd(28)} ${m.world.padEnd(6)} ${m.title || ''}`); }
     else if (cmd === 'inspect') {
@@ -745,7 +746,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if ([name, ...rest].includes('--open')) openWindow(url, 'MIRAGE');
       await new Promise(() => {});
     }
-    else if (cmd === 'run') { SERVE_ONLY = flags.includes('--serve'); await run(findImage(name), args, flags.includes('--window') || SERVE_ONLY ? 'window' : flags.includes('--terminal') ? 'terminal' : null); }
-    else { console.error('usage: node tools/oasis.mjs list | inspect <image> | pull <image> | import docker://[i386/]<name>[:tag] [--as=<image>] | run <image> [--window|--terminal] [args...]'); process.exitCode = 2; }
+    else if (cmd === 'run') { const net = flags.find((a) => a.startsWith('--net')); if (net) process.env.MIRAGE_LXNET = net === '--net' ? '1' : 'all'; SERVE_ONLY = flags.includes('--serve'); await run(findImage(name), args, flags.includes('--window') || SERVE_ONLY ? 'window' : flags.includes('--terminal') ? 'terminal' : null); }
+    else { console.error('usage: node tools/oasis.mjs list | inspect <image> | pull <image> | import docker://[i386/]<name>[:tag] [--as=<image>] | run <image> [--window|--terminal] [--net|--net=all] [args...]'); process.exitCode = 2; }
   } catch (e) { console.error(String(e.message || e)); process.exitCode = 1; }
 }

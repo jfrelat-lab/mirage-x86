@@ -33,6 +33,7 @@ const x87 = process.env.MIRAGE_X87 === 'exact' ? { x87: 'exact', fpuExact: (awai
 const mc = new Machine({ memSize: process.env.MIRAGE_VGA === 'cirrus' ? Math.max(lxRam * 2, 64 << 20) : lxRam, ramSize: lxRam, cpu: process.env.MIRAGE_CPU || '686', ...x87 });
 installBIOS(mc, vramFor(process.env.MIRAGE_LXFB) ? { vram: vramFor(process.env.MIRAGE_LXFB) } : {});   // the PC's devices: the VGA SVGAlib programs, the keyboard (more card for a large /dev/fb0)
 const lx = installLinux(mc, { realTime: !!process.env.MIRAGE_LXWALLCLOCK, onOutput: (fd, b) => (fd === 2 ? process.stderr : process.stdout).write(Buffer.from(b)) });
+if (process.env.MIRAGE_LXNET) lx.connectNet((await import('../net-node.mjs')).nodeNet({ all: process.env.MIRAGE_LXNET === 'all' }));   // the host's network: the Internet, or everything it reaches
 const mount = (dir, at) => {
   for (const f of readdirSync(dir)) {
     const p = join(dir, f), st = statSync(p);
@@ -163,7 +164,7 @@ if (PROF) {
 }
 while (!lx.done && mc.cpu.cycles < LIMIT) {
   const c0 = mc.cpu.cycles, t0 = PROF ? performance.now() : 0, who = PROF ? labels.get(lx.pid) || lx.exe : null;
-  mc.runSlice(LIBS ? 20011 : 200000); if (LIBS && !lx.done && mc.cpu.cycles >= LIBSFROM) LIBS.tick(); if (mc.pending) await lx.settle();
+  mc.runSlice(LIBS ? 20011 : 200000); if (LIBS && !lx.done && mc.cpu.cycles >= LIBSFROM) LIBS.tick(); if (mc.pending) await lx.settle(); else if (lx.net && lx.net.busy()) await new Promise(setImmediate);   // a program that polls: the host's sockets get their turn
   if (PROF) { let e = PROF.get(who); if (!e) PROF.set(who, e = { n: 0, ms: 0, slices: 0 }); e.n += mc.cpu.cycles - c0; e.ms += performance.now() - t0; e.slices++; }
   if (shoot) shoot(); record();
 }
