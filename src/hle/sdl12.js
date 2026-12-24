@@ -202,6 +202,28 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
         G.set16(s + S_CLIP, ok ? x0 : 0); G.set16(s + S_CLIP + 2, ok ? y0 : 0); G.set16(s + S_CLIP + 4, ok ? x1 - x0 : 0); G.set16(s + S_CLIP + 6, ok ? y1 - y0 : 0);
         return ok ? 1 : 0;
       },
+      // A copy to a rectangle of another size, nearest pixel, no colour key, alpha or clipping: SDL's stretch, its steps in
+      // 16.16 fixed point.
+      SDL_SoftStretch: (src, srcrect, dst, dstrect) => {
+        const area = (s, r) => { const W = G.get32(s + S_W), H = G.get32(s + S_H); if (!r) return { x: 0, y: 0, w: W, h: H }; const a = { x: G.gets16(r), y: G.gets16(r + 2), w: G.get16(r + 4), h: G.get16(r + 6) }; return a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H ? null : a; };
+        const bpp = G.get8(G.get32(src + S_FORMAT) + F_BYTES);
+        if (bpp !== G.get8(G.get32(dst + S_FORMAT) + F_BYTES)) { st.setError('Only works with same format surfaces'); return -1; }
+        const a = area(src, srcrect), b = area(dst, dstrect);
+        if (!a || !b) { st.setError(`Invalid ${a ? 'destination' : 'source'} blit rectangle`); return -1; }
+        if (!a.w || !a.h || !b.w || !b.h) return 0;
+        const at = (s, r, y) => G.get32(s + S_PIXELS) + (r.y + y) * G.get16(s + S_PITCH) + r.x * bpp, dx = Math.floor(a.w * 65536 / b.w), dy = Math.floor(a.h * 65536 / b.h);
+        const out = new Uint8Array(b.w * bpp);
+        for (let y = 0, last = -1; y < b.h; y++) {
+          const from = Math.floor(y * dy / 65536);
+          if (from !== last) {
+            const row = G.copyIn(at(src, a, from), a.w * bpp);
+            for (let i = 0, o = 0; i < b.w; i++) for (let k = 0, p = Math.floor(i * dx / 65536) * bpp; k < bpp; k++) out[o++] = row[p + k];
+            last = from;
+          }
+          G.copyOut(at(dst, b, y), out);
+        }
+        return 0;
+      },
       SDL_GetClipRect: (s, rect) => { if (s && rect) G.move(rect, s + S_CLIP, 8); },
       SDL_AudioDriverName: (buf, max) => { const t = [...'dsp'].slice(0, Math.max(0, max - 1)).map((c) => c.charCodeAt(0)); if (max > 0) G.copyOut(buf, Uint8Array.of(...t, 0)); return buf; },
       SDL_Error: () => { st.setError('SDL error'); },
@@ -344,7 +366,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
     SDL_RWFromFP: 'pi', SDL_ReadLE16: 'p', SDL_ReadBE16: 'p', SDL_ReadLE32: 'p', SDL_ReadBE32: 'p',
     SDL_mirage_rwseek: 'pii', SDL_mirage_rwread: 'ppuu', SDL_mirage_rwwrite: 'ppuu', SDL_mirage_audio: '', SDL_mirage_timer: 'p', SDL_mirage_thread_exit: 'i',
     SDL_RWFromConstMem: 'pi', SDL_AllocRW: '', SDL_FreeRW: 'p', SDL_DisplayFormat: 'p', SDL_DisplayFormatAlpha: 'p', SDL_GetRGBA: 'uppppp',
-    SDL_SetClipRect: 'pp', SDL_GetClipRect: 'pp', SDL_AudioDriverName: 'pi', SDL_Error: 'i', SDL_EventState: 'ui', SDL_SetEventFilter: 'p',
+    SDL_SetClipRect: 'pp', SDL_GetClipRect: 'pp', SDL_SoftStretch: 'pppp', SDL_AudioDriverName: 'pi', SDL_Error: 'i', SDL_EventState: 'ui', SDL_SetEventFilter: 'p',
     SDL_GL_LoadLibrary: 'p', SDL_GetGammaRamp: 'ppp', SDL_SetGammaRamp: 'ppp', SDL_HasMMX: '', SDL_JoystickGetBall: 'pipp', SDL_JoystickIndex: 'p',
     SDL_JoystickOpened: 'i', SDL_WM_GetCaption: 'pp' };
   const NARROW = { UCHAR: 0xff, USHORT: 0xffff };
@@ -360,10 +382,21 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   };
   for (const [name, d] of Object.entries(sdl12Builtins(T))) if (/^SDL_/.test(name) && M.rt[name]) add(name, d.params.map(letter).join(''), d.params.map((t) => NARROW[t]));
   for (const [name, sig] of Object.entries(OWN)) add(name, sig);
+  for (const name of Object.keys(LOAD.code)) fns[name] = ['pp', () => 0];   // (never trapped into: LOAD's code answers)
   const missing = sdl.hostEntries.filter((n) => !fns[n]);
   if (missing.length) throw new Error(`sdl12: no signature for ${missing}`);
-  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state, native: { SDL_GetRGBA: Uint8Array.from(GET_RGBA.match(/../g), (h) => parseInt(h, 16)) } };
+  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state, native: { SDL_GetRGBA: Uint8Array.from(GET_RGBA.match(/../g), (h) => parseInt(h, 16)) }, imports: LOAD };
 }
+
+// SDL_LoadObject, SDL_LoadFunction and SDL_UnloadObject: the guest's own dlopen, dlsym and dlclose, as SDL's are on Linux
+// (SDL_image opens libpng so). Each finds its slot from its own address: call next; next: pop ecx.
+const hex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+const LOAD = { needed: 'libdl.so.2', code: {
+  // sub esp, 4; push 2 (RTLD_NOW); push [esp + 12] (the name); call [ecx + slot]; add esp, 12; ret
+  SDL_LoadObject: { symbol: 'dlopen', bytes: hex('e8000000005983ec046a02ff74240cff910000000083c40cc3'), pc: 5, slot: 17 },
+  SDL_LoadFunction: { symbol: 'dlsym', bytes: hex('e80000000059ffa100000000'), pc: 5, slot: 8 },   // jmp [ecx + slot]
+  SDL_UnloadObject: { symbol: 'dlclose', bytes: hex('e80000000059ffa100000000'), pc: 5, slot: 8 },
+} };
 
 // SDL_GetRGBA in x86 (tools/linux/getrgba.asm), for formats of 4 bytes with 8 bits a channel; it traps for the others.
 // Programs call it for each pixel they read: Frozen Bubble 34 million times while it loads, half its loading.

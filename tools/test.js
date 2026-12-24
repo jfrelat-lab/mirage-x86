@@ -9521,6 +9521,52 @@ await (async () => { let got;
     got = [lx.status, `${wrong} wrong`, `${traps} traps of ${cases.length}`].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: SDL 1.2\'s SDL_GetRGBA in x86 answers as the JavaScript one, which has the other formats', got, '7 | 0 wrong | 16 traps of 32'); })();
+// SDL 1.2's SDL_LoadObject, SDL_LoadFunction and SDL_UnloadObject call the guest's own dlopen, dlsym and dlclose, which the
+// library imports from libdl.so.2 (Debian's SDL_image opens libpng so: SuperTux 0.1.3). ld.so's part done here -- each
+// R_386_GLOB_DAT slot given an address, tools/linux/loadobj.asm's functions -- and that program calls the three.
+await (async () => { let got;
+  try {
+    const { hleDispatch } = await import('../src/hle/index.js'), { makeSharedObject } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 32 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from((                                               // nasm -f bin tools/linux/loadobj.asm
+      '7f454c4601010100000000000000000002000300010000006080040834000000000000000000000034002000010000000000000001000000' +
+      '000000000080040800800408b60000000000100007000000001000008e800408a3800408ac80040883e4f083ec0c6800100000ff15000006' +
+      '0889c66a2056ff150400060801c656ff150800060889c3b801000000cd808b442404034424088d4c240483e10fc1e10801c8c38b4424042b' +
+      '442408c38b4424042dba1f0000c3').match(/../g), (h) => parseInt(h, 16)), ['/w/LOADOBJ']);
+    const lib = await sdlOf(lx, mc), names = Object.keys(lib.fns), so = makeSharedObject('libT.so.1', names, 0, lib.native, lib.imports), dv = new DataView(so.buffer);
+    const x = hleDispatch(lx, mc.mem, mc.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+    const dyn = {}; for (let o = dv.getUint32(32 + 52 + 4, true); dv.getInt32(o, true); o += 8) dyn[dv.getInt32(o, true)] = dv.getUint32(o + 4, true);
+    const str = (o) => { let s = ''; for (o += dyn[5]; so[o]; o++) s += String.fromCharCode(so[o]); return s; };
+    const LIB = 0x08050000, T = 0x08060000;
+    x.write(LIB, so);
+    const order = ['dlopen', 'dlsym', 'dlclose'], bound = [];
+    for (let r = dyn[17]; r < dyn[17] + dyn[18]; r += dyn[19]) {
+      const sym = str(dv.getUint32(dyn[6] + 16 * (dv.getUint32(r + 4, true) >>> 8), true));
+      bound.push(sym + dv.getUint8(r + 4)); x.w32(LIB + dv.getUint32(r, true), x.r32(0x08048054 + 4 * order.indexOf(sym)));
+    }
+    ['SDL_LoadObject', 'SDL_LoadFunction', 'SDL_UnloadObject'].forEach((n, i) => x.w32(T + 4 * i, LIB + dv.getUint32(dyn[6] + 16 * (names.indexOf(n) + 1) + 4, true)));
+    for (let i = 0; i < 50 && !lx.done; i++) mc.runSlice(20000);
+    got = [str(dyn[1]), bound.join(' '), lx.status].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: SDL 1.2\'s SDL_LoadObject and its two companions call the guest\'s dlopen, dlsym and dlclose', got, 'libdl.so.2 | dlopen6 dlsym6 dlclose6 | 42'); })();
+// SDL 1.2's SDL_SoftStretch (SuperTux 0.1.3's backgrounds): nearest pixel, from a part and into a part, enlarged and reduced;
+// a rectangle that leaves its surface, or another pixel size, is refused.
+await (async () => { let got;
+  try {
+    const { hleDispatch } = await import('../src/hle/index.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), lib = await sdlOf(lx, mc);
+    lx.load(Uint8Array.from('7f454c46010101000000000000000000020003000100000054800408340000000000000000000000340020000100000000000000010000000000000000800408008004085600000056000000070000000010000090ebfe'.match(/../g), (h) => parseInt(h, 16)), ['/w/T']);
+    const x = hleDispatch(lx, mc.mem, mc.cpu, Object.entries(lib.fns).map(([name, [sig, fn]]) => ({ name, sig, fn })), {});
+    const make = (w, h, d = 32) => lib.fns.SDL_CreateRGBSurface[1](x, 0, w, h, d, 0, 0, 0, 0) >>> 0, stretch = (...a) => lib.fns.SDL_SoftStretch[1](x, ...a) | 0;
+    const rect = (...v) => { const r = x.alloc(8); v.forEach((n, i) => x.w16(r + 2 * i, n)); return r; };
+    const show = (s, w, h) => Array.from({ length: h }, (_, y) => Array.from({ length: w }, (_, i) => x.r32(x.r32(s + 20) + y * x.r16(s + 16) + 4 * i)).join('')).join('/');
+    const src = make(3, 2), big = make(6, 3), small = make(2, 1);
+    for (let i = 0; i < 6; i++) x.w32(x.r32(src + 20) + (i / 3 | 0) * x.r16(src + 16) + 4 * (i % 3), i + 1);
+    const r = [stretch(src, 0, big, 0), show(big, 6, 3), stretch(src, rect(1, 1, 2, 1), big, rect(2, 0, 4, 2)), show(big, 6, 3), stretch(src, 0, small, 0), show(small, 2, 1),
+      stretch(src, rect(2, 0, 2, 1), big, 0), stretch(src, 0, make(2, 2, 16), 0)];
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: SDL 1.2\'s SDL_SoftStretch, nearest pixel between two rectangles', got, '0 112233/112233/445566 0 115566/115566/445566 0 12 -1 -1'); })();
 // SDL_LockAudio (src/hle/sdl12.js) is a lock: the program waits while the callback runs (it may make system calls,
 // which let the program run: SDL_mixer's reads the music), and no callback starts while the program holds it --
 // Frozen Bubble's Mix_LoadMUS, half done under it, was decoded by the callback: a division by zero in libvorbis.

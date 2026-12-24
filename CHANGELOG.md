@@ -3,6 +3,11 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-24
+
+- SuperTux plays in OASIS (`linux/supertux-2005`): Debian's own 2005 game, with its music.
+- Linux games may open a library while they run through SDL 1.2, and stretch pictures with it.
+
 ## 2026-12-23
 
 - Linux programs run from the command line can reach the Internet with `--net`: names, TCP and their own encryption; this computer and its local network stay out of reach.
