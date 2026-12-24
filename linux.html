@@ -35,6 +35,7 @@
 <script type="module">
 // The browser side of `oasis run <linux image>` (tools/oasis.mjs serves it): src/linuxrun.js does the work.
 import { startLinux, oasisHost } from './src/linuxrun.js';
+import { smoothWhenShrunk } from './src/smoothing.js';
 const out = document.getElementById('out'), status = document.getElementById('status');
 // Served by anything else (a static host), there is no image to run here: the Linux machine says why.
 const img = await fetch('/oasis-image.json').then((r) => r.json()).catch(() => null);
@@ -45,6 +46,7 @@ try {
   window.mirage = await startLinux({ canvas: document.getElementById('screen'), img, host: oasisHost(null),
     onOutput: (t) => { text = (text + t).slice(-20000); out.textContent = text; out.scrollTop = out.scrollHeight; },
     onStatus: (t) => { status.textContent = t; } });
+  smoothWhenShrunk(document.getElementById('screen'));
   document.getElementById('screen').focus();
 } catch (e) { status.textContent = String(e.message || e); }
 </script>

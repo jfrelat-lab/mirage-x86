@@ -23,6 +23,7 @@ import { bootSector, bootCD, bootKernel, attachImage, typeKeys, atPrompt, entryL
 import { installAudio } from './audio.js';
 import { AudioOut } from './audio-out.js';
 import { installFullscreen } from './fullscreen.js';
+import { smoothWhenShrunk } from './smoothing.js';
 import { canRecord, startRecording, saveRecording } from './recorder.js';
 import { startLinux, oasisHost } from './linuxrun.js';
 import { installPreview, previewUrl } from './preview.js';
@@ -31,6 +32,7 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('screen'), over = $('over'), status = $('status'), hint = $('hint');
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const params = new URLSearchParams(location.search);
+smoothWhenShrunk(canvas);
 if (RENAMED[params.get('run')]) params.set('run', RENAMED[params.get('run')]);   // an image renamed: an old link still starts it
 // ...in its new world, when it moved to another (linux/heretic:prism is dos/heretic:prism: MIRAGE's DOS runs it)
 if (/^(\w+)\//.test(params.get('run') || '') && params.get('m') && params.get('m') !== params.get('run').split('/')[0] && ['dos', 'linux', 'win32'].includes(params.get('run').split('/')[0])) params.set('m', params.get('run').split('/')[0]);

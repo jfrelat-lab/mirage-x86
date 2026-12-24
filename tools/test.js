@@ -4704,6 +4704,26 @@ await (async () => { let got;
     got = n + ' | ' + new TextDecoder().decode(lx.readFile('/etc/passwd')).trim().split('\n').join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: the user\'s name, first in /etc/passwd on uid 0', got, 'maxpower | maxpower:x:0:0:maxpower:/root:/bin/sh | root:x:0:0:root:/root:/bin/sh | daemon:x:1:1::/:'); })();
+// ...and its home, /root, is there in a tree made of packages alone, none of which has it: Wesnoth could not make its
+// settings' directory, nor its saves.
+await (async () => { let got;
+  try { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.setUser('player');
+    lx.load(Uint8Array.from((                                               // nasm -f bin tools/linux/mkhome.asm
+      '7f454c4601010100000000000000000002000300010000006080040834000000000000000000000034002000010000000000000001000000' +
+      '0000000000800408008004087c0000007c00000007000000001000002f726f6f742f2e67616d6500b827000000bb54800408b9ed010000cd' +
+      '8089c3f7dbb801000000cd80').match(/../g), (h) => parseInt(h, 16)), ['/w/MKHOME']);
+    for (let i = 0; i < 50 && !lx.done; i++) mc.runSlice(20000);
+    got = lx.status;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: the user\'s home, /root, is there for a program to make a directory in', got, 0); })();
+// src/smoothing.js: a screen shown with fewer pixels than it was drawn with is smoothed (Wesnoth's 1024x768 text lost its
+// stems in an 850-pixel stage); enlarged, one to one, or on a display of two pixels a CSS pixel, it keeps hard ones.
+await (async () => { let got;
+  try { const { shrunk } = await import('../src/smoothing.js');
+    got = [shrunk(1024, 768, 900, 637), shrunk(1024, 768, 900, 637, 2), shrunk(640, 480, 900, 637), shrunk(1024, 768, 1024, 768), shrunk(1024, 768, 0, 0)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('page: a machine\'s screen is smoothed only when it is shown smaller than drawn', got, 'true false false false false'); })();
 // tools/linux/tick.asm: a select of 35 us sleeps as the kernel's clock allows — some 35 us on a
 // modern one (Docker i386/debian: "tick: 00", MIRAGE's default), 10 to 20 ms on Linux 2.0's ticks
 // (HZ 100, fs/select.c), which an image of 1997 asks for with machine.hz: XBoing paced its frames on

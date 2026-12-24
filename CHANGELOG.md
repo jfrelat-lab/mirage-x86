@@ -6,6 +6,9 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-24
 
 - SuperTux plays in OASIS (`linux/supertux-2005`): Debian's own 2005 game, with its music.
+- The Battle for Wesnoth 1.2 plays in OASIS (`linux/wesnoth-2006`): Debian's own build, with two campaigns and its music.
+- Linux programs find the user's home directory, `/root`, and can keep their files there.
+- A machine's screen shown smaller than it is drawn is smoothed: small text stays legible.
 - Linux games may open a library while they run through SDL 1.2, and stretch pictures with it.
 
 ## 2026-12-23

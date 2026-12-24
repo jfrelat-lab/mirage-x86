@@ -1884,6 +1884,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const had = lx.readFile('/etc/passwd');
     const rest = had ? new TextDecoder().decode(had).split('\n').filter((l) => l && !l.startsWith(n + ':')) : ['root:x:0:0:root:/root:/bin/sh'];
     lx.addFile('/etc/passwd', new TextEncoder().encode([`${n}:x:0:0:${n}:/root:/bin/sh`, ...rest].join('\n') + '\n'));
+    mkdirs('/root');                                           // its home, which a tree made of packages alone has not
     lx.user = n;
     return n;
   };
