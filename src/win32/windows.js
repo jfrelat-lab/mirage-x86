@@ -1131,7 +1131,8 @@ export function windowsPart(shared) {
       title: typeof title === 'string' ? title : '', visible: false, enabled: true, long: new Map(), dialog: true, units, menu, erase: true, z: zNext() });
     // A program whose first window is a dialog (an MFC dialog application, Half-Life's launcher): that
     // dialog is the window the screen shows, as a CreateWindowEx main window would be.
-    if (!st.mainMade && !parent) {
+    // So is one whose owner is no window of the program's: GetForegroundWindow's before it has any (Chaos Theory).
+    if (!st.mainMade && !win(parent)) {
       const w = win(dlg); w.main = true; st.mainMade = true; st.mainClass = '#32770'; st.mainDialog = true;
       st.hwnd = dlg; st.wndProc = dProc; st.style = style >>> 0; st.title = w.title; st.x = w.x; st.y = w.y; st.destroyed = false; st.shown = false; st.active = false;
       st.w = Math.max(1, w.w); st.h = Math.max(1, w.h); wm.dirty = true;

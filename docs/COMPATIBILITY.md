@@ -257,11 +257,11 @@ not what it draws.
 | <img src="compat/win32-hartverdrahtet-2012.png" width="160" alt=""> | Hartverdrahtet (4K, Revision 2012) | OpenGL | 🟢 Renders | framebuffer objects; music from a thread | 2026-11-05 |
 | <img src="compat/win32-absoluteterritory-2017.png" width="160" alt=""> | Absolute Territory (4K, Revision 2017) | OpenGL | 🟢 Renders | 38 ms of fragment shader a frame on an M1 | 2026-11-05 |
 | <img src="compat/win32-cdak-2010.png" width="160" alt=""> | cdak (4K, Chaos Constructions 2010) | Direct3D 9 | 🟢 Renders | 60 frames a second in Chrome: HLSL pixel shaders, render targets ping-ponged, a looped waveOut buffer | 2026-11-05 |
-| <img src="compat/win32-yeswecan-2009.png" width="160" alt=""> | yes we can (4K, Chaos Constructions 2009) | Direct3D 9 | 🟢 Renders | 60 frames a second in Chrome: pixel shaders on one pre-transformed triangle, a float16 render target | 2026-11-05 |
+| <img src="compat/win32-yeswecan-2009.png" width="160" alt=""> | yes we can (4K, Chaos Constructions 2009) | Direct3D 9 | 🟢 Renders | 30 frames a second in Chrome: pixel shaders on one pre-transformed triangle, a float16 render target | 2026-12-24 |
 | <img src="compat/win32-photonrace2-2008.png" width="160" alt=""> | Photon Race 2 (4K, NVScene 2008) | Direct3D 9 | 🟢 Plays | after a few seconds of precalculation, with its MIDI music | 2026-11-05 |
 | <img src="compat/win32-elevated-2009.png" width="160" alt=""> | Elevated (4K, Breakpoint 2009) | Direct3D 9 | 🟢 Renders | the mountains, after about 1½ minutes of precalculation | 2026-11-05 |
-| <img src="compat/win32-ergon-2010.png" width="160" alt=""> | Ergon (4K, Breakpoint 2010) | Direct3D 9 | 🟢 Renders | at 60 frames a second | 2026-11-05 |
-| <img src="compat/win32-atrium-2008.png" width="160" alt=""> | Atrium (4K, Breakpoint 2008) | Direct3D 9 | 🟢 Renders | after a long precalculation | 2026-11-06 |
+| <img src="compat/win32-ergon-2010.png" width="160" alt=""> | Ergon (4K, Breakpoint 2010) | Direct3D 9 | 🟢 Renders | about 48 frames a second in Chrome | 2026-12-24 |
+| <img src="compat/win32-atrium-2008.png" width="160" alt=""> | Atrium (4K, Breakpoint 2008) | Direct3D 9 | 🟢 Renders | about 16 frames a second in Chrome, after a long precalculation | 2026-12-24 |
 | <img src="compat/win32-luxo4k-2007.png" width="160" alt=""> | luxo4k (4K, RGBA & Conspiracy, 2007) | Direct3D 9 | 🟢 Renders | the fixed function: D3DX meshes, Direct3D's lights, "PIXAR" from `D3DXCreateText` in "times", which XP substitutes with Times New Roman | 2026-11-06 |
 | <img src="compat/win32-valleyball-2009.png" width="160" alt=""> | Valleyball (4K, Breakpoint 2009) | OpenGL | 🟢 Renders | one raymarching GLSL shader on two triangles, its music from a thread; ends itself after some 100 s | 2026-11-06 |
 | <img src="compat/win32-candytron-2003.png" width="160" alt=""> | Candytron (64K, farbrausch, 2003) | Direct3D 9 | 🟢 Renders | its dancer and her club, 7 to 60 frames a second in Chrome; about 20 s of precalculation | 2026-12-23 |
@@ -279,7 +279,7 @@ not what it draws.
 | | Rupture (ASD, 2009) | OpenGL, GLSL | 🔴 Fails | wants EXT_framebuffer_object | 2026-12-24 |
 | | Iconoclast (ASD, 2005) | OpenGL, Cg | 🔴 Fails | wants an OpenGL pbuffer | 2026-12-23 |
 | | .fr-041: debris. (farbrausch, 2007) | Direct3D 9 | 🟠 Starts | its first frames headless; a black screen in Chrome after 200 s | 2026-12-23 |
-| | Chaos Theory (64K, Conspiracy, 2006) | | 🟠 Starts | at most 4 frames a second in Chrome | 2026-12-23 |
+| | Chaos Theory (64K, Conspiracy, 2006) | | 🟠 Starts | its first scene, at most 6 frames a second in Chrome; then asks PRISM's `gl.js` for `glInterleavedArrays` | 2026-12-24 |
 | | Darwinism | Direct3D 9 | 🔴 Fails | runs, but PRISM cannot draw its fixed-function effects yet | 2026-11-06 |
 | | Wishful Twisting | Direct3D 9 | 🔴 Fails | stops on a Direct3D call PRISM does not have yet (Reset) | 2026-11-06 |
 | | Stiletto | Direct3D 9 | 🟠 Starts | runs headless; its fixed-function lighting is not drawn yet | 2026-11-02 |

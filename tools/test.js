@@ -8112,6 +8112,13 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a dialog is sized in its own font\'s units, a static control by its bitmap', got, '8 16 40x32 30x17 40x32');
+  // A program's first window, a dialog owned by GetForegroundWindow's -- no window of its own: the screen shows it (Chaos Theory's stayed unseen).
+  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(32);
+    x.write(tpl, Uint8Array.from([0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0, 10, 0, 10, 0, 100, 0, 50, 0, 0, 0, 0, 0, 0, 0]));
+    u('CreateDialogIndirectParamA')(0, tpl, u('GetForegroundWindow')(), 0, 0);
+    got = u('GetForegroundWindow')().toString(16) === apis.windows()[0].hwnd;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a first dialog owned by another program\'s window is the program\'s own', got, true);
   // DrawTextA with DT_WORDBREAK measures (DT_CALCRECT) the lines the words fill: Half-Life's message box
   // drew its 105 characters on one line, out of its 320 pixels.
   try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), hdc = 0x1001;
