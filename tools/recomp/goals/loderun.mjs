@@ -52,6 +52,105 @@ function distance(map, x0, y0, goal, ladder6) {
   }
 }
 
+/** The moves without digging, from (x0, y0): for every cell reached, the first move toward it (a key,
+ *  or null: falling, no key) -- a breadth-first search on the map as it is (the bricks dug open). */
+function routes(map, x0, y0, ladder6) {
+  const at = (x, y) => (x < 0 || x >= W || y < 0 || y >= H ? 2 : map[x * H + y]);
+  const solid = (c) => c === 1 || c === 2;
+  const ladder = (c) => c === 3 || (ladder6 && c === 6);
+  const holds = (x, y) => ladder(at(x, y)) || at(x, y) === 4 || y === H - 1 || solid(at(x, y + 1)) || ladder(at(x, y + 1));
+  const first = new Map([[x0 * H + y0, 'here']]), q = [[x0, y0]];
+  while (q.length) {
+    const [x, y] = q.shift(), f = first.get(x * H + y);
+    const next = [];
+    if (!holds(x, y)) next.push([x, y + 1, null]);
+    else {
+      next.push([x - 1, y, 'left'], [x + 1, y, 'right']);
+      if (ladder(at(x, y)) && !solid(at(x, y - 1))) next.push([x, y - 1, 'up']);
+      if (!solid(at(x, y + 1))) next.push([x, y + 1, 'down']);
+    }
+    for (const [u, v, key] of next) {
+      if (u < 0 || u >= W || v < 0 || v >= H || solid(at(u, v)) || first.has(u * H + v)) continue;
+      first.set(u * H + v, f === 'here' ? key : f);
+      q.push([u, v]);
+    }
+  }
+  return first;
+}
+
+// The game's times, in instructions, read in its memory (DS:C5E1 sampled every 10,000): a dig key to
+// the brick open about 780,000; the hole open about 9,100,000 before it fills again. A cell walked or
+// fallen: about 30,000 (two a 60,000 step).
+const DIG = 800000, OPEN = 9000000, MOVE = 30000;
+
+/** A dig plan on a model of the rules, guards left out: a state is the runner's cell, the time, and
+ *  the holes open with the time each closes; a move is a cell walked, climbed or fallen, or a dig
+ *  left or right (the brick under the cell beside, that cell empty). Cheapest in time first, to the
+ *  first cell `goal` accepts; the actions there ('left', 'right', 'up', 'down', 'f1', 'f2', null for
+ *  a fall), or null when none is found in `budget` states. Several holes open at once make the
+ *  staircase down through bricks a single dig cannot. A* on time, digs only toward a goal. */
+export function plan(map, holes, x0, y0, goal, ladder6, budget = 30000) {
+  const brick = (k) => map[k] === 1;
+  const ladder = (c) => c === 3 || (ladder6 && c === 6);
+  const open0 = new Map(holes.map((k) => [k, OPEN / 2]));   // (a hole seen open: its age unknown, half its time left)
+  const start = { x: x0, y: y0, t: 0, open: open0, path: [] };
+  const key = (s) => `${s.x},${s.y}:${[...s.open.keys()].sort((a, b) => a - b).join('.')}`;
+  // A*: time spent, and a bound on what is left -- the nearest goal cell's distance in cells, walked
+  const goals = [];
+  for (let k = 0; k < W * H; k++) if (goal(k >> 4, k & 15)) goals.push(k);
+  const h = (x, y) => { let d = 99; for (const k of goals) d = Math.min(d, Math.abs((k >> 4) - x) + Math.abs((k & 15) - y)); return d * MOVE; };
+  // (a dig only toward a goal: the brick not below it, at most 6 columns aside -- digs anywhere would
+  // multiply the states past any budget)
+  const near = (u, v) => goals.some((k) => (k & 15) >= v && Math.abs((k >> 4) - u) <= 6);
+  const heap = [], f = (s) => s.t + s.h;
+  const push = (s) => { s.h = h(s.x, s.y); heap.push(s); for (let i = heap.length - 1; i > 0; ) { const j = (i - 1) >> 1; if (f(heap[j]) <= f(heap[i])) break; [heap[i], heap[j]] = [heap[j], heap[i]]; i = j; } };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let i = 0; ; ) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && f(heap[l]) < f(heap[m])) m = l; if (r < heap.length && f(heap[r]) < f(heap[m])) m = r; if (m === i) break; [heap[i], heap[m]] = [heap[m], heap[i]]; i = m; }
+    }
+    return top;
+  };
+  const seen = new Map([[key(start), 0]]);
+  push(start);
+  for (let n = 0; heap.length && n < budget; n++) {
+    const s = pop();
+    if (goal(s.x, s.y)) return s.path;
+    const isOpen = (k, t) => (s.open.get(k) ?? -1) > t;
+    const at = (x, y, t) => {
+      if (x < 0 || x >= W || y < 0 || y >= H) return 2;
+      const k = x * H + y;
+      return brick(k) && isOpen(k, t) ? 0 : map[k];
+    };
+    const solid = (c) => c === 1 || c === 2;
+    const holds = ladder(at(s.x, s.y, s.t)) || at(s.x, s.y, s.t) === 4 || s.y === H - 1 || solid(at(s.x, s.y + 1, s.t)) || ladder(at(s.x, s.y + 1, s.t));
+    const next = [];
+    if (!holds) next.push([s.x, s.y + 1, null, MOVE]);
+    else {
+      next.push([s.x - 1, s.y, 'left', MOVE], [s.x + 1, s.y, 'right', MOVE]);
+      if (ladder(at(s.x, s.y, s.t)) && !solid(at(s.x, s.y - 1, s.t))) next.push([s.x, s.y - 1, 'up', MOVE]);
+      if (!solid(at(s.x, s.y + 1, s.t))) next.push([s.x, s.y + 1, 'down', MOVE]);
+      for (const [dx, k] of [[-1, 'f1'], [1, 'f2']]) {
+        const u = s.x + dx, v = s.y + 1, c = at(u, s.y, s.t);
+        if (u >= 0 && u < W && v < H && near(u, v) && at(u, v, s.t) === 1 && map[u * H + v] === 1 && (c === 0 || c === 7)) next.push([s.x, s.y, k, DIG, u * H + v]);
+      }
+    }
+    for (const [u, v, act, dt, dug] of next) {
+      const t = s.t + dt;
+      if (u < 0 || u >= W || v < 0 || v >= H || solid(at(u, v, t))) continue;
+      const open = new Map([...s.open].filter(([, end]) => end > t));
+      if (dug !== undefined) open.set(dug, t + OPEN);
+      if (open.size > 6) continue;
+      const ns = { x: u, y: v, t, open, path: [...s.path, act] }, kk = key(ns);
+      if ((seen.get(kk) ?? Infinity) <= t) continue;
+      seen.set(kk, t);
+      push(ns);
+    }
+  }
+  return null;
+}
+
 export default {
   name: 'loderun',
   // to level 1, waiting for its first key
@@ -75,7 +174,9 @@ export default {
     if (o.x < W && o.y < H) {
       const map = await read(DS + 0x85a7, W * H), live = await read(DS + 0xc5e1, W * H);
       o.holes = [];   // bricks dug: open (0) in the map with the actors, a brick in the level's
+      o.base = Uint8Array.from(map);   // (the bricks as bricks, the holes in o.holes: the dig plan's)
       for (let k = 0; k < W * H; k++) if (map[k] === 1 && live[k] === 0) { o.holes.push(k); map[k] = 0; }
+      o.map = map;
       o.dist = o.gold ? distance(map, o.x, o.y, (x, y) => map[x * H + y] === 7, false) : (o.y === 0 ? 0 : distance(map, o.x, o.y, (x, y) => y === 0, true));
     }
     return o;
@@ -86,5 +187,41 @@ export default {
    *  all is taken to the top row, the level's way out. */
   progress: (o, o0) => (o.level !== o0.level) * 10000 + Math.max(0, o0.gold - o.gold) * 100 + (o.gold === 0 ? 100 : 0) + (99 - (o.dist ?? 99)),
   lost: (o, o0) => o.men < o0.men,
+  /** MACRO-MOVES (search.mjs): go to a gold, to the top row once the gold is all taken, to a few other
+   *  cells he can reach (seeded); dig left or right where a brick is under the cell beside; follow the
+   *  dig plan (plan()) to the nearest gold or the way out, made again at every step. */
+  macros(o, r) {
+    if (!o.map) return [];
+    const reach = routes(o.map, o.x, o.y, o.gold === 0), out = [];
+    const at = (x, y) => (x < 0 || x >= W || y < 0 || y >= H ? 2 : o.map[x * H + y]);
+    const cells = [...reach.keys()].filter((k) => k !== o.x * H + o.y);
+    for (const k of cells) if (o.map[k] === 7 || (o.gold === 0 && (k & 15) === 0)) out.push({ name: `go${k >> 4},${k & 15}`, x: k >> 4, y: k & 15 });
+    for (let i = 0; i < 6 && cells.length; i++) { const k = cells[Math.floor(r() * cells.length)]; out.push({ name: `go${k >> 4},${k & 15}`, x: k >> 4, y: k & 15 }); }
+    // the next gold (or the way out) by the dig plan: the cells a walk does not reach
+    out.push({ name: 'plan', plan: true, steps: 80 });
+    for (const [dx, key] of [[-1, 'f1'], [1, 'f2']]) {
+      const c = at(o.x + dx, o.y);
+      if (at(o.x + dx, o.y + 1) === 1 && c !== 1 && c !== 2 && c !== 3) out.push({ name: `dig${key}`, dig: key });
+    }
+    return out;
+  },
+  /** A macro's next action: the first move of the way to its cell, planned again each step. */
+  steer(o, mac, k) {
+    if (mac.dig) return k === 0 ? { key: mac.dig, step: 450000 } : null;
+    if (mac.plan) {
+      if (!o.base) return null;
+      const ladder6 = o.gold === 0, goal = ladder6 ? (x, y) => y === 0 : (x, y) => o.base[x * H + y] === 7;
+      const p = plan(o.base, o.holes ?? [], o.x, o.y, goal, ladder6);
+      if (!p || !p.length) return p ? null : false;
+      const a = p[0];
+      // (a cell's walk at a time, the key pressed thrice in it: one read between two polls is lost)
+      return a === null ? { step: MOVE } : a === 'f1' || a === 'f2' ? { key: a, step: DIG } : { key: a, step: MOVE, repeat: 3 };
+    }
+    if (!o.map || (o.x === mac.x && o.y === mac.y)) return null;
+    const f = routes(o.map, o.x, o.y, o.gold === 0).get(mac.x * H + mac.y);
+    if (f === undefined) return false;
+    return f === null ? {} : { key: f };   // (falling: no key, a step)
+  },
+  macroSteps: 30,
   won: (o, o0) => o.level !== o0.level && o.men >= o0.men,
 };

@@ -94,6 +94,8 @@ export const GAMES = {
     data: { 'DRV.BIN': Uint8Array.from([0xb8, 0x34, 0x12, 0x26, 0x01, 0x45, 0x14, 0xcb]) } },
   // minihook.asm, committed: its timer hooked after the snapshot, from the segment it moved its code to.
   minihook: { src: 'minihook.asm', dir: 'MINIHOOK', prog: 'MINIHOOK.COM', video: 'vga', limit: 6e6 },
+  // minilate.asm, committed: its timer hooked late, waited on and let go before the end (Digger's tune).
+  minilate: { src: 'minilate.asm', dir: 'MINILATE', prog: 'MINILATE.COM', video: 'vga', limit: 6e6, frameAt: 0x113 },
   // EGA games (mode 0Dh), local, not yet all translated (prepareGame refuses with the reason).
   keen1: { dir: 'KEEN1', prog: 'KEEN1.EXE', video: 'vga', limit: 300e6 },
   duke1: { dir: 'DUKE1', prog: 'DN1.EXE', video: 'vga', limit: 100e6 },
@@ -136,7 +138,7 @@ export async function prepareGame(name, { limit, keys = null, keysName = '' } = 
   // `hooked`, vec8, vec9) has its handlers translated and its ticks and keys delivered from that count on
   // (x86c.mjs irq, oracle.mjs delivery) -- at the C's delivery points, which the translation finds from
   // the profile, and the profile depends on them: profiled again with the points until they settle.
-  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys, v: 'irq3' });
+  const pf = join(OUT, `${name}${keysName ? `+${basename(keysName, '.json')}` : ''}.profile.json`), tag = JSON.stringify({ limit, keys, v: 'irq4' });
   const cached = existsSync(pf) && !g.src ? JSON.parse(readFileSync(pf, 'utf8')) : null;
   let profile, irq;
   const save = () => { if (!g.src) writeFileSync(pf, JSON.stringify({ tag, profile, irq })); };

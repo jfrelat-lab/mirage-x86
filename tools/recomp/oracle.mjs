@@ -233,6 +233,10 @@ async function profileMain(path, limit) {
   // A BIOS routine a handler chains to (F000, an HLE stub) is not the program's code: not `outside`.
   const vecIn = (v) => own(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8));
   const hooked = { 8: null, 9: null, 28: null };
+  // The timer's handler of its own it last pointed INT 8 at: one hooked during play and let go before
+  // the profile's end (a tune's, at a level's end) is still the program's, its ticks still to model.
+  const vecKey = (v) => key(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8), u8[v * 4] | (u8[v * 4 + 1] << 8));
+  let last8 = null;
   const ips = new Set(), ind = new Map(), ints = {}, files = [], modes = new Set();
   // CODE IT WROTE: the instructions it ran whose first byte is not what it was at the entry -- an
   // unpacker's (EXEPACK, LZEXE, PKLITE, a packed intro's) or a loader's work. From the 32nd on
@@ -245,6 +249,7 @@ async function profileMain(path, limit) {
   while (!m.fault() && !m.dos.programDone && cpu.cycles < limit) {
     if (m.poll) m.poll();
     for (const v of [8, 9, 0x1c]) if (hooked[v] === null && vecIn(v)) hooked[v] = cpu.cycles;
+    if (hooked[8] !== null && (cpu.flags & 0x200) && vecIn(8)) last8 = vecKey(8);   // (IF set: not a vector half written)
     let via = -1;
     if (!own(cpu.seg[1])) { if (cpu.seg[1] !== 0xf000) outside++; }
     else {
@@ -275,8 +280,8 @@ async function profileMain(path, limit) {
     if (via >= 0 && (own(cpu.seg[1]) || cpu.seg[1] === 0xf000)) { if (!ind.has(via)) ind.set(via, new Set()); ind.get(via).add(key(cpu.seg[1], cpu.eip & 0xffff)); }
   }
   beams.add(JSON.stringify(beamOf(mc)));
-  const vec = (v) => (vecIn(v) ? key(u8[v * 4 + 2] | (u8[v * 4 + 3] << 8), u8[v * 4] | (u8[v * 4 + 1] << 8)) : null);
-  return { cs, limit, cycles: cpu.cycles, wrote, planar: planarSeen, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8), vec9: vec(9), vec1c: vec(0x1c),
+  const vec = (v) => (vecIn(v) ? vecKey(v) : null);
+  return { cs, limit, cycles: cpu.cycles, wrote, planar: planarSeen, done: !!m.dos.programDone, fault: m.fault() ? String(m.fault().message) : null, outside, hooked, vec8: vec(8) ?? last8, vec9: vec(9), vec1c: vec(0x1c),
     ips: [...ips].sort((x, y) => x - y), ...(wrote !== null ? { ipsAfter: [...ipsAfter].sort((x, y) => x - y), firstRun } : {}), ind: Object.fromEntries([...ind].map(([k, v]) => [k, [...v].sort((x, y) => x - y)])), ints, files, modes: [...modes].sort((x, y) => x - y),
     beams: [...beams].map((b) => JSON.parse(b)) };
 }

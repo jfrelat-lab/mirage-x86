@@ -183,31 +183,62 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
     for (let i = 0; i < cells.length; i++) { x -= wts[i]; if (x <= 0) { c = cells[i]; break; } }
     c.chosen++;
     const id = await take(c);
-    let st = { ic: c.ic }, script = c.script, last = c.last;
-    for (let n = 1 + Math.floor(r() * 8); n > 0; n--) {
-      const a = last !== null && r() < 0.5 ? last : Math.floor(r() * goal.actions.length);
-      const act = goal.actions[a];
+    let st = { ic: c.ic }, script = c.script, last = c.last, o = goal.macros ? await goal.observe(read(id)) : null;
+    // One action of the goal's -- its keys appended at the state's count, run its step, the state
+    // observed and filed: 'lost', 'won', 'end' or the observation.
+    const one = async (act, a) => {
       // (an action may have a step and a repeat of its own: a dig lasts longer than a walk)
       const step = act?.step ?? goal.step, repeat = act?.repeat ?? goal.repeat ?? 1;
       let until = st.ic + step;
       if (act?.key || act?.scan) {   // pressed `repeat` times over the step: a game may read its keys only at some of its polls
         const prev = script.at(-1), at = Math.max(Math.floor(st.ic) + 1, prev ? prev.at + prev.hold + 1 : 0);
         const es = [];
-        for (let k = 0; k < repeat; k++) es.push(entry(act, at + Math.floor((k * Math.min(step, goal.step)) / repeat), goal.hold));
+        for (let k = 0; k < repeat; k++) es.push(entry(act, at + Math.floor((k * Math.min(step, goal.step)) / repeat), act?.hold ?? goal.hold));
         m.keys(id, es.flatMap(expand)); script = [...script, ...es]; until = Math.max(until, at + step);
       }
-      last = a;
       st = await m.until(id, until);
-      if (st.end) { log({ round, end: st, said: m.said(), script }); break; }
-      const o = await goal.observe(read(id));
-      if (process.env.RC_SDEBUG) log({ round, a, ic: st.ic, o });
-      if (goal.lost(o, o0)) break;
-      if (goal.won(o, o0) && await confirmed(id, st)) {
-        if (!won || st.ic < won.ic) { won = { script, o, ic: st.ic, round }; log({ round, won: st.ic }); }
+      if (st.end) { log({ round, end: st, said: m.said(), script }); return 'end'; }
+      const ob = await goal.observe(read(id));
+      if (process.env.RC_SDEBUG) log({ round, a, ic: st.ic, o: ob });
+      if (goal.lost(ob, o0)) return 'lost';
+      if (goal.won(ob, o0) && await confirmed(id, st)) {
+        if (!won || st.ic < won.ic) { won = { script, o: ob, ic: st.ic, round }; log({ round, won: st.ic }); }
         stop = Math.min(stop, won.round + faster + 1);
-        break;
+        return 'won';
       }
-      await file(id, st, o, script, last);
+      await file(id, st, ob, script, a);
+      return ob;
+    };
+    if (goal.macros) {
+      // MACRO-MOVES (goal.macros): what the observer offers from a state -- "go to that cell", "dig
+      // there" -- each steered a step at a time (goal.steer: the next action, null once done, false
+      // when it cannot go on), the plan made again on the state each step finds. Every step is keys at
+      // instruction counts, as an action's: the play stays a script MIRAGE replays.
+      for (let n = 1 + Math.floor(r() * 4); n > 0; n--) {
+        const offer = goal.macros(o, r);
+        // (a third of the time one of the plain actions instead: what the macros cannot say)
+        if (!offer.length || (goal.actions && r() < 1 / 3)) {
+          const a = Math.floor(r() * goal.actions.length);
+          const res = await one(goal.actions[a], a);
+          if (typeof res === 'string') break;
+          o = res;
+          continue;
+        }
+        const mac = offer[Math.floor(r() * offer.length)];
+        let res = o;
+        for (let k = 0; k < (mac.steps ?? goal.macroSteps ?? 40); k++) {
+          const act = goal.steer(o, mac, k);
+          if (act === null || act === false) break;
+          res = await one(act, mac.name);
+          if (typeof res === 'string') break;
+          o = res;
+        }
+        if (typeof res === 'string') break;
+      }
+    } else for (let n = 1 + Math.floor(r() * 8); n > 0; n--) {
+      const a = last !== null && r() < 0.5 ? last : Math.floor(r() * goal.actions.length);
+      last = a;
+      if (typeof await one(goal.actions[a], a) === 'string') break;
     }
     m.kill(id);
     if (round % 500 === 0) onBest(bestOf());
