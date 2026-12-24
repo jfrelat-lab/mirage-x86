@@ -8294,9 +8294,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const made = k('CreateDirectoryA')(str('C:\\out'), 0), attr = k('GetFileAttributesA')(str('C:\\\\out')) >>> 0;
     const again = k('CreateDirectoryA')(str('out'), 0), err = k('GetLastError')(), mk = fn('msvcrt.dll', '_mkdir')(str('out'));
     const h = k('FindFirstFileA')(str('C:\\*'), fd), name = h !== -1 ? x.str(fd + 44) : '';
-    got = [made, attr.toString(16), again, err, mk, name].join(' ');
+    const cd = ['out', 'nowhere'].map((d) => fn('msvcrt.dll', '_chdir')(str(d)));
+    got = [made, attr.toString(16), again, err, mk, name, ...cd].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a directory made is there, once; FindFirstFile finds it', got, '1 10 0 183 -1 out');
+  eq('win32: a directory made is there, once; FindFirstFile finds it, _chdir enters it', got, '1 10 0 183 -1 out 0 -1');
   // GNU sed -i (UnxUtils' 4.0.7): _open(O_RDWR|O_CREAT|O_EXCL) a temporary file, _fdopen its descriptor, write,
   // rename it over the input. _fdopen took only handles, and sed said "couldn't write 3 items".
   try { const { fn, x, str } = await w32(), c = (n) => fn('msvcrt.dll', n);

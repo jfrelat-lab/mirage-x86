@@ -673,7 +673,8 @@ export function ucrtApis({ st, send }) {
     _putenv: ['p', () => 0, cd],
   };
   const fs = {
-    _mkdir: ['p', (x, p) => { if (st.makeDir(x.str(p))) return 0; x.w32(errnoP(x), 17); return -1; }, cd],   // EEXIST _chdir: ['p', (x, p) => (st.diskDir(x.str(p)) ? 0 : -1), cd],
+    _mkdir: ['p', (x, p) => { if (st.makeDir(x.str(p))) return 0; x.w32(errnoP(x), 17); return -1; }, cd],   // EEXIST
+    _chdir: ['p', (x, p) => (st.diskDir(x.str(p)) ? 0 : -1), cd],
     _unlink: ['p', (x, p) => stdio.remove[1](x, p), cd],
     _access: ['pi', (x, p) => (st.diskFile(x.str(p)) || st.diskDir(x.str(p)) ? 0 : -1), cd],
     _waccess: ['pi', (x, p) => (st.diskFile(wstr(x, p)) || st.diskDir(wstr(x, p)) ? 0 : -1), cd],
