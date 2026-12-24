@@ -547,10 +547,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     CLSIDFromString: ['pp', () => 0x800401f3],                      // CO_E_CLASSSTRING
     CoGetMalloc: ['up', (x, ctx, pp) => { if (pp) x.w32(pp, 0); return 0x80004001; }],   // E_NOTIMPL: no IMalloc here (CoTaskMemAlloc is)
   };
-  const oleaut32 = { SysFreeString: ['p', () => 0, { ordinal: 6 }],
-    // Pictures (JPEG, GIF, BMP) from a stream: none is read here (CTL_E_INVALIDPICTURE).
-    OleLoadPictureEx: ['puipuuup', (x, s, n, run, iid, w, h, f, pp) => { if (pp) x.w32(pp, 0); return 0x800a01e1; }, { ordinal: 401 }],
-    OleLoadPicture: ['puipp', (x, s, n, run, iid, pp) => { if (pp) x.w32(pp, 0); return 0x800a01e1; }, { ordinal: 418 }] };
+  const oleaut32 = { SysFreeString: ['p', () => 0, { ordinal: 6 }] };
   // ws2_32: Winsock 2 by the ordinals Winsock 1.1 gives the same functions (accept 1 ... WSAStartup 115)
   // -- wsock32's, a machine on a network with nobody else on it.
   /*

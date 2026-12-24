@@ -7809,6 +7809,19 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [again === at, up === 0x44, back, stays].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: an unlocked texture out of the program\'s memory, its texels back at the next lock', got, 'true true 11223344 true');
+  // OleLoadPicture on a JPEG in a stream (16x16, red over blue), as Debris reads its own: its size in HIMETRIC, its pixels
+  // through SelectPicture and by Render; a file that is no picture refused.
+  try { const { fn, x } = await w32(), ole = (n) => fn('ole32.dll', n), pic = (n) => fn('oleaut32.dll', n), g = (n) => fn('gdi32.dll', n), out = x.win.heapAlloc(16), iid = x.win.heapAlloc(16);
+    const jpg = Uint8Array.from(atob('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAQABADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABUBAQEAAAAAAAAAAAAAAAAAAAcI/8QAGBEAAgMAAAAAAAAAAAAAAAAAABhlo+P/2gAMAwEAAhEDEQA/AM6CBBwWWYo2KNYaKuyP/9k='), (c) => c.charCodeAt(0));
+    const load = (b) => { const q = x.win.heapAlloc(b.length); x.write(q, b); ole('CreateStreamOnHGlobal')(0, 1, out); const s = x.r32(out); ole('IStream::Write')(s, q, b.length, 0); ole('IStream::Seek')(s, 0, 0, 0, 0);
+      const r = fn('olepro32.dll', 'OleLoadPicture')(s, b.length, 1, iid, out); ole('IStream::Release')(s); return [r >>> 0, x.r32(out)]; };
+    const [r, p] = load(jpg); pic('IPicture::get_Width')(p, out); pic('IPicture::get_Height')(p, out + 4); const size = [x.r32(out), x.r32(out + 4)];
+    const dc = g('CreateCompatibleDC')(0), at = (d, X, Y) => (g('GetPixel')(d, X, Y) & 0xf0f0f0).toString(16);
+    pic('IPicture::SelectPicture')(p, dc, out, out + 4); const px = [at(dc, 3, 2), at(dc, 3, 13)];
+    const to = g('CreateCompatibleDC')(0); g('SelectObject')(to, g('CreateCompatibleBitmap')(0, 8, 8)); pic('IPicture::Render')(p, to, 0, 0, 8, 8, 0, size[1], size[0], -size[1], 0);
+    got = [r, ...size, ...px, at(to, 1, 1), at(to, 1, 6), pic('IPicture::Release')(p), load(new Uint8Array(40))[0].toString(16)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: OleLoadPicture decodes a JPEG, selected into a DC and rendered', got, '0 423 423 f0 f00000 f0 f00000 0 800a01e1');
   // A Windows image's desktop: at least its own `machine.desktop`, side by side with the page's list (Bunker Era's
   // 1280x720 window overflowed 1024x768), and on a card that holds it (1920x1080 asked 8 MiB of 4: a black screen).
   try { const { desktopFor, cardFor } = await import('../src/linux.js');

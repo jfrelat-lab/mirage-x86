@@ -17,6 +17,7 @@ import { d3d9Apis } from './d3d9.js';
 import { ddrawApis } from './ddraw.js';
 import { dinputApis } from './dinput.js';
 import { streamApis } from './stream.js';
+import { pictureApis } from './picture.js';
 import { dmusicApis } from './dmusic.js';
 import { dsoundApis } from './dsound.js';
 import { glideApis } from './glide.js';
@@ -335,7 +336,7 @@ export function assemblePart(shared) {
     x.win.spawn(f.bytes.subarray(0, f.size), full, line, ret);
     return ret;
   };
-  const vfw = vfwApis(st);
+  const vfw = vfwApis(st), streams = streamApis(kernel32), pictures = pictureApis(st, gdi32, streams.bytes);
   const tables = [
     { dll: 'msimg32.dll', fns: msimg32 }, { dll: 'mpr.dll', fns: mpr }, { dll: 'iphlpapi.dll', fns: iphlpapi },
     // msvcrt.dll: its own functions, and the Universal CRT's (src/win32/ucrt.js) for the rest, as crtdll.dll's
@@ -422,12 +423,12 @@ export function assemblePart(shared) {
     // or written to it, as on a machine where the program never ran.
     { dll: 'advapi32.dll', fns: { ...modern.advapi32, ...classic.advapi32 } },
     { dll: 'version.dll', fns: classic.version },
-    { dll: 'ole32.dll', fns: { ...modern.ole32, ...classic.ole32, ...streamApis(kernel32) } },   // a registry in memory (src/win32/classic.js)
+    { dll: 'ole32.dll', fns: { ...modern.ole32, ...classic.ole32, ...streams } },   // a registry in memory (src/win32/classic.js)
     // What SDL 2 and a program of the 2010s reach for beyond them (src/win32/modern.js); Winsock 2 is
     // Winsock 1.1's functions by the same ordinals.
     { dll: 'shell32.dll', fns: { ...modern.shell32, ...classic.shell32 } }, { dll: 'imm32.dll', fns: { ...modern.imm32, ...classic.imm32 } },
     { dll: 'shlwapi.dll', fns: classic.shlwapi }, { dll: 'setupapi.dll', fns: modern.setupapi },
-    { dll: 'oleaut32.dll', fns: modern.oleaut32 }, { dll: 'olepro32.dll', fns: { OleLoadPicture: [...modern.oleaut32.OleLoadPicture.slice(0, 2), { ordinal: 251 }] } },
+    { dll: 'oleaut32.dll', fns: { ...modern.oleaut32, ...pictures } }, { dll: 'olepro32.dll', fns: { OleLoadPicture: [...pictures.OleLoadPicture.slice(0, 2), { ordinal: 251 }] } },
     { dll: 'ws2_32.dll', fns: wsock32 },
     { dll: 'wldap32.dll', fns: { ldap_initA: ['pi', () => 0, { cdecl: true }] } },   // libcurl links with it: no directory server here
     // The Universal C Runtime and vcruntime140 of Visual C++ 2015 and later (src/win32/ucrt.js).

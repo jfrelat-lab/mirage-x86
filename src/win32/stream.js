@@ -64,6 +64,12 @@ export function streamApis(global) {
     }],
     GetHGlobalFromStream: ['pp', (x, self, ph) => { const s = o(self); if (!s) return 0x80070057; x.w32(ph, s.mem.h); return S_OK; }],
   };
+  // An IStream's bytes from where it is, `n` of them (0: the rest), for oleaut32's pictures; null for one of the program's own.
+  Object.defineProperty(fns, 'bytes', { value: (x, self, n) => {
+    const s = o(self); if (!s) return null;
+    const left = Math.max(0, s.mem.size - s.pos), k = n > 0 ? Math.min(n, left) : left, b = Uint8Array.from(x.bytes(s.mem.h + s.pos, k));
+    s.pos += k; return b;
+  } });
   let ord = 4000;
   for (const [n, sig] of METHODS) fns[`IStream::${n}`] = ['p' + sig, IMPL[n], { ordinal: ord++ }];
   return fns;
