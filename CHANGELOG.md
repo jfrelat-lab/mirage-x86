@@ -23,6 +23,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - 32-bit Linux and Windows programs start much faster and run faster, most of all small commands and compilers.
 - 64-bit Linux scripts that start many short programs run about a quarter faster.
 - 32-bit programs that compute with SSE floating point run several times faster: NumPy's loops, three to five times.
+- 32-bit programs that shift by a variable count, or shift 64-bit numbers, run faster: decompressors, random numbers.
 - htop, from Debian's package, joins the Linux images: MIRAGE's own processes, live. /proc now describes each process, and the text console knows the function keys and what full-screen programs ask of it.
 - Linux programs: Ctrl-C or a signal reaches a program busy computing, a command started in the background runs after the shell has carried on, and running out of memory is an error the program sees instead of the machine's end.
 - Craft, Michael Fogleman's Minecraft-like, runs from its author's own Windows build.

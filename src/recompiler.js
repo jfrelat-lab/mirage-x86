@@ -75,6 +75,8 @@ const NOSELFLOOP = typeof process !== 'undefined' && !!(process.env && process.e
 // MIRAGE_NOREGLOCALS=1: the guest's registers read and written in cpu.reg at every instruction, as before
 // localRegs (below) kept them in a block's own variables.
 const NOREGLOCALS = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOREGLOCALS);
+// MIRAGE_NOCLSHIFT=1: shifts and rotates by CL, SHLD and SHRD a call each, as before they were written out.
+const NOCLSHIFT = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOCLSHIFT);
 // MIRAGE_NOSSEINLINE=1: every SSE operation a call into src/sse.js, as before sseInline.
 const NOSSEINLINE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSSEINLINE);
 // The helpers a block calls that neither read nor write the general registers (checked one by one in
@@ -1295,10 +1297,11 @@ export class Recompiler {
     // Default use=0 (transparent): only flag READERS set `cur.use` (enumerated below);
     // a forgotten reader is the one unsafe case, so the golden A/B gate covers it.
     const instrs = [];
-    const newInstr = () => ({ flagIdx: -1, def: 0, use: 0, scan: 0, store: false, branch: false, src: undefined });
+    const newInstr = () => ({ flagIdx: -1, def: 0, may: 0, use: 0, scan: 0, store: false, branch: false, src: undefined });
     let cur = newInstr();
     const starts = new Map(), loops = [];   // inner loops: each instruction's [out index, count before it]
-    const PFLAG = (stmt, def) => { cur.flagIdx = out.length; cur.def |= def; out.push(stmt); };
+    // `may`: flags it writes or leaves (a shift by CL, whose count may be 0): a statement strippable when they are dead, that hides none before it.
+    const PFLAG = (stmt, def, may = 0) => { cur.flagIdx = out.length; cur.def |= def; cur.may |= may; out.push(stmt); };
 
     /*
      * FLAGS ACROSS BLOCKS. In a program of the high-level worlds no interrupt can see the flags between two blocks: a
@@ -1339,7 +1342,7 @@ export class Recompiler {
       const text = out.slice(srcMark).join('');
       cur.store = cur.store || STORES.test(text);
       if (cur.src !== undefined) { fsrc = cur.src; fsrc.at = srcMark; }
-      else if (fsrc !== null && !cur.branch) { if (cur.def !== 0 || KILLS.test(text)) fsrc = null; else if (LEAVES.test(text)) fsrc.clean = false; }
+      else if (fsrc !== null && !cur.branch) { if ((cur.def | cur.may) !== 0 || KILLS.test(text)) fsrc = null; else if (LEAVES.test(text)) fsrc.clean = false; }
     };
 
     // EIP is a full 32-bit offset in a 32-bit code segment; only a 16-bit one wraps at 0xFFFF. `d` is
@@ -2433,7 +2436,7 @@ export class Recompiler {
         const n = instrs[i];
         if (n.store) live |= scan;
         scan = (scan & ~n.def) | n.scan;
-        if (n.flagIdx >= 0 && (n.def & live) === 0 && rec.poison !== 2) out[n.flagIdx] = rec.poison === 0 ? '' : rec.poison > 0 ? `cpu.flags|=${flagBits(n.def)};` : `cpu.flags&=${~flagBits(n.def)};`;
+        if (n.flagIdx >= 0 && ((n.def | n.may) & live) === 0 && rec.poison !== 2) out[n.flagIdx] = rec.poison === 0 ? '' : rec.poison > 0 ? `cpu.flags|=${flagBits(n.def | n.may)};` : `cpu.flags&=${~flagBits(n.def | n.may)};`;
         live = (live & ~n.def) | n.use;
       }
     }
@@ -2771,7 +2774,30 @@ export class Recompiler {
         return;
       }
       const ops = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'shl', 'sar'];
+      // By CL: the value here, the flags by the helper, which gives them nothing for a count of 0. Most are dead (a hash, a bit
+      // reader), and then the helper is not called.
+      if (litC < 0 && SHIFT_MASK === 31 && !NOCLSHIFT && (isShift || (rot < 2 && size === 32))) {
+        const v = NT(), c = NT(), sv = size === 32 ? v : `(${v}<<${32 - size}>>${32 - size})`;
+        P(`var ${v}=(${rmR(o, size)})${M(size)},${c}=(${cnt})&31;`);
+        const e = rot === 5 ? `${v}>>>${c}` : rot === 7 ? `${sv}>>${c}` : rot === 0 ? `(${v}<<${c})|(${v}>>>(32-${c}))` : rot === 1 ? `(${v}>>>${c})|(${v}<<(32-${c}))` : `${v}<<${c}`;
+        P(rmW(o, size, `(${e})${M(size)}`));
+        PFLAG(`if(${c}!==0)cpu.${ops[rot]}(${v},${c},${size});`, 0, rot < 2 ? lC | lO : lC | lP | lZ | lS | lO);
+        return;
+      }
       P(rmW(o, size, `cpu.${ops[rot]}(${rmR(o, size)},${cnt},${size})`));
+    }
+
+    /** SHLD and SHRD: `lit` the count when it is an immediate, else CL. The 16-bit ones, whose count may pass the width, by the helper. */
+    function doubleShift(o, left, lit, sz) {
+      const name = left ? 'shld' : 'shrd', n = lit < 0 ? '(r[1]&0xff)' : lit & 31;
+      if (sz !== 32 || NOCLSHIFT) { P(rmW(o, sz, `cpu.${name}(${rmR(o, sz)},${rR(o.reg, sz)},${n},${sz})`)); return; }
+      if (n === 0) { P(rmW(o, 32, rmR(o, 32))); return; }   // still read and written, and may fault
+      const v = NT(), s = NT(), c = lit < 0 ? NT() : n;
+      P(`var ${v}=${rmR(o, 32)},${s}=${rR(o.reg, 32)}${lit < 0 ? `,${c}=${n}&31` : ''};`);
+      const e = left ? `(${v}<<${c})|(${s}>>>(32-${c}))` : `(${v}>>>${c})|(${s}<<(32-${c}))`;
+      P(rmW(o, 32, lit < 0 ? `(${c}===0?${v}:(${e})>>>0)` : `(${e})>>>0`));
+      const all = lC | lP | lZ | lS | lO;
+      if (lit < 0) PFLAG(`if(${c}!==0)cpu.${name}(${v},${s},${c},32);`, 0, all); else PFLAG(`cpu.${name}(${v},${s},${c},32);`, all);
     }
 
     /*
@@ -3381,10 +3407,10 @@ export class Recompiler {
         }
         case 0xbc: { const o = modrm(); const s = NT(); P(`var ${s}=${rmR(o, sz)}${M(sz)};`); P(`if(${s}===0){cpu.flags|=${ZF};}else{cpu.flags&=~${ZF};${rW(o.reg, sz, `(31-Math.clz32(${s}&-${s}))`)}}`); return; } // BSF
         case 0xbd: { const o = modrm(); const s = NT(); P(`var ${s}=${rmR(o, sz)}${M(sz)};`); P(`if(${s}===0){cpu.flags|=${ZF};}else{cpu.flags&=~${ZF};${rW(o.reg, sz, `(31-Math.clz32(${s}))`)}}`); return; } // BSR
-        case 0xa4: { const o = modrm(); const c = f8(); P(rmW(o, sz, `cpu.shld(${rmR(o, sz)},${rR(o.reg, sz)},${c & 31},${sz})`)); return; } // SHLD imm
-        case 0xa5: { const o = modrm(); P(rmW(o, sz, `cpu.shld(${rmR(o, sz)},${rR(o.reg, sz)},(r[1]&0xff),${sz})`)); return; }              // SHLD CL
-        case 0xac: { const o = modrm(); const c = f8(); P(rmW(o, sz, `cpu.shrd(${rmR(o, sz)},${rR(o.reg, sz)},${c & 31},${sz})`)); return; } // SHRD imm
-        case 0xad: { const o = modrm(); P(rmW(o, sz, `cpu.shrd(${rmR(o, sz)},${rR(o.reg, sz)},(r[1]&0xff),${sz})`)); return; }              // SHRD CL
+        case 0xa4: { const o = modrm(); doubleShift(o, true, f8(), sz); return; }              // SHLD imm
+        case 0xa5: doubleShift(modrm(), true, -1, sz); return;                                 // SHLD CL
+        case 0xac: { const o = modrm(); doubleShift(o, false, f8(), sz); return; }             // SHRD imm
+        case 0xad: doubleShift(modrm(), false, -1, sz); return;                                // SHRD CL
         case 0xaf: { const o = modrm(); imulX(o.reg, rR(o.reg, sz), rmR(o, sz), sz); return; } // IMUL Gv,Ev
         case 0xb0: case 0xb1: { const o = modrm(); const size = op2 === 0xb0 ? 8 : sz; const d = NT(), a = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${a}=${rR(0, size)};var ${rr}=(${a}-${d})${M(size)};cpu.setSub(${a},${d},${rr},${size});if(${a}===${d}){${rmW(o, size, rR(o.reg, size))}}else{${rW(0, size, d)}}`); return; } // CMPXCHG
         case 0xb6: { const o = modrm(); P(rW(o.reg, sz, `(${rmR(o, 8)}&0xff)`)); return; } // MOVZX r,Eb

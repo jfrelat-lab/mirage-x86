@@ -117,7 +117,8 @@ export function fuzzPrograms(programs, seed = 0x2545f491) {
       () => [0x80, 0xc0 | alu() << 3 | byteReg(), n(256)], () => [0x85, modrr()], () => [0x84, 0xc0 | n(64)], () => [0x40 | n(2) << 3 | reg()], () => [0xf7, 0xd8 | reg()],
       () => [0x3b, reg() << 3 | 5, ...d32(addr())], () => [0x39, reg() << 3 | 5, ...d32(addr())], () => [0x83, 0x05 | alu() << 3, ...d32(addr()), n(256)],
       () => [0x0f, 0x90 | n(16), 0xc0 | byteReg()], () => [0x0f, 0x90 | n(16), 0x05, ...d32(addr())], () => [0x0f, 0x40 | n(16), modrr()], () => [0x0f, 0x40 | n(16), reg() << 3 | 5, ...d32(addr())],
-      () => [0xc1, 0xc0 | pick([0, 1, 4, 5, 7]) << 3 | reg(), n(33)], () => [0xd3, 0xc0 | pick([0, 1, 2, 3, 4, 5, 7]) << 3 | reg()], () => [0x89, modrr()], () => [0x89, reg() << 3 | 5, ...d32(addr())], () => [0x8b, reg() << 3 | 5, ...d32(addr())],
+      () => [0xc1, 0xc0 | pick([0, 1, 4, 5, 7]) << 3 | reg(), n(33)], () => [0xd3, 0xc0 | pick([0, 1, 2, 3, 4, 5, 7]) << 3 | reg()], () => [pick([0xd2, 0xd3]), 0xc0 | pick([0, 1, 4, 5, 7]) << 3 | reg()], () => [pick([0xd2, 0xd3]), 0x05 | pick([0, 1, 4, 5, 7]) << 3, ...d32(addr())],
+      () => [0x0f, pick([0xa5, 0xad]), modrr()], () => [0x0f, pick([0xa4, 0xac]), modrr(), n(34)], () => [0x0f, pick([0xa5, 0xad]), reg() << 3 | 5, ...d32(addr())], () => [0xb1, pick([0, 1, 31, 32, n(256)])], () => [0x89, modrr()], () => [0x89, reg() << 3 | 5, ...d32(addr())], () => [0x8b, reg() << 3 | 5, ...d32(addr())],
       () => [0x8d, reg() << 3 | 0x40 | reg(), n(256)], () => [0x9c, 0x58 | reg()], () => [0x0f, 0xaf, modrr()], () => [0x0f, 0xa3, modrr()], () => [0x0f, 0xbc, modrr()], () => [0x31, 0xc0 | reg() * 9],
       () => [pick(ONE)], () => [pick(ONE)], () => [0x68, ...d32(rnd()), 0x9d].slice(0, 5).concat(0x58 | reg()),
     ])();
