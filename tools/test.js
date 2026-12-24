@@ -8141,6 +8141,16 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = u('GetForegroundWindow')().toString(16) === apis.windows()[0].hwnd;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a first dialog owned by another program\'s window is the program\'s own', got, true);
+  // A deleted DIB section's memory is handed out again, once no DC holds it (Debris makes 16 MiB of one for each text, and the heap filled).
+  try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), bmi = x.win.heapAlloc(40), pp = x.win.heapAlloc(4);
+    [40, 1024, 1024, 0x200001, 0, 0, 0, 0, 0, 0].forEach((v, i) => x.w32(bmi + 4 * i, v));
+    const make = () => { const h = g('CreateDIBSection')(0, bmi, 0, pp, 0, 0); return [h, x.r32(pp)]; };
+    const [h1, b1] = make(); g('DeleteObject')(h1); const [h2, b2] = make();
+    const dc = g('CreateCompatibleDC')(0); g('SelectObject')(dc, h2); g('DeleteObject')(h2); const [h3, b3] = make();
+    const dc2 = g('CreateCompatibleDC')(0); g('SelectObject')(dc2, h3); g('DeleteDC')(dc2); g('DeleteObject')(h3); const [, b4] = make();
+    got = [b2 === b1, b3 !== b2, b4 === b3].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a deleted DIB section gives its memory back, one in a DC does not', got, 'true true true');
   // DrawTextA with DT_WORDBREAK measures (DT_CALCRECT) the lines the words fill: Half-Life's message box
   // drew its 105 characters on one line, out of its 320 pixels.
   try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), hdc = 0x1001;

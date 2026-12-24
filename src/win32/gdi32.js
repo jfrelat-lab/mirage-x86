@@ -148,6 +148,13 @@ export function gdi32Part(shared) {
     }
     t.done(); return 1;
   };
+  // A deleted DIB section's pixels go back to the heap (Debris makes one of 16 MiB for each text it draws, and filled it);
+  // one still selected in a DC is not deleted by Windows, so its pixels stay.
+  const dibFree = (x, h) => {
+    const bm = st.gdi.get(h); if (!bm || bm.kind !== 'bitmap' || !(bm.dib || bm.dib8)) return;
+    for (const b of st.dcBitmaps.values()) if (b === h) return;
+    x.win.heapFree((bm.dib || bm.dib8).bits); if (bm.dib) x.win.heapFree(bm.dib.bmi);
+  };
   const gdi32 = {
     ChoosePixelFormat: ['pp', () => 1], SetPixelFormat: ['pip', () => 1], GetPixelFormat: ['p', () => 1],
     // The one pixel format there is (WebGL's), as a card's driver describes it: drawn to a window, OpenGL,
@@ -178,7 +185,7 @@ export function gdi32Part(shared) {
     // Stock objects: WHITE_BRUSH 0 to BLACK_BRUSH 4, NULL_BRUSH 5, the pens 6-8, the fonts 10-17, each its handle.
     GetStockObject: ['i', (x, i) => 0x01900010 + (i & 31)], // A stock object (GetStockObject's, 1900010h up) is never deleted, as Windows ignores it: Quake III's setup
     // deletes DEFAULT_GUI_FONT after its first page, and every dialog after it lost its text.
-    DeleteObject: ['p', (x, h) => { if (h >= 0x01900010 && h < 0x01900030) return 1; st.gdi.delete(h); return 1; }],
+    DeleteObject: ['p', (x, h) => { if (h >= 0x01900010 && h < 0x01900030) return 1; dibFree(x, h); st.gdi.delete(h); return 1; }],
     SelectObject: ['pp', (x, hdc, obj) => {
       const o = st.gdi.get(obj);
       if (o && o.kind === 'bitmap') { const prev = st.dcBitmaps.get(hdc) || 0x0185000f; st.dcBitmaps.set(hdc, obj); return prev; }   // DEFAULT_BITMAP's
@@ -188,7 +195,7 @@ export function gdi32Part(shared) {
       const prev = st.dcFonts.get(hdc) || 0x018a0021;                 // the DC's first font: SYSTEM_FONT's
       st.dcFonts.set(hdc, obj); return prev;
     }],
-    CreateCompatibleDC: ['p', () => st.newHandle('dc', {})], DeleteDC: ['p', () => 1],
+    CreateCompatibleDC: ['p', () => st.newHandle('dc', {})], DeleteDC: ['p', (x, hdc) => { st.dcBitmaps.delete(hdc); return 1; }],
     /*
      * Text into memory bitmaps, as a program draws the letters it then turns into a texture (.kkrieger):
      * a bitmap of 0x00RRGGBB pixels, ExtTextOutA filling the selected font's outlines at pixel centres
