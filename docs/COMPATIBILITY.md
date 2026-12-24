@@ -270,14 +270,16 @@ not what it draws.
 | <img src="compat/win32-heaven7-2000.png" width="160" alt=""> | Heaven Seven (64K, Exceed, Mekka & Symposium 2000) | x87, MMX | 🟢 Renders | 14 to 24 frames a second in Chrome, ray-traced by the processor | 2026-12-23 |
 | <img src="compat/win32-populardemo-2003.png" width="160" alt=""> | .the .popular .demo (farbrausch, 2003) | Direct3D 9 | 🟢 Renders | about 30 frames a second in Chrome; 40 s of loading | 2026-12-23 |
 | <img src="compat/win32-masagin-2008.png" width="160" alt=""> | Masagin (farbrausch & Neuro, Breakpoint 2008) | Direct3D 9 | 🟢 Renders | its drawings, 0 to 14 frames a second in Chrome; about 90 s of loading | 2026-12-23 |
-| | SOTA 2004 | OpenGL | 🟠 Starts | stops after 45 s on a `glEnd` without `glBegin` | 2026-12-23 |
-| | Kings of the Playground (Equinox, 2004) | OpenGL | 🔴 Fails | asks PRISM's `gl.js` for something it does not have yet | 2026-12-23 |
+| <img src="compat/win32-kings-2004.png" width="160" alt=""> | Kings of the Playground (64K, Equinox, 2004) | OpenGL | 🟢 Renders | its scenes, 59 frames a second in Chrome | 2026-12-24 |
+| <img src="compat/win32-sota2004-2004.png" width="160" alt=""> | State of the Art 2004 invitation (64K, Equinox) | OpenGL | 🟢 Renders | its scenes, 35 to 54 frames a second in Chrome | 2026-12-24 |
+| <img src="compat/win32-genesis-2003.png" width="160" alt=""> | Project Genesis (64K, Conspiracy, Breakpoint 2003) | OpenGL | 🟢 Renders | its scenes, 6 to 32 frames a second in Chrome | 2026-12-24 |
 | | Variform (Kewlers, 2002) | OpenGL | 🔴 Fails | asks PRISM's `gl.js` for something it does not have yet | 2026-12-23 |
 | | 1995 (Kewlers & mfx, 2006) | OpenGL, Cg | 🔴 Fails | wants four texture units, and there are three | 2026-12-23 |
+| | Lifeforce (ASD, 2007) | OpenGL, Cg | 🟠 Starts | plays with its music at 40 to 60 frames a second, its picture in a corner of the screen: wants OpenGL pbuffers | 2026-12-24 |
+| | Rupture (ASD, 2009) | OpenGL, GLSL | 🔴 Fails | wants EXT_framebuffer_object | 2026-12-24 |
 | | Iconoclast (ASD, 2005) | OpenGL, Cg | 🔴 Fails | wants an OpenGL pbuffer | 2026-12-23 |
 | | .fr-041: debris. (farbrausch, 2007) | Direct3D 9 | 🟠 Starts | its first frames headless; a black screen in Chrome after 200 s | 2026-12-23 |
 | | Chaos Theory (64K, Conspiracy, 2006) | | 🟠 Starts | at most 4 frames a second in Chrome | 2026-12-23 |
-| | Project Genesis (64K, Conspiracy, 2003) | | 🟠 Starts | about 3 frames a second in Chrome | 2026-12-23 |
 | | Darwinism | Direct3D 9 | 🔴 Fails | runs, but PRISM cannot draw its fixed-function effects yet | 2026-11-06 |
 | | Wishful Twisting | Direct3D 9 | 🔴 Fails | stops on a Direct3D call PRISM does not have yet (Reset) | 2026-11-06 |
 | | Stiletto | Direct3D 9 | 🟠 Starts | runs headless; its fixed-function lighting is not drawn yet | 2026-11-02 |
