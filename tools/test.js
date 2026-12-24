@@ -4717,6 +4717,19 @@ await (async () => { let got;
     got = lx.status;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: the user\'s home, /root, is there for a program to make a directory in', got, 0); })();
+// A call to a tiny function on another page is taken into the caller's block, which a write to its bytes drops (recompiler.js,
+// leaf): the function rewritten, or a PLT entry's target changed, is what the next call runs.
+await (async () => { let got;
+  try { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from((                                               // nasm -f bin tools/linux/leaf.asm
+      '7f454c4601010100000000000000000002000300010000005a80040834000000000000000000000034002000010000000000000001000000' +
+      '000000000080040800800408d700000010100000070000000010000047c383c703c3c705009004088b1c24c366c70504900408ff25c70506' +
+      '9004080c900408c7050c9004085480040831f631ffb960ea0000e8710f00000fb7db01dee86b0f000081f9317500007514c7050090040831' +
+      'dbc390c7050c900408568004084975d2bb0100000081fed075d93a750b4381ffc0d40100750231dbb801000000cd80').match(/../g), (h) => parseInt(h, 16)), ['/w/LEAF']);
+    for (let i = 0; i < 50 && !lx.done; i++) mc.runSlice(20000);
+    got = `${lx.status}, ${mc.rec.stats.exec < 300000 ? 'in the caller' : mc.rec.stats.exec}`;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: a tiny function on another page runs in its caller\'s block, and is called again once rewritten', got, '0, in the caller'); })();
 // src/smoothing.js: a screen shown with fewer pixels than it was drawn with is smoothed (Wesnoth's 1024x768 text lost its
 // stems in an 850-pixel stage); enlarged, one to one, or on a display of two pixels a CSS pixel, it keeps hard ones.
 await (async () => { let got;

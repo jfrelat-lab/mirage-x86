@@ -118,7 +118,7 @@ const click = async (x, y) => { for (const type of ['mousePressed', 'mouseReleas
 for (let s = 1; s <= SECS; s++) {
   // EVALS="10:<js>|12:<js>" evaluates that JavaScript in the page at those seconds (input a headless
   // browser cannot give, such as a locked pointer's motion: window.mirage.lx.mouseInput(dx, dy, buttons)).
-  for (const e of (process.env.EVALS || '').split('|').filter(Boolean)) { const i = e.indexOf(':'); if (Number(e.slice(0, i)) === s) await evaluate(e.slice(i + 1)); }
+  for (const e of (process.env.EVALS || '').split('|').filter(Boolean)) { const i = e.indexOf(':'); if (Number(e.slice(0, i)) === s) { const v = await evaluate(e.slice(i + 1)); if (typeof v === 'string') console.log(`eval ${s} ${v}`); } }
   // FILES="3:#openFile:/path/PROG" gives that file to the page's <input type=file> at that second, as a
   // visitor choosing it would (DOM.setFileInputFiles), then fires its change.
   for (const f of (process.env.FILES || '').split('|').filter(Boolean)) { const i1 = f.indexOf(':'), i2 = f.indexOf(':', i1 + 1), t = f.slice(0, i1), sel = f.slice(i1 + 1, i2), path = f.slice(i2 + 1); if (Number(t) !== s) continue;

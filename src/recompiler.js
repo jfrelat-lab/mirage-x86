@@ -190,6 +190,7 @@ export function localRegs(code) {
 // MIRAGE_NOSIDEEXIT=1: every conditional branch ends its block, as before side exits.
 const LAZYEIP = !(typeof process !== 'undefined' && process.env && process.env.MIRAGE_NOLAZYEIP);
 const NOFXCACHE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOFXCACHE);
+const NOLEAF = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOLEAF);
 const NOFOLLOW = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOFOLLOW);
 const NOSIDEEXIT = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSIDEEXIT);
 // MIRAGE_NOSKIP=1: a short forward branch leaves its block as a side exit, as before skips.
@@ -476,7 +477,8 @@ export class Recompiler {
    *  already caught by the SMC path; a REMAP is what a CR3 load can bring, and this is the check.
    *  src/cpu64/system.js (lowOk) does the same for the 64-bit core, page by page. */
   _revalidate(blk, lin) {
-    const framesOk = blk.ph0 === -1 || (this._frame(blk.linStart) === blk.ph0 && this._frame(blk.linEnd - 1) === blk.ph1);
+    const framesOk = blk.ph0 === -1 || (this._frame(blk.linStart) === blk.ph0 && this._frame(blk.linEnd - 1) === blk.ph1)
+      && (blk.phd === null || blk.phd.every(([p, f]) => this._frame(p << 12) === f));
     let bytesOk = blk.epoch >= this.restoreEpoch;               // no swap since it was last checked
     if (framesOk && !bytesOk && blk.snap !== null && !blk.deps) {
       const now = this._bytes(blk.linStart, blk.linEnd);
@@ -598,7 +600,11 @@ export class Recompiler {
       const s = this.pageBlocks.get(p); if (s) s.delete(lin);
       this._cover(p, blk.linStart, blk.linEnd, -1);
     }
-    if (blk.deps) for (const [s, e] of blk.deps) this._cover(blk.linStart >>> 12, s, e, -1);
+    if (blk.deps) for (const [s, e] of blk.deps) {
+      const p = s >>> 12, set = this.pageBlocks.get(p);
+      if (set) set.delete(lin);
+      this._cover(p, s, e, -1);
+    }
   }
 
   reset() {
@@ -723,7 +729,7 @@ export class Recompiler {
     out.push('default:cpu.eip=_e;return;', '}}');
     const pre = 'var r=cpu.reg,m=cpu.mem,sb=cpu.base,u8=m.u8,cp=m.codePage;' + memPrologue(this.memStrategy) + (usesFPU ? 'var st=cpu.fst,dv=m.dv,oc=cpu.focc;' : '');
     const body = pre + '\n' + out.join('\n');
-    return { fn: new Function('cpu', 'R', body), kind: 2, ip0: rootIp0, count: 0, hot: -1, dead: 0, linStart: rootLin, linEnd: rootLin + 1, ranges, body, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec, guard: fprec ? 2 : 0 };
+    return { fn: new Function('cpu', 'R', body), kind: 2, ip0: rootIp0, count: 0, hot: -1, dead: 0, linStart: rootLin, linEnd: rootLin + 1, ranges, body, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec, guard: fprec ? 2 : 0 };
   }
 
   /** The region-internal edge for a static terminator: an in-region target is a local jump
@@ -995,7 +1001,7 @@ export class Recompiler {
     if (end <= lin) return null;                                 // past the top of the address space
     // translate's fields in translate's order: another order is another shape, for all that reads a block.
     return { fn: runCold, linStart: lin, linEnd: end, ip0, ipEnd: end, count: ops.length, ran: 0, pieces: undefined,
-      body: '', bodyLen: 0, term: COLD_TERM, bodyOut: ops, usesFPU: false, canFault: true, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: null, fprec: 0, guard: 0 };
+      body: '', bodyLen: 0, term: COLD_TERM, bodyOut: ops, usesFPU: false, canFault: true, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: null, fprec: 0, guard: 0 };
   }
 
   /** An interpreted block has run enough: compiled, in its place. */
@@ -1043,7 +1049,18 @@ export class Recompiler {
       this._bound(p, blk.linStart, blk.linEnd);
       this._cover(p, blk.linStart, blk.linEnd, 1);
     }
-    if (blk.deps) for (const [s, e] of blk.deps) { this._bound(first, s, e); this._cover(first, s, e, 1); }   // the same page (flagsLive)
+    blk.phd = null;
+    if (blk.deps) for (const [s, e] of blk.deps) {               // on one page: the block's (flagsLive) or another (translate's leaf)
+      const p = s >>> 12;
+      if (p < first || p > last) {
+        this.mem.markCodePage(p);
+        let set = this.pageBlocks.get(p);
+        if (!set) { set = new Set(); this.pageBlocks.set(p, set); }
+        set.add(lin);
+        if (this.pagedMode) (blk.phd ||= []).push([p, this._frame(s)]);
+      }
+      this._bound(p, s, e); this._cover(p, s, e, 1);
+    }
     this.blockCount++;
     this.codeBytes += blk.bodyLen || 0;
     this.stats.compiles++;
@@ -1106,7 +1123,7 @@ export class Recompiler {
       if (!same || dsnap !== null && !dsnap.every((b, k) => { const n = this._bytes(...tmpl.deps[k]); return n !== null && n.every((v, i) => v === b[i]); })) continue;
       this.stats.memoHits++;
       tmpl.epoch = this.epoch;
-      return { ...tmpl, hot: 0, epoch: 0, ph0: -1, ph1: -1, snap: null, t0: NaN, t1: NaN, b0: null, b1: null };   // the same shape as translate's
+      return { ...tmpl, hot: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null };   // the same shape as translate's
     }
     return null;
   }
@@ -1117,7 +1134,7 @@ export class Recompiler {
     let list = this.memo.get(key);
     if (list === undefined) { list = []; this.memo.set(key, list); }
     if (list.length >= 4) this.memoBytes -= list.shift().tmpl.bodyLen || 0;   // a few programs at the same address (cpp, cc1, as)
-    list.push({ snap, dsnap, tmpl: { ...blk, hot: 0, epoch: this.epoch, ph0: -1, ph1: -1, snap: null, t0: NaN, t1: NaN, b0: null, b1: null } });
+    list.push({ snap, dsnap, tmpl: { ...blk, hot: 0, epoch: this.epoch, ph0: -1, ph1: -1, phd: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null } });
     this.memoBytes += blk.bodyLen || 0;
     for (const [k, l] of this.memo) {               // the oldest keys go first, until the source fits
       if (this.memoBytes <= this.memoCap || k === key) break;
@@ -1202,38 +1219,38 @@ export class Recompiler {
       const idx = linStart - 0xf0600;
       const fn = new Function('cpu', `cpu.dpmiCallback(${idx});`);
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'dpmi-cb', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'dpmi-cb', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if (linStart === 0xf0250 && mem.u8[linStart] === 0xcb) {
       // Where a client's DPMI exception handler RETFs back to: restore the frame it leaves behind.
       const fn = new Function('cpu', 'cpu.dpmiExcReturn();');
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'dpmi-excret', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'dpmi-excret', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if (linStart === 0xf0260 && mem.u8[linStart] === 0xcf) {
       // Where a client's PM hardware-interrupt handler IRETs to: off the host's locked stack.
       const fn = new Function('cpu', 'cpu.dpmiIrqReturn();');
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'dpmi-irqret', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'dpmi-irqret', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if (linStart === 0xf0240 && mem.u8[linStart] === 0xcb) {
       // Where a 0302 procedure's IRET lands: reaching it means the call is over.
       const fn = new Function('cpu', 'cpu.dpmiRealCallReturn();');
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'dpmi-rmret', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'dpmi-rmret', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if ((linStart === 0xf0220 || linStart === 0xf0230) && mem.u8[linStart] === 0xcb) {
       const to = linStart === 0xf0220 ? 1 : 0;
       const fn = new Function('cpu', `cpu.dpmiRawSwitch(${to});`);
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'dpmi-raw', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'dpmi-raw', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if (linStart === 0xf0200 && mem.u8[0xf0200] === 0xcb) {
       // DPMI mode-switch entry. dpmiSwitch consumes the return address itself: coming back means
       // re-entering through a selector, which a RETF cannot express.
       const fn = new Function('cpu', 'cpu.dpmiSwitch();');
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'dpmi', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'dpmi', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if (linStart === 0xf0100 && mem.u8[0xf0100] === 0xcb) {
       // XMS driver entry (f000:0100, marked with a 0xCB=RETF stub byte). A guest FAR-CALLs it with
@@ -1242,7 +1259,7 @@ export class Recompiler {
       // address with real opcodes) from being hijacked.
       const fn = new Function('cpu', `cpu.xmsCall();cpu.eip=cpu.pop16();cpu.setSeg(${CS},cpu.pop16());`);
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: 'xms', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: 'xms', term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     if (linStart >= 0xf0000 && linStart < 0xf0100 && mem.u8[linStart] === 0xcf) {
       // Guard on the 0xCF stub byte: a real BIOS entry still holds its IRET stub, whereas the
@@ -1251,7 +1268,7 @@ export class Recompiler {
       const n = linStart - 0xf0000;
       const fn = new Function('cpu', `cpu.biosCallback(${n});`);
       return { fn, linStart, linEnd: linStart + 1, ip0, ipEnd: (ip0 + 1) & 0xffff, count: 1,
-               body: `cpu.biosCallback(${n});`, term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
+               body: `cpu.biosCallback(${n});`, term: { k: 'exit' }, bodyOut: [], usesFPU: false, canFault: false, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, fprec: 0, guard: 0 };
     }
     const out = ['var t;'];
     const P = (s) => out.push(s);
@@ -1547,7 +1564,7 @@ export class Recompiler {
      * are then the span of what it decoded, lo..hi: a write anywhere in it evicts it, a little more
      * than it reads. At most four, so that a block stays a block.
      */
-    let lo = ip0, hi = ip0, follows = 0;
+    let lo = ip0, hi = ip0, follows = 0, away = false;
     const calls = [];                                    // the return addresses of the calls followed
     // RET in a call followed: it goes on at the return address when the stack holds it, the usual
     // case; any other leaves as a side exit to where the stack says.
@@ -1559,7 +1576,33 @@ export class Recompiler {
     const follow = (t) => {
       if (!(pfRestart && !TIER2 && !NOSIDEEXIT && !NOFOLLOW && d) || follows >= 4 || starts.has(t) || skips.length) return false;
       if (((linStart - ip0 + t) >>> 12) !== (linStart >>> 12)) return false;
-      follows++; hi = Math.max(hi, ip); lo = Math.min(lo, t); ip = t;
+      follows++; if (away) away = false; else hi = Math.max(hi, ip);
+      lo = Math.min(lo, t); ip = t;
+      return true;
+    };
+    /*
+     * A CALL TO A TINY LEAF ON ANOTHER PAGE: a function of at most eight bytes, loads and moves between registers,
+     * then RET or an indirect JMP -- the `mov ebx,[esp]; ret` position-independent i386 code calls to learn its own
+     * address (a tenth of the blocks Wesnoth ran), and a PLT entry's `jmp [ebx+n]`. Its instructions go on in the
+     * caller's block. Its bytes are among the block's `deps`, on their own page: a write to them, or their page gone,
+     * drops the block. Comparing them at each run instead cost a shell 7%: V8 reads a DataView through a call until it
+     * has optimized the block. `away`: the translation is in one, `ip` not in the block's own bytes. MIRAGE_NOLEAF=1.
+     */
+    const leaf = (t) => {
+      if (!FLIVE || NOLEAF || NOFOLLOW || NOSIDEEXIT || this.memStrategy.read !== 'paged' || away || skips.length || calls.length > 3 || starts.has(t) || (t & 4095) > 4088 || this._frame(t) === -1) return false;
+      let p = t;
+      for (let n = 0; ; n++) {
+        const b = mem.r8(p), q = mem.r8(p + 1);
+        if (b === 0xc3) { p++; break; }
+        const jmp = b === 0xff && (q >> 3 & 7) === 4;             // JMP r/m
+        if (!jmp && b !== 0x8b && !(b === 0x31 && q >> 6 === 3) || n === 3) return false;
+        p += 2 + (q >> 6 !== 3 && (q & 7) === 4 ? 1 : 0) + (q >> 6 === 1 ? 1 : q >> 6 === 2 || q >> 6 === 0 && ((q & 7) === 5 || (q & 7) === 4 && (mem.r8(p + 2) & 7) === 5) ? 4 : 0);
+        if (p > t + 8) return false;
+        if (jmp) break;
+      }
+      if (p > t + 8) return false;
+      deps.push([t, p]);
+      hi = Math.max(hi, ip); ip = t; away = true;
       return true;
     };
     const endJmp = (target) => { if (follow(+target)) return; term = { k: 'jmp', t: +target }; ended = true; };
@@ -2319,7 +2362,7 @@ export class Recompiler {
         case 0xe8: {
           const rel = sz === 16 ? (f16() << 16 >> 16) : (f16() | (f16() << 16));
           const tgt = ipAdd(ip, rel);
-          if (inlineStack(sz)) { canFault = true; const back = SEQ(); P(pushS(back)); if (follow(tgt)) { calls.push(back); break; } P(`cpu.eip=${tgt};`); P('return;'); ended = true; break; }
+          if (inlineStack(sz)) { canFault = true; const back = SEQ(); P(pushS(back)); if (follow(tgt) || leaf(tgt)) { calls.push(back); break; } P(`cpu.eip=${tgt};`); P('return;'); ended = true; break; }
           P(sz === 16 ? `cpu.push16(${SEQ()});` : `cpu.push32(${SEQ()});`);
           P(`cpu.eip=${tgt};`); P('return;'); ended = true; break;
         }
@@ -2482,7 +2525,7 @@ export class Recompiler {
     // array of lines it was joined from. bodyLen survives either way, because the cache is bounded
     // by emitted bytes.
     const keep = rec.keepSource;
-    hi = Math.max(hi, ip);
+    if (!away) hi = Math.max(hi, ip);
     return { fn, linStart: mask(linStart - ip0 + lo), linEnd: mask(linStart - ip0 + hi), ip0, ipEnd: ip, count: chained ? fin : count, ran: 0, pieces: chained ? segIps.map((a, i) => [mask(linStart - ip0 + a), mask(linStart - ip0 + (i + 1 < segIps.length ? segIps[i + 1] : ip))]) : undefined,
              body: keep ? body : '', bodyLen: plainLen, term, bodyOut: keep ? bodyOut : EMPTY_LINES,
              // epoch/ph0/ph1 (ROADMAP D8) are set by _compile under paging; declared HERE so every block
@@ -2490,7 +2533,7 @@ export class Recompiler {
              // and Windows 3.0's steady state ran at half speed with not one CR3 load or compile.
              // fprec: 0 when the block's code does not depend on the precision control, else 2 when
              // it was translated under single precision (its arithmetic rounded to float32), 1 otherwise.
-             usesFPU, canFault, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: REAL ? 1 : 0, vol: VOL.length ? VOL : null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: deps.length ? deps : null, fprec: pcDep ? (FPREC24 ? 2 : 1) : 0,
+             usesFPU, canFault, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: REAL ? 1 : 0, vol: VOL.length ? VOL : null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: deps.length ? deps : null, fprec: pcDep ? (FPREC24 ? 2 : 1) : 0,
                guard: (REAL ? 1 : 0) | (pcDep ? 2 : 0) };
 
     // ===================== nested emit helpers =====================
