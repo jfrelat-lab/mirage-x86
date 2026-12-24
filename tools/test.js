@@ -7306,7 +7306,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   try { const { fn, x, apis } = await w32(), sizes = [];
     x.backend.setVideoMode = (w, h) => sizes.push(`${w}x${h}`);
     const u = (n) => fn('user32.dll', n), o = (n) => fn('opengl32.dll', n), ogl = apis.find((d) => d.dll === 'opengl32.dll').fns;
-    u('CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 640, 480); o('wglMakeCurrent')(0x1001, 0x10000); o('wglMakeCurrent')(0x1001, 0x10000);
+    u('CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 640, 480); o('wglCreateContext')(0x1001); o('wglMakeCurrent')(0x1001, 0x10000); o('wglMakeCurrent')(0x1001, 0x10000);
     u('CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 800, 600); o('wglMakeCurrent')(0x1001, 0x10000);
     got = [sizes.join(','), typeof ogl.wglSwapBuffers[1], ogl.glDeleteTextures[0], ogl.glScissor[0]].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
@@ -7779,6 +7779,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [plain, four, x.r32(a + 32), x.r32(a + 36), x.r32(a + 40), x.str(g('wglGetExtensionsStringARB')(1)).includes('WGL_ARB_pixel_format'), g('wglGetProcAddress')(str('wglChoosePixelFormatARB')) !== 0].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: WGL_ARB_pixel_format', got, '111,100,32,24,0,true,true');
+  // Two contexts, the second sharing the first's objects, made current on a pbuffer then on the window (Lifeforce's
+  // off-screen pictures): what the GL is asked, and what wgl answers.
+  try { const { fn, x } = await w32(), g = (n) => fn('opengl32.dll', n), out = x.win.heapAlloc(4), log = [];
+    x.backend.glContexts = { first: 'A', create: (s) => { log.push(`new:${s}`); return 'B'; }, remove: (c) => log.push(`del:${c}`), drawable: (w, h) => { log.push(`${w}x${h}`); return 'P'; },
+      drop: (d) => log.push(`drop:${d}`), makeCurrent: (c, d) => log.push(`${c}>${d}`) };
+    const a = g('wglCreateContext')(1), b = g('wglCreateContext')(1), shared = g('wglShareLists')(a, b), win = g('wglMakeCurrent')(1, a);
+    const p = g('wglCreatePbufferARB')(1, 1, 256, 128, 0), dc = g('wglGetPbufferDCARB')(p), sizes = [0x2034, 0x2035, 0x2036].map((q) => (g('wglQueryPbufferARB')(p, q, out), x.r32(out)));
+    const on = g('wglMakeCurrent')(dc, b), now = g('wglGetCurrentContext')() === b && g('wglGetCurrentDC')() === dc && a !== b;
+    g('wglMakeCurrent')(1, a); g('wglDeleteContext')(b); g('wglDestroyPbufferARB')(p);
+    got = [shared, win, on, now, ...sizes, g('wglMakeCurrent')(1, b), g('wglDestroyPbufferARB')(p), log.join(' ')].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: several OpenGL contexts and a pbuffer', got, '1,1,1,true,256,128,0,0,0,A>null 256x128 new:A B>P A>null del:B drop:P');
   // A Direct3D 9 device in full screen shows its window, a WM_PAINT due: farbrausch's candytron calls no ShowWindow.
   try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), m = x.win.heapAlloc(28), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
     const paint = (windowed) => { const h = u('CreateWindowExA')(8, 0, 0, 0x80000000, 0, 0, 640, 480, 0, 0); x.write(pp, new Uint8Array(56)); x.w32(pp, 640); x.w32(pp + 4, 480); x.w32(pp + 8, 22); x.w32(pp + 32, windowed);

@@ -124,14 +124,24 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   // Direct3D 9 (src/win32/d3d9.js's COM objects): PRISM's device model on a WebGL2 canvas of its own,
   // the back buffer's size; its Present blits to the canvas, the swap hands the canvas over.
   let d3d = null, d3dCanvas = null;
+  let off = null;                                          // the pbuffer drawn on, or the window (null)
   const backend = {
     setVideoMode(w, h) {
-      if (gl) { gl.resize(w, h); M.rt.glViewport(0, 0, w, h); }
+      if (gl) { gl.resize(w, h); if (!off) M.rt.glViewport(0, 0, w, h); }
       size = { w, h };
       if (d3dCanvas) { d3dCanvas.width = w; d3dCanvas.height = h; }
     },
+    // Several OpenGL contexts and off-screen drawables (src/win32/opengl32.js's wgl).
+    glContexts: gl && {
+      first: gl.context,
+      create: (share) => gl.createContext(share), remove: (c) => gl.deleteContext(c),
+      drawable: (w, h) => gl.createDrawable(w, h), drop: (d) => { if (d === off) { off = null; gl.makeCurrent(gl.context, null); } gl.dropDrawable(d); },
+      makeCurrent(c, d) { off = d; gl.makeCurrent(c, d); },
+    },
     swap() {
+      if (off && !d3dCanvas) gl.makeCurrent(gl.context, null);         // the window's picture, whatever is drawn on
       const b = d3dCanvas ? d3dCanvas.transferToImageBitmap() : gl.present();
+      if (off && !d3dCanvas) gl.makeCurrent(gl.context, off);
       if (b) { if (frame && frame.close) frame.close(); frame = b; shown = false; }
     },
     swapReady() { return shown; },

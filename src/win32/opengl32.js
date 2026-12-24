@@ -92,20 +92,69 @@ export function opengl32Part(shared) {
       try { return f[1](x, a[0], a[1], arr, ...a.slice(3)); } finally { x.win.heapFree(arr); }
     }, f[2]];
   }
+  // The contexts: a handle, and PRISM's context once it is first needed (its share group is chosen at its making,
+  // wglShareLists's here before that). The first is the one PRISM's GL starts with. A pbuffer is a DC of its own.
+  const contexts = new Map(), pbuffers = new Map(), current = { ctx: 0, hdc: 0 };
+  let firstTaken = false;
+  const realize = (x, c) => {
+    const G = x.backend.glContexts;
+    if (G && !c.gl) c.gl = c.first ? G.first : G.create(c.share ? realize(x, c.share).gl : null);
+    return c;
+  };
   Object.assign(opengl32, {
     // opengl32's own pixel-format calls, as a standalone driver's (a 3Dfx MiniGL) are: gdi32's answers.
     wglChoosePixelFormat: gdi32.ChoosePixelFormat, wglSetPixelFormat: gdi32.SetPixelFormat, wglGetPixelFormat: gdi32.GetPixelFormat,
     wglDescribePixelFormat: gdi32.DescribePixelFormat,
-    wglCreateContext: ['p', () => st.hglrc],
+    wglCreateContext: ['p', () => {
+      const first = !firstTaken, h = first ? st.hglrc : st.newHandle('glrc', {});
+      firstTaken = true; contexts.set(h, { first, share: null, gl: null });
+      return h;
+    }],
     // The GL surface takes the window's size when a context is made current, and again whenever that size
     // changed: Quake II re-creates its window and context at a new video mode (800x600 from its menu).
     wglMakeCurrent: ['pp', (x, hdc, ctx) => {
-      if (ctx && (!st.mode || st.glW !== st.w || st.glH !== st.h)) { st.mode = true; st.glW = st.w; st.glH = st.h; x.backend.setVideoMode(st.w, st.h, true); }
+      const c = ctx ? contexts.get(ctx) : null, p = pbuffers.get(hdc);
+      if (!ctx) { current.ctx = current.hdc = 0; return 1; }
+      if (!c) return 0;
+      if (!p && (!st.mode || st.glW !== st.w || st.glH !== st.h)) { st.mode = true; st.glW = st.w; st.glH = st.h; x.backend.setVideoMode(st.w, st.h, true); }
+      if (x.backend.glContexts) x.backend.glContexts.makeCurrent(realize(x, c).gl, p ? p.drawable : null);
+      current.ctx = ctx; current.hdc = hdc;
       return 1;
     }],
-    wglDeleteContext: ['p', () => 1],
-    wglShareLists: ['pp', () => 1],                                    // every context is the one there is
-    wglGetCurrentDC: ['', () => (st.mode ? st.hdc : 0)], wglGetCurrentContext: ['', () => (st.mode ? st.hglrc : 0)],   // after wglMakeCurrent
+    wglDeleteContext: ['p', (x, ctx) => {
+      const c = contexts.get(ctx);
+      if (!c) return 0;
+      if (c.gl) x.backend.glContexts.remove(c.gl);
+      contexts.delete(ctx); if (current.ctx === ctx) current.ctx = current.hdc = 0;
+      return 1;
+    }],
+    wglShareLists: ['pp', (x, from, to) => {                           // `to` takes the objects of `from`: before it has any
+      const a = contexts.get(from), b = contexts.get(to);
+      if (!a || !b) return 0;
+      if (!b.gl && !b.first && a !== b) b.share = a;
+      return 1;
+    }],
+    wglGetCurrentDC: ['', () => current.hdc], wglGetCurrentContext: ['', () => current.ctx],
+    // WGL_ARB_pbuffer: an off-screen drawable, whose DC wglMakeCurrent takes.
+    wglCreatePbufferARB: ['piiip', (x, hdc, format, w, h) => {
+      if (w <= 0 || h <= 0 || w > PBUFFER_MAX || h > PBUFFER_MAX) return 0;
+      const p = { w, h, drawable: x.backend.glContexts ? x.backend.glContexts.drawable(w, h) : null, hdc: st.newHandle('dc', {}) };
+      pbuffers.set(p.hdc, p);
+      return st.newHandle('pbuffer', { hdc: p.hdc });
+    }],
+    wglGetPbufferDCARB: ['p', (x, h) => pbufferOf(h)?.hdc ?? 0],
+    wglReleasePbufferDCARB: ['pp', (x, h) => (pbufferOf(h) ? 1 : 0)],
+    wglDestroyPbufferARB: ['p', (x, h) => {
+      const p = pbufferOf(h);
+      if (!p) return 0;
+      pbuffers.delete(p.hdc); if (p.drawable) x.backend.glContexts.drop(p.drawable);
+      return 1;
+    }],
+    wglQueryPbufferARB: ['pip', (x, h, at, out) => {
+      const p = pbufferOf(h), v = p && { 0x2034: p.w, 0x2035: p.h, 0x2036: 0 }[at];   // WIDTH, HEIGHT, LOST
+      if (v === undefined || v === null) return 0;
+      x.w32(out, v); return 1;
+    }],
     wglGetProcAddress: ['p', (x, name) => x.win.proc(x.win.modules.get('opengl32.dll'), x.str(name))],
     // wglUseFontBitmaps(hdc, first, count, listBase): display list listBase + i draws character first + i of the
     // DC's font as a glBitmap -- its cell, ascent over descent, the origin on the baseline -- and moves the
@@ -121,11 +170,11 @@ export function opengl32Part(shared) {
     wglUseFontOutlinesW: ['puuuffup', (x, ...a) => outlineLists(x, ...a)],
     // WGL_ARB_extensions_string and WGL_ARB_pixel_format, by wglGetProcAddress (ASD's demos leave without the second):
     // the one pixel format of gdi32's DescribePixelFormat, chosen unless it is asked more than it has -- samples, a float
-    // or a stereo format, a pbuffer: then none, and the program asks again with less.
+    // or a stereo format: then none, and the program asks again with less.
     wglGetExtensionsStringARB: ['p', (x) => wglExtensions(x)], wglGetExtensionsStringEXT: ['', (x) => wglExtensions(x)],
     wglChoosePixelFormatARB: ['pppupp', (x, hdc, ints, floats, max, formats, count) => {
       let ok = max > 0;
-      const least = new Set([0x2014, 0x2015, 0x2017, 0x2019, 0x201b, 0x201d, 0x2022, 0x2023, 0x2024, 0x2041, 0x2042]);   // colour, accumulation, depth, stencil, sample counts: at least
+      const least = new Set([0x2014, 0x2015, 0x2017, 0x2019, 0x201b, 0x201d, 0x2022, 0x2023, 0x2024, 0x202d, 0x202e, 0x202f, 0x2030, 0x2041, 0x2042]);   // colour, accumulation, depth, stencil, pbuffers, sample counts: at least
       if (ints) for (let p = ints, n = 0; x.r32(p) && n < 64; p += 8, n++) {
         const at = x.r32(p), want = x.r32(p + 4) | 0, has = pixelFormat(at);
         if (has === undefined || at === 0x2003 || at === 0x2007) continue;   // WGL_ACCELERATION and SWAP_METHOD: hints here
@@ -143,13 +192,14 @@ export function opengl32Part(shared) {
     wglSwapLayerBuffers: ['pu', (x) => gdi32.SwapBuffers[1](x)],
     wglSwapBuffers: ['p', (x) => gdi32.SwapBuffers[1](x)],              // opengl32's own name for it (Quake II's ref_gl asks it by GetProcAddress)
   });
+  const PBUFFER_MAX = 4096, pbufferOf = (h) => { const p = st.gdi.get(h); return (p?.kind === 'pbuffer' && pbuffers.get(p.hdc)) || null; };
   let extText = 0;
-  const wglExtensions = (x) => extText || (extText = x.win.heapAlloc(96), x.write(extText, new TextEncoder().encode('WGL_ARB_extensions_string WGL_EXT_extensions_string WGL_ARB_pixel_format\0')), extText);
+  const wglExtensions = (x) => extText || (extText = x.win.heapAlloc(128), x.write(extText, new TextEncoder().encode('WGL_ARB_extensions_string WGL_EXT_extensions_string WGL_ARB_pixel_format WGL_ARB_pbuffer\0')), extText);
   // WGL_ARB_pixel_format's attributes of format 1; undefined for one it does not name.
   const FORMAT = { 0x2000: 1, 0x2001: 1, 0x2002: 0, 0x2003: 0x2027, 0x2004: 0, 0x2005: 0, 0x2006: 0, 0x2007: 0x2028, 0x2008: 0, 0x2009: 0, 0x200a: 0,
     0x200c: 0, 0x200d: 0, 0x200e: 0, 0x200f: 0, 0x2010: 1, 0x2011: 1, 0x2012: 0, 0x2013: 0x202b, 0x2014: 32, 0x2015: 8, 0x2016: 16, 0x2017: 8, 0x2018: 8,
     0x2019: 8, 0x201a: 0, 0x201b: 8, 0x201c: 24, 0x201d: 0, 0x201e: 0, 0x201f: 0, 0x2020: 0, 0x2021: 0, 0x2022: 24, 0x2023: 8, 0x2024: 0,
-    0x202d: 0, 0x2041: 0, 0x2042: 0 };
+    0x202d: 1, 0x202e: 4096 * 4096, 0x202f: 4096, 0x2030: 4096, 0x2041: 0, 0x2042: 0 };
   const pixelFormat = (at) => FORMAT[at];
   const fontLists = (x, hdc, first, count, base) => {
     const gl = opengl32;
