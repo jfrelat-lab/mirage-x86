@@ -124,7 +124,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const r = await run([join(HERE, 'search.mjs'), '--test'], 900000);
     const lines = r.stdout.trim().split('\n').filter((x) => /^(ok|FAILED):/.test(x));
     for (const l of lines) { console.log(`search ${l}`); if (/^FAILED/.test(l)) bad++; }
-    if (lines.length < 5) { console.log(`search failed (${(r.stderr || r.stdout).trim().split('\n').pop()}) !`); bad++; }
+    if (lines.length < 7) { console.log(`search failed (${(r.stderr || r.stdout).trim().split('\n').pop()}) !`); bad++; }
   }
   console.log(bad ? `${bad} runs differ from MIRAGE` : 'all identical to MIRAGE');
   process.exit(bad ? 1 : 0);

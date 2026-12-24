@@ -29,18 +29,23 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 
 /** The parked processes of one RC_SEARCH build: start, fork, keys, go, memory, kill. */
 export class Machine {
-  constructor(exe, { args = [], cap = 256 } = {}) {
+  constructor(exe, { args = [], cap = 256, boot = [], stuck = 20000 } = {}) {
+    this.stuck = stuck;   // ms a run may go without reaching a frame point: then it is ended, as stuck
     this.dir = mkdtempSync(join(tmpdir(), 'rcs-'));
+    // keys given before the start (boot: expanded keys): a program may wait for one before any frame point
+    this.booted = boot.length > 0;
+    if (this.booted) writeFileSync(join(this.dir, 'keys0'), boot.map((k) => `${k.at} ${k.scan}${k.ascii !== undefined && k.ascii !== null ? ` ${(k.scan << 8) | k.ascii}` : ''}\n`).join(''));
     this.next = 1;
     this.cap = cap;
     this.live = new Set([0]);
     this.peak = 1;
     this.at = new Map([[0, 0]]);   // each state's count, where it is parked
+    this.pid = new Map();
     this.waiters = [];
     this.lines = [];
     this.out = '';
     this.p = spawn('nice', ['-n', '10', exe, '--quiet', '--mute', '--frames=2000000000', ...args],
-      { env: { ...process.env, SDL_VIDEODRIVER: 'dummy', SDL_AUDIODRIVER: 'dummy', RC_SEARCH: this.dir }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+      { env: { ...process.env, SDL_VIDEODRIVER: 'dummy', SDL_AUDIODRIVER: 'dummy', RC_SEARCH: this.dir, ...(this.booted ? { RC_SEARCH_KEYS: join(this.dir, 'keys0') } : {}) }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
     let buf = '';
     this.p.stdio[3].on('data', (d) => {
       buf += d;
@@ -58,11 +63,27 @@ export class Machine {
     return { end: w === 'end', id: +id, frame: +frame, ic: +ic };
   }
   /** A state's answer to a run: an ended state is no longer live. */
-  async ran() { const a = Machine.parse(await this.answer()); if (a.end) this.live.delete(a.id); else this.at.set(a.id, a.ic); return a; }
-  async start() { return this.ran(); }
+  async ran(id) {
+    // A program may loop with no frame point (a title waiting for a key, a game over): past `stuck`
+    // ms the state is killed and its run ends, stuck.
+    let timer;
+    const l = await Promise.race([this.answer(), new Promise((res) => { timer = setTimeout(() => res(null), this.stuck); })]);
+    clearTimeout(timer);
+    if (l === null) {
+      this.waiters.pop();   // (the answer that will not come; the first state's end closes the pipe)
+      try { process.kill(id ? this.pid.get(id) : this.p.pid, 'SIGKILL'); } catch {}
+      this.live.delete(id); this.at.delete(id);
+      return { end: true, stuck: true, id, frame: 0, ic: 0 };
+    }
+    const a = Machine.parse(l);
+    if (a.end) this.live.delete(a.id); else this.at.set(a.id, a.ic);
+    return a;
+  }
+  async start() { return this.ran(0); }
   async fork(id) {
     if (this.live.size >= this.cap) throw new Error(`fork: ${this.live.size} states live, the cap`);
-    const n = this.next++; this.send(id, `f ${n}\n`); const l = await this.answer(); if (l !== `ok ${n}`) throw new Error(`fork: ${l}`);
+    const n = this.next++; this.send(id, `f ${n}\n`); const l = await this.answer(); if (!l.startsWith(`ok ${n} `)) throw new Error(`fork: ${l}`);
+    this.pid.set(n, +l.split(' ')[2]);
     this.live.add(n); this.at.set(n, this.at.get(id)); this.peak = Math.max(this.peak, this.live.size); return n;
   }
   /** Expanded keys (common.mjs expandKeys: scan, ascii, at), each at or after the state's count. */
@@ -71,13 +92,13 @@ export class Machine {
     // given at once would not replay it. Refused.
     for (const k of list) if (k.at <= this.at.get(id)) throw new Error(`key at ${k.at}, state ${id} at ${this.at.get(id)}`);
     if (list.length) this.send(id, list.map((k) => `k ${k.at} ${k.scan}${k.ascii !== undefined && k.ascii !== null ? ` ${(k.scan << 8) | k.ascii}` : ''}\n`).join('')); }
-  async go(id, n) { this.send(id, `g ${n}\n`); return this.ran(); }
+  async go(id, n) { this.send(id, `g ${n}\n`); return this.ran(id); }
   /** To the first frame point at or after the count `ic`. */
-  async until(id, ic) { this.send(id, `G ${ic}\n`); return this.ran(); }
+  async until(id, ic) { this.send(id, `G ${ic}\n`); return this.ran(id); }
   async mem(id, addr, len) { this.send(id, `m ${addr} ${len}\n`); const l = await this.answer(); return Buffer.from(l.slice(2), 'hex'); }
   async dump(id, path) { this.send(id, `d ${path}\n`); await this.answer(); }
   /** A state ends -- not the first: its process is the one Node spawned, whose end closes the pipe all answer on. */
-  kill(id) { if (id && this.live.delete(id)) { this.at.delete(id); this.send(id, 'q\n'); } }
+  kill(id) { if (id && this.live.delete(id)) { this.at.delete(id); this.pid.delete(id); this.send(id, 'q\n'); } }
   /** Every state ends: the pipe they watch closes. */
   close() { try { this.p.stdin.end(); this.p.kill('SIGKILL'); } catch {} this.live.clear(); setTimeout(() => rmSync(this.dir, { recursive: true, force: true }), 200); }
 }
@@ -113,7 +134,7 @@ const expand = (e) => (e.key ? press(e.key, e.at, e.hold).expanded : [{ at: e.at
 export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200, faster = 0, log = () => {}, onBest = () => {} } = {}) {
   const r = rng(seed);
   let s = await m.start();
-  m.keys(0, goal.boot.flatMap(expand));
+  if (!m.booted) m.keys(0, goal.boot.flatMap(expand));
   s = await m.until(0, goal.readyAt);
   const read = (id) => (a, n) => m.mem(id, a, n);
   const o0 = await goal.observe(read(0));
@@ -133,6 +154,15 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
       m.kill(worst.id); worst.id = 0; kept.delete(worst);
     }
     c.id = await m.fork(id); kept.add(c);
+  };
+  // A win is taken once a copy of its state, run `goal.confirm` instructions on with no key, has not
+  // lost (a game may take a while to count a man lost: a grave, a fall).
+  const confirmed = async (id, st) => {
+    if (!goal.confirm) return true;
+    const t = await m.fork(id), e = await m.until(t, st.ic + goal.confirm);
+    const ok = !e.end && !goal.lost(await goal.observe(read(t)), o0);
+    m.kill(t);
+    return ok;
   };
   const take = async (c) => {
     if (c.id) return m.fork(c.id);
@@ -172,7 +202,7 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
       const o = await goal.observe(read(id));
       if (process.env.RC_SDEBUG) log({ round, a, ic: st.ic, o });
       if (goal.lost(o, o0)) break;
-      if (goal.won(o, o0)) {
+      if (goal.won(o, o0) && await confirmed(id, st)) {
         if (!won || st.ic < won.ic) { won = { script, o, ic: st.ic, round }; log({ round, won: st.ic }); }
         stop = Math.min(stop, won.round + faster + 1);
         break;
@@ -198,7 +228,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const { prepareGame, buildGameNative, gameKeys } = await import('./game.mjs');
   const prep = await prepareGame(name, gameKeys(name));
   const { exe } = buildGameNative(prep, { defines: ['RC_SEARCH'], suffix: '-search' });
-  const m = new Machine(exe, { cap: +opt('cap', 256) });
+  const m = new Machine(exe, { cap: +opt('cap', 256), boot: goal.boot.flatMap(expand) });
   const saveBest = (b) => opt('best') && writeFileSync(opt('best'), JSON.stringify([...goal.boot, ...b.script]).replace(/},{/g, '},\n{') + '\n');
   const res = await goExplore(m, goal, { onBest: saveBest, seed: +opt('seed', 1), rounds: +opt('rounds', 20000), faster: +opt('faster', 0), live: +opt('live', 200), log: (x) => console.error(JSON.stringify(x)) });
   m.close();
@@ -261,6 +291,22 @@ async function selfTest() {
     const mm = /native: (\d+) frames .*?: (\d+) identical/.exec(g.stdout);
     say(mm && mm[1] === mm[2] && +mm[1] === frames, `the play in MIRAGE: ${mm ? `${mm[2]}/${mm[1]} frames identical` : (g.stderr || g.stdout).trim().split('\n').pop()}`);
     rmSync(dirname(file), { recursive: true, force: true });
+    // 4. The same play given before the start (a program may wait for a key before any frame point).
+    const d = new Machine(exe, { boot: r1.won.script.flatMap(expand) });
+    await d.start(); await d.until(0, r1.won.ic);
+    const od = await goal.observe((x, n) => d.mem(0, x, n));
+    d.close();
+    say(goal.won(od) && od.count === o.count, `the play given before the start reaches it (count ${od.count})`);
   }
+  // 5. A run that reaches no frame point in time is ended as stuck, and the machine goes on.
+  const e = new Machine(exe);
+  await e.start();
+  const f = await e.fork(0);
+  e.stuck = 1;
+  const sf = await e.until(f, 5e8);
+  e.stuck = 20000;
+  const g0 = await e.until(0, 200000);
+  e.close();
+  say(sf.end && sf.stuck && !g0.end && g0.ic >= 200000, `a run with no frame point in time ends as stuck (${JSON.stringify(sf)}), the others go on`);
   return bad ? 1 : 0;
 }

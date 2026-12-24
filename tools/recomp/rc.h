@@ -212,7 +212,7 @@ int RC_BKEY[RC_SMAX], RC_NKEYS, RC_NBKEYS;
    megabyte, the C stack the frame point is deep in, every static of this file and rc_sdl.c -- for
    the price of the pages it writes after. Each parked process reads its own FIFO (RC_SEARCH's
    directory, s<id>); every one answers on fd 3, one at a time (the driver waits for each answer).
-     f <id>            fork: the copy parks as state <id> ("ok <id>"), this one stays parked
+     f <id>            fork: the copy parks as state <id> ("ok <id> <pid>"), this one stays parked
      k <at> <scan> [<bios word>]   a scancode at a count (and the BIOS queue's word), appended
      g <n>             go: run n frame points, then park ("at <id> <frame> <ic>")
      G <ic>            go to the first frame point at or after that count, then park
@@ -235,6 +235,22 @@ static void rc_sOpen(void) {
 }
 static double rc_sFrame;
 static void rc_sEnd(void) { char t[100]; snprintf(t, sizeof t, "end %d %.17g %.17g\n", rc_sId, rc_sFrame, rc_ic); rc_sSay(t); }
+/* Keys given before the first frame point (RC_SEARCH_KEYS, a file of "<at> <scan> [<bios word>]"
+   lines): a program may wait for a key with no frame point before it (a title screen). */
+__attribute__((constructor)) static void rc_sKeys0(void) {
+  const char *p = getenv("RC_SEARCH_KEYS");
+  FILE *f = p ? fopen(p, "r") : NULL;
+  char l[200];
+  if (!f) return;
+  while (fgets(l, sizeof l, f)) {
+    double at; int scan, word = -1;
+    if (sscanf(l, "%lf %d %d", &at, &scan, &word) >= 2 && RC_NKEYS < RC_SMAX) {
+      RC_KAT[RC_NKEYS] = at; RC_KSCAN[RC_NKEYS++] = (unsigned char)scan;
+      if (word >= 0 && RC_NBKEYS < RC_SMAX) { RC_BAT[RC_NBKEYS] = at; RC_BKEY[RC_NBKEYS++] = word; }
+    }
+  }
+  fclose(f);
+}
 static int rc_sLine(char *b, int n) {
   int i = 0; char c;
   for (;;) {
@@ -266,7 +282,7 @@ void rc_searchFrame(int frame) {
     if (b[0] == 'f') {
       int id = atoi(b + 2);
       pid_t pid = fork();
-      if (pid == 0) { close(rc_sIn); rc_sId = id; rc_sOpen(); snprintf(t, sizeof t, "ok %d\n", id); rc_sSay(t); }
+      if (pid == 0) { close(rc_sIn); rc_sId = id; rc_sOpen(); snprintf(t, sizeof t, "ok %d %d\n", id, (int)getpid()); rc_sSay(t); }
     } else if (b[0] == 'k') {
       double at; int scan, word = -1;
       if (sscanf(b + 2, "%lf %d %d", &at, &scan, &word) >= 2 && RC_NKEYS < RC_SMAX) {

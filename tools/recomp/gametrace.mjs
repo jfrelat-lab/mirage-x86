@@ -3,7 +3,8 @@
 // count, the address and the registers; MIRAGE runs the same span one instruction at a time (the
 // oracle's configuration, its ticks and keys delivered where the C takes them) and records the same.
 //
-//   node tools/recomp/gametrace.mjs <game> <from> <to> [--keys=<name>|none]
+//   node tools/recomp/gametrace.mjs <game> <from> <to> [--keys=<name>|none] [--with=<keys.json>]
+// (--with: translated from the profile of its own keys, then given a file's, as game.mjs --with)
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -21,6 +22,8 @@ const from = +fromArg, to = +toArg;
 const k = args.find((a) => a.startsWith('--keys='))?.slice(7) ?? GAMES[name]?.keys ?? '';
 const keysName = k === 'none' ? '' : k;
 const prep = await prepareGame(name, { keysName, keys: keysName ? loadKeys(existsSync(keysName) ? keysName : join(HERE, 'keys', `${keysName}.json`)) : null });
+const withKeys = args.find((a) => a.startsWith('--with='))?.slice(7);
+if (withKeys) prep.keys = loadKeys(withKeys);
 const b = buildGameNative(prep, { defines: ['RC_TRACE_ON'], suffix: '_trace' });
 const r = spawnSync(b.exe, ['--frames=1000000', '--key=156', '--quiet'], { encoding: 'utf8', maxBuffer: 1 << 30, timeout: 300000, env: { ...process.env, RC_TRACE: `${from},${to}` } });   // (killed if it runs on past `to` without ending)
 const C = new Map();
@@ -56,3 +59,5 @@ for (const c of counts) {
 }
 const onlyC = [...C.keys()].filter((c) => !M.has(c)).sort((a, x) => a - x), onlyM = [...M.keys()].filter((c) => !C.has(c)).sort((a, x) => a - x);
 console.log(`no difference in ${counts.length} block heads both recorded; only C ${onlyC.length} (first ${onlyC[0]}), only MIRAGE ${onlyM.length} (first ${onlyM[0]})`);
+// (where the C stopped recording -- it ended, or runs on with no block head -- and MIRAGE went on)
+if (onlyM.length) for (const c of [...counts.slice(-4).map((x) => ['C', x, C.get(x)]), ...onlyM.slice(0, 6).map((x) => ['M', x, M.get(x)])]) console.log(`  ${c[0]} ${c[1]} ${c[2]}`);
