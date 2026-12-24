@@ -77,6 +77,8 @@ const NOSELFLOOP = typeof process !== 'undefined' && !!(process.env && process.e
 const NOREGLOCALS = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOREGLOCALS);
 // MIRAGE_NOCLSHIFT=1: shifts and rotates by CL, SHLD and SHRD a call each, as before they were written out.
 const NOCLSHIFT = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOCLSHIFT);
+// MIRAGE_NOMMXINLINE=1: every MMX operation but MOVQ a call into src/mmx.js.
+const NOMMXINLINE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOMMXINLINE);
 // MIRAGE_NOSSEINLINE=1: every SSE operation a call into src/sse.js, as before sseInline.
 const NOSSEINLINE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSSEINLINE);
 // The helpers a block calls that neither read nor write the general registers (checked one by one in
@@ -3026,7 +3028,7 @@ export class Recompiler {
           const code = { 0x71: { 2: MMX.PSRLW, 4: MMX.PSRAW, 6: MMX.PSLLW }, 0x72: { 2: MMX.PSRLD, 4: MMX.PSRAD, 6: MMX.PSLLD },
             0x73: { 2: MMX.PSRLQ, 6: MMX.PSLLQ } }[op2][o.reg];
           if (code === undefined || !o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
-          const js = mmxInline(code, o.rm, 0, imm);
+          const js = NOMMXINLINE ? null : mmxInline(code, o.rm, 0, imm);
           P(js !== null ? `${MM_ENTER}{${js}}` : `cpu.mmx(${code},${o.rm},0,${imm});`); fsync(); return;
         }
         // mm, mm/m64 -- the low unpacks read only 32 bits of memory
@@ -3036,7 +3038,7 @@ export class Recompiler {
           if (pfRestart) { const t = NT(); P(`var ${t}=${memAddr(o)};${mmLoadPaged(t, len)}`); } else P(`cpu.mmLoad(${memAddr(o)},${len});`);
           s = MM_SCRATCH;
         }
-        const js = mmxInline(op2, o.reg, s, -1);
+        const js = NOMMXINLINE ? null : mmxInline(op2, o.reg, s, -1);
         P(js !== null ? `${MM_ENTER}{${js}}` : `cpu.mmx(${op2},${o.reg},${s},-1);`); fsync(); return;
       }
       // ---- SSE / SSE2 / SSE4.1 on XMM ----------------------------------------------------------

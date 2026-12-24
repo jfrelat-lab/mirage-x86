@@ -5368,6 +5368,23 @@ await (async () => { let bad = 0;
       }
     }
   eq('MMX: PSLLQ and PSRLQ by every count from 0 to 64, called and compiled', bad, 0); })();
+// Every MMX operation the recompiler writes out (mmxInline) against cpu.mmx, on the lanes' edge values and random ones,
+// a register with itself included; the shifts by immediates and by a register.
+await (async () => { const { installMMX, MMX, mmxInline } = await import('../src/mmx.js'), a = {}, b = {}; installMMX(a); installMMX(b);
+  let seed = 7, n = 0, bad = 0; const forms = new Set(), rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 8; };
+  const E = [0, 1, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x80008000, 0x7fff7fff, 0xffffffff, 0x80000000, 0x7fffffff, 0xff00ff00, 0x80808080, 0x7f7f7f7f];
+  const shifts = new Set([MMX.PSRLW, MMX.PSLLW, MMX.PSRAW, MMX.PSRLD, MMX.PSLLD, MMX.PSRAD, MMX.PSRLQ, MMX.PSLLQ]);
+  for (const [name, op] of Object.entries(MMX)) for (const imm of shifts.has(op) ? [-1, 0, 1, 15, 16, 31, 32, 33, 63, 64] : [-1]) for (const [d, s] of [[1, 2], [3, 3], [0, 8]]) {
+    const js = mmxInline(op, d, s, imm); if (js === null) continue;
+    const f = new Function('cpu', js); forms.add(name + (imm < 0 ? '' : ' imm'));
+    for (let i = 0; i < 150; i++, n++) {
+      for (let k = 0; k < 18; k++) a.mm.u32[k] = b.mm.u32[k] = rnd() % 3 ? E[rnd() % E.length] ^ (rnd() % 4 ? 0 : E[rnd() % E.length]) : rnd() * 773;
+      if (shifts.has(op) && imm < 0 && rnd() % 4) { a.mm.u32[s * 2 + 1] = b.mm.u32[s * 2 + 1] = 0; if (rnd() % 5) a.mm.u32[s * 2] = b.mm.u32[s * 2] = rnd() % 70; }
+      a.mmx(op, d, s, imm); f(b);
+      if (!a.mm.u32.every((v, k) => v === b.mm.u32[k]) && bad++ === 0) console.log('  first difference:', name, d, s, imm);
+    }
+  }
+  eq('MMX: every operation written out gives what cpu.mmx gives', `${bad} ${forms.size}`, '0 63'); })();
 // An MMX instruction leaves the x87 stack's top 0 and its eight tags valid; one that finds them so
 // writes nothing (src/mmx.js enter: rewriting them took a fifth of AVS's time). An x87 instruction
 // between two runs of MMX code changes them, and the next MMX instruction sets them again.
