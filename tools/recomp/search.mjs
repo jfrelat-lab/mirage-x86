@@ -131,7 +131,7 @@ const expand = (e) => (e.key ? press(e.key, e.at, e.hold).expanded : [{ at: e.at
  * others keep their keys, replayed from the start state when picked -- the same state, keys given
  * ahead read as keys given at their count (the check: the replayed state files under the same cell).
  */
-export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200, faster = 0, log = () => {}, onBest = () => {} } = {}) {
+export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200, faster = 0, log = () => {}, onBest = () => {}, newPath = null } = {}) {
   const r = rng(seed);
   let s = await m.start();
   if (!m.booted) m.keys(0, goal.boot.flatMap(expand));
@@ -141,6 +141,9 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
   const archive = new Map(), kept = new Set();
   const bestOf = () => { const b = [...archive.values()].reduce((a, c) => (c.p > a.p || (c.p === a.p && c.ic < a.ic) ? c : a)); return { key: b.key, ic: b.ic, script: b.script }; };
   let round = 0, won = null, replays = 0, mismatches = 0;
+  // Runs that ended on what the C does not know (`newPath` matches what it said: code or a target
+  // MIRAGE's profile never took), one play each such stop -- for cover.mjs to profile and translate.
+  const newPaths = [], stops = new Set();
   const file = async (id, st, o, script, last) => {
     const k = goal.cell(o), p = goal.progress(o, o0), old = archive.get(k);
     if (old && (old.p > p || (old.p === p && old.ic <= st.ic))) return;
@@ -197,7 +200,13 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
         m.keys(id, es.flatMap(expand)); script = [...script, ...es]; until = Math.max(until, at + step);
       }
       st = await m.until(id, until);
-      if (st.end) { log({ round, end: st, said: m.said(), script }); return 'end'; }
+      if (st.end) {
+        const said = m.said();
+        log({ round, end: st, said, script });
+        const stop = newPath && said.split('\n').find((l) => newPath.test(l));
+        if (stop && !stops.has(stop)) { stops.add(stop); newPaths.push({ said, script, ic: Math.max(st.ic, ...script.map((k) => k.at + (k.hold ?? 0))) }); }
+        return 'end';
+      }
       const ob = await goal.observe(read(id));
       if (process.env.RC_SDEBUG) log({ round, a, ic: st.ic, o: ob });
       if (goal.lost(ob, o0)) return 'lost';
@@ -245,7 +254,7 @@ export async function goExplore(m, goal, { seed = 1, rounds = 20000, live = 200,
     if (round % 500 === 0) log({ round, cells: archive.size, top, best: cells.filter((c) => c.p === top).slice(0, 8).map((c) => c.key).join(' '), live: m.live.size, peak: m.peak, replays, mismatches, ms: Math.round(performance.now() - t0) });
   }
   for (const v of kept) m.kill(v.id);
-  return { won, best: bestOf(), rounds: round, cells: archive.size, peak: m.peak, replays, mismatches, ms: performance.now() - t0 };
+  return { won, best: bestOf(), rounds: round, cells: archive.size, peak: m.peak, replays, mismatches, ms: performance.now() - t0, newPaths };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
