@@ -88,7 +88,7 @@ const NOSSEINLINE = typeof process !== 'undefined' && !!(process.env && process.
 // written back before it and read again after.
 const REG_PURE = new Set(['setAdd', 'setAdd8', 'setAdd16', 'setAdd32', 'setSub', 'setSub8', 'setSub16', 'setSub32', 'setLogic', 'setLogic8',
   'setLogic16', 'setLogic32', 'setInc32', 'setDec32', 'setAdc', 'setSbb', 'setShiftResult', 'setMul', 'imul16x', 'shl', 'shr', 'sar', 'rol',
-  'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fi32', 'fi16', 'fdiv', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
+  'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fi32', 'fi16', 'fdiv', 'fdiv24', 'fdiv53', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
   'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw', 'sse', 'xmmLoad', 'xmmStore']);
 const CALL_RECEIVERS = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
 const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']);
@@ -1750,8 +1750,9 @@ export class Recompiler {
     // field moves, the same way a paging change does. Division goes through a helper because it
     // also has to raise the zero-divide flag, which `x/y` cannot.
     const arithE = (rg, x, y) => {
+      if (rg >= 6) { pcDep = true; return `cpu.${FPREC24 ? 'fdiv24' : 'fdiv53'}(${rg === 6 ? `${x},${y}` : `${y},${x}`})`; }
       const e = rg === 0 ? `${x}+${y}` : rg === 1 ? `${x}*${y}` : rg === 4 ? `${x}-${y}`
-        : rg === 5 ? `${y}-${x}` : rg === 6 ? `cpu.fdiv(${x},${y})` : rg === 7 ? `cpu.fdiv(${y},${x})` : x;
+        : rg === 5 ? `${y}-${x}` : x;
       if (rg !== 2 && rg !== 3) pcDep = true;
       return (FPREC24 && rg !== 2 && rg !== 3) ? `cpu.sig24(${e})` : e;   // 2/3 = compare (returns x)
     };

@@ -3520,6 +3520,21 @@ await (async () => { const r = x87Prog([0xd9, 0x2e, 0x40, 0x00, 0xdd, 0x06, 0x48
   eq('single precision: 1e-40*1e-33, 1e-40/1e33 and 1e30*1e30 keep their exponent, 24-bit significands', got.map((v, i) => v === want[i] && v !== 0 && Number.isFinite(v)).join(), 'true,true,true');
   eq('...and those really are rounded (not left at 53 bits)', got.map((v, i) => v !== [1e-40 * 1e-33, 1e-40 / 1e33, 1e30 * 1e30][i]).join(), 'true,true,true'); })();
 
+// ---- the four operations at single precision, over the operands that leave the written-out path -----------
+// Zeros, float's limits, denormals, infinities and NaN: each block's result is the double one rounded to 24 bits, and a
+// division of a finite number by zero sets the status word's bit (not 0/0's).
+// nasm: fninit / fldcw [40h] / fld qword [48h] / fOP qword [50h] / fstp qword [58h] / fnstsw [60h] / hlt
+await (async () => { const V = [0, -0, 1, -1 / 3, 1e-20, -1e-20, 2 ** -126, 2 ** -126 * (1 - 2 ** -30), 1e-40, 3.39999e38, -3.5e38, 1e300, Infinity, NaN], bad = [];
+  // the 24-bit rounding by Dekker's split, which owes sig24 nothing
+  const r24 = (v) => { if (!v || !Number.isFinite(v)) return v; const k = Math.abs(v) > 1e200 ? 2 ** -400 : 1, x = v * k, c = x * (2 ** 29 + 1); return (c - (c - x)) / k; };
+  for (const [ext, name, f] of [[0, 'fadd', (a, b) => a + b], [1, 'fmul', (a, b) => a * b], [4, 'fsub', (a, b) => a - b], [6, 'fdiv', (a, b) => a / b], [7, 'fdivr', (a, b) => b / a]])
+    for (const a of V) for (const b of V) {
+      const r = x87Prog([0xdb, 0xe3, 0xd9, 0x2e, 0x40, 0x00, 0xdd, 0x06, 0x48, 0x00, 0xdc, 0x06 | ext << 3, 0x50, 0x00, 0xdd, 0x1e, 0x58, 0x00, 0xdd, 0x3e, 0x60, 0x00, 0xf4], [0x007f, 0x027f], [a, b, 0, 0]);
+      const w = new Float64Array([r(3)]), ze = new Uint16Array(w.buffer)[0] & 4, [x, y] = ext === 7 ? [b, a] : [a, b], want = ext >= 6 && y === 0 && x !== 0 && x === x ? 4 : 0;
+      if (!Object.is(r(2), r24(f(a, b))) || (ze !== want && Number.isFinite(x))) bad.push(`${name} ${a} ${b}: ${r(2)} ${ze}`);
+    }
+  eq('single precision: every operation over zeros, limits, denormals, infinities and NaN, and the zero-divide flag', bad.slice(0, 4).join('; '), ''); })();
+
 // ---- sig24 at the edges: a power of two, a value that rounds up to one, float's range limits ------------
 await (async () => { const at24 = (v, s) => Math.fround(v * 2 ** s) * 2 ** -s;
   const cases = [[2 ** -200, 200], [2 ** -200 * (1 - 2 ** -30), 200], [2 ** -200 * (1 + 2 ** -24), 200], [2 ** -200 * (1 + 3 * 2 ** -25), 200],

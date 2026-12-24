@@ -19,8 +19,13 @@ import { CF, PF, AF, ZF, SF, OF } from './cpu.js';
  *  normal, so the rounding is the same. 2^k is split in two halves so neither overflows a double.
  *  A result beyond double's own exponent range (a double denormal, or past 2^1024) is out of scope. */
 export function sig24(v) {
+  const a = v < 0 ? -v : v;
+  return a >= 1.1754943508222875e-38 && a < 3.4e38 ? Math.fround(v) : wide24(v);
+}
+/** sig24's rare cases, in a function of their own: V8 puts a small one in its callers' code, not one with these in it. */
+function wide24(v) {
   const a = Math.abs(v);
-  if (a === 0 || !(a < Infinity) || (a >= 1.1754943508222875e-38 && a < 3.4e38)) return Math.fround(v);
+  if (a === 0 || !(a < Infinity)) return Math.fround(v);
   const k = Math.floor(Math.log2(a)), h = k >> 1;
   return Math.fround(v * 2 ** -h * 2 ** -(k - h)) * 2 ** h * 2 ** (k - h);
 }
@@ -321,6 +326,11 @@ export function installFPU(cpu) {
     if (y === 0 && x !== 0 && !Number.isNaN(x)) cpu.fsw |= 0x04;
     return cpu.fprec(x / y);
   };
+
+  // The division for a block translated under one precision, which it need not look up: `fdiv` was a call, `fprec`
+  // another, `sig24` a third, and the block's own rounding a fourth.
+  cpu.fdiv24 = (x, y) => (y === 0 ? cpu.fdiv(x, y) : sig24(x / y));
+  cpu.fdiv53 = (x, y) => (y === 0 ? cpu.fdiv(x, y) : x / y);
 
   /** FNSTENV writes the environment: control, status and tag words, then the FPU instruction and data
    *  pointers -- 14 bytes of 16-bit fields, or 28 of 32-bit ones under a 32-bit operand size (`wide`:
