@@ -17,6 +17,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Windows programs that draw many texts into bitmaps, or hold hundreds of textures, no longer run out of memory.
 - Windows programs load JPEG and BMP pictures through OLE.
 - Windows OpenGL programs may use several contexts and draw off screen.
+- Three more Windows demos play: Iconoclast, Chaos Theory, Lifeforce.
+- Windows programs may change directory through the C runtime again.
 - Direct3D 9 programs draw faster when their vertices carry colours, and fill rectangles of a surface.
 - Programs that make and drop large OpenGL buffers no longer run out of memory: Craft for Windows stopped after 42 seconds.
 - More Windows demos start and play: Candytron, Poem to a Horse, .the .popular .demo, .the .product, Masagin -- 3D sound devices, tessellated text, volume textures, keyboards and mice read through DirectInput 8.
