@@ -40,6 +40,16 @@ export function guestMemory(lx, mem) {
   const strN = (p, n) => { const b = bytes(p, n); let s = ''; for (let i = 0; i < b.length; i += 0x2000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x2000)); return s; };
   const str = (p, max = 1 << 20) => { if (!p) return ''; let n = 0; while (n < max && r8(p + n)) n++; return strN(p, n); };
   return { r8, r16, r32, w8, w16, w32, f32, f64, bytes, write, str, strN, alloc: (n) => lx.alloc(n),
-    floats: (p, n) => { const out = new Array(n); for (let i = 0; i < n; i++) out[i] = f32(p + 4 * i); return out; },
+    floats: (p, n) => {
+      const out = new Array(n), a = same(p, 4 * n) ? at(p) : -1;
+      for (let i = 0; i < n; i++) out[i] = a < 0 ? f32(p + 4 * i) : dv.getFloat32(a + 4 * i, true);
+      return out;
+    },
+    /** `v`'s numbers as singles from p on. */
+    wfloats: (p, v) => {
+      const n = v.length, a = same(p, 4 * n) ? at(p) : -1;
+      if (a >= 0) { for (let i = 0; i < n; i++) dv.setFloat32(a + 4 * i, v[i], true); return; }
+      write(p, new Uint8Array(new Float32Array(v).buffer));
+    },
     doubles: (p, n) => { const out = new Array(n); for (let i = 0; i < n; i++) out[i] = f64(p + 8 * i); return out; } };
 }
