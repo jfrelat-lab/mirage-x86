@@ -278,7 +278,7 @@ not what it draws.
 | | Lifeforce (ASD, 2007) | OpenGL, Cg | 🟠 Starts | plays with its music at 40 to 60 frames a second, its picture in a corner of the screen: wants OpenGL pbuffers | 2026-12-24 |
 | | Rupture (ASD, 2009) | OpenGL, GLSL | 🔴 Fails | wants EXT_framebuffer_object | 2026-12-24 |
 | | Iconoclast (ASD, 2005) | OpenGL, Cg | 🔴 Fails | wants an OpenGL pbuffer | 2026-12-23 |
-| | .fr-041: debris. (farbrausch, 2007) | Direct3D 9 | 🟠 Starts | its first frames headless; a black screen in Chrome after 200 s | 2026-12-23 |
+| <img src="compat/win32-debris-2007.png" width="160" alt=""> | .fr-041: debris. (farbrausch, 2007) | Direct3D 9 | 🟠 Renders, slowly | its city and its cubes, 0 to 2 frames a second in Chrome, after six minutes of loading on a black screen; a glow left above the picture | 2026-12-24 |
 | | Chaos Theory (64K, Conspiracy, 2006) | | 🟠 Starts | its first scene, at most 6 frames a second in Chrome; then asks PRISM's `gl.js` for `glInterleavedArrays` | 2026-12-24 |
 | | Darwinism | Direct3D 9 | 🔴 Fails | runs, but PRISM cannot draw its fixed-function effects yet | 2026-11-06 |
 | | Wishful Twisting | Direct3D 9 | 🔴 Fails | stops on a Direct3D call PRISM does not have yet (Reset) | 2026-11-06 |
