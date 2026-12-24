@@ -7797,6 +7797,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [levels, row, slice, l, bytes.length, rp, sp, at, `face ${rec.textureWrite[5]}`].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Direct3D 9\'s volume and cube textures written', got, '3,16,64,0,128,16,64,100,face 3');
+  // A large texture unlocked leaves the program's memory (Debris' 243 filled it, over d3d9.dll), its texels kept: locked
+  // again it has them and stays; UpdateTexture reads them while they are out.
+  try { const { fn, x } = await w32(), d = (n) => fn('d3d9.dll', n), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), lk = x.win.heapAlloc(8);
+    x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1); d('IDirect3D9::CreateDevice')(d('Direct3DCreate9')(32), 0, 1, 0, 0x40, pp, out); const dev = x.r32(out), rec = x.backend.d3d9().device.last;
+    const make = () => { d('IDirect3DDevice9::CreateTexture')(dev, 256, 256, 1, 0, 21, 1, out, 0); return x.r32(out); };
+    const lock = (q) => { d('IDirect3DTexture9::LockRect')(q, 0, lk, 0, 0); return x.r32(lk + 4); }, unlock = (q) => d('IDirect3DTexture9::UnlockRect')(q, 0);
+    const a = make(), b = make(), c = make(), at = lock(a); x.w32(at + 0x20000, 0x11223344); unlock(a);
+    const again = lock(b); x.w32(again + 0x20000, 5); unlock(b); d('IDirect3DDevice9::UpdateTexture')(dev, a, c); const up = rec.textureWrite[3][0x20000];
+    const back = x.r32(lock(a) + 0x20000).toString(16); unlock(a); const stays = lock(a) === x.r32(lk + 4) && lock(b) !== lock(a);
+    got = [again === at, up === 0x44, back, stays].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: an unlocked texture out of the program\'s memory, its texels back at the next lock', got, 'true true 11223344 true');
   // A Windows image's desktop: at least its own `machine.desktop`, side by side with the page's list (Bunker Era's
   // 1280x720 window overflowed 1024x768), and on a card that holds it (1920x1080 asked 8 MiB of 4: a black screen).
   try { const { desktopFor, cardFor } = await import('../src/linux.js');

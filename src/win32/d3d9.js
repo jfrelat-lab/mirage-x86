@@ -356,13 +356,31 @@ export function d3d9Apis(st) {
   const objs = new Map();                                 // guest address -> { iface, ref, h, ... }
   const vtables = new Map();
   let d3d = null, arena = 0, arenaEnd = 0, lastPresent = -1;
+  // d3dx9's and d3d9.dll's own addresses are above: Debris' 243 textures, kept there whole, wrote over d3d9.dll.
+  const ARENA_TOP = 0x4f000000, arenaFree = [];
   const model = (x) => d3d || (d3d = x.backend.d3d9 ? x.backend.d3d9() : recordD3D9());
   // Guest memory for what a program locks, mapped as it is handed out.
   const galloc = (x, n) => {
     if (!arena) { arena = 0x38000000; arenaEnd = arena; }
-    const p = arena; arena += Math.ceil(Math.max(n, 1) / 0x1000) * 0x1000;
+    const len = Math.ceil(Math.max(n, 1) / 0x1000) * 0x1000, i = arenaFree.findIndex(([a, b]) => b - a >= len);
+    if (i >= 0) {
+      const p = arenaFree[i][0];
+      if (arenaFree[i][1] - p === len) arenaFree.splice(i, 1); else arenaFree[i][0] += len;
+      x.lx.mapRange(p, p + len, true); return p;
+    }
+    const p = arena; arena += len;
+    if (arena > ARENA_TOP) throw new Error(`mirage-win32: Direct3D's memory for the program is full (${n} bytes asked)`);
     if (arena > arenaEnd) { x.lx.mapRange(arenaEnd, arena, true); arenaEnd = arena; }
     return p;
+  };
+  // Given back: its pages to the machine, its span joined with its free neighbours.
+  const gfree = (x, p, n) => {
+    const b = p + Math.ceil(Math.max(n, 1) / 0x1000) * 0x1000;
+    x.lx.release(p, b);
+    let i = arenaFree.findIndex(([s]) => s > p); if (i < 0) i = arenaFree.length;
+    arenaFree.splice(i, 0, [p, b]);
+    if (i + 1 < arenaFree.length && arenaFree[i + 1][0] === b) arenaFree[i][1] = arenaFree.splice(i + 1, 1)[0][1];
+    if (i > 0 && arenaFree[i - 1][1] === p) arenaFree[i - 1][1] = arenaFree.splice(i, 1)[0][1];
   };
   // An object of a Direct3D 8 device (props.v8, or its device's) is made with the interface's 8 vtable,
   // d3d8.dll's; `base` keeps the 9 name the methods below test.
@@ -435,7 +453,10 @@ export function d3d9Apis(st) {
   // D3DLOCKED_RECT: Pitch, then pBits (at 8 on x64).
   const lockRect = (x, ob, pLocked, pRect) => {
     const bpp = BPP[ob.format] || 4;
-    if (!ob.mem) ob.mem = galloc(x, ob.w * ob.h * bpp);
+    if (!ob.mem) {
+      ob.mem = galloc(x, ob.w * ob.h * bpp);
+      if (ob.kept) { x.write(ob.mem, ob.kept); ob.kept = null; ob.stays = true; }
+    }
     const r = pRect ? [x.r32(pRect) | 0, x.r32(pRect + 4) | 0, x.r32(pRect + 8) | 0, x.r32(pRect + 12) | 0] : null;
     ob.locked = r;
     x.w32(pLocked, ob.w * bpp);
@@ -443,9 +464,14 @@ export function d3d9Apis(st) {
     return S_OK;
   };
   const unlockRect = (x, ob, write) => {
+    if (!ob.mem) return S_OK;                              // unlocked already
     const bpp = BPP[ob.format] || 4, r = ob.locked;
-    write(r, x.bytes(ob.mem, ob.w * ob.h * bpp), ob.w * bpp);
+    const n = ob.w * ob.h * bpp, b = x.bytes(ob.mem, n);
+    write(r, b, ob.w * bpp);
     ob.locked = undefined;
+    // Unlocked, a large level leaves the program's memory until it is locked again; from then on it stays there (a
+    // texture written every frame).
+    if (n >= 0x10000 && !ob.stays) { ob.kept = Uint8Array.from(b); gfree(x, ob.mem, n); ob.mem = 0; }
     return S_OK;
   };
   const texture = {
@@ -614,8 +640,8 @@ export function d3d9Apis(st) {
     UpdateTexture: (x, self, src, dst) => {
       const s = o(src), t = o(dst); if (!s || !t) return D3DERR_INVALIDCALL;
       for (let l = 0; l < Math.min(s.levels, t.levels); l++) {
-        const lv = s.lv && s.lv[l]; if (!lv || !lv.mem) continue;
-        const pitch = lv.w * (BPP[lv.format] || 4), b = x.bytes(lv.mem, pitch * lv.h);
+        const lv = s.lv && s.lv[l]; if (!lv || !(lv.mem || lv.kept)) continue;
+        const pitch = lv.w * (BPP[lv.format] || 4), b = lv.mem ? x.bytes(lv.mem, pitch * lv.h) : lv.kept;
         captured(x, t, l, -1, b); t.dev.textureWrite(t.h, l, null, b, pitch);
       }
       return S_OK;

@@ -14,7 +14,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Windows programs that play their music with FMOD 3 find the sound card.
 - Direct3D programs that compute their scenes with D3DX's matrices run faster.
 - A Windows program whose first window is a dialog owned by another program's window shows it.
-- Windows programs that draw many texts into bitmaps no longer run out of memory.
+- Windows programs that draw many texts into bitmaps, or hold hundreds of textures, no longer run out of memory.
 - Programs that make and drop large OpenGL buffers no longer run out of memory: Craft for Windows stopped after 42 seconds.
 - More Windows demos start and play: Candytron, Poem to a Horse, .the .popular .demo, .the .product, Masagin -- 3D sound devices, tessellated text, volume textures, keyboards and mice read through DirectInput 8.
 - Games translated ahead of time to C play on past what was recorded: most of the paths and jump tables the recording never took are translated too.
