@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - Warzone 2100 plays in OASIS (`linux/warzone-2010`): Debian's own 2010 build in OpenGL, with its first campaign, music and saved games.
 - Linux OpenGL games that load GLee or GLEW start under SDL.
+- DOS games that look for an AdLib by reading its timer, Wolfenstein 3D among them, always find it.
 
 ## 2026-12-24
 

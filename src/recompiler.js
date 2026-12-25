@@ -88,7 +88,7 @@ const NOSSEINLINE = typeof process !== 'undefined' && !!(process.env && process.
 // written back before it and read again after.
 const REG_PURE = new Set(['setAdd', 'setAdd8', 'setAdd16', 'setAdd32', 'setSub', 'setSub8', 'setSub16', 'setSub32', 'setLogic', 'setLogic8',
   'setLogic16', 'setLogic32', 'setInc32', 'setDec32', 'setAdc', 'setSbb', 'setShiftResult', 'setMul', 'imul16x', 'shl', 'shr', 'sar', 'rol',
-  'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fi32', 'fi16', 'fdiv', 'fdiv24', 'fdiv53', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
+  'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fcmpi', 'fi32', 'fi16', 'fdiv', 'fdiv24', 'fdiv53', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
   'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw', 'sse', 'xmmLoad', 'xmmStore']);
 const CALL_RECEIVERS = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
 const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']);
@@ -2705,13 +2705,19 @@ export class Recompiler {
         case 0xdd:
           if (b < 0xc8) return P(`cpu.ffree(${rm});`);                     // FFREE ST(i)
           if (b < 0xd8) return P(setSTe(rm, `${STe(0)}`));              // FST ST(i)
+          if (b === 0xd8) return P(FPOP());                                // FSTP ST(0): the pop alone
           if (b < 0xe0) { P(setSTe(rm, `${STe(0)}`)); return P(FPOP()); } // FSTP ST(i)
           P(`cpu.fcmp(${STe(0)},${STe(rm)});`); if (b >= 0xe8) P(FPOP()); return; // FUCOM/FUCOMP
         case 0xdf:
           if (b === 0xe0) return P(`r[0]=(r[0]&~0xffff)|(((cpu.fsw&0x47ff)|((cpu.ftop&7)<<11))&0xffff);`); // FNSTSW AX
+          if (b >= 0xe8 && b < 0xf8) { cur.use |= lALL; P(`cpu.fcmpi(${STe(0)},${STe(rm)});`); return P(FPOP()); }   // FUCOMIP/FCOMIP
           return fb();
+        case 0xda:                                                         // FUCOMPP: GCC's == on two values it is done with
+          if (b === 0xe9) { P(`cpu.fcmp(${STe(0)},${STe(1)});`); P(FPOP()); return P(FPOP()); }
+        // falls through
         default:
-          // DA/DB register forms: rare, so they go to the fpu.js fallback rather than being emitted
+          if (op === 0xdb && b >= 0xe8 && b < 0xf8) { cur.use |= lALL; return P(`cpu.fcmpi(${STe(0)},${STe(rm)});`); }   // FUCOMI/FCOMI
+          // the other DA/DB register forms: rare, so they go to the fpu.js fallback rather than being emitted
           // inline. FCMOVcc lives here and READS EFLAGS, but a fallback call declares no `use`, so
           // dead-flag elimination would happily strip the CMP or FCOMI that set them. Declare it.
           cur.use |= lALL;

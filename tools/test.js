@@ -278,7 +278,14 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   mc.ioWrite(0x388, 1, 0x04); mc.ioWrite(0x389, 1, 0x80);          // OPL: reset
   eq('opl reset clears', mc.ioRead(0x388, 1), 0x00);
   us(80);
-  eq('...and the flag comes back at the next overflow, the timer still running', mc.ioRead(0x388, 1), 0xc0); })();
+  eq('...and the flag comes back at the next overflow, the timer still running', mc.ioRead(0x388, 1), 0xc0);
+  // Wolfenstein 3D's wait: a hundred reads and nothing else, whatever the machine's speed.
+  mc.ioWrite(0x388, 1, 0x04); mc.ioWrite(0x389, 1, 0x00); mc.ioWrite(0x388, 1, 0x04); mc.ioWrite(0x389, 1, 0x80);
+  mc.ioWrite(0x388, 1, 0x04); mc.ioWrite(0x389, 1, 0x21);
+  for (let i = 0; i < 70; i++) mc.ioRead(0x388, 1);
+  eq('opl: seventy status reads are 70 us, the timer still counts', mc.ioRead(0x388, 1), 0x00);
+  for (let i = 0; i < 29; i++) mc.ioRead(0x388, 1);
+  eq('opl: a hundred status reads alone outlast its 80 us timer', mc.ioRead(0x388, 1), 0xc0); })();
 
 // ---- EGA/VGA detection: INT 10h AH=12h BL=10h returns EGA info so games find a card. --
 await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc);

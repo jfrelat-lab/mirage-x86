@@ -461,7 +461,7 @@ export function installFPU(cpu) {
   // a page the fast table does not cover, a straddling access, a page holding translated code.
   cpu.fRd32 = f32l; cpu.fRd64 = f64l; cpu.fWr32 = f32s; cpu.fWr64 = f64s;
   cpu.fRd80 = f80l; cpu.fWr80 = f80s;                 // FLD and FSTP m80, whose conversion is here either way
-  cpu.fcmp = setcc;
+  cpu.fcmp = setcc; cpu.fcmpi = cmpi;
 
   // ---- memory-operand forms (op = D8..DF, reg = modrm.reg field) -----------
   cpu.fpuMem = (op, reg, a, wide = 0) => {      // `wide`: a 32-bit operand size, for the environment's layout

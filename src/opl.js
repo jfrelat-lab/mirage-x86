@@ -360,9 +360,9 @@ export function installOPL(machine) {
   const core = createOPL();
   const opl = {
     core, index: [0, 0],
-    t1: { preset: 0, run: false, w0: 0, c0: 0, seen: 0, masked: false, step: 80e-6 },
-    t2: { preset: 0, run: false, w0: 0, c0: 0, seen: 0, masked: false, step: 320e-6 },
-    status: 0,
+    t1: { preset: 0, run: false, w0: 0, c0: 0, r0: 0, seen: 0, masked: false, step: 80e-6 },
+    t2: { preset: 0, run: false, w0: 0, c0: 0, r0: 0, seen: 0, masked: false, step: 320e-6 },
+    status: 0, reads: 0,
     last: clock(machine), frac: 0, pcm: [],
     drain() { const out = Int16Array.from(opl.pcm); opl.pcm.length = 0; return { rate: OPL_RATE, samples: out }; },
   };
@@ -392,11 +392,12 @@ export function installOPL(machine) {
   // A detection routine waits its 80 us by reading the status port a hundred times, counting on an
   // ISA bus's microsecond per access. The browser's clock is wall time and MIRAGE does those reads in
   // a microsecond altogether, so the timers run on whichever has moved further: wall time, or the
-  // instructions executed at the PIT's rate (a 386's worth a second). Headless the two are the same.
+  // instructions executed at the PIT's rate (a 386's worth a second), each status read taking the bus
+  // its microsecond besides: a machine faster than a 386 runs Wolfenstein 3D's hundred reads in 79.7 us.
   const cps = () => 18.2065 * (machine.pitBase || 0x10000);
   function overflows(tm) {
     if (!tm.run) return tm.seen || 0;
-    const dt = Math.max(clock(machine) - tm.w0, (machine.cpu.cycles - tm.c0) / cps());
+    const dt = Math.max(clock(machine) - tm.w0, (machine.cpu.cycles - tm.c0) / cps() + (opl.reads - tm.r0) * 1e-6);
     return Math.floor(dt / ((256 - tm.preset) * tm.step));
   }
   const timerWrite = (r, v) => {
@@ -409,11 +410,12 @@ export function installOPL(machine) {
     }
     opl.t1.masked = !!(v & 0x40); opl.t2.masked = !!(v & 0x20);
     for (const [tm, on] of [[opl.t1, v & 1], [opl.t2, v & 2]]) {
-      if (on && !tm.run) { tm.w0 = clock(machine); tm.c0 = machine.cpu.cycles; tm.seen = 0; }
+      if (on && !tm.run) { tm.w0 = clock(machine); tm.c0 = machine.cpu.cycles; tm.r0 = opl.reads; tm.seen = 0; }
       tm.run = !!on;
     }
   };
   const readStatus = () => {
+    opl.reads++;
     for (const [tm, bit] of [[opl.t1, 0x40], [opl.t2, 0x20]]) {
       if (tm.run && !tm.masked && overflows(tm) > tm.seen) opl.status |= bit;
     }
