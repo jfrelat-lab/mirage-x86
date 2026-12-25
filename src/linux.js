@@ -2452,6 +2452,18 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const p = resolve(name, base, follow), node = p && getNode(p);
     return node ? putStat(buf, node, p) : -E.ENOENT;
   };
+  const pathNode = (path) => { const p = resolve(rdStr(path)); return !!p && !!getNode(p); };
+  /** struct statfs, or statfs64 whose six counts are 64-bit: the files are in memory, so a tmpfs, whose room
+   *  is the machine's memory, as x86-64's (src/cpu64/linux64.js). */
+  const statFs = (there, buf, wide) => {
+    if (!there) return -E.ENOENT;
+    const w = [0x01021994, 4096];                                        // TMPFS_MAGIC, the block
+    const { total, free } = lx.memKiB();
+    for (const n of [total >>> 2, free >>> 2, free >>> 2, 65536, 64512]) { w.push(n); if (wide) w.push(0); }   // blocks, free, available, files, free
+    w.push(0, 0, 255, 4096, 0x20, 0, 0, 0, 0);                           // fsid, namelen, frsize, flags (ST_VALID), spare
+    w.forEach((v, i) => wr32(buf + i * 4, v));
+    return 0;
+  };
   const putTime = (buf, s, frac, scale, wide) => {                          // timespec / timeval, 32- or 64-bit seconds
     if (wide) { wr32(buf, s >>> 0); wr32(buf + 4, Math.floor(s / 4294967296)); wr32(buf + 8, Math.floor(frac * scale)); wr32(buf + 12, 0); }
     else { wr32(buf, s >>> 0); wr32(buf + 4, Math.floor(frac * scale)); }
@@ -3176,6 +3188,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     195: (path, buf) => statPath(lx.cwd, path, buf),                       // stat64
     196: (path, buf) => statPath(lx.cwd, path, buf, false),                // lstat64
     197: (fd, buf) => { const f = fdOf(fd); return putStat(buf, f.node || f, f.path || 'pipe:' + fd); },   // fstat64
+    99: (path, buf) => statFs(pathNode(path), buf, 0),                     // statfs: OpenTTD's room left on the drive
+    100: (fd, buf) => { fdOf(fd); return statFs(true, buf, 0); },          // fstatfs
+    268: (path, size, buf) => (size === 84 ? statFs(pathNode(path), buf, 1) : -E.EINVAL),   // statfs64
+    269: (fd, size, buf) => { fdOf(fd); return size === 84 ? statFs(true, buf, 1) : -E.EINVAL; },   // fstatfs64
     300: (dirfd, path, buf, flags) => {                                    // fstatat64
       if ((flags & 0x1000) && rd8(path) === 0) return SYS[197](dirfd, buf);  // AT_EMPTY_PATH
       return statPath(atBase(dirfd), path, buf, !(flags & 0x100));          // AT_SYMLINK_NOFOLLOW

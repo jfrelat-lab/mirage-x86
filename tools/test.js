@@ -4663,6 +4663,13 @@ await (async () => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), 
   lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040897000000970000000500000000100000b802000000cd8089c6b99580040885f6740141b804000000bb01000000ba01000000cd8085f67410b80700000083cbff31c931d2cd809090b80100000031dbcd806370'.match(/../g), (x) => parseInt(x, 16)), ['/w/forkorder']);
   for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
   eq('linux: after a fork the parent runs on first', new TextDecoder().decode(Uint8Array.from(lx.stdout)), 'pc'); })();
+// statfs, fstatfs and their 64-bit forms: OpenTTD's save window said "Unable to read drive".
+(() => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), at = lx.SYS[45](0) + 16; lx.SYS[45](at + 4096);
+  const put = (a, t) => lx.wrBytes(a, new TextEncoder().encode(t + '\0')), w = (n) => { const b = lx.rdBytes(at + 256, 96), v = new DataView(b.buffer, b.byteOffset); return Array.from({ length: n }, (_, i) => v.getUint32(i * 4, true)); };
+  put(at, '/tmp'); put(at + 64, '/nowhere');
+  const free = lx.memKiB().free >>> 2, r1 = lx.SYS[99](at, at + 256), a = w(16), r2 = lx.SYS[268](at, 84, at + 256), b = w(21);
+  eq('linux: statfs and statfs64 say the room left', [r1, a[1], a[4] === free, a[8 + 1], a[10], r2, b[1], b[6] === free, b[14], b[15]].join(' '), '0 4096 true 255 4096 0 4096 true 255 4096');
+  eq('linux: ...ENOENT for a path that is not there, EINVAL for another size', [lx.SYS[99](at + 64, at + 256), lx.SYS[268](at, 80, at + 256)].join(' '), '-2 -22'); })();
 // Memory that runs out is the program's to hear of (Lua's constructs.lua ended the machine): brk stays where it is, mmap
 // and fork answer ENOMEM, and what is free can still be had.
 await (async () => { let got;
