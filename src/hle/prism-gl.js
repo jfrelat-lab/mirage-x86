@@ -62,7 +62,8 @@ export function shimGL(M) {
  */
 export function prismEntries(M, table) {
   const fns = {};
-  for (const [name, [sig]] of Object.entries(table.fns)) {
+  for (const [name, [sig, own]] of Object.entries(table.fns)) {
+    if (name.startsWith('glX') && !M.rt[name]) { fns[name] = [sig, own]; continue; }   // GLX's questions, answered here
     fns[name] = [sig, (x, ...a) => {
       const f = M.rt[name];
       if (!f) throw new Error(`gl: ${name} is not in PRISM's gl.js`);

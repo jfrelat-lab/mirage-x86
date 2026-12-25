@@ -164,6 +164,13 @@ export function gl() {
   // The current context and drawable: SDL's window, always (PLIB's ssgInit checks there is one).
   fns.glXGetCurrentContext = ['', () => 1];
   fns.glXGetCurrentDrawable = ['', () => 1];
+  // GLee and GLEW, SDL's window underneath, ask which GLX there is: 1.4, no extension of it. The Display is a zeroed
+  // structure, not a number: GLee reads its default screen out of it (Xlib's DefaultScreen is a macro).
+  let display = 0, none = 0;
+  fns.glXGetCurrentDisplay = ['', (x) => (display ||= x.alloc(256))];
+  fns.glXQueryExtensionsString = ['pi', (x) => (none ||= x.alloc(4))];
+  fns.glXGetClientString = ['pi', (x) => (none ||= x.alloc(4))];
+  fns.glXQueryVersion = ['ppp', (x, d, major, minor) => { if (major) x.w32(major, 1); if (minor) x.w32(minor, 4); return 1; }];
   fns.glXGetProcAddressARB = ['p', proc];
   fns.glXGetProcAddress = ['p', proc];
   return { soname: 'libGL.so.1', links: ['libGL.so'], fns };

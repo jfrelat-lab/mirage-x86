@@ -3,6 +3,11 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-25
+
+- Warzone 2100 plays in OASIS (`linux/warzone-2010`): Debian's own 2010 build in OpenGL, with its first campaign, music and saved games.
+- Linux OpenGL games that load GLee or GLEW start under SDL.
+
 ## 2026-12-24
 
 - SuperTux plays in OASIS (`linux/supertux-2005`): Debian's own 2005 game, with its music.

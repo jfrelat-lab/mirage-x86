@@ -4730,6 +4730,16 @@ await (async () => { let got;
     got = `${lx.status}, ${mc.rec.stats.exec < 300000 ? 'in the caller' : mc.rec.stats.exec}`;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: a tiny function on another page runs in its caller\'s block, and is called again once rewritten', got, '0, in the caller'); })();
+// GLee (Warzone 2100) asks SDL's window which GLX there is: through PRISM's entry points too, which have no answer of their
+// own under SDL, the Display is a zeroed structure (GLee reads its default screen), the version 1.4, no extension named.
+await (async () => { let got;
+  try { const { prismEntries } = await import('../src/hle/prism-gl.js'), { gl } = await import('../src/hle/gl.js');
+    const mem = new Map(); let at = 0x1000;
+    const x = { alloc: (n) => { const p = at; at += n; return p; }, w32: (p, v) => mem.set(p, v) };
+    const f = prismEntries({ rt: {} }, gl()).fns, call = (n, ...a) => f[n][1](x, ...a), d = call('glXGetCurrentDisplay');
+    got = [d > 1 && at - d >= 0x88, call('glXGetCurrentDisplay') === d, call('glXQueryExtensionsString', d, 0) > d, call('glXQueryVersion', d, 8, 12), mem.get(8), mem.get(12)].join();
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle gl: under SDL, GLX says 1.4 without extensions, of a Display to read', got, 'true,true,true,1,1,4'); })();
 // src/smoothing.js: a screen shown with fewer pixels than it was drawn with is smoothed (Wesnoth's 1024x768 text lost its
 // stems in an 850-pixel stage); enlarged, one to one, or on a display of two pixels a CSS pixel, it keeps hard ones.
 await (async () => { let got;
