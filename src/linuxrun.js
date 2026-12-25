@@ -4,6 +4,7 @@
 // list,read}?p=<path>[&img=<name>]. MIRAGE-LINUX's file system asks synchronously, as a disk would
 // answer, so the requests are synchronous too (XMLHttpRequest on the page's own thread). Used by
 // linux.html (one image) and machines.html (the Linux machine).
+import { freePointer } from './freepointer.js';
 import { Machine } from './machine.js';
 import { installBIOS } from './bios.js';
 import { installLinux, cardFor } from './linux.js';
@@ -244,6 +245,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // client area gets the program's messages -- and a game that hides and clips the cursor to aim
   // gets the pointer locked on a click, its moves relative, until it lets go.
   const locked = () => document.pointerLockElement === canvas;
+  // `machine.pointer: "free"`: an X server's pointer goes where the visitor's is, not captured (src/freepointer.js).
+  const free = m.pointer === 'free' && freePointer({ send: (dx, dy, b) => lx.mouseInput(dx, dy, b), room: () => 100 - lx.mouseIn.length / 3, size: () => [canvas.width, canvas.height] });
   const screenPoint = (ev) => {                                       // the canvas is letterboxed (object-fit: contain)
     const r = canvas.getBoundingClientRect();
     if (canvas.dataset.shape) return [Math.floor((ev.clientX - r.left) * canvas.width / r.width), Math.floor((ev.clientY - r.top) * canvas.height / r.height)];   // stretched to a monitor's shape
@@ -252,8 +255,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   };
   const wbtn = (ev) => [0, 2, 1][ev.button] ?? 0;
   const sdlButton = (ev) => [1, 2, 3][ev.button] ?? 1;                   // SDL_BUTTON_LEFT, MIDDLE, RIGHT
-  // An SDL 2 program that holds the pointer (SDL_SetRelativeMouseMode: Neverball's tilt) gets it locked on a click,
-  // and its moves alone.
+  // An SDL program that holds the pointer (SDL_SetRelativeMouseMode: Neverball's tilt; SDL 1.2's grab with the
+  // cursor hidden: OpenArena's aim) gets it locked on a click, and its moves alone.
   const sdlHeld = () => !!(sdlIn && sdlIn.sdlRelative && sdlIn.sdlRelative());
   // An X program's pointer (src/hle/x11.js) is the visitor's over its window, free, until the program grabs
   // it (XGrabPointer, DGA's mouse: Quake's aim): then a click locks it and its moves go as deltas.
@@ -280,6 +283,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       if (w32in.captures()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
       w32in.mouseAt(...screenPoint(ev)); w32in.mouseButton(wbtn(ev), true); ev.preventDefault(); return;
     }
+    if (free) { free.at(...screenPoint(ev)); free.button(buttons |= btn(ev.button)); ev.preventDefault(); return; }
     if (!locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
     buttons |= btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), true); else lx.mouseInput(0, 0, buttons); ev.preventDefault();
   };
@@ -288,6 +292,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (xMouse) { if (!locked()) xAt(ev); xButtons(ev, false); return; }
     if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mouseup', button: sdlButton(ev), x: X, y: Y }); return; }
     if (w32in && !locked()) { w32in.mouseAt(...screenPoint(ev)); w32in.mouseButton(wbtn(ev), false); return; }
+    if (free) { if (buttons & btn(ev.button)) { free.at(...screenPoint(ev)); free.button(buttons &= ~btn(ev.button)); } return; }
     if (!locked()) return;
     buttons &= ~btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), false); else lx.mouseInput(0, 0, buttons);
   };
@@ -310,11 +315,13 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       return;
     }
     if (w32in && !locked()) { if (ev.target === canvas || ev.buttons) w32in.mouseAt(...screenPoint(ev)); return; }
+    if (free) { if (ev.target === canvas || buttons) free.at(...screenPoint(ev)); return; }
     if (locked() && (ev.movementX || ev.movementY)) { if (w32in) w32in.mouseMove(ev.movementX, ev.movementY); else lx.mouseInput(ev.movementX, ev.movementY, buttons); }
   };
   canvas.addEventListener('mousedown', onDown); window.addEventListener('mouseup', onUp); window.addEventListener('mousemove', onMove);
   // Windows draws its own cursor on the screen (src/win32/wm.js): the page's is hidden over it.
   if (w32in) { canvas.style.cursor = 'none'; canvas.addEventListener('mouseleave', () => w32in.leave()); }
+  if (free) { canvas.style.cursor = 'none'; canvas.addEventListener('mouseenter', () => { if (!buttons) free.home(); }); }
   canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
   // The CPU runs in ~12 ms chunks chained through a MessageChannel; requestAnimationFrame only draws.
@@ -385,6 +392,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     const glFrame = hle && hle.frame(), cr = glFrame && w32wm && w32wm.clientRect();
     if (w32in && locked() && !w32in.captures()) document.exitPointerLock();   // the program let the mouse go
     if (xMouse && locked() && !hle.backend.xgrabbed()) document.exitPointerLock();
+    if (free) free.pump();
     if (xMouse && xMouse.pending()) mc.blocked = false;                     // a click's release, held back until its press was read
     if (pdShown()) {                                                     // a PRISM program's frame, read out of its memory
       if (locked() && pd.pointer() !== 2) document.exitPointerLock();

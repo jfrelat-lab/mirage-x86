@@ -4663,6 +4663,25 @@ await (async () => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), 
   lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040897000000970000000500000000100000b802000000cd8089c6b99580040885f6740141b804000000bb01000000ba01000000cd8085f67410b80700000083cbff31c931d2cd809090b80100000031dbcd806370'.match(/../g), (x) => parseInt(x, 16)), ['/w/forkorder']);
   for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(20000);
   eq('linux: after a fork the parent runs on first', new TextDecoder().decode(Uint8Array.from(lx.stdout)), 'pc'); })();
+// KDGKBENT, the console's keyboard map: XFree86's server reads its keys there, and answered 0 with nothing written, every
+// key of GIMP's was NoSymbol. The values are Linux's (busybox's dumpkmap, in QEMU).
+(() => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), at = lx.SYS[45](0) + 16; lx.SYS[45](at + 4096);
+  lx.wrBytes(at + 16, new TextEncoder().encode('/dev/tty0\0')); const fd = lx.SYS[5](at + 16, 2, 0);
+  const ent = (t, i) => { lx.wrBytes(at, [t, i, 0xee, 0xee]); const r = lx.SYS[54](fd, 0x4b46, at), b = lx.rdBytes(at + 2, 2); return r < 0 ? r : (b[0] | (b[1] << 8)).toString(16); };
+  eq('linux: KDGKBENT gives the keyboard map: 1, !, a, A, ^A, Enter, F1, Up, Shift; no such table', [ent(0, 2), ent(1, 2), ent(0, 30), ent(1, 30), ent(4, 30), ent(0, 28), ent(0, 59), ent(0, 103), ent(0, 42), ent(3, 0), ent(3, 30)].join(' '),
+    '31 21 b61 b41 1 201 100 603 700 27f 200'); })();
+// The visitor's pointer over an X server, whose mouse only tells moves (src/freepointer.js): the guest here is X, a move
+// of 4 or more counted twice, its pointer kept on the screen and begun anywhere.
+await (async () => { const { freePointer } = await import('../src/freepointer.js');
+  let x = 611, y = 402, b = 0, left = 0; const seen = [], W = 1024, H = 768;
+  const f = freePointer({ size: () => [W, H], room: () => left, send: (dx, dy, bt) => { left--;
+    if (Math.abs(dx) + Math.abs(dy) >= 4) { dx *= 2; dy *= 2; }
+    x = Math.max(0, Math.min(W - 1, x + dx)); y = Math.max(0, Math.min(H - 1, y + dy)); if (bt !== b) { b = bt; seen.push(`${bt}@${x},${y}`); } } });
+  f.at(300, 200); f.button(1); f.at(500, 210); f.at(900, 700); f.button(0); f.at(2000, -5);
+  for (let i = 0; i < 100; i++) { left = 40; f.pump(); }
+  eq('the free pointer: pressed and let go where the visitor did, then the screen\'s corner', seen.concat(`${x},${y}`).join(' '), '1@300,200 0@900,700 1023,0');
+  x = 17; y = 500; f.home(); f.at(40, 50); for (let i = 0; i < 40; i++) { left = 40; f.pump(); }
+  eq('...and found again after something else moved it', `${x},${y}`, '40,50'); })();
 // statfs, fstatfs and their 64-bit forms: OpenTTD's save window said "Unable to read drive".
 (() => { const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc), at = lx.SYS[45](0) + 16; lx.SYS[45](at + 4096);
   const put = (a, t) => lx.wrBytes(a, new TextEncoder().encode(t + '\0')), w = (n) => { const b = lx.rdBytes(at + 256, 96), v = new DataView(b.buffer, b.byteOffset); return Array.from({ length: n }, (_, i) => v.getUint32(i * 4, true)); };
@@ -6145,6 +6164,21 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: libSDL for a game -- keys as SDLK, mouse events and state, no joystick, semaphores; gluBuild2DMipmaps', got,
     '2:97 u0 2:273 3:13 4:100,50,100 4:110,60,10 5:1,110 U97 1 110 60 0 2 gluBuild2DMipmaps 3553,3,64,32,6407,5121,4660'); })();
+// A game that holds the pointer (SDL_WM_GrabInput, its cursor hidden: OpenArena's aim) gets its moves, past the window's
+// edges, and its clicks move nothing; shown again, the pointer is where the page has it.
+await (async () => { let got;
+  try { const { guestMemory } = await import('../src/hle/memory.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const events = [], x = { ...guestMemory(lx, mc.mem), lx, backend: { nextEvent: () => events.shift() || null } };
+    const lib = await sdlOf(lx, mc), f = lib.fns, ev = lx.alloc(24), out = [], s16 = (p) => x.r16(p) << 16 >> 16, held = () => out.push(String(lib.relative()));
+    const poll = (...e) => { events.push(...e); if (f.SDL_PollEvent[1](x, ev)) out.push(x.r8(ev) === 4 ? `M${s16(ev + 8)},${s16(ev + 10)}` : `B${x.r8(ev)}`); };
+    poll({ type: 'mousemove', x: 5, y: 5 }); f.SDL_WM_GrabInput[1](x, 1); held(); f.SDL_ShowCursor[1](x, 0); held();
+    poll({ type: 'mousemove', dx: -40, dy: 3 }); poll({ type: 'mousemove', dx: -40, dy: 0 }); poll({ type: 'mousedown', button: 1, x: 300, y: 200 });
+    f.SDL_ShowCursor[1](x, 1); held(); poll({ type: 'mousemove', x: 10, y: 10 });
+    got = out.join(' ') + ` ${x.r16(ev + 4)},${x.r16(ev + 6)}`;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('hle: libSDL 1.2 -- a game that holds the pointer gets its moves, past the edges', got, 'M5,5 false true M-40,3 M-40,0 B5 false M85,2 10,10'); })();
 // ...and for SuperTuxKart 0.6: a WAV file read through SDL_RWFromFile and SDL_LoadWAV_RW (its spec: 22050 Hz,
 // AUDIO_S16LSB, mono, its data), an event it pushes itself coming back first, a key's name, a timer's wait (due
 // after its interval, ended by a callback's 0), and libglut's solid cube as six quads with their normals.
@@ -9814,26 +9848,27 @@ await (async () => { const lx = installLinux(new Machine({ memSize: 16 << 20, cp
 // ---- OASIS: tools/oasis.mjs's own tar reader ---------------------------------------------------------
 // Images are unpacked from Debian packages, idgames tarballs and `docker export` without the host's tar,
 // which on macOS dropped Debian's empty directories (/etc/apt/keyrings): an empty directory, a file, a
-// symbolic link and a GNU long name must all come through as the archive has them.
+// symbolic link and a GNU long name must all come through as the archive has them, and a file's date (GIMP
+// asks its plug-ins again when theirs differ from its list's).
 await (async () => { const { untar } = await import('./oasis.mjs');
   const fsm = await import('fs'), osm = await import('os'), pm = await import('path');
-  const hdr = (name, type, size = 0, link = '') => { const h = Buffer.alloc(512);
+  const hdr = (name, type, size = 0, link = '', date = 0) => { const h = Buffer.alloc(512);
     h.write(name.slice(0, 99), 0, 'latin1'); h.write('0000644\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
-    h.write(size.toString(8).padStart(11, '0') + '\0', 124); h.write('00000000000\0', 136); h.write(type, 156); h.write(link, 157);
+    h.write(size.toString(8).padStart(11, '0') + '\0', 124); h.write(date.toString(8).padStart(11, '0') + '\0', 136); h.write(type, 156); h.write(link, 157);
     h.write('        ', 148); let sum = 0; for (const b of h) sum += b; h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148); return h; };
   const pad = (b) => Buffer.concat([b, Buffer.alloc((512 - b.length % 512) % 512)]);
   const long = 'deep/' + 'x'.repeat(120) + '.txt';
-  const tar = Buffer.concat([hdr('etc/apt/keyrings/', '5'), hdr('etc/hello.txt', '0', 3), pad(Buffer.from('hi\n')),
+  const tar = Buffer.concat([hdr('etc/apt/keyrings/', '5'), hdr('etc/hello.txt', '0', 3, '', 1016000000), pad(Buffer.from('hi\n')),
     hdr('bin', '2', 0, 'usr/bin'), hdr('././@LongLink', 'L', long.length + 1), pad(Buffer.from(long + '\0')), hdr('ignored', '0', 2), pad(Buffer.from('ok')), Buffer.alloc(1024)]);
   const dir = fsm.mkdtempSync(pm.join(osm.tmpdir(), 'oasis-test-'));
   let got;
   try {
     untar(tar, dir);
     got = [fsm.existsSync(pm.join(dir, 'etc/apt/keyrings')), fsm.readFileSync(pm.join(dir, 'etc/hello.txt'), 'utf8'),
-      fsm.readlinkSync(pm.join(dir, 'bin')), fsm.readFileSync(pm.join(dir, long), 'utf8')];
+      fsm.readlinkSync(pm.join(dir, 'bin')), fsm.readFileSync(pm.join(dir, long), 'utf8'), fsm.statSync(pm.join(dir, 'etc/hello.txt')).mtimeMs / 1000];
   } catch (e) { got = e.message.slice(0, 60); }
   fsm.rmSync(dir, { recursive: true, force: true });
-  eq('oasis: tar keeps an empty directory, a file, a symbolic link and a long name', JSON.stringify(got), JSON.stringify([true, 'hi\n', 'usr/bin', 'ok'])); })();
+  eq('oasis: tar keeps an empty directory, a file and its date, a symbolic link and a long name', JSON.stringify(got), JSON.stringify([true, 'hi\n', 'usr/bin', 'ok', 1016000000])); })();
 
 // ---- LHA (src/lha.js): id's quake106.zip keeps its game in an LHA self-extractor -----------------------
 // Built here bit by bit, with no third-party data: a -lh5- stream of two blocks, each with one-symbol

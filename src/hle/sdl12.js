@@ -32,7 +32,7 @@ const S_FORMAT = 4, S_W = 8, S_H = 12, S_PITCH = 16, S_PIXELS = 20, S_CLIP = 32,
  * libSDL-1.2.so.0 for `lx`, on PRISM's sdl12.js over `M` (prism-gl.js prismM); its entry points use the context's
  * backend (setVideoMode, swap, nextEvent, quit). An OpenGL window needs M.gl (PRISM's gl.js). `onFrame(f)`: the
  * program showed its surface, f = { width, height, bpl, rgba } (BGRA bytes, made when first read).
- * Returns the library for installHLE, with PRISM's `state`.
+ * Returns the library for installHLE, with PRISM's `state` and `relative()`: whether the program holds the pointer.
  */
 export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   const [{ installSDL12, sdl12Builtins, sdl12KeySym }, { format }, { perSpace }] = await Promise.all([
@@ -53,12 +53,16 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   // ---- the page's events, in the order they came: PRISM asks for the mouse's, then for a key ----------------
   const head = () => (host.event ??= x.backend.nextEvent ? x.backend.nextEvent() : null);
   const isMouse = (e) => !!e && e.type.startsWith('mouse');
+  // The program holds the pointer: grabbed, its cursor hidden, as SDL 1.2 then reports motion alone.
+  const relative = () => state.grab === 1 && state.cursor === 0;
   const mouse = {
     // Where the pointer is after the page's next event that changes it: one a poll, so no click is lost between two.
     poll() {
       const m = host.pendingMouse, { x: X, y: Y, buttons } = m;
       for (let e; X === m.x && Y === m.y && buttons === m.buttons && isMouse(e = head());) {
-        host.event = null; m.x = e.x; m.y = e.y;
+        host.event = null;
+        // Held, the pointer's moves add up past the window's edges, and a click has none; free, it is where the page has it.
+        if (e.dx !== undefined) { m.x += e.dx; m.y += e.dy; } else if (!relative()) { m.x = e.x; m.y = e.y; }
         const bit = e.type === 'mousemove' ? 0 : 1 << (e.button - 1);
         m.buttons = e.type === 'mousedown' ? m.buttons | bit : m.buttons & ~bit;
       }
@@ -385,7 +389,7 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   for (const name of Object.keys(LOAD.code)) fns[name] = ['pp', () => 0];   // (never trapped into: LOAD's code answers)
   const missing = sdl.hostEntries.filter((n) => !fns[n]);
   if (missing.length) throw new Error(`sdl12: no signature for ${missing}`);
-  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state, native: { SDL_GetRGBA: Uint8Array.from(GET_RGBA.match(/../g), (h) => parseInt(h, 16)) }, imports: LOAD };
+  return { soname: SONAME, links: ['libSDL.so', 'libSDL-1.2.so'], fns, state, relative, native: { SDL_GetRGBA: Uint8Array.from(GET_RGBA.match(/../g), (h) => parseInt(h, 16)) }, imports: LOAD };
 }
 
 // SDL_LoadObject, SDL_LoadFunction and SDL_UnloadObject: the guest's own dlopen, dlsym and dlclose, as SDL's are on Linux

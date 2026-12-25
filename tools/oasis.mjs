@@ -27,7 +27,7 @@
 // <image> is a name under oasis/images/ (dos/c-dogs) or a path to a manifest. The cache is
 // $OASIS_CACHE or ~/.cache/oasis: one directory per layer, named by the hash of its source.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, lstatSync, readlinkSync,
-  symlinkSync, rmSync, mkdtempSync, copyFileSync, renameSync, chmodSync, cpSync } from 'fs';
+  symlinkSync, rmSync, mkdtempSync, copyFileSync, renameSync, chmodSync, cpSync, utimesSync } from 'fs';
 import { createHash } from 'crypto';
 import { gunzipSync, inflateRawSync } from 'zlib';
 import { join, dirname, resolve, relative, basename, extname } from 'path';
@@ -130,7 +130,7 @@ function untar(buf, dest, { whiteouts = false, strip = 0, skip = null } = {}) {
     if (type === '1') { hard.push([link.replace(/^\.?\/+/, '').split('/').slice(strip).join('/'), to]); continue; }
     if (type !== '0' && type !== '7') continue;                                // 3 4 6: devices, FIFOs
     writeFileSync(to, data, { mode: mode & 0o777 });
-    void mtime;
+    utimesSync(to, mtime, mtime);                                             // the package's date, as a page's tree has it: GIMP's list of plug-ins checks it
   }
   for (const [from, to] of hard) { try { copyFileSync(join(dest, from), to); } catch { /* target outside */ } }
 }

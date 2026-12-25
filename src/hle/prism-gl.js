@@ -190,7 +190,7 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   const SDL = names.includes('sdl12') ? await sdl12(lx, mem, M, { onFrame: (f) => { surface = f; backend.xframes++; } }) : null;
   // libSDL2 (src/hle/sdl2.js): an OpenGL window, libGL's; whether the program holds the pointer, for the page.
   const SDL2 = names.includes('sdl2') ? await sdl2(lx, mem, M) : null;
-  if (SDL2) backend.sdlRelative = SDL2.relative;
+  if (SDL || SDL2) backend.sdlRelative = (SDL2 || SDL).relative;
   // libX11 and libXext (src/hle/x11.js): an 8-bit frame XPutImage put, through its palette, as the picture.
   let X = null;
   if (names.includes('x11')) {

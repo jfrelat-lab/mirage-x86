@@ -14,6 +14,7 @@
 // directory and the GDT sit below them. The kernel reads and writes the program's memory through
 // its own map of virtual pages (this.pages), so a bad pointer in a system call is -EFAULT, not a
 // fault taken in the kernel.
+import { keyEntry } from './kbdmap.js';
 import { installMidi } from './midi.js';
 import { snapHook, snapExternal } from './snapshot.js';
 import { wasiImports, WasiExit, WAIT, isWasm } from './wasi.js';
@@ -2573,6 +2574,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       case 0x4b3a: t.kdMode = arg; return 0;                               // KDSETMODE: KD_TEXT 0 / KD_GRAPHICS 1
       case 0x4b44: wr32(arg, t.kbMode); return 0;                          // KDGKBMODE
       case 0x4b45: t.kbMode = arg; return 0;                               // KDSKBMODE: K_RAW 0, K_XLATE 1, K_MEDIUMRAW 2
+      case 0x4b46: { const v = keyEntry(rd8(arg), rd8(arg + 1)); if (v === null) return -E.EINVAL; wr8(arg + 2, v & 0xff); wr8(arg + 3, v >> 8); return 0; }   // KDGKBENT
       case 0x4b33: wr8(arg, 4); return 0;                                  // KDGKBTYPE: KB_101
       case 0x5600: wr32(arg, 1); return 0;                                 // VT_OPENQRY
       case 0x5601: for (let i = 0; i < 8; i++) wr8(arg + i, 0); return 0;  // VT_GETMODE: VT_AUTO
