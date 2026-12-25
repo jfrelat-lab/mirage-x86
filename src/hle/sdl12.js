@@ -58,15 +58,16 @@ export async function sdl12(lx, mem, M, { onFrame = null } = {}) {
   const mouse = {
     // Where the pointer is after the page's next event that changes it: one a poll, so no click is lost between two.
     poll() {
-      const m = host.pendingMouse, { x: X, y: Y, buttons } = m;
-      for (let e; X === m.x && Y === m.y && buttons === m.buttons && isMouse(e = head());) {
+      const m = host.pendingMouse, { x: X, y: Y, buttons } = m, within = (v, n) => Math.max(0, Math.min(n - 1, v));
+      let dx = 0, dy = 0;
+      for (let e; X === m.x && Y === m.y && !dx && !dy && buttons === m.buttons && isMouse(e = head());) {
         host.event = null;
-        // Held, the pointer's moves add up past the window's edges, and a click has none; free, it is where the page has it.
-        if (e.dx !== undefined) { m.x += e.dx; m.y += e.dy; } else if (!relative()) { m.x = e.x; m.y = e.y; }
+        // Held, the pointer's moves are given whole, its place kept in the window, and a click moves nothing; free, it is where the page has it.
+        if (e.dx !== undefined) { dx = e.dx; dy = e.dy; m.x = within(m.x + dx, state.width || 640); m.y = within(m.y + dy, state.height || 480); } else if (!relative()) { m.x = e.x; m.y = e.y; }
         const bit = e.type === 'mousemove' ? 0 : 1 << (e.button - 1);
         m.buttons = e.type === 'mousedown' ? m.buttons | bit : m.buttons & ~bit;
       }
-      return m;
+      return { ...m, dx, dy };
     },
     warp(X, Y) { host.pendingMouse.x = X; host.pendingMouse.y = Y; },
   };

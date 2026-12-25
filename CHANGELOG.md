@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - GIMP 1.2 runs in OASIS (`linux/gimp-2002`): Debian's own 2002 build on a real X server, with its filters and saved pictures.
 - OpenArena plays in OASIS (`linux/openarena-2008`): Debian's own 2008 build in OpenGL, against bots.
 - Linux SDL 1.2 games that aim with the mouse capture it on a click.
+- Direct3D 9 programs take a little less of the computer to draw.
 - The keyboard types in programs on an X server, and an image can leave the pointer free instead of capturing it.
 - OpenTTD plays in OASIS (`linux/openttd-2010`): Debian's own 2010 build, with free graphics and sounds.
 - Linux programs can ask how much room a drive has left.

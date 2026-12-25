@@ -6164,21 +6164,21 @@ await (async () => { let got;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('hle: libSDL for a game -- keys as SDLK, mouse events and state, no joystick, semaphores; gluBuild2DMipmaps', got,
     '2:97 u0 2:273 3:13 4:100,50,100 4:110,60,10 5:1,110 U97 1 110 60 0 2 gluBuild2DMipmaps 3553,3,64,32,6407,5121,4660'); })();
-// A game that holds the pointer (SDL_WM_GrabInput, its cursor hidden: OpenArena's aim) gets its moves, past the window's
-// edges, and its clicks move nothing; shown again, the pointer is where the page has it.
+// A game that holds the pointer (SDL_WM_GrabInput, its cursor hidden: OpenArena's aim) gets its moves whole, the window's
+// edge reached or not, its place kept inside, and its clicks move nothing; shown again, the pointer is where the page has it.
 await (async () => { let got;
   try { const { guestMemory } = await import('../src/hle/memory.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
     lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
     const events = [], x = { ...guestMemory(lx, mc.mem), lx, backend: { nextEvent: () => events.shift() || null } };
     const lib = await sdlOf(lx, mc), f = lib.fns, ev = lx.alloc(24), out = [], s16 = (p) => x.r16(p) << 16 >> 16, held = () => out.push(String(lib.relative()));
-    const poll = (...e) => { events.push(...e); if (f.SDL_PollEvent[1](x, ev)) out.push(x.r8(ev) === 4 ? `M${s16(ev + 8)},${s16(ev + 10)}` : `B${x.r8(ev)}`); };
+    const poll = (...e) => { events.push(...e); if (f.SDL_PollEvent[1](x, ev)) out.push(x.r8(ev) === 4 ? `M${s16(ev + 8)},${s16(ev + 10)}@${s16(ev + 4)},${s16(ev + 6)}` : `B${x.r8(ev)}`); };
     poll({ type: 'mousemove', x: 5, y: 5 }); f.SDL_WM_GrabInput[1](x, 1); held(); f.SDL_ShowCursor[1](x, 0); held();
     poll({ type: 'mousemove', dx: -40, dy: 3 }); poll({ type: 'mousemove', dx: -40, dy: 0 }); poll({ type: 'mousedown', button: 1, x: 300, y: 200 });
     f.SDL_ShowCursor[1](x, 1); held(); poll({ type: 'mousemove', x: 10, y: 10 });
-    got = out.join(' ') + ` ${x.r16(ev + 4)},${x.r16(ev + 6)}`;
+    got = out.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('hle: libSDL 1.2 -- a game that holds the pointer gets its moves, past the edges', got, 'M5,5 false true M-40,3 M-40,0 B5 false M85,2 10,10'); })();
+  eq('hle: libSDL 1.2 -- a game that holds the pointer gets its moves, past the edges', got, 'M5,5@5,5 false true M-40,3@0,8 M-40,0@0,8 B5 false M10,2@10,10'); })();
 // ...and for SuperTuxKart 0.6: a WAV file read through SDL_RWFromFile and SDL_LoadWAV_RW (its spec: 22050 Hz,
 // AUDIO_S16LSB, mono, its data), an event it pushes itself coming back first, a key's name, a timer's wait (due
 // after its interval, ended by a callback's 0), and libglut's solid cube as six quads with their normals.
