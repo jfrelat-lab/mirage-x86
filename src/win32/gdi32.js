@@ -540,6 +540,13 @@ export function gdi32MorePart(shared) {
     GetObjectA: ['pip', (x, h, n, p) => {
       const o = st.gdi.get(h);
       if (!o) return 0;
+      // A font's LOGFONTA (60 bytes): what CreateFontIndirectA was given, or the call's arguments.
+      if (o.kind === 'font' && 'height' in o) {
+        if (!p) return 60;
+        const b = new Uint8Array(60), v = new DataView(b.buffer), face = new TextEncoder().encode(o.face || '').subarray(0, 31), k = Math.min(n, 60);
+        v.setInt32(0, o.height, true); v.setInt32(16, o.weight | 0, true); b[23] = o.charset | 0; b[27] = o.pitch | 0; b.set(face, 28);
+        x.write(p, b.subarray(0, k)); return k;
+      }
       if (o.kind === 'bitmap') {
         const dib = o.dib || o.dib8, bpp = o.dib ? x.r16(o.dib.bmi + 14) : o.dib8 ? 8 : 32, whole = dib && n >= 84;
         if (!p) return dib ? 84 : 24;

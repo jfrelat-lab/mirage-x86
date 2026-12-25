@@ -123,6 +123,22 @@ export function kernel32Part(shared) {
       const page = (a & ~0xfff) >>> 0, stack = x.win.stackHolding && x.win.stackHolding(a);
       if (stack) return put([page, stack.base, 4, stack.top - page, 0x1000, 4, 0x20000]);
       const m = x.win.moduleHolding(a), r = !m && [...vaRegions].find(([b, k]) => a >= b && a < b + k);
+      /*
+       * Nothing there: MEM_FREE (10000h, PAGE_NOACCESS), up to what comes next; a heap's address space not touched
+       * yet: MEM_RESERVE (2000h). Mono's collector walks the whole
+       * space from 64 KiB, adding every committed, writable region to what it scans: told that all of it was, it read
+       * each page, which made each, until no memory was left (Life in Shadows, Unity 3.1).
+       */
+      if (!m && !r && !x.lx.pages.has(page >>> 12)) {
+        const kept = x.lx.reservedAt(page);
+        let next = kept ? kept[1] : 0x7fff0000;
+        const near = (b) => { if (b > page && b < next) next = b; };
+        for (const k of x.lx.pages.keys()) near(k * 4096);
+        for (const [b] of x.lx.lazy) near(b);
+        for (const k of vaRegions.keys()) near(k);
+        for (const d of x.win.modules.values()) near(d.base);
+        return put([page, kept ? kept[0] : 0, kept ? 4 : 0, Math.max(0x1000, next - page), kept ? 0x2000 : 0x10000, kept ? 0 : 1, kept ? 0x20000 : 0]);
+      }
       const alloc = m ? m.base : r ? r[0] : page, end = m ? m.base + m.size : r ? r[0] + r[1] : page + 0x1000;
       return put([page, alloc, 4, end - page, 0x1000, 4, m ? 0x1000000 : 0x20000]);
     }],

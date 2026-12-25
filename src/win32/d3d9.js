@@ -238,6 +238,13 @@ const METHODS = Object.fromEntries(Object.entries(VTABLES).map(([i, s]) => [i, s
 const IDENTITY = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
 const BPP = { 20: 3, 21: 4, 22: 4, 23: 2, 24: 2, 25: 2, 26: 2, 28: 1, 31: 4, 32: 4, 33: 4, 34: 4, 35: 4, 36: 8, 50: 1, 51: 2,
   111: 2, 112: 4, 113: 8, 114: 4, 115: 8, 116: 16 };
+// The formats made of blocks, [width, height, bytes a block]: DXT1 to DXT5, YUY2 and UYVY.
+const BLOCKS = { 0x31545844: [4, 4, 8], 0x32545844: [4, 4, 16], 0x33545844: [4, 4, 16], 0x34545844: [4, 4, 16], 0x35545844: [4, 4, 16], 0x32595559: [2, 1, 4], 0x59565955: [2, 1, 4] };
+/** A level's layout as a program locks it: bytes a row (of pixels, or of blocks), rows, and where (px, py) starts. */
+export const layoutOf = (format, w, h) => {
+  const [bw, bh, bytes] = BLOCKS[format >>> 0] || [1, 1, BPP[format] || 4], pitch = Math.ceil(w / bw) * bytes;
+  return { pitch, rows: Math.ceil(h / bh), at: (px, py) => Math.floor(py / bh) * pitch + Math.floor(px / bw) * bytes };
+};
 // Bytes a vertex of an FVF takes (D3DXGetFVFVertexSize): the position (XYZ, XYZRHW, XYZB1..5, XYZW), a
 // normal, a point size, two colours, then each texture coordinate set's 1 to 4 floats.
 export function fvfSize(fvf) {
@@ -452,22 +459,22 @@ export function d3d9Apis(st) {
   const ppAt = (x, k) => (x.abi.slot === 4 || k < 7 ? 4 * k : k === 7 ? 32 : 40 + 4 * (k - 8));
   // D3DLOCKED_RECT: Pitch, then pBits (at 8 on x64).
   const lockRect = (x, ob, pLocked, pRect) => {
-    const bpp = BPP[ob.format] || 4;
+    const { pitch, rows, at } = layoutOf(ob.format, ob.w, ob.h);
     if (!ob.mem) {
-      ob.mem = galloc(x, ob.w * ob.h * bpp);
+      ob.mem = galloc(x, pitch * rows);
       if (ob.kept) { x.write(ob.mem, ob.kept); ob.kept = null; ob.stays = true; }
     }
     const r = pRect ? [x.r32(pRect) | 0, x.r32(pRect + 4) | 0, x.r32(pRect + 8) | 0, x.r32(pRect + 12) | 0] : null;
     ob.locked = r;
-    x.w32(pLocked, ob.w * bpp);
-    x.abi.wr(pLocked + x.abi.slot, ob.mem + (r ? (r[1] * ob.w + r[0]) * bpp : 0));
+    x.w32(pLocked, pitch);
+    x.abi.wr(pLocked + x.abi.slot, ob.mem + (r ? at(r[0], r[1]) : 0));
     return S_OK;
   };
   const unlockRect = (x, ob, write) => {
     if (!ob.mem) return S_OK;                              // unlocked already
-    const bpp = BPP[ob.format] || 4, r = ob.locked;
-    const n = ob.w * ob.h * bpp, b = x.bytes(ob.mem, n);
-    write(r, b, ob.w * bpp);
+    const { pitch, rows } = layoutOf(ob.format, ob.w, ob.h), r = ob.locked;
+    const n = pitch * rows, b = x.bytes(ob.mem, n);
+    write(r, b, pitch);
     ob.locked = undefined;
     // Unlocked, a large level leaves the program's memory until it is locked again; from then on it stays there (a
     // texture written every frame).
@@ -518,12 +525,12 @@ export function d3d9Apis(st) {
   const volume = {
     GetLevelDesc: (x, self, l, p) => { const t = o(self), [w, hh, d] = volSize(t, l); [t.format, 4, t.usage, t.pool, w, hh, d].forEach((v, i) => x.w32(p + 4 * i, v)); return S_OK; },   // D3DVOLUME_DESC
     LockBox: (x, self, l, pLocked, pBox) => {
-      const t = o(self), [w, hh, d] = volSize(t, l), bpp = BPP[t.format] || 4, row = w * bpp, slice = row * hh;
+      const t = o(self), [w, hh, d] = volSize(t, l), { pitch: row, rows, at: from } = layoutOf(t.format, w, hh), slice = row * rows;
       const lv = (t.lv ??= [])[l] ??= { mem: galloc(x, slice * d) };
-      const at = pBox ? x.r32(pBox + 16) * slice + x.r32(pBox + 4) * row + x.r32(pBox) * bpp : 0;   // D3DBOX: left, top, right, bottom, front, back
+      const at = pBox ? x.r32(pBox + 16) * slice + from(x.r32(pBox), x.r32(pBox + 4)) : 0;   // D3DBOX: left, top, right, bottom, front, back
       x.w32(pLocked, row); x.w32(pLocked + 4, slice); x.abi.wr(pLocked + 8, lv.mem + at); return S_OK;   // D3DLOCKED_BOX
     },
-    UnlockBox: (x, self, l) => { const t = o(self), [w, hh, d] = volSize(t, l), row = w * (BPP[t.format] || 4); t.dev.volumeWrite(t.h, l, x.bytes(t.lv[l].mem, row * hh * d), row, row * hh); return S_OK; },
+    UnlockBox: (x, self, l) => { const t = o(self), [w, hh, d] = volSize(t, l), { pitch: row, rows } = layoutOf(t.format, w, hh); t.dev.volumeWrite(t.h, l, x.bytes(t.lv[l].mem, row * rows * d), row, row * rows); return S_OK; },
     AddDirtyBox: () => S_OK,
   };
   // What a program wrote into a texture, as it unlocks it: for tools that compare it (tools/win32/run.mjs
@@ -566,12 +573,21 @@ export function d3d9Apis(st) {
     GetDevice: resource.GetDevice, GetType: (x, self) => o(self).type, GetDataSize: () => 4, Issue: () => S_OK,
     GetData: (x, self, p, n) => { if (p && n >= 4) x.w32(p, 1); return S_OK; },          // an event: done
   };
+  // The adapter's modes: the usual sizes and the desktop's, in X8R8G8B8 and R5G6B5, none in a format a screen does
+  // not show. Unity 3 takes its window's size from those smaller than the desktop (0 by 0 when there are none).
+  const screen = () => (st.modeSet || !st.desk ? { w: st.w || 640, h: st.h || 480 } : st.desk);
+  const adapterModes = (...formats) => {
+    const d = screen(), sizes = [[640, 480], [800, 600], [1024, 768], [1280, 720], [d.w, d.h]];
+    const list = sizes.filter(([w, h], i) => sizes.findIndex(([a, b]) => a === w && b === h) === i).sort((a, b) => a[0] * a[1] - b[0] * b[1]);
+    return formats.flatMap((f) => (f === 22 || f === 23 ? list.map(([w, h]) => [w, h, 60, f]) : []));
+  };
+  const enumMode = (x, list, i, p) => { if (i >= list.length) return D3DERR_INVALIDCALL; list[i].forEach((v, k) => x.w32(p + 4 * k, v)); return S_OK; };
   const d3d9 = {
     RegisterSoftwareDevice: () => E_FAIL, GetAdapterCount: () => 1,
     GetAdapterIdentifier: (x, self, ad, fl, p) => { x.write(p, new Uint8Array(1100)); x.write(p, new TextEncoder().encode('prism')); x.write(p + 512, new TextEncoder().encode('PRISM Direct3D 9 on WebGL2')); return S_OK; },
-    GetAdapterModeCount: () => 1,
-    EnumAdapterModes: (x, self, ad, fmt, i, p) => d3d9.GetAdapterDisplayMode(x, self, ad, p),
-    GetAdapterDisplayMode: (x, self, ad, p) => { const m = model(x).getAdapterDisplayMode(); x.w32(p, m.width); x.w32(p + 4, m.height); x.w32(p + 8, m.refresh); x.w32(p + 12, m.format); return S_OK; },
+    GetAdapterModeCount: (x, self, ad, fmt) => adapterModes(fmt).length,
+    EnumAdapterModes: (x, self, ad, fmt, i, p) => enumMode(x, adapterModes(fmt), i, p),
+    GetAdapterDisplayMode: (x, self, ad, p) => { const m = model(x).getAdapterDisplayMode(), d = screen(); x.w32(p, d.w); x.w32(p + 4, d.h); x.w32(p + 8, m.refresh); x.w32(p + 12, m.format); return S_OK; },
     CheckDeviceType: (x, self, ...a) => model(x).checkDeviceType(...a),
     CheckDeviceFormat: (x, self, ad, type, afmt, usage, rtype, fmt) => model(x).checkDeviceFormat(afmt, usage, rtype, fmt),
     CheckDeviceMultiSampleType: (x, self, ad, type, fmt, win, ms, pQ) => { if (pQ) x.w32(pQ, 1); return ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE; },
@@ -641,7 +657,7 @@ export function d3d9Apis(st) {
       const s = o(src), t = o(dst); if (!s || !t) return D3DERR_INVALIDCALL;
       for (let l = 0; l < Math.min(s.levels, t.levels); l++) {
         const lv = s.lv && s.lv[l]; if (!lv || !(lv.mem || lv.kept)) continue;
-        const pitch = lv.w * (BPP[lv.format] || 4), b = lv.mem ? x.bytes(lv.mem, pitch * lv.h) : lv.kept;
+        const { pitch, rows } = layoutOf(lv.format, lv.w, lv.h), b = lv.mem ? x.bytes(lv.mem, pitch * rows) : lv.kept;
         captured(x, t, l, -1, b); t.dev.textureWrite(t.h, l, null, b, pitch);
       }
       return S_OK;
@@ -1286,12 +1302,12 @@ export function d3d9Apis(st) {
   // D3DCAPS8: D3DCAPS9's first 212 bytes; vertex shader 1.1, pixel shader 1.4.
   const caps8 = (x) => { const c = model(x).getDeviceCaps().slice(0, 212), v = new DataView(c.buffer); v.setUint32(196, 0xfffe0101, true); v.setUint32(204, 0xffff0104, true); return c; };
   // D3DSURFACE_DESC8: D3DSURFACE_DESC9's offsets, with the size in bytes at 16 (D3D9's multisample type there).
-  const withSize = (x, p) => { const w = x.r32(p + 24), hh = x.r32(p + 28); x.w32(p + 16, w * hh * (BPP[x.r32(p)] || 4)); x.w32(p + 20, 0); return S_OK; };
+  const withSize = (x, p) => { const w = x.r32(p + 24), hh = x.r32(p + 28); { const { pitch, rows } = layoutOf(x.r32(p), w, hh); x.w32(p + 16, pitch * rows); } x.w32(p + 20, 0); return S_OK; };
   const d3d8 = {
     RegisterSoftwareDevice: () => E_FAIL, GetAdapterCount: () => 1,
     GetAdapterIdentifier: (x, self, ad, fl, p) => { x.write(p, new Uint8Array(1068)); x.write(p, new TextEncoder().encode('prism')); x.write(p + 512, new TextEncoder().encode('PRISM Direct3D 8 on WebGL2')); return S_OK; },
-    GetAdapterModeCount: () => 1,
-    EnumAdapterModes: (x, self, ad, i, p) => d3d9.GetAdapterDisplayMode(x, self, ad, p),
+    GetAdapterModeCount: () => adapterModes(22, 23).length,
+    EnumAdapterModes: (x, self, ad, i, p) => enumMode(x, adapterModes(22, 23), i, p),
     GetAdapterDisplayMode: d3d9.GetAdapterDisplayMode, CheckDeviceType: d3d9.CheckDeviceType, CheckDeviceFormat: d3d9.CheckDeviceFormat,
     CheckDeviceMultiSampleType: (x, self, ad, type, fmt, win, ms) => (ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE),
     CheckDepthStencilMatch: () => S_OK, GetAdapterMonitor: () => 1,

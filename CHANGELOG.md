@@ -5,6 +5,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-25
 
+- Windows games made with Unity 3 start: a first one, Life in Shadows (2011), plays in a local test.
+- Direct3D 9 games show their compressed textures whole and can choose among the screen's sizes.
 - GIMP 1.2 runs in OASIS (`linux/gimp-2002`): Debian's own 2002 build on a real X server, with its filters and saved pictures.
 - OpenArena plays in OASIS (`linux/openarena-2008`): Debian's own 2008 build in OpenGL, against bots.
 - Linux SDL 1.2 games that aim with the mouse capture it on a click.

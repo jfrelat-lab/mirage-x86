@@ -2,8 +2,8 @@
 // made here as dsound.js makes DirectSound's (a pointer to a vtable of stubs that trap into the functions
 // below, `this` first).
 //
-// A machine with no game controller: DirectInput, asked for its joysticks (EnumDevices), lists none. DirectX 8's
-// opens the system keyboard and mouse (src/win32/didevice.js); the older ones' programs get them as window messages. Cave Story (2004) makes
+// A machine with no game controller: DirectInput, asked for its joysticks (EnumDevices), lists none. DirectX 7's and 8's
+// open the system keyboard and mouse (src/win32/didevice.js); the older ones' programs get them as window messages. Cave Story (2004) makes
 // its DirectInput object at start-up and looks for a pad; without the object it does not start.
 // Layouts: dinput.h (Wine's include/ as the oracle).
 
@@ -13,6 +13,8 @@ const DI_OK = 0, E_NOINTERFACE = 0x80004002, DIERR_DEVICENOTREG = 0x80040154;
 
 const VTABLES = {
   IDirectInputA: 'QueryInterface:2 AddRef:0 Release:0 CreateDevice:3 EnumDevices:4 GetDeviceStatus:1 RunControlPanel:2 Initialize:2',
+  // DirectX 7's, from DirectInputCreateEx
+  IDirectInput7A: 'QueryInterface:2 AddRef:0 Release:0 CreateDevice:3 EnumDevices:4 GetDeviceStatus:1 RunControlPanel:2 Initialize:2 FindDevice:3 CreateDeviceEx:4',
   // DirectX 8's and 9's (dinput8.dll)
   IDirectInput8A: 'QueryInterface:2 AddRef:0 Release:0 CreateDevice:3 EnumDevices:4 GetDeviceStatus:1 RunControlPanel:2 Initialize:2 FindDevice:3 EnumDevicesBySemantics:5 ConfigureDevices:4',
   IDirectInputDevice8A: DEVICE,
@@ -54,8 +56,13 @@ export function dinputApis(st = {}) {
     x.w32(pp, kind ? make(x, 'IDirectInputDevice8A', newDevice(kind)) : 0); return kind ? DI_OK : DIERR_DEVICENOTREG;
   };
   IMPL.IDirectInput8A = { ...IMPL.IDirectInputA, CreateDevice, FindDevice: () => DIERR_DEVICENOTREG, EnumDevicesBySemantics: () => DI_OK, ConfigureDevices: () => DI_OK };
+  // DirectX 7's opens the keyboard and the mouse as DirectX 8's does; its device's methods are the first of 8's. Unity 3
+  // reads both through it, and nothing without it.
+  IMPL.IDirectInput7A = { ...IMPL.IDirectInputA, CreateDevice, FindDevice: () => DIERR_DEVICENOTREG, CreateDeviceEx: (x, self, guid, riid, pp) => CreateDevice(x, self, guid, pp) };
   const fns = {
-    // DirectInputCreateA/W(instance, version, ppDI, outer) and DirectInputCreateEx: the one object.
+    // DirectInputCreateEx(instance, version, riid, ppDI, outer)
+    DirectInputCreateEx: ['puppp', (x, inst, ver, riid, pp) => { x.w32(pp, make(x, 'IDirectInput7A')); return DI_OK; }, { ordinal: 2 }],
+    // DirectInputCreateA/W(instance, version, ppDI, outer): the first object.
     DirectInputCreateA: ['pupp', (x, inst, ver, pp) => { x.w32(pp, make(x, 'IDirectInputA')); return DI_OK; }, { ordinal: 1 }],
     DirectInputCreateW: ['pupp', (x, inst, ver, pp) => { x.w32(pp, make(x, 'IDirectInputA')); return DI_OK; }, { ordinal: 3 }],
   };

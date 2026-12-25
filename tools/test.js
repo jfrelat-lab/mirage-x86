@@ -8599,6 +8599,46 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [r, o !== 0, call('IDirectInputA::EnumDevices', o, 4, 0x1234, 0, 1), (call('IDirectInputA::CreateDevice', o, 0, pp, 0) >>> 0).toString(16), x.r32(pp)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: dinput, no controller: an object, no devices', got, '0 true 0 80040154 0');
+  // Unity 3's player and its Mono (Life in Shadows, 2011). VirtualQuery outside what is mapped: free up to what comes
+  // next, the heap's untouched space reserved -- all of it committed, Mono's collector read every page into being.
+  try { const { fn, x } = await w32(), mbi = x.win.heapAlloc(28), q = (a) => { fn('kernel32.dll', 'VirtualQuery')(a, mbi, 28); return [x.r32(mbi + 16).toString(16), x.r32(mbi + 12) > 0x100000]; };
+    got = [q(0x60000000), q(0x18000000), q(mbi)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: VirtualQuery tells free, reserved and committed memory apart', got, '10000,true 2000,true 1000,false');
+  // The virtual screen is the one monitor's: Unity sizes its window within it (0 by 0 without).
+  try { const { fn } = await w32('', { desk: '800x600' }), m = fn('user32.dll', 'GetSystemMetrics'); got = [76, 77, 78, 79, 80].map(m).join(' '); } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the virtual screen is the monitor\'s', got, '0 0 800 600 1');
+  // Direct3D 9's modes: the usual sizes and the desktop's, by format; past the last, D3DERR_INVALIDCALL. 8's: all formats.
+  try { const { fn, x } = await w32('', { desk: '1152x864' }), p = x.win.heapAlloc(16), d = fn('d3d9.dll', 'Direct3DCreate9')(32), c = (n, ...a) => fn('d3d9.dll', `IDirect3D9::${n}`)(d, ...a);
+    const e = fn('d3d8.dll', 'Direct3DCreate8')(220), n = c('GetAdapterModeCount', 0, 22), sizes = Array.from({ length: n }, (_, i) => { c('EnumAdapterModes', 0, 22, i, p); return `${x.r32(p)}x${x.r32(p + 4)}:${x.r32(p + 12)}`; });
+    c('GetAdapterDisplayMode', 0, p);
+    got = [sizes.join(' '), c('GetAdapterModeCount', 0, 0x31545844), (c('EnumAdapterModes', 0, 22, n, p) >>> 0).toString(16), `${x.r32(p)}x${x.r32(p + 4)}`, fn('d3d8.dll', 'IDirect3D8::GetAdapterModeCount')(e, 0)].join(' | ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Direct3D lists the screen\'s modes', got, '640x480:22 800x600:22 1024x768:22 1280x720:22 1152x864:22 | 0 | 8876086c | 1152x864 | 10');
+  // A compressed texture is locked by rows of blocks: DXT1's pitch is 8 bytes for 4 pixels, a rectangle starts at its block.
+  try { const { fn, x } = await w32(), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), lr = x.win.heapAlloc(8), rc = x.win.heapAlloc(16), d9 = (n, ...a) => fn('d3d9.dll', n)(...a);
+    x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1); d9('IDirect3D9::CreateDevice', d9('Direct3DCreate9', 32), 0, 1, 0, 0x40, pp, out); const dev = x.r32(out);
+    got = [0x31545844, 0x35545844, 21].map((f) => { d9('IDirect3DDevice9::CreateTexture', dev, 64, 32, 1, 0, f, 1, out, 0); const t = x.r32(out);
+      d9('IDirect3DTexture9::LockRect', t, 0, lr, 0, 0); const at = x.r32(lr + 4); d9('IDirect3DTexture9::UnlockRect', t, 0); [8, 4, 16, 8].forEach((v, i) => x.w32(rc + 4 * i, v)); d9('IDirect3DTexture9::LockRect', t, 0, lr, rc, 0);
+      return `${x.r32(lr)}+${x.r32(lr + 4) - at}`; }).join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a block-compressed texture is locked by its blocks', got, '128+144 256+288 256+1056');
+  // DirectInput 7's object opens the keyboard (DirectInputCreateEx): Unity reads no key without it.
+  try { const { fn, x, apis } = await w32(), d = (n) => fn('dinput.dll', n), pp = x.win.heapAlloc(4), id = x.win.heapAlloc(16), buf = x.win.heapAlloc(256);
+    d('DirectInputCreateEx')(0, 0x700, 0, pp, 0); const di = x.r32(pp); x.w32(id, 0x6f1d2b61);
+    got = [d('IDirectInput7A::CreateDevice'), d('IDirectInput7A::CreateDeviceEx')].map((make, i) => { if (i) make(di, id, 0, pp, 0); else make(di, id, pp, 0); const kb = x.r32(pp), D = (n) => fn('dinput8.dll', `IDirectInputDevice8A::${n}`);
+      D('Acquire')(kb); apis.input.key(true, 0x1e); D('GetDeviceState')(kb, 256, buf); apis.input.key(false, 0x1e); return x.r8(buf + 0x1e); }).join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: DirectInput 7\'s keyboard', got, '128 128');
+  // What Mono asks of the system by wide names: a path's kind, a file's date for a FAT, the process's modules, a font.
+  try { const { fn, x } = await w32('', { files: { 'a.txt': Uint8Array.of(1) } }), W = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); [...t + '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))); return p; }, k = (n) => fn('kernel32.dll', n), sl = (n) => fn('shlwapi.dll', n);
+    const p = x.win.heapAlloc(100), wide = (q) => { let t = ''; for (; x.r16(q); q += 2) t += String.fromCharCode(x.r16(q)); return t; };
+    const t = BigInt(Date.UTC(2011, 0, 30, 12, 34, 56) + 11644473600000) * 10000n; x.w32(p, Number(t & 0xffffffffn)); x.w32(p + 4, Number(t >> 32n)); k('FileTimeToDosDateTime')(p, p + 8, p + 10);
+    const dos = [x.r16(p + 8), x.r16(p + 10)]; fn('psapi.dll', 'EnumProcessModules')(-1, p, 4, p + 8); const first = x.r32(p) === x.win.base;
+    const f = fn('gdi32.dll', 'CreateFontA')(-12, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, (() => { const q = x.win.heapAlloc(8); x.write(q, new TextEncoder().encode('Arial\0')); return q; })()), n = fn('gdi32.dll', 'GetObjectW')(f, 92, p);
+    got = [sl('PathFileExistsW')(W('C:\\a.txt')), sl('PathFileExistsW')(W('C:\\b.txt')), sl('PathIsDirectoryW')(W('C:\\a.txt')), dos, first, n, x.r32(p) | 0, x.r32(p + 16), wide(p + 28), fn('advapi32.dll', 'OpenThreadToken')(-2, 8, 0, p), k('GetLastError')()].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: what Mono\'s runtime asks of the system', got, `1 0 0 ${31 << 9 | 1 << 5 | 30},${12 << 11 | 34 << 5 | 28} true 92 -12 700 Arial 0 1008`);
   // shlwapi's PathRemoveFileSpecA, kernel32's GetFileSize and SystemTimeToFileTime, and VerQueryValueA's
   // root block (VS_FIXEDFILEINFO at 40, after L"VS_VERSION_INFO").
   try { const { x, fn, str } = await w32('', { files: { 'f.dat': new Uint8Array(1234) } }), k = (n) => fn('kernel32.dll', n);

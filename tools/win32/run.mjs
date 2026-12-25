@@ -77,7 +77,7 @@ const traceFrom = Number(process.env.MIRAGE_W32TRACEFROM) || 0;
 // MIRAGE_W32TRACESTR=1: an argument that points at text shows it too ("0x12e918 'c:\\Q3Ademo'"): the paths
 // an installer builds in its variables, which the bare pointers do not tell.
 const traceStr = (a) => {
-  if (!process.env.MIRAGE_W32TRACESTR || a < 0x10000) return '';
+  if (!process.env.MIRAGE_W32TRACESTR || a < 0x10000 || !lx.pages.has(a >>> 12)) return '';   // a page read is a page made: not one nobody touched
   try {
     const b = lx.rdBytes(a >>> 0, 192); let n = 0; while (n < 96 && b[n] >= 0x20 && b[n] < 0x7f) n++;
     if (n >= 2 && (n === 96 || b[n] === 0)) return ` '${String.fromCharCode(...b.subarray(0, n))}'`;

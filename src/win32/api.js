@@ -24,6 +24,7 @@ import { glideApis } from './glide.js';
 import { iopermApis } from './ioperm.js';
 import { mingwApis } from './mingw.js';
 import { modernApis } from './modern.js';
+import { monoApis } from './mono.js';
 import { gluTessApis } from './glutess.js';
 import { numbered, opengl32Part } from './opengl32.js';
 import { wsock32 } from './wsock32.js';
@@ -439,6 +440,11 @@ export function assemblePart(shared) {
     // loader takes a table's DLL before the file beside the program.
     ...hle.flatMap((make) => make({ st, user32, gdi32, target, formatC })),
   ];
+  // What Unity 3 and its Mono import beyond them (src/win32/mono.js): added to the tables, or a DLL of its own.
+  for (const [dll, fns] of Object.entries(monoApis({ st, kernel32, user32, gdi32, setError, bstr }))) {
+    const t = tables.find((e) => e.dll === dll); if (!t) { tables.push({ dll, fns }); continue; }
+    for (const k in fns) if (!(k in t.fns)) t.fns[k] = fns[k];
+  }
   for (const [dll, fns] of Object.entries(modern.into)) { const t = tables.find((e) => e.dll === dll); for (const k in fns) if (!(k in t.fns)) t.fns[k] = fns[k]; }
   // The Universal C Runtime has many of msvcrt's functions under the same names (the wide file calls, wcscpy,
   // _assert, the command line...): msvcrt's, where ucrtbase has none of its own. A program built for the UCRT

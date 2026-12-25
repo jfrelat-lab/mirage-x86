@@ -268,9 +268,10 @@ export function user32Part(shared) {
       const S = st.modeSet ? { w: st.w, h: st.h } : st.desk;
       // SM_CYMENU (15): the menu bar's height as the window manager draws it (src/win32/wm.js), which
       // Minesweeper adds to its board's to size its window. Scroll bars and their arrows 16, icons 32 (small
-      // 16), the caption's buttons 18, 3D edges 2.
+      // 16), the caption's buttons 18, 3D edges 2. The virtual screen (78, 79) is the one monitor's (80), which
+      // Unity keeps its window within.
       return ({ 0: S.w, 1: S.h, 2: 16, 3: 16, 4: 18, 5: 1, 6: 1, 7: 3, 8: 3, 9: 16, 10: 16, 11: 32, 12: 32, 13: 32, 14: 32, 15: 19, 20: 16, 21: 16,
-        30: 18, 31: 18, 32: 4, 33: 4, 45: 2, 46: 2, 49: 16, 50: 16, 16: S.w, 17: S.h - TASKBAR - 19 })[n] ?? 0;
+        30: 18, 31: 18, 32: 4, 33: 4, 45: 2, 46: 2, 49: 16, 50: 16, 16: S.w, 17: S.h - TASKBAR - 19, 78: S.w, 79: S.h, 80: 1, 81: 1 })[n] ?? 0;
     }],
     // The desktop's (GetDesktopWindow, 10004h): the screen -- Pinball centres its window by it.
     GetClientRect: ['pp', (x, hwnd, r) => { if (hwnd === 0x10004) { const D = st.modeSet ? { w: st.w, h: st.h } : st.desk; x.w32(r, 0); x.w32(r + 4, 0); x.w32(r + 8, D.w); x.w32(r + 12, D.h); return 1; }
