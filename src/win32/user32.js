@@ -7,7 +7,7 @@ import { frameWidth } from './wm.js';
 // A part of win32Apis (src/win32/api.js): its code as it was there, the names it reads from the parts before it
 // (and after it, bound once they exist) taken from `shared`, the ones others read put back in it.
 export function user32Part(shared) {
-  const { createWindow, screenOrigin, st, win, wm, invalidate, deskMode, activeFrames, dcFor, promote, uncoverRect, raise, send, ACTIVATE,
+  const { createWindow, screenOrigin, st, win, wm, invalidate, deskMode, endDesk, activeFrames, dcFor, promote, uncoverRect, raise, send, ACTIVATE,
     resize, TASKBAR, sizeLp, paintOrder, isAncestor, placeOther, mainOrigin, windowPos, takeSent, firstMsg, guiThread, paintFor, putMsg,
     timerFor, keyHook, timerNext, msgAt, ncPaint, procOf, MSG64, defWindow, destroyOther, popFrame, messageBox, formatC, createDialog,
     modal, dlgFocus, activateOther, elsewhere, sendAcross, mirageReturn, hwndOfDC, eraseWith, ctlBrush } = shared;
@@ -100,6 +100,7 @@ export function user32Part(shared) {
         // launcher, went on for ever).
         return w.visible === !!was ? was : send(x, [[0x18, w.visible ? 1 : 0, 0, hwnd]], () => was, 8);
       }
+      if (cmd !== 0) endDesk();
       if (st.mainDialog && cmd !== 0 && !st.shown) invalidate(hwnd, true, true);
       // SW_SHOWMAXIMIZED (3): the work area (above the taskbar), its frame beyond the screen's edges, as
       // Windows maximizes; WM_SIZE says SIZE_MAXIMIZED. Quake III's setup centres its wizard on its window
@@ -134,6 +135,7 @@ export function user32Part(shared) {
         st.wins.clear(); for (const v of all) st.wins.set(v.hwnd, v);
       }
       if (hwnd !== st.hwnd) return placeOther(x, hwnd, X, Y, w, h, flags, 28);
+      if (flags & 0x40) endDesk();
       if (deskMode()) {
         if (st.shown) uncoverRect(mainOrigin(), st.w, st.h, win(st.hwnd));
         if (!(flags & 2)) { st.x = X; st.y = Y; } if (!(flags & 1)) { st.w = Math.max(1, w); st.h = Math.max(1, h); }
@@ -141,11 +143,16 @@ export function user32Part(shared) {
         invalidate(hwnd, true, true); return 1;
       }
       if (!(flags & 2)) { st.x = X; st.y = Y; st.placed = true; wm.dirty = true; }   // unless SWP_NOMOVE
-      if (flags & 1) return 1;                                         // SWP_NOSIZE
+      // SWP_SHOWWINDOW: a window not shown yet is, as ShowWindow does it, once it has its size.
+      const show = flags & 0x40 && !st.shown;
+      if (show) { st.shown = st.active = true; wm.dirty = true; st.invalid.add(hwnd); }
+      const shownMsgs = show ? ACTIVATE : [];
+      if (flags & 1) return show ? send(x, shownMsgs, () => 1, 28) : 1; // SWP_NOSIZE
       const w0 = st.w, h0 = st.h; resize(w, h);
+      if (show && wm.framed()) wm.present(x.lx, null);
       // WM_WINDOWPOSCHANGED (its WINDOWPOS: where and how big, frame included), then WM_SIZE, the client
       // area's new size: SDL 2 learns of a new size from the first, others from the second.
-      return st.w !== w0 || st.h !== h0 ? send(x, [[0x47, 0, windowPos(x, w, h, flags)], [0x05, 0, sizeLp()]], () => 1, 28) : 1;
+      return show || st.w !== w0 || st.h !== h0 ? send(x, [...shownMsgs, [0x47, 0, windowPos(x, w, h, flags)], [0x05, 0, sizeLp()]], () => 1, 28) : 1;
     }],
     MoveWindow: ['piiiii', (x, hwnd, X, Y, w, h) => {
       if (hwnd !== st.hwnd) return placeOther(x, hwnd, X, Y, w, h, 0, 24);

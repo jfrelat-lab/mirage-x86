@@ -28,7 +28,8 @@ function windowState(fonts = {}) {
   st.newHandle = (kind, props) => { const hnd = next++; st.gdi.set(hnd, { kind, ...props }); return hnd; };
   // The outlines of the font selected into `hdc` (src/win32/truetype.js), or null: `fonts` holds a face's
   // .ttf under its lower-case name ("tahoma", "tahoma:bold" for a weight of 600 or more).
-  const parsed = new Map();
+  // A program's own fonts first (AddFontMemResourceEx, src/win32/fontmem.js).
+  const parsed = new Map(); st.memFonts = new Map();
   // A DC with no font selected draws in SYSTEM_FONT (GetStockObject 13), as Windows' do: Spider's score.
   st.dcFont = (hdc) => {
     const f = st.gdi.get(st.dcFonts.get(hdc) ?? 0x0190001d);
@@ -38,8 +39,9 @@ function windowState(fonts = {}) {
     const faces = f.face ? [f.face.toLowerCase()] : [...(st.acp === 932 ? ['ms gothic'] : []), (f.pitch & 3) === 1 ? 'courier new' : 'arial'];
     if (FONT_SUBSTITUTES[faces[0]]) faces.push(FONT_SUBSTITUTES[faces[0]]);
     // ...and, of the faces this machine has none, Arial (the mapper's nearest for MS Sans Serif, System).
-    const key = [...faces, 'arial'].flatMap((face) => [f.weight >= 600 ? `${face}:bold` : null, face]).find((k) => k && fonts[k]);
+    const key = [...faces, 'arial'].flatMap((face) => [f.weight >= 600 ? `${face}:bold` : null, face]).find((k) => k && (st.memFonts.has(k) || fonts[k]));
     if (!key) return null;
+    if (st.memFonts.has(key)) return st.memFonts.get(key);
     if (!parsed.has(key)) parsed.set(key, parseTrueType(fonts[key]));
     return parsed.get(key);
   };

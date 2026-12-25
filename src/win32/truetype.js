@@ -144,7 +144,7 @@ export function parseTrueType(bytes) {
       for (let k = 0; k < len; k += plat === 3 ? 2 : 1) family += String.fromCharCode(plat === 3 ? dv.getUint16(at + k) : bytes[at + k]);
     }
   }
-  return { em, winAscent, winDescent, glyph, family };
+  return { em, winAscent, winDescent, glyph, family, has: (code) => map(code) !== 0 };
 }
 
 /** GDI's pixels an em for a LOGFONT height `h` > 0, the cell height (Wine's calc_ppem_for_height). */

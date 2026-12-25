@@ -56,7 +56,7 @@ export function windowsPart(shared) {
     // A main window made after the last one was destroyed has a handle of its own, as on Windows, and is a
     // dialog application's or not by itself (Quake III's setup: a "Starting..." dialog first, then its
     // full-screen window, which took the dialog's handle, its texts and its place).
-    if (st.mainMade && st.destroyed) { st.wins.delete(st.hwnd); st.hwnd = nextHwnd; nextHwnd += 4; st.mainDialog = false; }
+    if (st.mainMade && st.destroyed) { st.wins.delete(st.hwnd); st.hwnd = nextHwnd; nextHwnd += 4; st.mainDialog = st.deskLent = false; }
     st.mainMade = true; st.mainClass = k0; if (st.guiTid === undefined) st.guiTid = x.lx.pid;
     // A main window of no size, never shown (Delphi's TApplication window): the program's windows are its
     // forms, each a top-level window on the desktop -- a dialog application's desktop (deskMode).
@@ -338,6 +338,12 @@ export function windowsPart(shared) {
   // the screen, the screen the whole desktop (st.deskPx) -- deskMode. Otherwise the screen is the main
   // window's client area, framed on the desktop or alone (the games, the intros).
   const deskMode = () => !!st.mainDialog && !st.modeSet;
+  // The desktop lent to a dialog that came before the main window was shown (createDialog) is given back when that
+  // window is shown and the dialogs are gone: Unity's game after its settings, whose picture had no place to go.
+  const endDesk = () => {
+    if (!st.deskLent || [...st.wins.values()].some((w) => !w.main && !w.dead && w.visible && !(w.style & 0x40000000))) return;
+    st.mainDialog = st.deskLent = false; wm.dirty = true;
+  };
   const mainOrigin = () => (deskMode() ? { x: st.x | 0, y: st.y | 0 } : wm.framed() ? wm.client() : { x: 0, y: 0 });
   /** The client area's top left on the screen. */
   const screenOrigin = (h) => {
@@ -1139,7 +1145,7 @@ export function windowsPart(shared) {
     }
     // A dialog over a main window not shown yet: the screen is the desktop, where the dialog sits (Diablo's
     // setup asks for its directory before it shows its window).
-    else if (st.mainMade && !st.shown && !st.destroyed && !st.mainDialog && !(style & 0x40000000) && (!parent || parent === st.hwnd)) { st.mainDialog = true; wm.dirty = true; }
+    else if (st.mainMade && !st.shown && !st.destroyed && !st.mainDialog && !(style & 0x40000000) && (!parent || parent === st.hwnd)) { st.mainDialog = st.deskLent = true; wm.dirty = true; }
     // Its place, when not the main window and not in a dialog application's desktop: the template's x and y
     // from its owner's client area (DS_ABSALIGN, 1: from the screen's corner), or centred on the owner
     // (DS_CENTER, 800h), as Windows places a dialog.
@@ -1439,7 +1445,7 @@ export function windowsPart(shared) {
     x.abi.wr(m, e.hwnd ?? st.hwnd); x.w32(m + o.msg, e.msg); x.abi.wr(m + o.wp, e.wp); x.abi.wr(m + o.lp, e.lp | 0);   // LPARAM signed: -1 is all ones on x64
     x.w32(m + o.time, e.time || 0); x.w32(m + o.pt, st.mouseX ?? 0); x.w32(m + o.pt + 4, st.mouseY ?? 0);
   };
-  Object.assign(shared, { win, eraseWith, ctlBrush, TASKBAR, procOf, createWindow, messageBox, modal, promote, activateOther, isAncestor, dlgFocus, deskMode,
+  Object.assign(shared, { win, eraseWith, ctlBrush, TASKBAR, procOf, createWindow, messageBox, modal, promote, activateOther, isAncestor, dlgFocus, deskMode, endDesk,
     mainOrigin, screenOrigin, popFrame, topOf, zKey, raise, shownTop, topRect, topmost, coversOf, layerOf, originOf, deskScreen,
     uncoverRect, dcFor, hwndOfDC, shown, ncPaint, activeFrames, invalidate, paintOrder, placeOther, defWindow, isDrop, loadIcon,
     createDialog, destroyOther, ACTIVATE, sizeLp, windowPos, send, mirageReturn, elsewhere, takeSent, sendAcross, seh, seh64, resize,

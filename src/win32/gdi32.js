@@ -449,7 +449,7 @@ export function gdi32MorePart(shared) {
     CreateSolidBrush: ['u', (x, c) => st.newHandle('brush', { color: rgb(c) })],
     CreatePen: ['iiu', (x, style, w, c) => st.newHandle('pen', { color: rgb(c), style, width: w })],
     // A glyph's outline, a font's outline metrics: none -- GDI_ERROR, 0 (D3DX8 imports them for its text).
-    GetGlyphOutlineA: ['puupupp', () => 0xffffffff], GetOutlineTextMetricsA: ['pup', () => 0],
+    GetOutlineTextMetricsA: ['pup', () => 0],
     CreatePenIndirect: ['p', (x, lp) => st.newHandle('pen', { color: rgb(x.r32(lp + 12)), style: x.r32(lp), width: x.r32(lp + 4) | 0 })],
     // Lines through points: LineTo from each to the next (a polygon closed back to its first).
     Polyline: ['ppi', (x, hdc, pts, n) => { const d = dcState(hdc), sx = d.penX, sy = d.penY; for (let i = 0; i < n; i++) { const X = x.r32(pts + 8 * i) | 0, Y = x.r32(pts + 8 * i + 4) | 0; if (i) gdi32.LineTo[1](x, hdc, X, Y); else { d.penX = X; d.penY = Y; } } d.penX = sx; d.penY = sy; return 1; }],

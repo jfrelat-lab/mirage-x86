@@ -8639,6 +8639,43 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [sl('PathFileExistsW')(W('C:\\a.txt')), sl('PathFileExistsW')(W('C:\\b.txt')), sl('PathIsDirectoryW')(W('C:\\a.txt')), dos, first, n, x.r32(p) | 0, x.r32(p + 16), wide(p + 28), fn('advapi32.dll', 'OpenThreadToken')(-2, 8, 0, p), k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: what Mono\'s runtime asks of the system', got, `1 0 0 ${31 << 9 | 1 << 5 | 30},${12 << 11 | 34 << 5 | 28} true 92 -12 700 Arial 0 1008`);
+  // Unity 3.5 and 4.5 (Zineth, AngryBots). A font the program hands over by its bytes is found by its own name; its
+  // characters, one letter as 65 levels of grey and as bits, MLang's font link; gone once removed.
+  try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]), words = (n, ...set) => { const b = new Array(n).fill(0); for (const [at, ...v] of set) b.splice(at, 2 * v.length, ...be16(...v)); return b; };
+    const box = [...be16(2, 0, 0, 600, 600, 3, 7, 0), 1, 1, 1, 1, 1, 1, 1, 1, ...be16(0, 0, 600, 0, -400, 200, 0, -200), ...be16(0, 600, 0, -600, 200, 0, 200, 0)], face = [...'Pixo'].flatMap((c) => [0, c.charCodeAt(0)]);
+    const tables = { head: words(54, [18, 1000]), maxp: [0, 0, 0x50, 0, ...be16(2)], hhea: words(36, [34, 2]), 'OS/2': words(78, [74, 800, 200]), hmtx: be16(700, 0, 700, 0), loca: be16(0, 0, box.length / 2), glyf: box,
+      cmap: [...be16(0, 1, 3, 1, 0, 12), ...be16(4, 32, 0, 4, 4, 1, 0, 0x41, 0xffff, 0, 0x41, 0xffff, (1 - 0x41) & 0xffff, 1, 0, 0)], name: [...be16(0, 1, 18, 3, 1, 0x409, 1, face.length, 0), ...face] };
+    const names = Object.keys(tables), ttf = be16(1, 0, names.length, 0, 0, 0); let at = 12 + 16 * names.length;
+    for (const n of names) { ttf.push(...[...n].map((c) => c.charCodeAt(0)), 0, 0, 0, 0, ...be16(at >>> 16, at & 0xffff, 0, tables[n].length)); at += tables[n].length; }
+    for (const n of names) ttf.push(...tables[n]);
+    const p = x.win.heapAlloc(512), f = x.win.heapAlloc(ttf.length); x.write(f, Uint8Array.from(ttf)); const h = g('AddFontMemResourceEx')(f, ttf.length, 0, p), n = x.r32(p);
+    const lf = x.win.heapAlloc(92), dc = g('CreateCompatibleDC')(0); x.write(lf, new Uint8Array(92)); x.w32(lf, -10); [...'Pixo'].forEach((c, i) => x.w16(lf + 28 + 2 * i, c.charCodeAt(0))); g('SelectObject')(dc, g('CreateFontIndirectW')(lf));
+    const face2 = g('GetTextFaceW')(dc, 32, p), set = g('GetFontUnicodeRanges')(dc, p), run = [x.r32(p + 8), x.r32(p + 12), x.r16(p + 16), x.r16(p + 18)];
+    const mat = x.win.heapAlloc(16); [0x10000, 0, 0, 0x10000].forEach((v, i) => x.w32(mat + 4 * i, v)); const gm = x.win.heapAlloc(20), o = (fmt, size, buf) => g('GetGlyphOutlineW')(dc, 0x41, fmt, gm, size, buf, mat);
+    const grey = [o(6, 0, 0), o(6, 47, p) >>> 0 === 0xffffffff, o(6, 48, p), [...x.bytes(p, 8)].join(','), [...x.bytes(p + 24, 8)].join(',')], bits = [o(1, 512, p), x.r8(p), x.r8(p + 12)], size = [x.r32(gm), x.r32(gm + 4), x.r32(gm + 12), x.r16(gm + 16)];
+    [0x275c23e2, 0x11d03747, 0xaa00ea9f, 0x46863f00].forEach((v, i) => x.w32(mat + 4 * i, v)); x.w32(gm, 0x359f3441); const link = [fn('ole32.dll', 'CoCreateInstance')(mat, 0, 0x17, gm, p), x.r32(p) !== 0];
+    link.push(fn('mlang.dll', 'IMLangFontLink::MapFont')(x.r32(p), dc, 1, 0x1234, p + 4), x.r32(p + 4)); const gone = [g('RemoveFontMemResourceEx')(h), g('GetFontUnicodeRanges')(dc, 0)];
+    got = [n, face2, set, run, ...grey, bits, size, link, gone].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a font from memory, and its letters in grey', got, '1 5 20 1,1,65,1 48 true 48 64,64,64,64,64,64,0,0 64,64,0,0,64,64,0,0 24,252,204 6,6,6,7 0,true,0,4660 1,0');
+  // A settings dialog before the main window is shown has the desktop; the window shown by SetWindowPos gets its place back.
+  try { const { fn, x, str, apis } = await w32('', { desk: '1024x768' }), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(24), r = x.win.heapAlloc(16);
+    const main = u('CreateWindowExA')(0, str('static'), str('Game'), 0xca0000, -0x80000000, -0x80000000, 320, 240, 0, 0); x.write(tpl, new Uint8Array(24)); x.w32(tpl, 0x80c808c0); x.w16(tpl + 14, 200); x.w16(tpl + 16, 100);
+    u('CreateDialogIndirectParamA')(0, tpl, 0, 0, 0); const dlg = parseInt(apis.windows().at(-1).hwnd, 16), before = apis.wm.clientRect(); u('ShowWindow')(dlg, 5); u('ShowWindow')(dlg, 0);
+    u('SetWindowPos')(0x10010, 0, 0, 0, 806, 625, 0x150); const c = apis.wm.clientRect(); u('GetClientRect')(0x10010, r); got = [before === null, c && `${c.w}x${c.h}`, `${x.r32(r + 8)}x${x.r32(r + 12)}`, u('IsWindowVisible')(0x10010)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a game\'s window after its settings dialog', got, 'true 800x600 800x600 1');
+  // FormatMessageA from a string of the program's: inserts by their format, from a va_list or an array.
+  try { const { fn, x, str } = await w32(), k = fn('kernel32.dll', 'FormatMessageA'), b = x.win.heapAlloc(64), a = x.win.heapAlloc(16); x.w32(a, 7); x.w32(a + 4, str('dll')); x.w32(a + 8, a);
+    const read = (flags, s, n, args) => { const r = k(flags, str(s), 0, 0, b, n, args); return `${r}:${r ? x.str(b) : ''}`; };
+    got = [read(0x2400, '%2=%1!04u!%%%n', 64, a), read(0x400, '%1!u! %2%0 more', 64, a + 8), read(0x600, '%1', 64, 0), read(0x400, 'long', 4, 0)].join('|'); k(0x500, str('made'), 0, 0, b, 0, 0); got += '|' + x.str(x.r32(b));
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: FormatMessageA from a string', got, '11:dll=0007%\r\n|5:7 dll|2:%1|0:|made');
+  try { const { fn, x } = await w32(), p = x.win.heapAlloc(520), q = x.win.heapAlloc(520), W = (t) => [...t + '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))), wide = (a) => { let t = ''; for (; x.r16(a); a += 2) t += String.fromCharCode(x.r16(a)); return t; };
+    got = ['C:\\a\\..\\b\\.\\c.dll', 'C:\\..', 'a\\b'].map((t) => { W(t); fn('shlwapi.dll', 'PathCanonicalizeW')(q, p); return wide(q); }).join(' '); x.w32(p, 40);
+    got += ' ' + [fn('kernel32.dll', 'InterlockedExchangeAdd')(p, 2), x.r32(p), fn('kernel32.dll', 'ReadProcessMemory')(-1, p, q, 4, 0), x.r32(q)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: PathCanonicalizeW, InterlockedExchangeAdd, ReadProcessMemory', got, 'C:\\b\\c.dll C:\\ a\\b 40 42 1 42');
   // shlwapi's PathRemoveFileSpecA, kernel32's GetFileSize and SystemTimeToFileTime, and VerQueryValueA's
   // root block (VS_FIXEDFILEINFO at 40, after L"VS_VERSION_INFO").
   try { const { x, fn, str } = await w32('', { files: { 'f.dat': new Uint8Array(1234) } }), k = (n) => fn('kernel32.dll', n);

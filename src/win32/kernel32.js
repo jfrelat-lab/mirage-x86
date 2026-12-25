@@ -570,7 +570,24 @@ export function kernel32Part(shared) {
       x.write(buf, new TextEncoder().encode(p + '\0')); if (part) x.w32(part, buf + p.lastIndexOf('\\') + 1); return p.length;
     }],
     GetLocaleInfoA: ['uupi', () => 0], GetLocaleInfoW: ['uupi', () => 0],   // no locale data: the C runtime keeps the C locale
-    SetEnvironmentVariableW: ['pp', () => 1], FormatMessageA: ['uppuppp', () => 0],
+    SetEnvironmentVariableW: ['pp', () => 1], 
+    // FORMAT_MESSAGE_FROM_STRING (400h): %1!u! takes the first argument by a printf format (a string's without one), from a
+    // va_list or an array (2000h); FORMAT_MESSAGE_ALLOCATE_BUFFER (100h). A system message (1000h) has no text here.
+    FormatMessageA: ['upuuppp', (x, flags, src, id, lang, buf, n, args) => {
+      if (!(flags & 0x400) || !src || !buf) return 0;
+      const slot = x.abi.slot, at = args && !(flags & 0x2000) ? x.abi.rd(args) : args;
+      let out = '', stop = false;
+      for (const m of x.str(src).matchAll(/%(?:([1-9]\d?)(?:!([^!]*)!)?|([^1-9]))|[^%]+|%/gs)) {
+        if (stop) break;
+        if (m[1] && !(flags & 0x200)) out += formatC(x, `%${m[2] || 's'}`, at + slot * (m[1] - 1));
+        else if (m[3] === '0') stop = true;
+        else out += m[3] ? ({ n: '\r\n', r: '\r', t: '\t' }[m[3]] ?? m[3]) : m[0];
+      }
+      const bytes = Uint8Array.from(out + '\0', (c) => c.charCodeAt(0) & 0xff);
+      if (flags & 0x100) x.abi.wr(buf, x.win.heapAlloc(Math.max(n, bytes.length)));
+      else if (n < bytes.length) return 0;
+      x.write(flags & 0x100 ? x.abi.rd(buf) : buf, bytes); return bytes.length - 1;
+    }],
     // The console of a text-mode program (WinQuake's dedicated server): there is none to open, and none
     // has input or a screen buffer to read. A program run in a window never asks.
     AllocConsole: ['', () => 0], FreeConsole: ['', () => 1],

@@ -33,6 +33,9 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
         if (!(y >= 0 && y < 128)) { setError(x, 87); return 0; }
         x.w16(pd, y << 9 | (d.getUTCMonth() + 1) << 5 | d.getUTCDate()); x.w16(pt, d.getUTCHours() << 11 | d.getUTCMinutes() << 5 | d.getUTCSeconds() >> 1); return 1;
       }],
+      InterlockedExchangeAdd: ['pu', (x, p, n) => { const v = x.r32(p); x.w32(p, (v + n) >>> 0); return v; }],
+      // The one process there is, this one: its own bytes.
+      ReadProcessMemory: ['pppup', (x, proc, at, buf, n, done) => { x.write(buf, x.bytes(at, n)); if (done) x.w32(done, n); return 1; }],
       FlushConsoleInputBuffer: NOERR('p'), SetProcessWorkingSetSize: NOERR('puu'),
       GetPriorityClass: ['p', () => 0x20],                                       // NORMAL_PRIORITY_CLASS
       OpenMutexW: ['uip', (x, acc, inherit, name) => named(x, name)], OpenSemaphoreW: ['uip', (x, acc, inherit, name) => named(x, name)],
@@ -52,6 +55,7 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
       GetUserObjectInformationW: ['pipup', (x, h, what, buf, n, need) => { const s = h === 0x2c ? 'WinSta0' : 'Default', k = 2 * s.length + 2; if (need) x.w32(need, k); if (what !== 2 || n < k) { setError(x, 122); return 0; } putW(x, buf, s.length + 1, s); return 1; }],
       // GA_PARENT 1, GA_ROOT 2, GA_ROOTOWNER 3.
       GetAncestor: ['pu', (x, h, how) => { const up = (w) => A(user32, 'GetParent')(x, w); if (how === 1) return up(h) || 0x10004; let w = h, p; while ((p = up(w))) w = p; return w; }],
+      GetRawInputDeviceInfoW: ['pupp', () => -1],
       GetCaretBlinkTime: ['', () => 530], SetMenuDefaultItem: NOERR('puu'),
       SendDlgItemMessageW: ['piuuu', (x, dlg, id, msg, wp, lp) => A(user32, 'SendMessageW')(x, A(user32, 'GetDlgItem')(x, dlg, id), msg, wp, lp, 20)],
       // The flags' MWMO_WAITALL (1) is MsgWaitForMultipleObjects' `all`.
@@ -64,12 +68,11 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
         if (!p) return 92; if (n < 92) return 0;
         const t = x.win.heapAlloc(60); try { A(gdi32, 'GetObjectA')(x, h, 60, t); x.write(p, x.bytes(t, 28)); x.write(p + 28, new Uint8Array(64)); putW(x, p + 28, 32, x.str(t + 28, 32)); } finally { x.win.heapFree(t); } return 92;
       }],
-      GetGlyphOutlineW: ['puupupp', () => 0xffffffff], AddFontMemResourceEx: ['pupp', () => 0], RemoveFontMemResourceEx: ['p', () => 0], GetFontUnicodeRanges: ['pp', () => 0],
     },
     'advapi32.dll': {
       CryptAcquireContextW: ['pppuu', (x, ph) => { x.w32(ph, 0x7c0001); return 1; }],
       // A signature is checked with these (the web player's): no key is imported, so none is found good.
-      CryptImportKey: refuse('ppupup'), CryptCreateHash: refuse('pupup'), CryptHashData: refuse('ppuu'), CryptVerifySignatureA: refuse('ppuppu'), CryptDestroyHash: NOERR('p'), CryptDestroyKey: NOERR('p'),
+      CryptImportKey: refuse('ppupup'), CryptCreateHash: refuse('pupup'), CryptHashData: refuse('ppuu'), CryptVerifySignatureA: refuse('ppuppu'), CryptGetHashParam: refuse('puppu'), CryptDestroyHash: NOERR('p'), CryptDestroyKey: NOERR('p'),
       RegisterEventSourceA: refuse('pp'), DeregisterEventSource: NOERR('p'), ReportEventA: refuse('puuupuupp'),
       // One user, no other's rights to take or read. The security calls return their error.
       SetNamedSecurityInfoW: ['puupppp', () => 120], GetNamedSecurityInfoW: ['puuppppp', () => 120], GetEffectiveRightsFromAclW: ['ppp', () => 120], SetEntriesInAclW: ['uppp', () => 120],
@@ -80,6 +83,12 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
     'ole32.dll': { CoSetProxyBlanket: ['puupuupu', () => 0] },
     'shlwapi.dll': {
       PathFileExistsW: ['p', (x, w) => (attributes(x, w) !== 0xffffffff ? 1 : 0)],
+      // The path without its "." and ".." (260 wide characters at most).
+      PathCanonicalizeW: ['pp', (x, out, w) => {
+        const [, root, rest] = /^([a-zA-Z]:\\|\\)?(.*)$/s.exec(wstr(x, w)), parts = [];
+        for (const k of rest.split('\\')) if (k === '..') parts.pop(); else if (k !== '.') parts.push(k);
+        putW(x, out, 260, ((root || '') + parts.join('\\')) || '\\'); return 1;
+      }],
       PathIsDirectoryW: ['p', (x, w) => { const a = attributes(x, w); return a !== 0xffffffff && a & 0x10 ? 0x10 : 0; }],
       SHDeleteKeyA: ['pp', () => 2],
     },
@@ -91,9 +100,14 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
     },
     // No device to describe: the HID class has none (setupapi finds none either).
     'hid.dll': {
+      HidD_GetHidGuid: ['p', (x, p) => { [0x4d1e55b2, 0x11cff16f, 0x1100cb88, 0x30000011].forEach((v, i) => x.w32(p + 4 * i, v)); return 0; }],
       HidP_MaxDataListLength: ['ip', () => 0], HidD_GetPreparsedData: ['pp', () => 0], HidD_FreePreparsedData: ['p', () => 1], HidD_GetProductString: ['ppu', () => 0], HidP_GetCaps: ['pp', () => 0xc0110001],
       HidP_GetData: ['ipppp' + 'u', () => 0xc0110001], HidP_GetValueCaps: ['ippp', () => 0xc0110001], HidP_GetButtonCaps: ['ippp', () => 0xc0110001],
     },
+    // No network of its own: no name is found (DNS_ERROR_RCODE_NAME_ERROR), no address held, no proxy set.
+    'dnsapi.dll': { DnsQuery_A: ['puuppp', () => 9003], DnsFree: ['pu', () => 0] },
+    'iphlpapi.dll': { GetIpAddrTable: ['ppu', () => 232] },
+    'winhttp.dll': { WinHttpGetIEProxyConfigForCurrentUser: refuse('p', 2) },
     // Winsock 2's overlapped calls: SOCKET_ERROR; TransmitFile: FALSE.
     'ws2_32.dll': { WSASend: ['ppupupp', () => -1], WSARecv: ['ppupppp', () => -1], WSAIoctl: ['pupupuppp', () => -1], WSASocketW: ['iiipuu', () => -1] },
     'mswsock.dll': { TransmitFile: ['ppuuppu', () => 0] },
