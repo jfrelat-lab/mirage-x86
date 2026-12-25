@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - OpenTTD plays in OASIS (`linux/openttd-2010`): Debian's own 2010 build, with free graphics and sounds.
 - Linux programs can ask how much room a drive has left.
+- Linux and Windows games use much less of the computer while they wait.
 - Warzone 2100 plays in OASIS (`linux/warzone-2010`): Debian's own 2010 build in OpenGL, with its first campaign, music and saved games.
 - Linux OpenGL games that load GLee or GLEW start under SDL.
 - DOS games that look for an AdLib by reading its timer, Wolfenstein 3D among them, always find it.

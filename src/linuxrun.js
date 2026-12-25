@@ -332,9 +332,11 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   let presents = 0, busy = 0;
   if (hle && hle.backend && hle.backend.swap) { const swap = hle.backend.swap.bind(hle.backend); hle.backend.swap = (...a) => { presents++; return swap(...a); }; }
   const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0) + ((hle && hle.backend && hle.backend.xframes) || 0) + (pd ? pd.frames() : 0);
+  let sleepTo = 0;                                                        // everyone waits until then: the machine need not run
   tick.port1.onmessage = () => {
     if (stopped) return;
     const t0 = performance.now();
+    if (t0 < sleepTo) { tick.port2.postMessage(0); return; }
     let waiting = false;
     while (!paused && !lx.done && !fault && performance.now() - t0 < 12) {
       mc.runSlice(20000);
@@ -349,8 +351,11 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     else if (waiting) {
       // Every process waits: until its first deadline when that is near -- a game's SDL_Delay(1) each frame
       // (Tux Racer's loop) waited 10 ms and halved its frame rate -- else 10 ms at a time (input may come).
-      const due = lx.firstWake() * 1000 - performance.now();
-      if (due <= 0.5) tick.port2.postMessage(0); else setTimeout(() => tick.port2.postMessage(0), Math.min(10, due));
+      // A timeout is in whole milliseconds, rounded down: 0.95 ms was none, and a game's 1 ms sleeps (OpenTTD's, its
+      // sound on a thread) ran every process round again 25,000 times a second. To the nearest one instead; what is
+      // less than half passes in messages, the machine left alone.
+      const now = performance.now(), due = lx.firstWake() * 1000 - now, ms = Math.round(Math.min(10, due));
+      if (ms >= 1) setTimeout(() => tick.port2.postMessage(0), ms); else { sleepTo = due > 0 ? now + due : 0; tick.port2.postMessage(0); }
     } else tick.port2.postMessage(0);
   };
   tick.port2.postMessage(0);
