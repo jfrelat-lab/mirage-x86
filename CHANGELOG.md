@@ -7,7 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - Windows games that need a Direct3D 10 or 11 card start: Fungus Cave and Cave (Unity 2019) play in local tests.
 - Windows programs receive the processor's faults as Windows gives them, and C# games go on after a null reference.
-- 32-bit Linux and Windows programs run faster.
+- 32-bit Linux and Windows programs run faster, and large ones no longer slow to a crawl after a minute or two.
 - `oasis serve` gives files that begin with a byte order mark unchanged.
 - Windows games made with Unity 5 start: Prosperity Wars (2017) shows its map and menus, The Legend of Z (2016) and Unitystation (2017) their opening screens, in local tests.
 - Windows programs with many waiting threads run faster.

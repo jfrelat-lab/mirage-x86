@@ -120,6 +120,13 @@ export function level10({ o, make, addRef, st, unknown, chunksOf, signature, lev
   const sync = (x, b) => {
     if (!b || !b.dirty) return b; b.dirty = false;
     const now = x.bytes(b.maps[0], b.size), was = b.bytes; let lo = 0, hi = b.size;
+    // By words first: a vertex buffer of megabytes is mapped at every draw.
+    if (!(now.byteOffset & 3) && !(was.byteOffset & 3)) {
+      const n = b.size >> 2, u = new Int32Array(now.buffer, now.byteOffset, n), v = new Int32Array(was.buffer, was.byteOffset, n); let i = 0, j = n;
+      while (i < n && u[i] === v[i]) i++;
+      if (!(hi & 3)) { while (j > i && u[j - 1] === v[j - 1]) j--; hi = 4 * j; }
+      lo = 4 * i;
+    }
     while (lo < hi && now[lo] === was[lo]) lo++;
     while (hi > lo && now[hi - 1] === was[hi - 1]) hi--;
     if (lo < hi) { was.set(now.subarray(lo, hi), lo); G(x).touched(b, lo, hi); }

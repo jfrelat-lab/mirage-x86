@@ -217,9 +217,10 @@ const NOMEMO = typeof process !== 'undefined' && !!(process.env && process.env.M
 const MEMO_BYTES = 64 << 20;
 // The source of all the blocks held under paging, the cache's and the memo's together, each counted once: past
 // HELD_BYTES the ones that ran the longest ago go, down to HELD_KEEP, looked at every HELD_STEP translated. V8 puts
-// the machine code it makes of them, some three times their source, in one region (see UNCACHED), and the two bounds
-// apart let 128 MiB of it be held.
-const HELD_BYTES = 64 << 20, HELD_KEEP = 40 << 20, HELD_STEP = 8 << 20;
+// the machine code it makes of them in one region of 256 MB (see UNCACHED), four to five times their source in a game
+// of Unity 2019, whose blocks are many and hot: at 64 MiB the region was full before the bound was reached, and at 52
+// too, each compile then running a whole garbage collection (16 frames a second, then 1).
+const HELD_BYTES = 44 << 20, HELD_KEEP = 30 << 20, HELD_STEP = 2 << 20;
 // V8 keeps what `new Function` compiled in its compilation cache, by its source, and never drops there a function that
 // reached its first machine code: a block forgotten here kept its 9 KB for good, until the 256 MB region was full and
 // every compile ran a whole garbage collection. A source with a tagged template is not cached (its strings are one
