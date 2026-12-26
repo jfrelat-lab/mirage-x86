@@ -876,6 +876,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     }
     if (lx.pid !== lx.rootPid && lx.procs.length) {                      // not the first process: another runs
       const pid = lx.tgid ?? lx.pid, ppid = lx.ppid, code = signal ? signal & 0x7f : (status & 0xff) << 8;
+      semUndo(pid);
       const had = watchers.size ? [...new Set(fds)] : []; closeAll(); had.forEach(letGo);
       releasePages(lx.pages);
       const parent = lx.procs.find((q) => q.pid === ppid);
@@ -1369,6 +1370,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const getNode = (p) => {
     let n = fs.get(p);
     if (!n && p.startsWith('/proc/')) n = procNode(p);
+    if (!n && (p === '/sys' || p === '/sys/devices')) n = { dir: true, mtime: 0, mode: 0o555 };   // sysfs without a device, never kept in fs: Unity's Linux player lists it for the graphics card without looking whether it opened
     if (n || !lx.host || gone.has(p)) return n;
     const st = lx.host.lstat(p);
     if (!st) return undefined;
@@ -1471,7 +1473,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * viewer reads (htop, ps). The time is the guest cycles each ran; the running one is the one that asks.
    */
   const TASK = ['stat', 'statm', 'status', 'cmdline', 'comm'];
-  const tasks = () => [{ pid: lx.pid, tgid: lx.tgid, ppid: lx.ppid, vm: lx.vm, args: lx.args, exe: lx.exe, ran: ranNow(), born: lx.born, pages: lx.pages, pgid: lx.pgid, sid: lx.sid, cred: lx.cred, runs: true }, ...lx.procs];
+  const tasks = () => [{ pid: lx.pid, tgid: lx.tgid, ppid: lx.ppid, vm: lx.vm, args: lx.args, exe: lx.exe, ran: ranNow(), born: lx.born, pages: lx.pages, lazy: lx.lazy, elfMaps: lx.elfMaps, brk: lx.brk, brkStart: lx.brkStart, pgid: lx.pgid, sid: lx.sid, cred: lx.cred, runs: true }, ...lx.procs];
   const tgidOf = (q) => q.tgid ?? q.pid;
   const procNames = (path) => {
     const m = /^\/proc(?:\/(self|\d+)(\/task(\/\d+)?)?)?$/.exec(path);
@@ -1488,8 +1490,35 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     const q = m[3] ? group.find((x) => x.pid === +m[3]) : group.find((x) => x.pid === pid) || group[0];
     if (!q) return undefined;
     if (!m[4]) return { dir: true, mtime: lx.now(), mode: 0o555 };
+    if (m[4] === 'maps' && !lx.x64) return { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: 0o444, gen: () => mapsText(q) };
     if (!TASK.includes(m[4]) || (m[2] && !m[3])) return undefined;
     return { data: new Uint8Array(0), size: 0, mtime: lx.now(), mode: 0o444, gen: () => procText(m[4], q, m[3] ? [q] : group, m[3] ? q.pid : pid, group.length) };
+  };
+  /**
+   * /proc/<pid>/maps of an i386 process: its pages and what it reserved as ranges, "start-end rwxp offset dev inode name",
+   * named for the parts of an ELF file, the heap and the stack. Mono will not start without it, its collector and glibc's
+   * pthread_getattr_np read the stack's bounds there.
+   */
+  const mapsText = (q) => {
+    const segs = [];
+    for (const { at, data, path } of q.elfMaps || lx.elfMaps) {
+      const dv = new DataView(data.buffer, data.byteOffset, data.byteLength), ph = dv.getUint32(28, true), sz = dv.getUint16(42, true);
+      for (let i = 0; i < dv.getUint16(44, true); i++) {
+        const o = ph + i * sz; if (dv.getUint32(o, true) !== 1) continue;                                    // PT_LOAD
+        const va = at + dv.getUint32(o + 8, true), from = Math.floor(va / PAGE) * PAGE;
+        segs.push({ from, to: Math.ceil((va + dv.getUint32(o + 16, true)) / PAGE) * PAGE, off: dv.getUint32(o + 4, true) - (va - from), x: dv.getUint32(o + 24, true) & 1, name: path || q.exe || lx.exe || '' });
+      }
+    }
+    const brk = q.brk ?? lx.brk, brkStart = q.brkStart ?? lx.brkStart, rows = [];
+    const row = (a, b, prot) => {
+      const s = segs.find((g) => a >= g.from && a < g.to), name = s ? s.name : a >= brkStart && a < brk ? '[heap]' : a >= STACK_TOP - STACK_MAX && a < STACK_TOP ? '[stack]' : '';
+      const perms = `${prot & 1 ? 'r' : '-'}${prot & 2 ? 'w' : '-'}${prot & 4 || (s && s.x) ? 'x' : '-'}p`, off = s ? s.off + a - s.from : 0, l = rows.at(-1);
+      if (l && l.b === a && l.perms === perms && l.s === s && l.name === name) l.b = b; else rows.push({ a, b, perms, s, name, off });
+    };
+    const all = [...[...q.pages].map(([vpn, g]) => [vpn * PAGE, (vpn + 1) * PAGE, g.none ? 0 : g.write ? 3 : 1]), ...(q.lazy || []).map(([a, b, prot]) => [a, b, prot ?? 3])].sort((a, b) => a[0] - b[0]);
+    for (const r of all) row(...r);
+    const hex = (n) => n.toString(16).padStart(8, '0');
+    return rows.map((r) => `${hex(r.a)}-${hex(r.b)} ${r.perms} ${hex(r.off)} ${r.s ? '08:01 1' : '00:00 0'}${r.name ? `${' '.repeat(26)}${r.name}` : ''}\n`).join('');
   };
   const procText = (what, q, of, id, threads) => {
     const args = q.args && q.args.length ? q.args : [q.exe || ''], comm = args[0].split('/').pop().replace(/^-/, '').slice(0, 15);
@@ -2100,6 +2129,16 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (sig < 1 || sig > 64) return -E.EINVAL;
     post(lx, sig); return 0;
   };
+  /** tkill: one thread, this one or another of the process (Mono's collector stops the others with SIGPWR). A default that ends it ends them all. */
+  const tkill = (tid, sig) => {
+    const q = tid === lx.pid ? lx : lx.procs.find((x) => x.pid === tid);
+    if (!q) return -3;                                                    // ESRCH
+    if (q === lx || !sig || sig < 0 || sig > 64) return raise(sig);
+    post(q.vm === lx.vm && !lx.sigHandlers[sig] && !DEFAULT_IGNORE.has(sig) ? lx : q, sig);
+    return 0;
+  };
+  /** A handler set by one thread is all its process's: the others' copies follow. */
+  const shareHandler = (sig) => { const me = lx.tgid ?? lx.pid; for (const q of lx.procs) if (q.vm === lx.vm && (q.tgid ?? q.pid) === me) { q.sig[sig] = lx.sigHandlers[sig]; q.sigInfo[sig] = lx.sigInfo[sig]; } };
   const r0Now = () => cpu.reg[0] >>> 0;
   /** The lowest signal pending that the mask lets through, or 0. */
   const deliverable = () => { let best = 0; for (const s of lx.sigPend) if (!blockedSig(lx.sigBlocked, s) && (!best || s < best)) best = s; return best; };
@@ -2627,6 +2666,65 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   lx.abstract = new Map();
   lx.ports = new Map(); lx.portNext = 32768;
   lx.shm = new Map(); lx.shmNext = 1;
+  const rlimit = (res) => (res === 3 ? [STACK_MAX, 0xffffffff] : res === 7 ? [1024, 524288] : [0xffffffff, 0xffffffff]);
+  const scheds = new Map();                                              // thread id -> { policy, prio }, where it is not SCHED_OTHER's 0
+  const schedOf = (pid) => { const id = pid || lx.pid; if (id !== lx.pid && !lx.procs.some((x) => x.pid === id)) return null; if (!scheds.has(id)) scheds.set(id, { policy: 0, prio: 0 }); return scheds.get(id); };
+  // System V semaphores: id -> { key, mode, vals, pids, otime, ctime, undo: pid -> what its exit adds back (SEM_UNDO) }.
+  lx.sems = new Map(); lx.semNext = 1;
+  const semget = (key, n, flags) => {
+    if (key !== 0) for (const [id, s] of lx.sems) if (s.key === key) return (flags & 0o3000) === 0o3000 ? -E.EEXIST : n > s.vals.length ? -E.EINVAL : id;
+    if (key !== 0 && !(flags & 0o1000)) return -E.ENOENT;
+    if (n < 1 || n > 32000) return -E.EINVAL;
+    const id = lx.semNext++;
+    lx.sems.set(id, { key, mode: flags & 0o777, vals: Array(n).fill(0), pids: Array(n).fill(0), otime: 0, ctime: Math.floor(lx.now()), undo: new Map() });
+    return id;
+  };
+  const semctl = (id, num, cmd, arg) => {
+    const s = lx.sems.get(id); if (!s) return -E.EINVAL;
+    if (cmd === 0) { lx.sems.delete(id); return 0; }                        // IPC_RMID: who waits on it finds it gone
+    if (cmd === 1) return 0;                                                // IPC_SET
+    if (cmd === 2) {                                                        // IPC_STAT, semid64_ds: ipc64_perm (36), sem_otime, sem_ctime, sem_nsems at 52
+      const c = lx.cred;
+      for (let i = 0; i < 64; i += 4) wr32(arg + i, 0);
+      wr32(arg, s.key); for (const o of [4, 12]) { wr32(arg + o, c.euid); wr32(arg + o + 4, c.egid); }
+      wr32(arg + 20, s.mode); wr32(arg + 36, s.otime); wr32(arg + 44, s.ctime); wr32(arg + 52, s.vals.length);
+      return 0;
+    }
+    const n = s.vals.length;
+    if (cmd === 13) { for (let i = 0; i < n; i++) { wr8(arg + 2 * i, s.vals[i] & 0xff); wr8(arg + 2 * i + 1, s.vals[i] >> 8); } return 0; }   // GETALL
+    if (cmd === 17) { for (let i = 0; i < n; i++) s.vals[i] = rd8(arg + 2 * i) | rd8(arg + 2 * i + 1) << 8; s.undo.clear(); return 0; }        // SETALL
+    if (num >= n) return -E.EINVAL;
+    if (cmd === 12) return s.vals[num];                                     // GETVAL
+    if (cmd === 11) return s.pids[num];                                     // GETPID
+    if (cmd === 14 || cmd === 15) return 0;                                 // GETNCNT, GETZCNT
+    if (cmd !== 16) return -E.EINVAL;
+    if (arg > 32767) return -E.ERANGE;                                      // SETVAL
+    s.vals[num] = arg; for (const u of s.undo.values()) u[num] = 0;
+    return 0;
+  };
+  /** semop: every operation of the list or none; one that cannot be done now waits, `timeout` seconds at most. */
+  const semop = (id, at, n, timeout) => {
+    const s = lx.sems.get(id); if (!s) return -E.EINVAL;
+    if (n < 1) return -E.EINVAL;
+    if (n > 500) return -7;                                                 // E2BIG
+    const vals = s.vals.slice(), ops = [];
+    for (let i = 0; i < n; i++) {
+      const o = at + 6 * i, num = rd8(o) | rd8(o + 1) << 8, op = (rd8(o + 2) | rd8(o + 3) << 8) << 16 >> 16, flags = rd8(o + 4) | rd8(o + 5) << 8;
+      if (num >= vals.length) return -27;                                   // EFBIG
+      if (op ? vals[num] + op < 0 : vals[num]) return flags & 0x800 || (timeout !== null && expired(timeout)) ? -E.EAGAIN : BLOCK;
+      if (vals[num] + op > 32767) return -E.ERANGE;
+      vals[num] += op; ops.push([num, op, flags]);
+    }
+    s.vals = vals; s.otime = Math.floor(lx.now());
+    const pid = lx.tgid ?? lx.pid;
+    for (const [num, op, flags] of ops) {
+      s.pids[num] = pid;
+      if (flags & 0x1000 && op) { if (!s.undo.has(pid)) s.undo.set(pid, Array(vals.length).fill(0)); s.undo.get(pid)[num] -= op; }   // SEM_UNDO
+    }
+    return 0;
+  };
+  /** A process ends: what it took with SEM_UNDO goes back. */
+  const semUndo = (pid) => { for (const s of lx.sems.values()) { const u = s.undo.get(pid); if (u) { s.undo.delete(pid); u.forEach((v, i) => { s.vals[i] = Math.min(32767, Math.max(0, s.vals[i] + v)); }); } } };
   // Open while a descriptor holds it — or while it waits in a listener's queue: a client may write
   // before the server accepts, and the bytes wait for it.
   const sockOpen = (sk) => sk.pending || sk.hostOpen || fdTables().some((t) => t.some((f) => f && f.sk === sk));
@@ -3406,6 +3504,14 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       return 0;
     },
     219: () => 0,                                                          // madvise
+    // sched_setparam, _getparam, _setscheduler, _getscheduler, _get_priority_max, _get_priority_min: a policy is kept and
+    // told, threads run in turn whatever it is. pthread_create fails when it cannot set the one asked (FMOD's mixer: SCHED_FIFO or _RR).
+    154: (pid, p) => { const s = schedOf(pid); if (!s) return -3; s.prio = rd32(p); return 0; },
+    155: (pid, p) => { const s = schedOf(pid); if (!s) return -3; wr32(p, s.prio); return 0; },
+    156: (pid, policy, p) => { const s = schedOf(pid), rt = policy === 1 || policy === 2, prio = rd32(p); if (!s) return -3; if (policy > 5 || (rt ? prio < 1 || prio > 99 : prio)) return -E.EINVAL; Object.assign(s, { policy, prio }); return 0; },
+    157: (pid) => { const s = schedOf(pid); return s ? s.policy : -3; },
+    159: (policy) => (policy > 5 ? -E.EINVAL : policy === 1 || policy === 2 ? 99 : 0), 160: (policy) => (policy > 5 ? -E.EINVAL : policy === 1 || policy === 2 ? 1 : 0),
+    242: (pid, len, p) => { if (len < 4 || len & 3) return -E.EINVAL; wr32(p, 1); return 4; },   // sched_getaffinity: the one processor
     144: () => 0,                                                          // msync: what reads the file reads its mapped pages
     243: (uinfo) => {                                                      // set_thread_area
       let idx = rd32(uinfo) | 0;
@@ -3427,6 +3533,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         lx.sigHandlers[sig] = rd32(act) >>> 0;
         lx.sigInfo[sig] = { flags: rd32(act + 4) >>> 0, restorer: rd32(act + 8) >>> 0, mask: [rd32(act + 12) >>> 0, rd32(act + 16) >>> 0] };
         if (lx.sigHandlers[sig] === 1 || (lx.sigHandlers[sig] === 0 && DEFAULT_IGNORE.has(sig))) lx.sigPend.delete(sig);
+        shareHandler(sig);
       }
       return 0;
     },
@@ -3438,6 +3545,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         lx.sigHandlers[sig] = rd32(act) >>> 0;
         lx.sigInfo[sig] = { mask: [rd32(act + 4) >>> 0, 0], flags: rd32(act + 8) >>> 0, restorer: rd32(act + 12) >>> 0 };
         if (lx.sigHandlers[sig] === 1 || (lx.sigHandlers[sig] === 0 && DEFAULT_IGNORE.has(sig))) lx.sigPend.delete(sig);
+        shareHandler(sig);
       }
       return 0;
     },
@@ -3445,6 +3553,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (sig < 1 || sig > 64 || sig === 9 || sig === 19) return -E.EINVAL;
       const old = lx.sigHandlers[sig] || 0;
       lx.sigHandlers[sig] = h >>> 0; lx.sigInfo[sig] = { flags: SA_RESETHAND | SA_NODEFER, mask: [0, 0], restorer: 0 };
+      shareHandler(sig);
       return old;
     },
     175: (how, set, oset) => {                                             // rt_sigprocmask
@@ -3524,7 +3633,11 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
         }
         return 0;
       }
-      return -E.ENOSYS;                                                    // semaphores and message queues: not here
+      if (call === 1) return semop(first, ptr, second, null);              // SEMOP id nsops - sops
+      if (call === 4) { const at = cpu.reg[5] >>> 0; return semop(first, ptr, second, at ? rd32(at) + rd32(at + 4) / 1e9 : null); }   // SEMTIMEDOP: the timeout's address in ebp
+      if (call === 2) return semget(first | 0, second, third);
+      if (call === 3) return semctl(first, second, third & 0xff, ptr ? rd32(ptr) : 0);   // SEMCTL id num cmd &arg
+      return -E.ENOSYS;                                                    // message queues: not here
     },
     37: (pid, sig) => {                                                    // kill: a process, a group (0: ours, -g: g), or -1 every other
       if (sig < 0 || sig > 64) return -E.EINVAL;
@@ -3544,8 +3657,8 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
       if (sig) post(q, sig);
       return 0;
     },
-    238: (tid, sig) => raise(sig),                                         // tkill
-    270: (tgid, tid, sig) => raise(sig),                                   // tgkill
+    238: (tid, sig) => tkill(tid, sig),
+    270: (tgid, tid, sig) => (tgid === (lx.tgid ?? lx.pid) ? tkill(tid, sig) : -3),   // tgkill: ESRCH, not a thread of that process
     199: () => lx.cred.ruid, 200: () => lx.cred.rgid, 201: () => lx.cred.euid, 202: () => lx.cred.egid,   // get[e]uid32, get[e]gid32
     // Setting identities (lx.cred): root as it pleases, another process among its own ids, EPERM else.
     // xterm drops its privileges with setreuid/setregid before it runs the shell.
@@ -3560,8 +3673,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     138: () => lx.cred.euid, 139: () => lx.cred.egid, 215: () => lx.cred.euid, 216: () => lx.cred.egid,   // setfsuid setfsgid: the old one (the fs ids follow the effective ones)
     16: () => 0, 182: () => 0, 95: () => 0, 198: () => 0, 207: () => 0, 212: () => 0,   // lchown chown fchown (and 32)
     60: (m) => { const old = lx.umask; lx.umask = m & 0o777; return old; },  // umask
-    191: (res, rl) => { wr32(rl, 0xffffffff); wr32(rl + 4, 0xffffffff); if (res === 3) { wr32(rl, 8 << 20); } return 0; },   // ugetrlimit: stack 8 MiB, the rest unlimited
-    340: (pid, res, nw, old) => { if (old) { wr32(old, 0xffffffff); wr32(old + 4, 0xffffffff); wr32(old + 8, 0xffffffff); wr32(old + 12, 0xffffffff); if (res === 3) { wr32(old, 8 << 20); wr32(old + 4, 0); } } return 0; },   // prlimit64
+    // ugetrlimit, prlimit64: the stack 8 MiB; descriptors 1024, 524288 at most, as Linux gives them (Mono sizes its handle table by them, and rounded infinity to none); the rest without limit.
+    191: (res, rl) => { const [soft, hard] = rlimit(res); wr32(rl, soft); wr32(rl + 4, hard); return 0; },
+    340: (pid, res, nw, old) => { if (old) rlimit(res).forEach((v, i) => { wr32(old + 8 * i, v); wr32(old + 8 * i + 4, v === 0xffffffff ? v : 0); }); return 0; },
     355: (buf, n) => { for (let i = 0; i < n; i++) wr8(buf + i, (lx.rng = (Math.imul(lx.rng || 12345, 1103515245) + 12345) >>> 0) >>> 24); return n; },   // getrandom: seeded, so runs repeat
     13: (tloc) => { const t = Math.floor(lx.now()); if (tloc) wr32(tloc, t); return t; },   // time
     78: (tv) => { const t = lx.now(); if (tv) putTime(tv, Math.floor(t), t - Math.floor(t), 1e6, false); return 0; },   // gettimeofday

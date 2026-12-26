@@ -4420,6 +4420,27 @@ await (async () => { const hex = (                                         // na
     '00bb150000008b0d0f81040831d2be138104085731ffcd805fa113810408c3');
   let got; try { got = runLinux(hex, ['/w/SHM']).status; } catch (e) { got = e.message.slice(0, 60); }
   eq('linux: System V shared memory between two processes (ipc SHMGET/SHMAT/SHMCTL)', got, 3); })();
+// tools/linux/mono.asm: what Unity's Mono asks of Linux: System V semaphores, tgkill to the thread it names, /proc/self/maps,
+// a finite RLIMIT_NOFILE, a real-time policy, /sys/devices. 255, as Linux gives (Docker i386, --cap-add SYS_NICE); MIRAGE had none of it.
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/mono.asm (its file part)
+    '7f454c4601010100000000000000000002000300010000007080040834000000000000000000000034002000010000000000' +
+    '00000100000000000000008004080080040805030000142300000700000000100000b875000000bb010000008b0d08830408' +
+    'ba0100000089f731f6cd80c331edb875000000bb0200000031c9ba01000000be80030000cd8085c00f888d000000a3088304' +
+    '08b875000000bb030000008b0d0883040831d2be10000000bfc6820408cd80bed6820408e895ffffff85c07512bed6820408' +
+    'e887ffffff83f8f5750383cd01b802000000cd8085c07513bee2820408e86affffffb80100000031dbcd80bedc820408e857' +
+    'ffffff85c0750383cd02b875000000bb030000008b0d0883040831d231f6bfc6820408cd80b805000000bbe882040831c9cd' +
+    '8085c0782e89c3b803000000b914830408ba00100000cd8085c07e1789c1be14830408813e5b737461740546e2f5eb0383cd' +
+    '08b8bf000000bb07000000b914830408cd80813d14830408ffffff7f730383cd10b89f000000bb01000000cd8083f8637534' +
+    'b89c00000031dbb901000000bac6820408cd80b89d00000031dbcd8083f8017513b89c00000031db31c9baca820408cd8083' +
+    'cd20b878000000bb000f0500b914a3040831d231f631ffcd8085c00f84aa000000a30c830408b8ae000000bb0a000000b9b2' +
+    '82040831d2be08000000cd80b814000000cd8089c3b80e0100008b0d0c830408ba0a000000cd80bfc8000000833d10830408' +
+    '007511b8a2000000bbce82040831c9cd804f75e6a1108304083b050c830408750383cd04b814000000cd8089c3b80e010000' +
+    'b9f0ff3f0031d2cd8083f8fd750383cd40b805000000bbf8820408b900000100cd8085c0780681cd8000000089ebb8fc0000' +
+    '00cd80b8a2000000bbce82040831c9cd80ebf0b8e0000000cd80a310830408c358b877000000cd809d82040800000004aa82' +
+    '04080000000000000000010000000000000000000000809698000000ffff00080000ffff00000000010000002f70726f632f' +
+    '73656c662f6d617073002f7379732f6465766963657300');
+  let got; try { got = runLinux(hex, ['/w/MONO']).status; } catch (e) { got = e.message.slice(0, 60); }
+  eq('linux: semaphores, a signal to another thread, the maps of the process, its limits and its policy, /sys/devices (Mono)', got, 255); })();
 // The translation memo (src/recompiler.js _memoGet): blocks kept across reset() under paging, reused only
 // where memory holds exactly their bytes. Two programs loaded in turn at the same address (rmw.asm, 84;
 // mprotect.asm, 42), then the first again: it reuses its blocks (memoHits), and neither gets the other's.
@@ -6121,9 +6142,41 @@ await (async () => { let got;
       lib('libGL.so.1').glPixelTransferf[0], lib('libGLU.so.1').gluProject[0], lib('libGLU.so.1').gluPickMatrix[0], lib('libGLU.so.1').gluQuadricOrientation[0], x.str(call('glXGetClientString', 0, 2))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq("hle: Blender's X and GL calls beyond DOOM's: stand-ins ld.so binds, no XInput, glXGetProcAddressARB's stubs, GL_RED_BITS", got, 'true 0 0 0 0 true 0 0 8 uf dddpppppp ddddp pu 1.1'); })();
+// What Unity 4's Linux player asks of X and GLX before it shows a picture: RANDR by name and its one size at 60 Hz, GLX 1.3,
+// a configuration that is a TrueColor window's and gives the visual, and GL's 8 lights (told 0, it lit nothing).
+await (async () => { let got;
+  try { const { xlib, glxLibrary } = await import('../src/hle/x11.js'), { prismM, prismEntries } = await import('../src/hle/prism-gl.js'), { guestMemory } = await import('../src/hle/memory.js');
+    const { gl: glTable } = await import('../src/hle/gl.js'), { moreX11 } = await import('../src/hle/x11-more.js'), { installGL } = await import('../vendor/prism/src/env/gl.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const M = prismM(lx, mc.mem); installGL(M, { backend: 'soft' });
+    const X = await xlib(lx, mc.mem, M), libs = moreX11([...X.libs, await glxLibrary(lx, mc.mem, M, X, prismEntries(M, glTable()))], M);
+    const fns = Object.assign({}, ...libs.map((l) => l.fns)), x = { ...guestMemory(lx, mc.mem), lx, idOf: () => undefined }, call = (n, ...a) => fns[n][1](x, ...a);
+    const o = lx.alloc(64), name = lx.alloc(16), d = call('XOpenDisplay', 0); x.write(name, new TextEncoder().encode('RANDR\0'));
+    const has = call('XQueryExtension', d, name, o, o + 4, o + 8), conf = call('XRRGetScreenInfo', d, 1), sizes = call('XRRConfigSizes', conf, o + 12);
+    call('glXQueryVersion', d, o + 16, o + 20);
+    const list = call('glXChooseFBConfig', d, 0, 0, o + 24), cfg = x.r32(list); call('glXGetFBConfigAttrib', d, cfg, 0x22, o + 28); call('glXGetFBConfigAttrib', d, cfg, 12, o + 32);
+    const vi = call('glXGetVisualFromFBConfig', d, cfg); call('glGetIntegerv', 0x0d31, o + 36);
+    got = [has, x.r32(o + 12), x.r32(sizes) === call('XDisplayWidth', d, 0), call('XRRConfigCurrentRate', conf), x.r32(o + 16), x.r32(o + 20), x.r32(o + 24), cfg !== 0, x.r32(o + 28).toString(16), x.r32(o + 32), x.r32(vi + 12), x.r32(o + 36)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq("hle: RANDR's one size, GLX 1.3's one configuration and GL's 8 lights (Unity 4 for Linux)", got, '1 1 true 60 1 3 1 true 8002 24 24 8'); })();
 // MIRAGE's libSDL-1.2 (src/hle/sdl12.js, PRISM's SDL on the machine's memory) for a test's machine: its functions,
 // an OpenGL window's framebuffer a stand-in.
 const sdlOf = async (lx, mc, opts) => { const { sdl12 } = await import('../src/hle/sdl12.js'), { prismM } = await import('../src/hle/prism-gl.js'); const M = prismM(lx, mc.mem); M.gl = { resize() {} }; return sdl12(lx, mc.mem, M, opts); };
+// FMOD's way into ALSA (Unity's Linux player): the device by its name, a string free() can give back (glibc's header of a
+// block mapped by itself), and the parameters one call at a time.
+await (async () => { let got;
+  try { const { asound } = await import('../src/hle/asound.js'), { guestMemory } = await import('../src/hle/memory.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from('7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000000000000100000000000000008004080080040858000000580000000500000000100000b801000000cd80'.match(/../g), (x) => parseInt(x, 16)), ['/w/T']);
+    const set = []; lx.dspFormat = (...a) => set.push(a.join('/'));
+    const x = { ...guestMemory(lx, mc.mem), lx }, f = asound().fns, c = (n, ...a) => f[n][1](x, ...a), o = lx.alloc(64); x.write(o + 32, new TextEncoder().encode('NAME\0IOID\0'));
+    c('snd_device_name_hint', -1, 0, o); const s = c('snd_device_name_get_hint', x.r32(x.r32(o)), o + 32), size = x.r32(s - 4), before = x.r32(s - 8);
+    c('snd_pcm_hw_params_any', 1, 2); const bad = c('snd_pcm_hw_params_set_format', 1, 2, 10);
+    c('snd_pcm_hw_params_set_format', 1, 2, 2); c('snd_pcm_hw_params_set_rate', 1, 2, 24000, 0); c('snd_pcm_hw_params_set_channels', 1, 2, 2);
+    got = [x.str(s), c('snd_device_name_get_hint', x.r32(x.r32(o)), o + 37), size & 2, (s - 8 - before) % 4096, (before + (size & ~7)) % 4096, bad, c('snd_pcm_hw_params', 1, 2), set.join()].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq("hle: libasound's devices by name and its parameters one by one (FMOD)", got, 'default 0 2 0 0 -22 0 24000/16/2'); })();
 // src/hle/asound.js: libasound's simple PCM playback onto the /dev/dsp card (Retrospection 2009 plays
 // through it): snd_pcm_open hands a handle, snd_pcm_set_params sets the card's rate, format and channels,
 // snd_pcm_writei plays frames -- 16-bit as they are, floats as 16 bits. And SDL_GetError is a pointer to

@@ -229,9 +229,9 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   }
   const RT64 = names.includes('rt-64') ? (await import('./rt64.js')).rt64() : null;
   const GLX64 = names.includes('glx-64') ? await (await import('./gl64.js')).glxLibrary64(lx, mem, M, X64, { onSwap: () => backend.swap() }) : null;
-  // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
-  const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, viaPrism(glTable()), { onSwap: () => backend.swap() }) : null;
   const libGL = () => { const lib = viaPrism(glTable()); addBuiltins(lib.fns, M, glBuiltins); return lib; };
+  // GLX (with x11): libGL.so.1 of gl.js's entry points and PRISM's glx.js, its window an X one; a swap is the frame.
+  const GLX = names.includes('glx') ? await (await import('./x11.js')).glxLibrary(lx, mem, M, X, libGL(), { onSwap: () => backend.swap() }) : null;
   const make = { sdl12: () => SDL, sdl2: () => SDL2, gl: libGL, glu: () => viaPrism(gluTable()), asound, fxmesa: () => fxmesa(viaPrism(glTable())), glide,
     glut: () => glutTable((x, n, a) => M.rt[n](...a)), x11: () => [...X.libs, xinput()], glx: () => GLX,
     'x11-64': () => X64.libs.map((l) => ({ ...l, x64: true })), 'glx-64': () => [{ ...GLX64, x64: true }],

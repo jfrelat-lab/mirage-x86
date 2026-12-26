@@ -41,6 +41,38 @@ export function asound() {
         if (r === x.lx.BLOCK) return r;
         return r < 0 ? r : Math.floor(r / (st.format === 'FLOAT_LE' ? st.ch * 2 : frameBytes()));
       }],
+      // The long way to the same parameters (FMOD, in Unity's Linux player): a configuration filled one call at a time, then
+      // set. Its block is the caller's; the sizes near what is asked are what the caller asked.
+      snd_pcm_hw_params_sizeof: ['', () => 64],
+      snd_pcm_hw_params_any: ['pp', () => { st.want = { format: 2, ch: 2, rate: 44100 }; return 0; }],
+      snd_pcm_hw_params_set_access: ['ppu', (x, pcm, hw, access) => (access === 3 ? 0 : -EINVAL)],      // RW_INTERLEAVED: snd_pcm_writei's
+      snd_pcm_hw_params_set_format: ['ppi', (x, pcm, hw, format) => { if (!FORMAT[format]) return -EINVAL; st.want.format = format; return 0; }],
+      snd_pcm_hw_params_set_channels: ['ppu', (x, pcm, hw, ch) => { if (ch < 1 || ch > 2) return -EINVAL; st.want.ch = ch; return 0; }],
+      snd_pcm_hw_params_set_rate: ['ppui', (x, pcm, hw, rate) => { st.want.rate = rate; return 0; }],
+      snd_pcm_hw_params_set_rate_near: ['pppp', (x, pcm, hw, rate) => { st.want.rate = x.r32(rate); return 0; }],
+      snd_pcm_hw_params_set_buffer_size_near: ['ppp', () => 0],
+      snd_pcm_hw_params_set_period_size_near: ['pppp', () => 0],
+      snd_pcm_hw_params: ['pp', (x) => {
+        const { format, ch, rate } = st.want || { format: 2, ch: 2, rate: 44100 };
+        Object.assign(st, { format: FORMAT[format], ch, rate });
+        x.lx.dspFormat(rate, format === 1 ? 8 : 0x10, ch);
+        return 0;
+      }],
+      snd_pcm_nonblock: ['pi', () => 0],
+      snd_pcm_readi: ['ppu', () => -EINVAL],
+      // The devices by name: one, "default".
+      snd_device_name_hint: ['ipp', (x, card, iface, out) => {
+        if (!st.hints) { st.hints = x.alloc(64); x.w32(st.hints, st.hints + 16); x.w32(st.hints + 4, 0); }
+        x.w32(out, st.hints); return 0;
+      }],
+      snd_device_name_get_hint: ['pp', (x, hint, id) => {
+        const s = { NAME: 'default', DESC: 'MIRAGE' }[x.str(id)];           // IOID: NULL, both ways; the string is the caller's to free
+        if (!s) return 0;
+        // A page of its own as glibc's malloc heads one it mapped (8 bytes unused before the chunk, its size with IS_MMAPPED): free() unmaps it.
+        const at = x.alloc(0x1000); x.w32(at + 8, 8); x.w32(at + 12, 0xff8 | 2);
+        x.write(at + 16, new TextEncoder().encode(s + '\0')); return at + 16;
+      }],
+      snd_device_name_free_hint: ['p', () => 0],
       snd_pcm_prepare: ['p', () => 0],
       snd_pcm_drain: ['p', () => 0],
       snd_pcm_drop: ['p', () => 0],

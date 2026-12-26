@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - Windows programs that read the system's font files find them: Unity 4 games show their texts.
 - Direct3D 9 games that open on a settings window show their picture at its full size.
+- Linux games made with Unity 4 start on the JavaScript X11 and OpenGL libraries: Unitroids reaches its menu, with its music, in a local test.
 
 ## 2026-12-25
 
