@@ -12242,6 +12242,9 @@ await (async () => {
   const a = mk([0xa1, 0, 0x10, 1, 0, 0xcd, 0x80]); a.lx.wrBytes(0x11000, Uint8Array.of(1)); a.lx.wrBytes(0x12000, Uint8Array.of(2));
   a.go(); const at0 = [a.cpu.reg[0], a.body().includes('sb[3]+')]; a.cpu.base[3] = 0x1000; a.go(); const at1 = [a.cpu.reg[0], a.body().includes('sb[3]+')]; a.cpu.base[3] = 0; a.go();
   eq('a flat segment at 0 adds no base; the same code with another base reads there', [...at0, ...at1, a.cpu.reg[0]].join(), '1,false,2,true,1'); a.rec.reset();
+  // L: mov al,[esi] / inc esi / dec ecx / jne L / int 80h: 100 turns, in slices of 1000 blocks and of 7; then off the mapped pages after 16
+  const b = mk([0x8a, 0x06, 0x46, 0x49, 0x75, 0xfa, 0xcd, 0x80]), run = (ecx, esi, slice) => { b.cpu.reg[1] = ecx; b.cpu.reg[6] = esi; return b.go(slice) + ' ' + (b.cpu.reg[6] - esi); };
+  eq('a loop counts its turns in variables, and gives them back however it ends', [run(100, 0x11000, 1000), run(100, 0x11000, 7), run(100, 0x12ff0, 1000), b.body().includes('_tn++')].join(', '), 'int 401 1 100, int 401 15 100, fault 14 64 1 16, true'); b.rec.reset();
 })();
 // The dispatcher is fast while every block has one shape: a cold one has a compiled one's fields, in the same order.
 await (async () => {

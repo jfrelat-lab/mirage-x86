@@ -145,10 +145,14 @@ export function callsUnfollowed(code) {
  * stands (_sy). Reads are (x>>>0), as the Uint32Array gave them; a write stores the value as computed and
  * the array's conversion happens at the write-back.
  *
+ * `turns`: a loop's turns are counted in variables too (_cy, _tn), given to cpu.cycles and cpu.tbudget by the same
+ * `finally`: a float and an integer read and written back in memory at each turn were half of strcmp's loop. Only when
+ * the block calls nothing that could read them.
+ *
  * Returns null, the block left as it was, when its code does something this cannot follow: cpu.reg or
  * `r` used otherwise than r[n], a call on an unknown receiver, a catch of its own.
  */
-export function localRegs(code) {
+export function localRegs(code, turns = false) {
   regLocalStats.blocks++;
   const bail = (why) => { regLocalStats.bail[why] = (regLocalStats.bail[why] || 0) + 1; return null; };
   if (NOREGLOCALS) return null;
@@ -185,8 +189,14 @@ export function localRegs(code) {
       : `${asi}(_sy=1,${flush.map((f) => f + ',').join('')}_rt=${code.slice(at, i + 1)},${reload.join(',')},_sy=0,_rt)`) + code.slice(i + 1);
   }
   regLocalStats.local++;
-  return `var ${reload.join(',')},_sy=0,_rt;try{\n${code}\n}finally{if(_sy===0){${flush.join(';')}}}`;
+  let decl = '', give = '';
+  if (turns && !calls.length && TURN.test(code)) {
+    code = code.replace(/cpu\.cycles\+=(\d+);cpu\.tbudget--;/g, '_cy+=$1;_tn++;').replace(/\bcpu\.tbudget<=1\b/g, '_tn>=_tl');
+    decl = ',_cy=0,_tn=0,_tl=cpu.tbudget-1'; give = 'if(_tn!==0){cpu.cycles+=_cy;cpu.tbudget-=_tn;}';
+  }
+  return `var ${reload.join(',')},_sy=0,_rt${decl};try{\n${code}\n}finally{${give}if(_sy===0){${flush.join(';')}}}`;
 }
+const TURN = /cpu\.cycles\+=\d+;cpu\.tbudget--;/;                    // a turn of a loop inside a block (emitSelfLoop, branch)
 // MIRAGE_NOSIDEEXIT=1: every conditional branch ends its block, as before side exits.
 const LAZYEIP = !(typeof process !== 'undefined' && process.env && process.env.MIRAGE_NOLAZYEIP);
 const NOFXCACHE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOFXCACHE);
@@ -2517,7 +2527,7 @@ export class Recompiler {
       .replace(/\/\*FIN\*\/0/g, String(fin)).replace(/\/\*SEGEND(\d+):(\d+)\*\/0/g, (_, i, m0) => String(segEnd(+i) - +m0 - (chained ? fin : count)))
       .replace(/\/\*SEG(LO|HI)(\d+)\*\/0/g, (_, w, i) => String(mask(linStart - ip0 + (w === 'LO' ? segIps[+i] : (+i + 1 < segIps.length ? segIps[+i + 1] : ip)))));
     const inner = selfLoop ? `for(;;){\n${code}\n}` : code;
-    const body = pre + '\n' + (localRegs(inner) ?? inner);
+    const body = pre + '\n' + (localRegs(inner, pfRestart && !!this.cpu.udToGuest) ?? inner);
     // The cache is bounded by the source as the block's instructions make it, before localRegs: with
     // registers in variables the same blocks take a fifth more text, and the cap counted them so filled
     // sooner (Quake II's was dropped and rebuilt three guest seconds earlier) for no more of them.
