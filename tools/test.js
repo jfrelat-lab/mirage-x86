@@ -12225,6 +12225,24 @@ await (async () => {
   try { fuzzPrograms(150, 5); } finally { Recompiler.prototype.run = orig; }
   eq('the CPU and the recompiler gain no field while a program runs', `${seen > 1000} ${[...added].join()}`, 'true ');
 })();
+// What the blocks of a flat program leave out: a segment's base while it is 0 (checked at the head: with another base the
+// same code reads there), a loop's turns written back in memory at each turn (the count is the same, by a fault, the
+// end of the slice or the loop's), and the dispatcher's tests after a block that calls nothing.
+await (async () => {
+  const mk = (code) => {
+    const mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4' }), lx = installLinux(mc), { cpu, rec } = mc, o = { mc, lx, cpu, rec, end: '' };
+    lx.prepareSpace(); lx.mapRange(0x10000, 0x13000, true); lx.enterUser(0x10000, 0x10f00); rec.coldHot = 0; rec.keepSource = true;
+    cpu.softInt = () => { o.end = 'int'; mc.blocked = true; cpu.tbudget = 0; }; mc.protInt = (v) => { o.end = `fault ${v}`; mc.blocked = true; };
+    lx.wrBytes(0x10000, Uint8Array.from(code));
+    o.go = (slice = 1000) => { cpu.eip = 0x10000; o.end = ''; mc.blocked = false; const c0 = cpu.cycles; let k = 0; for (; k < 2000 && !o.end; k++) rec.run(mc, slice); return `${o.end} ${cpu.cycles - c0} ${k}`; };
+    o.body = () => rec.blockPages[0x10][0x1000].body;
+    return o;
+  };
+  // mov eax,[11000h] / int 80h
+  const a = mk([0xa1, 0, 0x10, 1, 0, 0xcd, 0x80]); a.lx.wrBytes(0x11000, Uint8Array.of(1)); a.lx.wrBytes(0x12000, Uint8Array.of(2));
+  a.go(); const at0 = [a.cpu.reg[0], a.body().includes('sb[3]+')]; a.cpu.base[3] = 0x1000; a.go(); const at1 = [a.cpu.reg[0], a.body().includes('sb[3]+')]; a.cpu.base[3] = 0; a.go();
+  eq('a flat segment at 0 adds no base; the same code with another base reads there', [...at0, ...at1, a.cpu.reg[0]].join(), '1,false,2,true,1'); a.rec.reset();
+})();
 // The dispatcher is fast while every block has one shape: a cold one has a compiled one's fields, in the same order.
 await (async () => {
   const mc = new Machine({ memSize: 16 << 20, cpu: 'pentium4' }), lx = installLinux(mc), { rec } = mc;

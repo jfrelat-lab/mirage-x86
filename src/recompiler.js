@@ -1108,8 +1108,8 @@ export class Recompiler {
     const cpu = this.cpu;
     const real = !TIER2 && !NOREALSPEC && (!(cpu.cr0 & 1) || (cpu.flags & 0x20000) !== 0) ? 1 : 0;
     const smc = (this.smcPages.get(lin >>> 12) || 0) >= SMC_PAGE_HOT ? 1 : 0;
-    let flat = 0;                                  // which segments a block may take as flat (FLATSPEC)
-    for (let i = 0; i < 6; i++) if (cpu.limit[i] === 0xffffffff && cpu.limLo[i] === 0) flat |= (cpu.udToGuest && cpu.segRO[i] === 0 ? 65 : 1) << i;
+    let flat = 0;                                  // which segments a block may take as flat (FLATSPEC), writable, at 0 (SB)
+    for (let i = 0; i < 6; i++) if (cpu.limit[i] === 0xffffffff && cpu.limLo[i] === 0) flat |= (cpu.udToGuest ? 1 | (cpu.segRO[i] === 0 ? 64 : 0) | (cpu.base[i] === 0 ? 4096 : 0) : 1) << i;
     return lin + ':' + ip0 + ':' + cpu.csD + ':' + real + ':' + ((cpu.fcw & 0x300) === 0 ? 1 : 0) + ':' + smc + ':' + flat;
   }
   _memoGet(key) {
@@ -1281,7 +1281,7 @@ export class Recompiler {
     // whose regions splice member blocks without their heads. MIRAGE_NOFLATSPEC=1 turns it off.
     const cpuNow = this.cpu;
     const FLATSPEC = !checked && !NOFLATSPEC && !TIER2 && (cpuNow.cr0 & 1) && !(cpuNow.flags & 0x20000);
-    const flatUsed = new Set(), wrUsed = new Set(), WRSPEC = pfRestart && cpuNow.udToGuest && !NOWRSPEC;
+    const flatUsed = new Set(), wrUsed = new Set(), zeroUsed = new Set(), WRSPEC = pfRestart && cpuNow.udToGuest && !NOWRSPEC;
     let segScan = 0, segLoaded = false;
     const flatSeg = (seg) => {
       if (!FLATSPEC) return false;
@@ -1289,6 +1289,10 @@ export class Recompiler {
       if (segLoaded || cpuNow.limit[seg] !== 0xffffffff || cpuNow.limLo[seg] !== 0) return false;
       flatUsed.add(seg); return true;
     };
+    // A segment's base, as the start of a sum: nothing for a flat segment at 0 in a program of the high-level worlds,
+    // which the head checks beside the limits. cpu.base is a typed array: V8 read it again at every access, and tested
+    // its length (a tenth of Whetstone's and a twentieth of CoreMark's instructions).
+    const SB = (seg) => (pfRestart && cpuNow.udToGuest && cpuNow.base[seg] === 0 && flatSeg(seg) ? (zeroUsed.add(seg), '') : `sb[${seg}]+`);
     /*
      * A FLAT 32-BIT STACK UNDER PAGING (Linux's, Win32's): push, pop, call and ret move it inline --
      * the paged probe, the store before ESP moves (a fault leaves ESP as it was, as on a 386) --
@@ -1412,7 +1416,7 @@ export class Recompiler {
       : sz === 16 ? `r[${i}]=(r[${i}]&~0xffff)|((${v})&0xffff);` : `r[${i}]=(${v})>>>0;`;
 
     // ---- ModR/M ----
-    const lin = (seg, off) => AM(`sb[${seg}]+${off}`);
+    const lin = (seg, off) => AM(`${SB(seg)}${off}`);
     // 32-bit effective address (after a 0x67 prefix): the mod/rm grid is the 386 one — rm=100 means a
     // SIB byte follows, rm=101 with mod=0 means a bare disp32, and every other rm is a 32-bit register.
     // The default segment is SS when the BASE register is ESP or EBP, DS otherwise. Decoding this is
@@ -1522,8 +1526,8 @@ export class Recompiler {
     // The flat stack's push and pop (see inlineStack): a statement, and a statement and its value.
     // "Flat" is a 4 GiB expand-up limit, not a zero base: a DPMI host's ring-0 stack (HDPMI32, under
     // xcom144) has both a base and that limit. The address is SS's base plus ESP; ESP moves alone.
-    const pushS = (v) => { const a = NT(), l = NT(), t = NT(); return `var ${t}=(${v})>>>0,${a}=(r[4]-4)>>>0,${l}=(sb[${SS}]+${a})>>>0;${memW(l, 32, t)}r[4]=${a};`; };
-    const popS = () => { const a = NT(), l = NT(), t = NT(); return [`var ${a}=r[4]>>>0,${l}=(sb[${SS}]+${a})>>>0,${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;`, t]; };
+    const pushS = (v) => { const a = NT(), l = NT(), t = NT(); return `var ${t}=(${v})>>>0,${a}=(r[4]-4)>>>0,${l}=(${SB(SS)}${a})>>>0;${memW(l, 32, t)}r[4]=${a};`; };
+    const popS = () => { const a = NT(), l = NT(), t = NT(); return [`var ${a}=r[4]>>>0,${l}=(${SB(SS)}${a})>>>0,${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;`, t]; };
     // The write-protection check: a store through a segment whose W bit is clear (or through a code
     // segment) is #GP(0). `cpu.segRO` is precomputed at segment-load time, so this is one typed-array
     // load and a predictable branch — not a call. ON BY DEFAULT since the bench said what it costs:
@@ -2284,7 +2288,7 @@ export class Recompiler {
           if (inlineStack(sz)) {                                    // read before ESP moves: a fault leaves both as they were
             canFault = true;
             const a = NT(), l = NT(), t = NT();
-            P(`var ${a}=r[5]>>>0,${l}=(sb[${SS}]+${a})>>>0,${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;r[5]=${t};`);
+            P(`var ${a}=r[5]>>>0,${l}=(${SB(SS)}${a})>>>0,${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;r[5]=${t};`);
             break;
           }
           P('if(cpu.ssB){r[4]=r[5]>>>0;}else{r[4]=(r[4]&~0xffff)|(r[5]&0xffff);}');
@@ -2501,7 +2505,7 @@ export class Recompiler {
     let head = '';
     if (flatUsed.size) {
       const sg = [...flatUsed];
-      head = `if(((${sg.map((g) => `cpu.limit[${g}]`).join('&')})|0)!==-1||(${sg.map((g) => `cpu.limLo[${g}]`).join('|')})!==0${wrUsed.size ? `||(${[...wrUsed].map((g) => `cpu.segRO[${g}]`).join('|')})!==0` : ''}${ssB32 ? '||!cpu.ssB' : ''}){cpu.eip=${ip0};cpu.unflat(${linStart});return;}`;
+      head = `if(((${sg.map((g) => `cpu.limit[${g}]`).join('&')})|0)!==-1||(${sg.map((g) => `cpu.limLo[${g}]`).join('|')})!==0${wrUsed.size ? `||(${[...wrUsed].map((g) => `cpu.segRO[${g}]`).join('|')})!==0` : ''}${zeroUsed.size ? `||(${[...zeroUsed].map((g) => `sb[${g}]`).join('|')})!==0` : ''}${ssB32 ? '||!cpu.ssB' : ''}){cpu.eip=${ip0};cpu.unflat(${linStart});return;}`;
     }
     const pre = 'var r=cpu.reg,m=cpu.mem,sb=cpu.base,u8=m.u8,cp=m.codePage;' + memPrologue(this.memStrategy) + (usesFPU ? 'var st=cpu.fst,dv=m.dv,oc=cpu.focc;' : '') + (usesM ? 'var M=cpu.mach,R=M.rec;' : '') + head;
     const fx = FXC && usesFPU;
@@ -2982,8 +2986,8 @@ export class Recompiler {
           P(wb);
         } else { P(body); }
       };
-      const SI = AM(`sb[${srcSeg}]+${iR(6)}`);
-      const DI = AM(`sb[${ES}]+${iR(7)}`);
+      const SI = AM(`${SB(srcSeg)}${iR(6)}`);
+      const DI = AM(`${SB(ES)}${iR(7)}`);
       const adv = iAdv(6) + iAdv(7);
       const advDI = iAdv(7);
       const advSI = iAdv(6);
