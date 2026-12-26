@@ -8333,10 +8333,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   try { const { fn, str, x } = await w32('', { files: { 'art/a.spe': Uint8Array.of(1, 2, 3), 'lisp/b.lsp': Uint8Array.of(9), 'top.txt': Uint8Array.of(7) } }), k = (n) => fn('kernel32.dll', n);
     const open = (p) => ((k('CreateFileA')(str(p), 0x80000000, 1, 0, 3, 0x80, 0) >>> 0) !== 0xffffffff ? 1 : 0), fd = x.win.heapAlloc(320);
     const attrs = ['C:\\art', 'C:\\sfx', 'C:\\art\\a.spe'].map((p) => k('GetFileAttributesA')(str(p)) >>> 0);
-    k('FindFirstFileA')(str('C:\\lisp\\*'), fd);
-    got = [open('C:\\art\\a.spe'), open('art/../art/a.spe'), open('a.spe'), ...attrs, x.str(fd + 44)].join(' ');
+    k('CreateDirectoryA')(str('C:\\empty'), 0);
+    const list = (pat) => { const h = k('FindFirstFileA')(str(pat), fd), out = []; if (h !== -1) do out.push(x.str(fd + 44)); while (k('FindNextFileA')(h, fd)); return out.join(','); };
+    got = [open('C:\\art\\a.spe'), open('art/../art/a.spe'), open('a.spe'), ...attrs, list('C:\\lisp\\*'), list('C:\\lisp\\*.lsp'), list('C:\\empty\\*.*'), list('C:\\*.*')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: C: has directories -- a file by its path, a directory\'s attributes, FindFirstFileA in one', got, '1 1 1 16 4294967295 32 b.lsp');
+  eq('win32: C: has directories -- a file by its path, a directory\'s attributes, FindFirstFileA in one', got, '1 1 1 16 4294967295 32 .,..,b.lsp b.lsp .,.. top.txt,art,lisp,empty');
   // The program's environment (entry.env: SDL's hints), by any case; a message-only window (HWND_MESSAGE:
   // SDL 2's helper, made first) is never the main one; GetUpdateRect says what is due a WM_PAINT --
   // SDL validates its window only then, and a WM_PAINT never validated came back forever.
@@ -8639,13 +8640,14 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [sl('PathFileExistsW')(W('C:\\a.txt')), sl('PathFileExistsW')(W('C:\\b.txt')), sl('PathIsDirectoryW')(W('C:\\a.txt')), dos, first, n, x.r32(p) | 0, x.r32(p + 16), wide(p + 28), fn('advapi32.dll', 'OpenThreadToken')(-2, 8, 0, p), k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: what Mono\'s runtime asks of the system', got, `1 0 0 ${31 << 9 | 1 << 5 | 30},${12 << 11 | 34 << 5 | 28} true 92 -12 700 Arial 0 1008`);
+  let pixo = null;
   // Unity 3.5 and 4.5 (Zineth, AngryBots). A font the program hands over by its bytes is found by its own name; its
   // characters, one letter as 65 levels of grey and as bits, MLang's font link; gone once removed.
   try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]), words = (n, ...set) => { const b = new Array(n).fill(0); for (const [at, ...v] of set) b.splice(at, 2 * v.length, ...be16(...v)); return b; };
     const box = [...be16(2, 0, 0, 600, 600, 3, 7, 0), 1, 1, 1, 1, 1, 1, 1, 1, ...be16(0, 0, 600, 0, -400, 200, 0, -200), ...be16(0, 600, 0, -600, 200, 0, 200, 0)], face = [...'Pixo'].flatMap((c) => [0, c.charCodeAt(0)]);
     const tables = { head: words(54, [18, 1000]), maxp: [0, 0, 0x50, 0, ...be16(2)], hhea: words(36, [34, 2]), 'OS/2': words(78, [74, 800, 200]), hmtx: be16(700, 0, 700, 0), loca: be16(0, 0, box.length / 2), glyf: box,
       cmap: [...be16(0, 1, 3, 1, 0, 12), ...be16(4, 32, 0, 4, 4, 1, 0, 0x41, 0xffff, 0, 0x41, 0xffff, (1 - 0x41) & 0xffff, 1, 0, 0)], name: [...be16(0, 1, 18, 3, 1, 0x409, 1, face.length, 0), ...face] };
-    const names = Object.keys(tables), ttf = be16(1, 0, names.length, 0, 0, 0); let at = 12 + 16 * names.length;
+    const names = Object.keys(tables), ttf = pixo = be16(1, 0, names.length, 0, 0, 0); let at = 12 + 16 * names.length;
     for (const n of names) { ttf.push(...[...n].map((c) => c.charCodeAt(0)), 0, 0, 0, 0, ...be16(at >>> 16, at & 0xffff, 0, tables[n].length)); at += tables[n].length; }
     for (const n of names) ttf.push(...tables[n]);
     const p = x.win.heapAlloc(512), f = x.win.heapAlloc(ttf.length); x.write(f, Uint8Array.from(ttf)); const h = g('AddFontMemResourceEx')(f, ttf.length, 0, p), n = x.r32(p);
@@ -8658,6 +8660,19 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [n, face2, set, run, ...grey, bits, size, link, gone].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a font from memory, and its letters in grey', got, '1 5 20 1,1,65,1 48 true 48 64,64,64,64,64,64,0,0 64,64,0,0,64,64,0,0 24,252,204 6,6,6,7 0,true,0,4660 1,0');
+  // The machine's fonts are files in C:\WINDOWS\Fonts, a stand-in under the name of the face it stands for (Unity 4 reads them itself).
+  try { const { fn, x, str } = await w32('', { fonts: { 'courier new': Uint8Array.from(pixo), pixo: Uint8Array.from(pixo), 'pixo:bold': Uint8Array.from(pixo) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320), b = x.win.heapAlloc(1024);
+    const h = k('FindFirstFileA')(str('C:\\WINDOWS\\Fonts\\*'), fd), names = []; do names.push(x.str(fd + 44)); while (k('FindNextFileA')(h, fd));
+    const { parseTrueType } = await import('../src/win32/truetype.js'), family = (n) => { const f = k('CreateFileA')(str(`C:\\WINDOWS\\Fonts\\${n}`), 0x80000000, 1, 0, 3, 0x80, 0); k('ReadFile')(f, b, 1024, fd, 0); const t = parseTrueType(x.bytes(b, x.r32(fd)).slice()); return `${t.family} ${t.glyph(0x41, 10).blackBoxX}`; };
+    got = [names, family('cour.ttf'), family('pixo.ttf')].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the machine\'s fonts are files in C:\\WINDOWS\\Fonts', got, '.,..,cour.ttf,pixo.ttf,pixobd.ttf Courier New 6 Pixo 6');
+  // Direct3D 9's Reset gives the page the picture's new size (Unity's device is made on its settings dialog, then reset).
+  try { const { fn, x } = await w32(), d9 = (n) => fn('d3d9.dll', n), sizes = [], pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4); x.backend.setVideoMode = (w, h) => sizes.push(`${w}x${h}`);
+    const size = (w, h) => { x.write(pp, new Uint8Array(56)); x.w32(pp, w); x.w32(pp + 4, h); x.w32(pp + 32, 1); return pp; };
+    d9('IDirect3D9::CreateDevice')(d9('Direct3DCreate9')(32), 0, 1, 0, 0x40, size(314, 215), out); d9('IDirect3DDevice9::Reset')(x.r32(out), size(1024, 720)); got = [...sizes, x.backend.d3d.device.last.reset[0].width].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Direct3D 9\'s Reset resizes the picture', got, '314x215 1024x720 1024');
   // A settings dialog before the main window is shown has the desktop; the window shown by SetWindowPos gets its place back.
   try { const { fn, x, str, apis } = await w32('', { desk: '1024x768' }), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(24), r = x.win.heapAlloc(16);
     const main = u('CreateWindowExA')(0, str('static'), str('Game'), 0xca0000, -0x80000000, -0x80000000, 320, 240, 0, 0); x.write(tpl, new Uint8Array(24)); x.w32(tpl, 0x80c808c0); x.w16(tpl + 14, 200); x.w16(tpl + 16, 100);

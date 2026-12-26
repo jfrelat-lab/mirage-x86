@@ -3,6 +3,11 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-26
+
+- Windows programs that read the system's font files find them: Unity 4 games show their texts.
+- Direct3D 9 games that open on a settings window show their picture at its full size.
+
 ## 2026-12-25
 
 - Windows games made with Unity 3 and 4 start: Life in Shadows (2011) and Zineth (2012) reach their 3D worlds in local tests.

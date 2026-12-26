@@ -3,6 +3,7 @@
 import { parseTrueType } from './truetype.js';
 import { resourceLang } from './classic.js';
 import { windowManager } from './wm.js';
+import { fontFiles } from './fontfiles.js';
 
 export const NOT = (dll, name, sig = '') => [sig, () => { throw new Error(`mirage-win32: ${dll}!${name} is not implemented`); }];
 
@@ -257,6 +258,8 @@ export function windowStatePart(shared) {
   // The disk (C:): the files given; a child process's (CreateProcess) its parent's, the same map -- what the one
   // writes the other reads (Unreal Tournament's Detected.ini).
   st.disk = disk || new Map(Object.entries(files).map(([n, b]) => [relPath(n), { bytes: b, size: b.length }]));
+  // ...and the machine's fonts in C:\WINDOWS\Fonts, after them (a game's own arial.ttf is found first).
+  if (!disk) for (const [n, b] of fontFiles(fonts)) if (!st.disk.has(n)) st.disk.set(n, { bytes: b, size: b.length });
   // What the program reads from its standard input (handle 10h, descriptor 0): bytes given, as a file read once; else nothing.
   st.stdin = { f: { bytes: stdin || new Uint8Array(0), size: stdin ? stdin.length : 0 }, pos: 0 };
   const diskFile = (p) => st.disk.get(relPath(p)) || [...st.disk].find(([k]) => baseName(k) === baseName(p))?.[1]

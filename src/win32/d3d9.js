@@ -629,7 +629,10 @@ export function d3d9Apis(st) {
       return S_OK;
     },
     GetRasterStatus: (x, self, sw, p) => { x.w32(p, 0); x.w32(p + 4, 0); return S_OK; },
-    Reset: (x, self, pp) => { const r = (k) => x.r32(pp + ppAt(x, k)), q = o(self).params; q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q }); return S_OK; },
+    Reset: (x, self, pp) => { const r = (k) => x.r32(pp + ppAt(x, k)), q = o(self).params; q.width = r(0) || q.width; q.height = r(1) || q.height;
+      // ...the picture handed to the page at the new size too: Unity makes its device on its settings dialog, then resets it to the game's.
+      if (x.backend.setVideoMode) x.backend.setVideoMode(q.width, q.height, false);
+      D(self).reset({ ...q }); return S_OK; },
     // Present: a vsynced swap with one frame in flight, as gdi32's SwapBuffers (api.js).
     Present: (x, self) => {
       const now = x.lx.mono();

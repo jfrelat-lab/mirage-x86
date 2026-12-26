@@ -435,7 +435,7 @@ export function kernel32Part(shared) {
     FindFirstFileA: ['pp', (x, pPat, fd) => {
       // The pattern's directory, then its base name; a name with no directory of its own is found by base
       // name anywhere, as the disk was before it had directories.
-      const full = x.str(pPat), pat = baseName(full), dir = relPath(full.replace(/[^\\/]*$/, '')), re = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+      const full = x.str(pPat), pat = baseName(full), dir = relPath(full.replace(/[^\\/]*$/, '')), re = new RegExp('^' + (pat === '*.*' ? '*' : pat).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
       const inDir = [...st.disk.keys()].filter((n) => n.replace(/\/?[^/]*$/, '') === dir);
       // ...and the directories in it, which the disk holds as the paths of the files under them.
       const pre = dir ? dir + '/' : '';
@@ -444,7 +444,10 @@ export function kernel32Part(shared) {
       // ...but a wildcard in a directory that is not there finds nothing (ERROR_PATH_NOT_FOUND): Warcraft III's
       // installer looks in its destination with *.* first, and was told it held the whole disk.
       if (!inDir.length && /[*?]/.test(pat) && /[\\/]/.test(full) && !diskDir(full.replace(/[^\\/]*$/, ''))) { setError(x, 3); return -1; }
-      let list = (inDir.length ? inDir : [...st.disk.keys()]).filter((n) => re.test(baseName(n)));
+      // A wildcard in a directory below the root starts with "." and "..", as Windows lists it, an empty one's too:
+      // Unity 4 throws the first name away unread, and lost arial.ttf in C:\WINDOWS\Fonts.
+      const below = dir && /[*?]/.test(pat) && diskDir(dir) ? ['.', '..'] : [];
+      let list = (inDir.length || below.length ? [...below, ...inDir] : [...st.disk.keys()]).filter((n) => re.test(baseName(n)));
       // A DLL made here, asked for by its name in the system directory: there. SciTech MGL (WinQuake)
       // looks for system32\ddraw.dll before it offers DirectDraw's modes.
       if (!list.length && sysDll(x, full)) list = [`windows/system32/${pat.toLowerCase()}`];
