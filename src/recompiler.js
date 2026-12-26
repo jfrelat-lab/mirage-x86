@@ -90,6 +90,7 @@ const REG_PURE = new Set(['setAdd', 'setAdd8', 'setAdd16', 'setAdd32', 'setSub',
   'setLogic16', 'setLogic32', 'setInc32', 'setDec32', 'setAdc', 'setSbb', 'setShiftResult', 'setMul', 'imul16x', 'shl', 'shr', 'sar', 'rol',
   'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fcmpi', 'fi32', 'fi16', 'fdiv', 'fdiv24', 'fdiv53', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
   'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw', 'sse', 'xmmLoad', 'xmmStore']);
+const HELPER = new RegExp(`(?<![\\w$.])(?:cpu|M)\\.(?!(?:${[...REG_PURE].join('|')})\\()\\w+\\(`);   // a call to any other
 const CALL_RECEIVERS = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
 const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']);
 export const regLocalStats = { blocks: 0, local: 0, bail: {} };
@@ -926,10 +927,11 @@ export class Recompiler {
    * the last CR3 load has another epoch, which is the one test a remembered one needs (and the x87's, _unfit).
    */
   _runUser(cpu, machine) {
-    let prev = NOBLOCK, n = 0;
+    // After a block that is `plain`, only the count can end this loop: it called nothing that could change the rest (translate).
+    let prev = NOBLOCK, n = 0, plain = false;
     const base = cpu.base;
     try {
-      while (cpu.tbudget > 0 && !cpu.halted && !machine.blocked && (cpu.flags & (IF | TF)) === 0 && cpu.csD === 1 && base[CS] === 0) {
+      while (cpu.tbudget > 0 && (plain || (!cpu.halted && !machine.blocked && (cpu.flags & (IF | TF)) === 0 && cpu.csD === 1 && base[CS] === 0))) {
         const ip = cpu.eip | 0;
         let blk = prev.t0 === ip ? prev.b0 : prev.t1 === ip ? prev.b1 : null;
         if (blk === null || blk.epoch !== this.epoch || (blk.guard !== 0 && this._unfit(blk))) blk = this._next(ip >>> 0, prev);
@@ -937,7 +939,7 @@ export class Recompiler {
         blk.fn(cpu, blk);
         cpu.cycles += blk.count;
         cpu.tbudget--; n++;
-        prev = blk;
+        prev = blk; plain = blk.plain;
       }
     } finally { this.stats.exec += n; }
   }
@@ -1011,7 +1013,7 @@ export class Recompiler {
     if (end <= lin) return null;                                 // past the top of the address space
     // translate's fields in translate's order: another order is another shape, for all that reads a block.
     return { fn: runCold, linStart: lin, linEnd: end, ip0, ipEnd: end, count: ops.length, ran: 0, pieces: undefined,
-      body: '', bodyLen: 0, term: COLD_TERM, bodyOut: ops, usesFPU: false, canFault: true, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: null, fprec: 0, guard: 0 };
+      body: '', bodyLen: 0, term: COLD_TERM, bodyOut: ops, usesFPU: false, canFault: true, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: 0, vol: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: null, fprec: 0, guard: 0, plain: false };
   }
 
   /** An interpreted block has run enough: compiled, in its place. */
@@ -2548,7 +2550,9 @@ export class Recompiler {
              // fprec: 0 when the block's code does not depend on the precision control, else 2 when
              // it was translated under single precision (its arithmetic rounded to float32), 1 otherwise.
              usesFPU, canFault, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, phd: null, real: REAL ? 1 : 0, vol: VOL.length ? VOL : null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: deps.length ? deps : null, fprec: pcDep ? (FPREC24 ? 2 : 1) : 0,
-               guard: (REAL ? 1 : 0) | (pcDep ? 2 : 0) };
+               guard: (REAL ? 1 : 0) | (pcDep ? 2 : 0),
+               // no helper that may halt or block the machine, load a segment or raise an interrupt, no write of cpu.flags of its own
+               plain: pfRestart && !!this.cpu.udToGuest && !HELPER.test(inner) && !/cpu\.(?:flags[&|^]?|halted)=(?!=)/.test(inner) };
 
     // ===================== nested emit helpers =====================
 

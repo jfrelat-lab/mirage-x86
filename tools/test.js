@@ -12245,6 +12245,9 @@ await (async () => {
   // L: mov al,[esi] / inc esi / dec ecx / jne L / int 80h: 100 turns, in slices of 1000 blocks and of 7; then off the mapped pages after 16
   const b = mk([0x8a, 0x06, 0x46, 0x49, 0x75, 0xfa, 0xcd, 0x80]), run = (ecx, esi, slice) => { b.cpu.reg[1] = ecx; b.cpu.reg[6] = esi; return b.go(slice) + ' ' + (b.cpu.reg[6] - esi); };
   eq('a loop counts its turns in variables, and gives them back however it ends', [run(100, 0x11000, 1000), run(100, 0x11000, 7), run(100, 0x12ff0, 1000), b.body().includes('_tn++')].join(', '), 'int 401 1 100, int 401 15 100, fault 14 64 1 16, true'); b.rec.reset();
+  // jmp over one page to the next, so that each piece is a block: pushfd / popfd is not plain, an addition is
+  const c = mk([0x01, 0xc0, 0xe9, 0xf9, 0x0f, 0, 0]); c.lx.wrBytes(0x11000, Uint8Array.from([0x9c, 0x9d, 0xcd, 0x80])); const ended = c.go();
+  eq('a block that calls nothing is plain, one that loads the flags or interrupts is not', [ended, c.rec.blockPages[0x10][0x1000].plain, c.rec.blockPages[0x11][0x1000].plain].join(), 'int 5 1,true,false'); c.rec.reset();
 })();
 // The dispatcher is fast while every block has one shape: a cold one has a compiled one's fields, in the same order.
 await (async () => {
