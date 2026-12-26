@@ -7328,7 +7328,8 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     c('OMSetRenderTargets')(ctx, 1, le(rtv), 0); c('RSSetViewports')(ctx, 1, fl(0, 0, 320, 200, 0, 1)); c('IASetInputLayout')(ctx, lay); c('IASetPrimitiveTopology')(ctx, 4);
     c('IASetVertexBuffers')(ctx, 0, 1, le(vb), le(12), le(24)); c('IASetIndexBuffer')(ctx, ib, 57, 2); c('VSSetShader')(ctx, hv, 0, 0); c('PSSetShader')(ctx, hp, 0, 0);
     c('VSSetConstantBuffers')(ctx, 0, 1, le(cb)); c('PSSetShaderResources')(ctx, 0, 1, le(srv)); c('ClearRenderTargetView')(ctx, rtv, fl(0, 0.5, 0, 1)); c('DrawIndexed')(ctx, 3, 1, 2);
-    const G2 = x.backend.webgl2();
+    c('IASetVertexBuffers')(ctx, 0, 1, le(vb), le(0), le(4)); c('DrawIndexed')(ctx, 3, 0, 1);      // a stride of 0: one vertex for all
+    const G2 = x.backend.webgl2(); r.push(of('vertexAttribDivisor').map((v) => v[2]).join());
     r.push(of('clearBufferfv')[0][3].join(), of('vertexAttribPointer')[0].slice(1).map((v) => (v === G2.FLOAT ? 'f' : v)).join(), of('bufferData').some((v) => v[2] && v[2][31] === 7), of('drawElements').map((v) => [v[2], v[3] === G2.UNSIGNED_SHORT, v[4]].join()).join());
     r.push(fn('dxgi.dll', 'IDXGISwapChain::Present')(sc, 0, 0), of('blitFramebuffer')[0].slice(1, 9).join(), x.backend.frames);
     D('CreateTexture2D')(dev, le(1, 1, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0), 0, out); const back = get(); c('CopyResource')(ctx, back, tex); r.push(of('readPixels').length);
@@ -7336,7 +7337,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.stack.slice(0, 300); }
   eq('win32: Direct3D 11 at level 10_0 on WebGL2 -- device, texture, constants, an indexed draw, a present, a read back', got,
-    '0 a000 51,34,17,68 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4 0 0,0,320,200,0,200,320,0 1 1 0 1');
+    '0 a000 51,34,17,68 0,2147483647 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4,3,true,2 0 0,0,320,200,0,200,320,0 1 1 0 1');
   // MIRAGE_W32MEM / an image's machine.mem: the RAM at least that.
   try { const { win32Memory } = await import('../src/win32/index.js'), exe = new Uint8Array(64);
     got = [win32Memory(exe) >> 20, win32Memory(exe, 300) >> 20, win32Memory(exe, 4096) >> 20].join(' ');
@@ -7974,6 +7975,28 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [hr, init, fn('dsound.dll', 'IDirectSound8::Release')(o), fn('msacm32.dll', 'acmDriverEnum')(0x401000, 0, 0), typeof apis.find((d) => d.dll === 'opengl32.dll').fns.glGetTexImage[1]].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: DirectSound by CoCreateInstance, no ACM driver to enumerate', got, '0,true,0,0,function');
+  // A bitmap from 32-bit rows, copied at another size, the first let go of (Unity 2019's banner).
+  try { const { fn, x } = await w32(), p = x.win.heapAlloc(16), c = (k) => fn('user32.dll', 'CopyImage')(...k); [0x112233, 0x445566, 0x778899, 0xaabbcc].forEach((v, i) => x.w32(p + 4 * i, v));
+    const a = fn('gdi32.dll', 'CreateBitmap')(2, 2, 1, 32, p), same = c([a, 0, 2, 2, 4]) === a, b = c([a, 0, 4, 1, 8]), q = x.win.heapAlloc(16), n = fn('gdi32.dll', 'GetBitmapBits')(b, 16, q);
+    got = [same, b !== a, n, ...[0, 1, 2, 3].map((i) => x.r32(q + 4 * i).toString(16)), fn('gdi32.dll', 'GetBitmapBits')(a, 16, q)].join(',');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: CreateBitmap from 32-bit rows, CopyImage at another size', got, 'true,true,16,112233,112233,445566,445566,0');
+  // WIC, as Unity 2019's settings window reads its banner: a file by its name, its frame, its pixels as 32bppBGRA. The PNG,
+  // 2x2 in 8-bit RGB, has its first row filtered Sub, its second Paeth; Adam7's 3x3 in grey is checked by itself.
+  try {
+    const { deflateSync } = await import('zlib'), be = (v) => [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255], chunk = (t, d) => [...be(d.length), ...Buffer.from(t), ...d, 0, 0, 0, 0];
+    const png = (w, h, type, laced, raw) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, ...chunk('IHDR', [...be(w), ...be(h), 8, type, 0, 0, laced]), ...chunk('IDAT', [...deflateSync(Uint8Array.from(raw))]), ...chunk('IEND', [])]);
+    const { readPng } = await import('../src/win32/wic.js'), laced = readPng(png(3, 3, 0, 1, [0, 1, 0, 3, 0, 7, 9, 0, 2, 0, 8, 0, 4, 5, 6]));
+    const { fn, x } = await w32('', { files: { 'a.png': png(2, 2, 2, 0, [1, 10, 20, 30, 1, 1, 1, 4, 5, 5, 5, 1, 1, 1]), 'b.txt': Uint8Array.of(1, 2, 3) } });
+    const g = (t) => { const h = t.replace(/-/g, '').match(/../g).map((v) => parseInt(v, 16)), p = x.win.heapAlloc(16); x.write(p, Uint8Array.from([3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15], (i) => h[i])); return p; };
+    const ws = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); [...t, '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))); return p; }, w = (n) => fn('windowscodecs.dll', n), pp = x.win.heapAlloc(64), hex = (v) => (v >>> 0).toString(16);
+    const r = [fn('ole32.dll', 'CoCreateInstance')(g('cacaf262-9370-4615-a13b-9f5539da4c0a'), 0, 1, g('ec5ec8a9-c395-4314-9c77-54d7a935ff70'), pp)], f = x.r32(pp), open = (n) => w('IWICImagingFactory::CreateDecoderFromFilename')(f, ws(n), 0, 0x80000000, 0, pp);
+    r.push(hex(open('C:\\none.png')), hex(open('C:\\b.txt')), open('C:\\a.png')); r.push(w('IWICBitmapDecoder::GetFrame')(x.r32(pp), 0, pp)); const frame = x.r32(pp);
+    w('IWICBitmapFrameDecode::GetPixelFormat')(frame, pp); r.push(x.r8(pp + 15).toString(16)); const bgra = g('6fddc324-4e03-4bfe-b185-3d77768dc90f');
+    r.push(w('WICConvertBitmapSource')(bgra, frame, pp)); const out = x.r32(pp); r.push(w('WICConvertBitmapSource')(bgra, out, pp), hex(w('IWICFormatConverter::CopyPixels')(out, 0, 8, 12, pp)), w('IWICFormatConverter::CopyPixels')(out, 0, 8, 16, pp), [...x.bytes(pp, 16)].join(' '));
+    got = [...r, laced.rgba.filter((v, i) => i % 4 === 0).join('')].join(',');
+  } catch (e) { got = e.message.slice(0, 120); }
+  eq('win32: WIC opens a PNG by its name and gives its pixels in the format asked for', got, '0,80070002,88982f50,0,0,c,0,1,88982f8c,0,30 20 10 255 31 21 11 255 35 25 15 255 36 26 16 255,123456789');
   // GLU's tessellator (fr-041 debris): a square's corners back through the program's vertex callback, stdcall, as a fan;
   // two crossing edges give the combine callback, whose answer is the vertex passed on.
   try { const { fn, x, mc, lx } = await w32(), g = (n) => fn('glu32.dll', n), abi = x.abi, calls = [];

@@ -166,7 +166,7 @@ What the two cores share, and what they do not: the system calls (one table, `li
 The Win32 tables beyond `api.js`: `classic.js` (Windows 95 applications of the MFC years), `modern.js` and
 `ucrt.js` (programs of the 2010s and their C runtime), `mingw.js`, `comctl.js`, `wm.js` (the window manager),
 DirectX (`ddraw.js`, `d3d7.js`, `d3d9.js`, `d3d11.js` with, for feature level 10_0,
-`d3d11ten.js`, `d3d11gl.js` and `sm4.js`, `dinput.js`, `dsound.js`, `dmusic.js`), `glide.js` and
+`d3d11ten.js`, `d3d11gl.js` and `sm4.js`, `dinput.js`, `dsound.js`, `dmusic.js`), `wic.js` (pictures' files), `glide.js` and
 `sdl2.js`. `hle/` adds libX11, libXext, libXi and GLX (`x11.js`, `x11-more.js`, `xinput.js`, on PRISM's x11.js
 and glx.js), and 3dfx's Mesa (`fxmesa.js`).
 

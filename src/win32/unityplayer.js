@@ -73,7 +73,6 @@ export function unityPlayerApis({ st, kernel32, advapi32, setError }) {
       HidD_GetManufacturerString: ['ppu', () => 0], HidD_GetSerialNumberString: ['ppu', () => 0], HidD_GetAttributes: ['pp', () => 0],
     },
     'crypt32.dll': { CertOpenStore: refuse('pupup', 2), CertEnumCertificatesInStore: ['pp', () => 0] },
-    'windowscodecs.dll': { WICConvertBitmapSource: ['ppp', () => E_NOTIMPL] },
     'dwmapi.dll': { DwmGetWindowAttribute: ['pupu', () => E_NOTIMPL] },
     'mscoree.dll': { _CorDllMain: ['pup', () => 1] },                           // a managed DLL's entry: Mono's to run
   };

@@ -5,7 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-26
 
-- Windows games that need a Direct3D 10 or 11 card start: Fungus Cave (Unity 2019) plays in a local test.
+- Windows games that need a Direct3D 10 or 11 card start: Fungus Cave and Cave (Unity 2019) play in local tests.
 - Windows programs receive the processor's faults as Windows gives them, and C# games go on after a null reference.
 - 32-bit Linux and Windows programs run faster.
 - `oasis serve` gives files that begin with a byte order mark unchanged.

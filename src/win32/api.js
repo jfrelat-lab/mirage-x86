@@ -19,6 +19,7 @@ import { dinputApis } from './dinput.js';
 import { streamApis } from './stream.js';
 import { pictureApis } from './picture.js';
 import { dmusicApis } from './dmusic.js';
+import { wicApis } from './wic.js';
 import { dsoundApis } from './dsound.js';
 import { glideApis } from './glide.js';
 import { iopermApis } from './ioperm.js';
@@ -383,6 +384,7 @@ export function assemblePart(shared) {
     ...d3d9Apis(st),
     ...glideApis({ st }),                                             // glide2x.dll: 3dfx's Glide on OpenGL (src/win32/glide.js)
     ...dmusicApis(st, (name) => tables.readFile(name)),
+    wicApis(st, (name) => tables.readFile(name)),                     // windowscodecs.dll: pictures' files
     dsoundApis(st, send),
     ...dinputApis(st),
     // The Audio Compression Manager with no codec installed: no conversion opens (ACMERR_NOTPOSSIBLE). FMOD and

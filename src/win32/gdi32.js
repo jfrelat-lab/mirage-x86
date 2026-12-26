@@ -569,6 +569,8 @@ export function gdi32MorePart(shared) {
     CreateBitmap: ['iiuup', (x, w, h, planes, bpp, bits) => {
       const px = new Uint32Array(Math.max(0, w * h));
       if (bits && bpp === 1) { const stride = ((w + 15) >> 4) << 1, raw = x.bytes(bits, stride * h); for (let y = 0; y < h; y++) for (let i = 0; i < w; i++) px[y * w + i] = (raw[y * stride + (i >> 3)] >> (7 - (i & 7))) & 1 ? 0xffffff : 0; }
+      // Rows from the top, each a whole number of words: 32 bits (Unity 2019's banner) or 24.
+      if (bits && (bpp === 32 || bpp === 24)) { const n = bpp >> 3, stride = (w * n + 1) & ~1, raw = x.bytes(bits, stride * h); for (let y = 0, k = 0; y < h; y++) for (let i = 0, q = y * stride; i < w; i++, q += n) px[k++] = (raw[q] | (raw[q + 1] << 8) | (raw[q + 2] << 16) | (n === 4 ? raw[q + 3] << 24 : 0)) >>> 0; }
       return st.newHandle('bitmap', { w, h, px, mono: bpp === 1 && planes === 1 });
     }],
     // A bitmap's bits in its own format: rows of words for a mask, 32-bit pixels (as GetObject says) else.

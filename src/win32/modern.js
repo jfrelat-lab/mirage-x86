@@ -354,7 +354,17 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     GetRawInputDeviceInfoA: ['pupp', () => -1],
     RegisterDeviceNotificationW: ['ppu', () => 0x7001], UnregisterDeviceNotification: ['p', () => 1],
     // Icons and cursors made from bits: a handle each, never drawn.
-    CreateIconIndirect: ['p', () => 0x10002], CreateIconFromResource: ['puuu', () => 0x10002], CopyImage: ['puiiu', (x, h) => h], DestroyIcon: ['p', () => 1],
+    CreateIconIndirect: ['p', () => 0x10002], CreateIconFromResource: ['puuu', () => 0x10002], 
+    // CopyImage of a bitmap: another of the size asked for (0: its own), its pixels the nearest ones. LR_COPYRETURNORG
+    // gives the bitmap itself when it has that size, LR_COPYDELETEORG lets go of it. Icons and cursors: themselves.
+    CopyImage: ['puiiu', (x, h, type, cx, cy, flags) => {
+      const o = type === 0 && st.gdi.get(h); if (!o || !o.px) return h;
+      const w = Math.abs(cx) || o.w, t = Math.abs(cy) || o.h; if (flags & 4 && w === o.w && t === o.h) return h;
+      const px = new Uint32Array(w * t); for (let j = 0, k = 0; j < t; j++) { const row = Math.floor(j * o.h / t) * o.w; for (let i = 0; i < w; i++) px[k++] = o.px[row + Math.floor(i * o.w / w)]; }
+      if (flags & 8) st.gdi.delete(h);
+      return st.newHandle('bitmap', { w, h: t, px, mono: o.mono });
+    }],
+    DestroyIcon: ['p', () => 1],
     // One monitor, the screen: its rectangle and work area, the primary one.
     MonitorFromWindow: ['pu', () => MONITOR], MonitorFromPoint: ['iiu', () => MONITOR], MonitorFromRect: ['pu', () => MONITOR],
     GetMonitorInfoW: ['pp', (x, h, mi) => {

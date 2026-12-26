@@ -265,7 +265,9 @@ export function createD3D11GL(g, say = () => {}) {
       if (!h) { continue; }
       const f = VERTEX[e.fmt]; live.add(reg); g.bindBuffer(g.ARRAY_BUFFER, h);
       if (f.int === 'f') g.vertexAttribPointer(reg, f.n, g[f.t], f.norm, stride, at); else g.vertexAttribIPointer(reg, f.n, g[f.t], stride, at);
-      g.vertexAttribDivisor(reg, e.rate === null ? 0 : Math.max(1, e.rate));
+      // A stride of 0 is one element for every vertex (Unity's white where a mesh has no colours), where OpenGL's 0 is
+      // elements side by side: here an element that steps once in more instances than there are.
+      g.vertexAttribDivisor(reg, !stride ? 0x7fffffff : e.rate === null ? 0 : Math.max(1, e.rate));
     }
     for (let k = 0; k < 16; k++) if (live.has(k) !== !!enabled[k]) { if (live.has(k)) g.enableVertexAttribArray(k); else g.disableVertexAttribArray(k); enabled[k] = live.has(k); }
     return true;
