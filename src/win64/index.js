@@ -272,13 +272,14 @@ export function loadPE64(lx, machine, exe, { path = 'C:\\hello.exe', args = '', 
     tick();
     if (backend.trace) backend.trace(f.name, args);
     const sw = lx.switches;
+    lx.waitOn = null;
     const r = f.fn(x, ...args);
     mem.flush();                                                       // the call may have mapped or released pages
     if (lx.done) { cpu.rip = STOP; return; }
     if (lx.switches !== sw) { blockRun = 0; return; }                  // ExitThread: the next thread's registers are in
     if (r === lx.BLOCK) {                                              // it waits: the SYSCALL again on its next turn
       cpu.rip -= 2;
-      if (lx.procs.length && ++blockRun <= lx.procs.length) { lx.yieldTo(); return; }   // another thread runs meanwhile
+      if (lx.procs.length && ++blockRun <= lx.procs.length && lx.yieldTo()) return;   // another thread runs meanwhile
       blockRun = 0;                                                    // every thread waits
       // On the wall clock (the page's): the run stops at the SYSCALL and the machine's loop gives the time back
       // (machine.blocked), as linux64.js does -- SwapBuffers' wait for the next frame retried the call without

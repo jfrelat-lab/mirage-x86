@@ -39,6 +39,14 @@ export function kernel32Part(shared) {
     }
     return x.waitUntil(now + 0.001);
   };
+  // A wait on objects that goes on says so (lx.waitOn): its thread is passed over until `ready`, its deadline or an APC.
+  const parked = (x, r, ready) => {
+    if (r === x.lx.BLOCK) {
+      const pid = x.lx.pid, until = waits.get(pid) ?? Infinity, lx = x.lx;
+      lx.waitOn = () => ready() || lx.mono() >= until || !!(st.apcs && st.apcs.get(pid)?.length); lx.waitOn.until = until;
+    }
+    return r;
+  };
   // A thread handle's thread (its id plus 2000h, GetCurrentThread's pseudo-handle the caller's), or null.
   const threadOf = (x, h) => (h === 0xfffffffe ? x.lx.pid : h > 0x2000 && h < 0x3000 ? h - 0x2000 : null);
   st.suspends = new Map();                                           // SuspendThread's counts, by thread
@@ -76,7 +84,8 @@ export function kernel32Part(shared) {
       if (!r) x.win.say(`GetProcAddress(${m ? m.name : h.toString(16)}, ${what}): none`);
       return r;
     }],
-    GetModuleHandleA: ['p', (x, name) => { if (!name) return x.win.base; const m = x.win.modules.get(x.str(name).toLowerCase().replace(/^.*\\/, '')); return m ? m.base : 0; }],
+    // A name without an extension is a .dll's ("kernel32"); one ending in a point has none.
+    GetModuleHandleA: ['p', (x, name) => { if (!name) return x.win.base; const n = x.str(name).toLowerCase().replace(/^.*\\/, ''), m = x.win.modules.get(n.includes('.') ? n.replace(/\.$/, '') : `${n}.dll`); return m ? m.base : 0; }],
     ExitProcess: ['u', (x, code) => { x.lx.exitProcess(code); return 0; }],
     // A thread's DLLs told first (DLL_THREAD_DETACH: x.win.threadEnding leaves the stack to a stub that makes the
     // calls and comes back here), then the end.
@@ -199,15 +208,15 @@ export function kernel32Part(shared) {
       if (ev && ev.mutex) {                                           // a mutex: its owner's again, or free and taken
         if (ev.owner === x.lx.pid) { done(x); ev.count++; return 0; }
         if (ev.set) { done(x); ev.set = false; ev.owner = x.lx.pid; ev.count = 1; return 0; }
-        return timedWait(x, ms);
+        return parked(x, timedWait(x, ms), () => ev.set);
       }
       if (ev) {                                                       // an event: signalled, or wait for SetEvent
         if (ev.set) { done(x); if (ev.sem) ev.set = --ev.count > 0; else if (!ev.manual) ev.set = false; return 0; }   // a semaphore: one of its count
-        return timedWait(x, ms);
+        return parked(x, timedWait(x, ms), () => ev.set);
       }
       if (h < 0x2000 || h >= 0x3000) return 0;
       if (x.lx.threadExits.has(h - 0x2000)) { done(x); return 0; }    // WAIT_OBJECT_0
-      return timedWait(x, ms);                                        // waits, a millisecond at a time, the others running
+      return parked(x, timedWait(x, ms), () => x.lx.threadExits.has(h - 0x2000));   // waits, a millisecond at a time, the others running
     }],
     // Events (handle 3000h up) and critical sections, for programs whose threads hand work over (.kkrieger
     // generates its textures on one). A critical section is owned by a thread: CRITICAL_SECTION's
@@ -301,7 +310,7 @@ export function kernel32Part(shared) {
     SetThreadContext: ['pp', (x, h, ctx) => {
       const t = threadOf(x, h), q = t === x.lx.pid ? null : x.lx.procs.find((p) => p.pid === t);
       if (!q) return t === x.lx.pid ? 1 : 0;
-      const f = x.r32(ctx);
+      const f = x.r32(ctx); q.waitOn = null;
       if ((f & 0x10002) === 0x10002) [[0x9c, 7], [0xa0, 6], [0xa4, 3], [0xa8, 2], [0xac, 1], [0xb0, 0]].forEach(([o, r]) => { q.reg[r] = x.r32(ctx + o); });
       if ((f & 0x10001) === 0x10001) { q.reg[5] = x.r32(ctx + 0xb4); q.reg[4] = x.r32(ctx + 0xc4); q.eip = x.r32(ctx + 0xb8); q.flags = x.r32(ctx + 0xc0); }
       return 1;
@@ -638,7 +647,7 @@ export function kernel32Part(shared) {
       const take = (h) => { const ev = st.events.get(h); if (ev && ev.mutex) { ev.set = false; ev.owner = x.lx.pid; ev.count++; } else if (ev && ev.sem) ev.set = --ev.count > 0; else if (ev && !ev.manual) ev.set = false; };
       if (all) { if (hs_.every(ready)) { done(x); hs_.forEach(take); return 0; } }
       else for (let i = 0; i < n; i++) if (ready(hs_[i])) { done(x); take(hs_[i]); return i; }
-      return timedWait(x, ms);
+      return parked(x, timedWait(x, ms), () => (all ? hs_.every(ready) : hs_.some(ready)));
     }],
   };
   // SYSTEMTIME: year, month, day of the week, day, hour, minute, second, millisecond.

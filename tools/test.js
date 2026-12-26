@@ -7485,6 +7485,20 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [a, h | 0, k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: SetLastError and GetLastError keep the last error; a file not found sets 2', got, '997 -1 2');
+  // What a Unity 2019 player's start asks: a variable the environment has not leaves ERROR_ENVVAR_NOT_FOUND (Mono took any
+  // other error for a variable set and empty), a module named without its .dll is found, a live thread is opened by its id
+  // (another id: ERROR_INVALID_PARAMETER), inet_pton reads an address, a file's standard information has its size.
+  try { const { fn, str, x, lx } = await w32(), k = (n) => fn('kernel32.dll', n), p = x.win.heapAlloc(64);
+    x.win.modules.set('here.dll', { base: 0x12340000 });
+    k('SetLastError')(0); const none = k('GetEnvironmentVariableA')(str('MIRAGE_NONE'), p, 64), err = k('GetLastError')();
+    const mod = k('GetModuleHandleA')(str('HERE')).toString(16), noDll = k('GetModuleHandleA')(str('here.'));
+    const th = k('OpenThread')(0, 0, lx.pid) - 0x2000 === lx.pid, noTh = k('OpenThread')(0, 0, 77777), thErr = k('GetLastError')();
+    const ip = [fn('ws2_32.dll', 'inet_pton')(2, str('10.0.2.15'), p), [...x.bytes(p, 4)].join('.'), fn('ws2_32.dll', 'inet_pton')(2, str('10.0.2.256'), p)];
+    const h = k('CreateFileA')(str('C:\\five.dat'), 0xc0000000, 0, 0, 2, 0, 0); k('WriteFile')(h, str('abcde'), 5, p, 0);
+    const info = [k('GetFileInformationByHandleEx')(h, 1, p, 24), x.r32(p + 8), x.r32(p + 16)];
+    got = [none, err, mod, noDll, th, noTh, thErr, ...ip, ...info].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: what a Unity 2019 player asks as it starts', got, '0 203 12340000 0 true 0 87 1 10.0.2.15 0 1 5 1');
   // WaitForMultipleObjects with bWaitAll waits for all of them, and takes each auto-reset event then:
   // StarCraft waits so for its loads, and went on after the first, drawing a sprite not read yet.
   try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), hs = x.win.heapAlloc(8);
@@ -8856,7 +8870,7 @@ const mkPE = ({ base = 0x400000, dll = false, entry = 0, imports = [], exports =
 const le = (n) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
 const runPE = async (exe, readFile, files = {}, opts = {}) => {
   const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
-  const mc = new Machine({ memSize: 64 << 20, cpu: '686' }); installBIOS(mc); const lx = installLinux(mc);
+  const mc = new Machine({ memSize: 64 << 20, cpu: '686' }); installBIOS(mc); const lx = installLinux(mc); opts.seen?.(lx);
   loadPE(lx, mc.mem, mc.cpu, exe, { apis: win32Apis({ files, ...opts }), readFile, backend: traceBackend() });
   for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000);
   return lx.done ? lx.status : 'running';
@@ -9390,6 +9404,30 @@ await (async () => { let got;
     got = String(await runPE(exe));
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: SendMessage to another thread\'s window runs on that thread, the sender waiting for its answer', got, '115'); })();
+// A thread waiting on an object is passed over until it is signalled: sixteen threads asleep on an event, and the main
+// thread hands the turn to a last one and back two hundred times (two auto-reset events). Two switches a turn, and
+// not one more for each sleeper. Then a wait of 50 ms, everyone else asleep, ends by its time (258; + 7, the exit status keeping the low byte: 9).
+await (async () => { let got;
+  try {
+    let lx = null;
+    const exe = mkPE({ imports: [{ dll: 'kernel32.dll', names: ['CreateEventA', 'CreateThread', 'SetEvent', 'WaitForSingleObject', 'ExitProcess'] }], code: (at) => {
+      const I = (n) => [0xff, 0x15, ...le(at.iat[`kernel32.dll!${n}`])], D = (o) => le(at.d(o));
+      const EV = 0x400, SLEEP = 0x200, ECHO = 0x240;                       // events: 0 the sleepers', 4 there, 8 back
+      const event = (i) => [0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0, ...I('CreateEventA'), 0xa3, ...D(EV + i)];
+      const thread = (o) => [0x6a, 0, 0x6a, 0, 0x6a, 0, 0x68, ...D(o), 0x6a, 0, 0x6a, 0, ...I('CreateThread')];
+      const wait = (i, ms = -1) => [0x68, ...le(ms >>> 0), 0xff, 0x35, ...D(EV + i), ...I('WaitForSingleObject')];
+      const set = (i) => [0xff, 0x35, ...D(EV + i), ...I('SetEvent')];
+      const times = (n, body) => [0xbb, ...le(n), ...body, 0x4b, 0x0f, 0x85, ...le(-(body.length + 7) >>> 0)];   // mov ebx, n; body; dec ebx; jnz
+      const main = [...event(0), ...event(4), ...event(8), ...times(16, thread(SLEEP)), ...thread(ECHO), ...times(200, [...set(4), ...wait(8)]),
+        ...wait(8, 50), 0x83, 0xc0, 7, 0x50, ...I('ExitProcess'), 0xf4];
+      const echo = [...wait(4), ...set(8)], img = new Uint8Array(0x500);
+      img.set(main); img.set([...wait(0), 0xf4], SLEEP); img.set([...echo, 0xe9, ...le(-(echo.length + 5) >>> 0)], ECHO);
+      return img;
+    } });
+    const code = await runPE(exe, undefined, {}, { seen: (l) => { lx = l; } });
+    got = `${code} ${lx.switches < 480 ? 'two switches a turn' : lx.switches + ' switches'}`;
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: threads asleep on an object are passed over, and a timed wait still ends', got, '9 two switches a turn'); })();
 // ...and once answered the sender runs next, as Windows wakes it: the main thread takes the message in a
 // PeekMessageA loop that counts its turns; the sender notes the count before it sends and after its answer.
 // Exit code 1 when the main thread went round fewer than 16 more times, 2 when it went on (a whole slice:

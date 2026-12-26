@@ -168,12 +168,12 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     // or the size needed with it when the buffer is too small, 0 when unset.
     GetEnvironmentVariableA: ['ppu', (x, name, buf, n) => {
       const k = x.str(name).toUpperCase(), v = k === 'PATH' ? 'C:\\WINDOWS\\system32' : st.env.get(k);
-      if (v === undefined) return 0;
+      if (v === undefined) { A(kernel32, 'SetLastError')(x, 203); return 0; }   // ERROR_ENVVAR_NOT_FOUND
       return v.length < n ? putA(x, buf, n, v) : v.length + 1;
     }],
     GetEnvironmentVariableW: ['ppu', (x, name, buf, n) => {
       const k = wstr(x, name).toUpperCase(), v = k === 'PATH' ? 'C:\\WINDOWS\\system32' : st.env.get(k);
-      if (v === undefined) return 0;
+      if (v === undefined) { A(kernel32, 'SetLastError')(x, 203); return 0; }   // ERROR_ENVVAR_NOT_FOUND
       return v.length < n ? putW(x, buf, n, v) : v.length + 1;
     }],
     // A system error's text: "Error <n>" (no message tables here); FORMAT_MESSAGE_ALLOCATE_BUFFER (100h)

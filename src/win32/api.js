@@ -25,6 +25,7 @@ import { iopermApis } from './ioperm.js';
 import { mingwApis } from './mingw.js';
 import { modernApis } from './modern.js';
 import { monoApis } from './mono.js';
+import { unityPlayerApis } from './unityplayer.js';
 import { fontMemApis } from './fontmem.js';
 import { gluTessApis } from './glutess.js';
 import { numbered, opengl32Part } from './opengl32.js';
@@ -441,8 +442,9 @@ export function assemblePart(shared) {
     // loader takes a table's DLL before the file beside the program.
     ...hle.flatMap((make) => make({ st, user32, gdi32, target, formatC })),
   ];
-  // What Unity 3 and its Mono import beyond them (src/win32/mono.js, src/win32/fontmem.js): added to the tables, or a DLL of its own.
-  for (const [dll, fns] of [...Object.entries(monoApis({ st, kernel32, user32, gdi32, setError, bstr })), ...Object.entries(fontMemApis(shared))]) {
+  // What Unity's players and their Mono import beyond them (src/win32/mono.js, fontmem.js, unityplayer.js): added to the tables, or a DLL of its own.
+  for (const [dll, fns] of [...Object.entries(monoApis({ st, kernel32, user32, gdi32, setError, bstr })), ...Object.entries(fontMemApis(shared)),
+    ...Object.entries(unityPlayerApis({ st, kernel32, advapi32: tables.find((e) => e.dll === 'advapi32.dll').fns, setError }))]) {
     const t = tables.find((e) => e.dll === dll); if (!t) { tables.push({ dll, fns }); continue; }
     for (const k in fns) if (!(k in t.fns)) t.fns[k] = fns[k];
   }

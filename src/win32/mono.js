@@ -47,7 +47,9 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
       GetDiskFreeSpaceExW: ['pppp', (x, dir, avail, total, free) => { for (const p of [avail, total, free]) if (p) { x.w32(p, 0x40000000); x.w32(p + 4, 0); } return 1; }],
       GetDiskFreeSpaceExA: ['pppp', (x, dir, avail, total, free) => { for (const p of [avail, total, free]) if (p) { x.w32(p, 0x40000000); x.w32(p + 4, 0); } return 1; }],
       VerLanguageNameW: ['upu', (x, lang, buf, n) => putW(x, buf, n, 'English (United States)')],
-      ReplaceFileW: refuse('pppupp'), CreatePipe: refuse('pppu'), OpenThread: refuse('uiu', 87), SignalObjectAndWait: refuse('ppui', 120, 0xffffffff),
+      // A thread by its id, as CreateThread's handle names it; none of that id: ERROR_INVALID_PARAMETER.
+      OpenThread: ['uiu', (x, access, inherit, tid) => { if (tid === x.lx.pid || x.lx.procs.some((q) => q.pid === tid)) return 0x2000 + tid; setError(x, 87); return 0; }],
+      ReplaceFileW: refuse('pppupp'), CreatePipe: refuse('pppu'), SignalObjectAndWait: refuse('ppui', 120, 0xffffffff),
     },
     'user32.dll': {
       GetProcessWindowStation: ['', () => 0x2c], GetThreadDesktop: ['u', () => 0x30],

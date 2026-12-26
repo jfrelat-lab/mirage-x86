@@ -5,7 +5,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-26
 
-- Windows games made with Unity 5 start: Unitystation (2017) reaches its opening screen in a local test.
+- Windows games made with Unity 5 start: Prosperity Wars (2017) shows its map and menus, The Legend of Z (2016) and Unitystation (2017) their opening screens, in local tests.
+- Windows programs with many waiting threads run faster.
 - Windows programs made to use more than 2 GB of addresses get them.
 - Windows programs that read the system's font files find them: Unity 4 games show their texts.
 - Direct3D 9 games that open on a settings window show their picture at its full size.

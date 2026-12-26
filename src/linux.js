@@ -955,6 +955,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // switch, it was most of a switch's cost for Unity, whose loader changes threads fifteen thousand times a second.
   const snap = () => ({
     args: lx.args, ran: ranNow(), born: lx.born,                         // /proc: its arguments, cycles run, start
+    waitOn: lx.waitOn,
     pid: lx.pid, ppid: lx.ppid, vm: lx.vm, pages: lx.pages, brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps, wake: lx.wake,
     fds: shareFds(), cloexec: lx.cloexec, cwd: lx.cwd, exe: lx.exe, sig: lx.sigHandlers.slice(), zombies: lx.zombies,
     sigInfo: lx.sigInfo.slice(), sigBlocked: lx.sigBlocked.slice(), sigPend: new Set(lx.sigPend), sigSaved: lx.sigSaved,
@@ -998,6 +999,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.wasm = s.wasm || null;
     if (lx.x64Restore) lx.x64Restore(s.x64);
     if (s.x64) cpu.tbudget = 0;                                          // an x86-64 process runs next: the i386 slice ends (cpu64 takes the next)
+    lx.waitOn = null;                                                    // it runs: its call is made again
     cpu.halted = false; lx.done = false;
   };
   /** Put the running process aside (its pages unmapped, not freed) and run `next`. */
@@ -1016,13 +1018,22 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (i > 0) lx.procs.unshift(lx.procs.splice(i, 1)[0]);
     lx.yieldAfter = true;
   };
+  /*
+   * A call that waits may say on what (lx.waitOn: a function, true once the call would not wait any more; its `until`,
+   * the deadline in guest seconds): its thread, put aside, is passed over until then. Each used to be given the CPU
+   * to find that it still waits, and Unity's player has some twenty threads asleep: one block read by its loader
+   * thread took fifteen switches instead of two. True again whenever something else may wake it (a signal).
+   */
+  lx.waitOn = null;
+  const asleep = (q) => !!q.waitOn && !q.sigPend.size && !q.waitOn();
   const yieldTo = (pid) => {
-    const i = lx.procs.findIndex((q) => (pid === undefined ? !lx.held.has(q.pid) : q.pid === pid));
-    if (i < 0) return;
+    const i = lx.procs.findIndex((q) => (pid === undefined ? !lx.held.has(q.pid) && !asleep(q) : q.pid === pid));
+    if (i < 0) return false;
     const me = snapshot(), next = lx.procs.splice(i, 1)[0];
     if (next.vm !== lx.vm) releasePages(lx.pages, false);             // a thread of the same process keeps them
     lx.procs.push(me);
     switchTo(next);
+    return true;
   };
   // After a fork the parent runs on until it waits or its quantum ends, the child after it: POSIX promises neither, but
   // `prog & echo $!` read by a program that wants the pid first (Lua's tests) counts on Linux's order.
@@ -3842,7 +3853,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   const firstWake = () => {                                              // the first deadline: a wait's or an alarm's
     let w = Math.min(lx.wake === null ? Infinity : lx.wake, lx.alarmAt === null ? Infinity : lx.alarmAt);
-    for (const q of lx.procs) for (const t of [q.wake, q.alarmAt]) if (t !== null && t !== undefined && t < w) w = t;
+    for (const q of lx.procs) for (const t of [q.waitOn ? q.waitOn.until : q.wake, q.alarmAt]) if (t !== null && t !== undefined && t < w) w = t;
     for (const m of [lx.ptimers, ...lx.procs.map((q) => q.ptimers)]) if (m) for (const t of m.values()) if (t.next && t.next < w) w = t.next;   // POSIX timers
     return w;
   };
@@ -3926,6 +3937,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   lx.syscall = () => {
     const r = cpu.reg, n = r[0] >>> 0, sw = lx.switches;
+    lx.waitOn = null;
     checkAlarm(); checkTimers();
     // Numbers from 48000000h are no system call: a library made in JavaScript (src/hle) traps here with
     // its function's id, its arguments on the caller's stack. lx.hle answers as a system call does —
@@ -3947,9 +3959,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     if (lx.switches !== sw || lx.done) { lx.blockRun = 0; return; }
     if (ret === BLOCK) {                                                 // int 80h again: on its next turn, or when input comes
       cpu.eip = (cpu.eip - 2) >>> 0;
-      if (takeSignals(n)) { lx.blockRun = 0; return; }                    // a signal: the wait is over (or runs again after it)
+      if (takeSignals(n)) { lx.waitOn = null; lx.blockRun = 0; return; }   // a signal: the wait is over (or runs again after it)
       if (lx.hostWait) { machine.pending = lx.hostWait; lx.hostWait = null; lx.blockRun = 0; cpu.tbudget = 0; return; }   // the host's fetch: awaited, the clock still
-      if (lx.procs.length && ++lx.blockRun <= lx.procs.length) { yieldTo(); return; }
+      if (lx.procs.length && ++lx.blockRun <= lx.procs.length && yieldTo()) return;
       lx.blockRun = 0;                                                   // every process waits
       if (lx.nodeAsks()) { if (lx.procs.length) yieldTo(); return; }     // ...but a node's call is to be served
       const busy = lx.nodesBusy();
