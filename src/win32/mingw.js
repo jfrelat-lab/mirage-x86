@@ -51,7 +51,7 @@ export function mingwApis({ st, kernel32, send }) {
     for (const w of all ? l.splice(0) : l.splice(0, 1)) w.woken = true;
     return 0;
   };
-  // Vectored exception handlers: kept, never called (no exception is raised to them here).
+  // Vectored exception handlers, called before the stack's (seh.dispatch), the first first.
   let vehNext = 0x7e0000;
 
   const k32 = {
@@ -77,8 +77,8 @@ export function mingwApis({ st, kernel32, send }) {
       const s = cvs.get(tid); if (s) s.depth = depth;
       return r;
     }],
-    AddVectoredExceptionHandler: ['up', () => (vehNext += 16)],
-    RemoveVectoredExceptionHandler: ['p', () => 1],
+    AddVectoredExceptionHandler: ['up', (x, first, fn) => { const h = { fn, id: vehNext += 16 }, l = (st.vectored ||= []); if (first) l.unshift(h); else l.push(h); return h.id; }],
+    RemoveVectoredExceptionHandler: ['p', (x, id) => { const l = st.vectored || [], i = l.findIndex((h) => h.id === id); if (i < 0) return 0; l.splice(i, 1); return 1; }],
     // No parent's console to attach to (ERROR_INVALID_HANDLE): Chocolate Doom then keeps its output.
     AttachConsole: ['u', (x) => { setError(x, 6); return 0; }],
     GetConsoleOutputCP: ['', () => 437], GetConsoleCP: ['', () => 437],

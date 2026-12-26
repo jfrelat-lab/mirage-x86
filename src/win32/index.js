@@ -107,6 +107,10 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   w32(PEB + 0x18, HEAP_BASE);                                         // ProcessHeap
   w32(PEB + 0xa4, 5); w32(PEB + 0xa8, 1); w16(PEB + 0xac, 2600); w32(PEB + 0xb0, 2);   // Windows XP, build 2600, NT
   w32(PEB + 0x64, 1);                                                 // NumberOfProcessors
+  // ProcessParameters (RTL_USER_PROCESS_PARAMETERS, in the PEB's page past the PEB): its sizes and Flags, normalized.
+  // The Universal C Runtime reads the flags as each thread starts.
+  const PARAMS = PEB + 0x800;
+  w32(PEB + 0x10, PARAMS); w32(PARAMS, 0x290); w32(PARAMS + 4, 0x290); w32(PARAMS + 8, 1);
   lx.setDesc(FS_SEL >> 3, TEB, 0xfff, 0xf2, 0x40);                    // data, DPL 3, byte-granular, 32-bit
 
   // ---- the loader's lists ---------------------------------------------------------------------------
@@ -389,6 +393,27 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   x = hleDispatch(lx, mem, cpu, table, backend);
   x.abi = abi32(x, cpu);
   x.win = win;
+  /*
+   * A fault of the CPU, given to the program as Windows gives it (32-bit): the EXCEPTION_RECORD and the CONTEXT on the
+   * faulting thread's stack, ntdll's mirageFault entered with them. Without a handler of any kind, not taken: the
+   * program ends where it stands, as before.
+   */
+  const FAULT = { 0: 0xc0000094, 6: 0xc000001d, 13: 0xc0000005, 14: 0xc0000005, 16: 0xc0000090, 19: 0xc00002b5 };
+  lx.hwFault = (n, err) => {
+    const r = cpu.reg, esp = r[4] >>> 0, code = FAULT[n], top = lx.reservedAt;
+    if (!code || x.abi.slot !== 4 || (!lx.pages.has((esp - 0x400) >>> 12) && !top((esp - 0x400) >>> 0))) return false;
+    const enter = modules.get('ntdll.dll').exports.get('mirageFault'), at = cpu.eip >>> 0;
+    const ctx = ((esp - 0x2cc - 16) & ~15) >>> 0, rec = ctx - 96;
+    x.write(rec, new Uint8Array(96 + 0x2cc));
+    x.w32(rec, code); x.w32(rec + 12, at);
+    if (code === 0xc0000005) { x.w32(rec + 16, 2); x.w32(rec + 20, n === 14 && err & 2 ? 1 : 0); x.w32(rec + 24, n === 14 ? cpu.cr2 >>> 0 : 0xffffffff); }
+    x.w32(ctx, 0x10007);                                              // CONTROL | INTEGER | SEGMENTS
+    [[0x9c, 7], [0xa0, 6], [0xa4, 3], [0xa8, 2], [0xac, 1], [0xb0, 0], [0xb4, 5], [0xc4, 4]].forEach(([o, i]) => x.w32(ctx + o, r[i] >>> 0));
+    x.w32(ctx + 0xb8, at); x.w32(ctx + 0xc0, (cpu.flags | 2) >>> 0);
+    [[0xbc, 1], [0xc8, 2], [0x98, 3], [0x94, 0], [0x90, 4], [0x8c, 5]].forEach(([o, s]) => x.w32(ctx + o, cpu.seg[s] & 0xffff));
+    r[4] = rec; cpu.flags &= ~0x500; x.abi.enter(enter, [rec, ctx], 0);
+    return true;
+  };
   runDataInits();
   // A thread starts with its return address on a stub of kernel32 that ends the process (XP's
   // BaseProcessStart calls ExitThread with what the entry point returned).

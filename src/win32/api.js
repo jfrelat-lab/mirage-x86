@@ -367,7 +367,8 @@ export function assemblePart(shared) {
       _XcptFilter: msvcrt._XcptFilter, __GetMainArgs: msvcrt.__getmainargs, _acmdln_dll: msvcrt._acmdln,
       _fmode_dll: ['', () => 0, { data: true }], _commode_dll: ['', () => 0, { data: true }],
       _local_unwind2: ['pi', (x, frame, level) => { x.w32(frame + 12, level); return 0; }, { cdecl: true }], _global_unwind2: ['p', () => 0, { cdecl: true }] } },
-    { dll: 'ntdll.dll', fns: { RtlZeroMemory: ['pu', (x, p, n) => { x.write(p, new Uint8Array(n)); return 0; }], ...only64(seh64.ntdll) } },
+    // mirageFault(record, context): where a fault of the CPU enters a 32-bit program (src/win32/index.js); x64's is seh64's.
+    { dll: 'ntdll.dll', fns: { mirageFault: ['pp', (x, rec, ctx) => st.seh.dispatch(x, rec, ctx, 8, () => { x.lx.exit(0, 11); return 0; })], RtlZeroMemory: ['pu', (x, p, n) => { x.write(p, new Uint8Array(n)); return 0; }], ...only64(seh64.ntdll) } },
     { dll: 'kernel32.dll', fns: kernel32 },
     // lz32: Crinkler imports its ordinal 4 (LZClose) so that the loader maps it, and kernel32 with it.
     { dll: 'lz32.dll', fns: { CopyLZFile: ['pp', () => 0, { ordinal: 1 }], GetExpandedNameA: ['pp', () => 0, { ordinal: 2 }], GetExpandedNameW: ['pp', () => 0, { ordinal: 3 }],

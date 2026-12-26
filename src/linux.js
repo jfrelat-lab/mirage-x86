@@ -903,6 +903,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     lx.faultInfo = { n, err, eip: cpu.eip >>> 0, cr2: cpu.cr2 >>> 0, esp: cpu.reg[4] >>> 0, code: (() => { try { return Array.from(lx.rdBytes(cpu.eip >>> 0, 12)); } catch { return []; } })(), top: (() => { try { return lx.rdBytes(cpu.reg[4] >>> 0, 4).reduce((v, b, i) => v | (b << (8 * i)), 0) >>> 0; } catch { return 0; } })() };
     const h = lx.sigHandlers[sig] || 0;
     if (h > 1 && !blockedSig(lx.sigBlocked, sig)) { setupFrame(sig, h, r0Now()); return; }   // the program's handler (it may longjmp)
+    if (lx.hwFault && lx.hwFault(n, err)) return;                        // Win32's (src/win32/index.js)
     exit(0, sig);
   };
 

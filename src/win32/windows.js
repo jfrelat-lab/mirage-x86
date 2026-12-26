@@ -1324,7 +1324,10 @@ export function windowsPart(shared) {
    * with EXCEPTION_UNWINDING (2), takes them off the list, and returns to it; the handler then jumps into
    * its except block and never returns to the dispatcher (mirageReturn forgets such abandoned calls) --
    * or, as Delphi's _RaiseAgain does, returns ExceptionContinueSearch to it after all, and the search goes
-   * on outwards. With no handler left, the exception is unhandled and the program ends, as Windows ends it.
+   * on outwards. With no handler left, the program's own filter (SetUnhandledExceptionFilter) is asked; then the
+   * exception is unhandled and the program ends, as Windows ends it. The vectored handlers come before the list.
+   * A fault of the CPU (a null pointer read, a division by zero) comes the same way: src/win32/index.js puts the record
+   * and the context on the stack and enters mirageFault. Mono makes C#'s NullReferenceException of it.
    */
   const seh = {
     fs: (x) => x.cpu.base[4] >>> 0,
@@ -1337,7 +1340,7 @@ export function windowsPart(shared) {
       return ctx;
     },
     record(x, code, flags, n, args, at) {
-      const rec = x.win.heapAlloc(80); x.write(rec, new Uint8Array(80));
+      const rec = x.win.heapAlloc(88); x.write(rec, new Uint8Array(88));
       x.w32(rec, code >>> 0); x.w32(rec + 4, flags >>> 0); x.w32(rec + 12, at >>> 0);
       n = Math.min(n >>> 0, 15); x.w32(rec + 16, n); for (let i = 0; i < n; i++) x.w32(rec + 20 + 4 * i, x.r32(args + 4 * i));
       return rec;
@@ -1347,19 +1350,28 @@ export function windowsPart(shared) {
       const c = x.cpu;
       [[0x9c, 7], [0xa0, 6], [0xa4, 3], [0xa8, 2], [0xac, 1], [0xb4, 5]].forEach(([o, r]) => { c.reg[r] = x.r32(ctx + o); });
       c.reg[4] = x.r32(ctx + 0xc4); c.eip = x.r32(ctx + 0xb8); st.resumed = true;
+      c.flags = (c.flags & ~0xcd5) | (x.r32(ctx + 0xc0) & 0xcd5);         // the arithmetic flags and DF
       return x.r32(ctx + 0xb0);
     },
     raise(x, code, flags, n, args) {
       const esp = x.cpu.reg[4] >>> 0, ret = x.r32(esp);
       const rec = seh.record(x, code, flags, n, args, ret), ctx = seh.context(x, ret, esp + 4 + 16);
+      return seh.dispatch(x, rec, ctx, 16, () => { throw new Error(`mirage-win32: unhandled exception ${(code >>> 0).toString(16)} at ${ret.toString(16)}`); });
+    },
+    /** The handlers in turn, for a record (88 bytes, its last 8 the EXCEPTION_POINTERS) and a context. */
+    dispatch(x, rec, ctx, pop, unhandled) {
+      const flags = x.r32(rec + 4), ep = rec + 80, veh = [...(st.vectored || [])]; x.w32(ep, rec); x.w32(ep + 4, ctx);
+      const last = () => (st.topFilter ? send(x, [{ fn: st.topFilter, args: [ep] }], (r) => (r === 0xffffffff ? seh.resume(x, ctx) : unhandled()), pop) : unhandled());
       const next = (frame) => {
-        if (frame === 0xffffffff || !frame) throw new Error(`mirage-win32: unhandled exception ${(code >>> 0).toString(16)} at ${ret.toString(16)}`);
+        if (frame === 0xffffffff || !frame) return last();
         return send(x, [{ fn: x.r32(frame + 4), args: [rec, frame, ctx, 0] }], (r) => {
           if (r === 0 && !(flags & 1)) return seh.resume(x, ctx);       // ExceptionContinueExecution
           return next(x.r32(frame));                                    // ExceptionContinueSearch
-        }, 16);
+        }, pop);
       };
-      return next(x.r32(seh.fs(x)));
+      const first = (i) => (i >= veh.length ? next(x.r32(seh.fs(x)))
+        : send(x, [{ fn: veh[i].fn, args: [ep] }], (r) => (r >>> 0 === 0xffffffff ? seh.resume(x, ctx) : first(i + 1)), pop));   // EXCEPTION_CONTINUE_EXECUTION
+      return first(0);
     },
     unwind(x, target, rec, value) {
       const teb = seh.fs(x), esp = x.cpu.reg[4] >>> 0;

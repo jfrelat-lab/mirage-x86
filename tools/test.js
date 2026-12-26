@@ -7289,6 +7289,54 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [writes[0].slice(1, 6).join(','), writes.length, writes[1][1].length, writes[1][1].slice(16, 24).join(','), rect, writes[2][1].join(','), writes[2][2]].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: a Direct3D 11 texture is written to the model whole at creation, a box as its rectangle', got, '4,2,1,0,32 3 32 16,17,18,19,20,21,22,23 1,1,2,2 221,204,187,170 4');
+  // Direct3D 11 at level 10_0, for a program that accepts no level 9 card (Unity since 2017.3): Shader Model 4 as GLSL ES
+  // 3.00 (sm4.js) on WebGL2 (d3d11gl.js). `sm4`: a shader's chunk from its instructions; op(type, mask or swizzle, index...).
+  const sm4 = (kind, ...ins) => { const w = ins.flatMap(([id, ctl, ...rest]) => [(id | ctl | (rest.length + 1) << 24) >>> 0, ...rest]); return new Uint8Array(new Uint32Array([(kind << 16 | 0x40) >>> 0, w.length + 2, ...w]).buffer); };
+  const dst = (type, mask, ...i) => [2 | mask << 4 | type << 12 | i.length << 20, ...i], srcOp = (type, sw, ...i) => [6 | sw << 4 | type << 12 | i.length << 20, ...i], ALL = 0xe4;
+  const VS4 = sm4(1, [89, 0, ...srcOp(8, ALL, 0, 2)], [95, 0, ...dst(1, 7, 0)], [96, 0, ...dst(1, 1, 1), 6], [103, 0, ...dst(2, 15, 0), 1], [101, 0, ...dst(2, 3, 1)], [101, 0, ...dst(2, 4, 2)], [104, 0, 1],
+    [56, 0, ...dst(0, 15, 0), ...srcOp(1, ALL, 0), ...srcOp(8, ALL, 0, 1)], [54, 0, ...dst(2, 15, 0), ...srcOp(0, ALL, 0)], [54, 0, ...dst(2, 3, 1), ...srcOp(1, 0x44, 0)], [54, 0, ...dst(2, 4, 2), ...srcOp(1, 0, 1)], [62, 0]);
+  const PS4 = sm4(0, [88, 3 << 11, 0x107000, 0, 0x5555], [90, 0, 0x106000, 0], [98, 2 << 11, ...dst(1, 3, 1)], [98, 1 << 11, ...dst(1, 4, 2)], [101, 0, ...dst(2, 15, 0)], [104, 0, 1],
+    [69, 0, ...dst(0, 15, 0), ...srcOp(1, 0x04, 1), ...srcOp(7, 0xc6, 0), 0x106000, 0], [39, 0, ...dst(0, 1, 0), ...srcOp(1, 0xaa, 2), 0x4001, 5], [54, 1 << 13, ...dst(2, 15, 0), ...srcOp(0, ALL, 0)], [62, 0]);
+  try { const { decodeSM4, reflectSM4, glslOfSM4 } = await import('../src/win32/sm4.js');
+    const v = decodeSM4(VS4), p = decodeSM4(PS4), rv = reflectSM4(v), rp = reflectSM4(p);
+    const a = glslOfSM4(v, rv, { flat: new Set([2]) }).glsl, b = glslOfSM4(p, rp, { from: rv.outputs }).glsl, has = (s, ...l) => l.map((k) => (s.includes(k) ? 1 : 0)).join('');
+    got = [v.type + p.type, [...rv.cbs].join(), [...rp.pairs.keys()].join(),
+      has(a, 'r0 = floatBitsToUint((uintBitsToFloat(v0) * uintBitsToFloat(Vc0[1])));', 'o1.xy = v0.xy;', 'v1.x = uint(gl_VertexID);', 'flat out uvec4 l2;', 'gl_Position.y = -gl_Position.y;'),
+      has(b, 'flat in uvec4 l2;', 'r0 = floatBitsToUint(texture(Pt0_0, v1.xy).zyxw);', 'r0.x = (', 'o0 = floatBitsToUint(clamp(uintBitsToFloat(r0), 0.0, 1.0));')].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Shader Model 4 as GLSL ES 3.00 -- its registers bits, a vertex number, flat inputs, a swizzled sample', got, 'vsps 0,2 0_0 11111 1111');
+  // The whole way: a device for levels 11_0 and 10_0 alone, a texture in Direct3D's byte order, a constant buffer mapped,
+  // an indexed draw from a base vertex, the picture shown; a texture read back; what is released leaves WebGL.
+  try { const { fn, x, str } = await w32(), d = (n) => fn('d3d11.dll', n), D = (n) => d('ID3D11Device::' + n), c = (n) => d('ID3D11DeviceContext::' + n);
+    const put = (b) => { const p = x.win.heapAlloc(b.length); x.write(p, b); return p; }, le = (...w) => put(new Uint8Array(new Uint32Array(w).buffer)), fl = (...w) => put(new Uint8Array(new Float32Array(w).buffer));
+    const dxbc = (chunks) => { const parts = Object.entries(chunks).map(([t, b]) => [...new TextEncoder().encode(t), ...new Uint8Array(new Uint32Array([b.length]).buffer), ...b]); let off = 32 + 4 * parts.length; const at = parts.map((p) => { const o = off; off += p.length; return o; });
+      return Uint8Array.from([...new TextEncoder().encode('DXBC'), ...new Uint8Array(16), ...new Uint8Array(new Uint32Array([1, off, parts.length, ...at]).buffer), ...parts.flat()]); };
+    const isgn = Uint8Array.from([...new Uint8Array(new Uint32Array([1, 8, 32, 0, 0, 3, 0, 0x707]).buffer), ...new TextEncoder().encode('POSITION\0\0\0\0')]);
+    const vs = put(dxbc({ ISGN: isgn, SHDR: VS4 })), ps = put(dxbc({ SHDR: PS4 })), out = le(0, 0, 0, 0), get = () => x.r32(out), r = [];
+    fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 320, 200);
+    const sd = put(new Uint8Array(60)); x.w32(sd + 16, 28); x.w32(sd + 28, 1); x.w32(sd + 36, 0x20); x.w32(sd + 40, 1); x.w32(sd + 48, 1);
+    const lvl = le(0), swap = le(0); r.push(d('D3D11CreateDeviceAndSwapChain')(0, 1, 0, 0, le(0xb000, 0xa000), 2, 7, sd, swap, out, lvl, out + 4), x.r32(lvl).toString(16)); const dev = get(), ctx = x.r32(out + 4), sc = x.r32(swap);
+    const log = x.backend.gl2calls || (x.backend.webgl2(), x.backend.gl2calls), of = (k) => log.filter((v) => v[0] === k);
+    const tex2d = put(new Uint8Array(Uint8Array.from('f2aa156f08d2894e9ab4489535d34f9c'.match(/../g), (v) => parseInt(v, 16))));
+    fn('dxgi.dll', 'IDXGISwapChain::GetBuffer')(sc, 0, tex2d, out); D('CreateRenderTargetView')(dev, get(), 0, out); const rtv = get();
+    const texel = le(0x44332211); D('CreateTexture2D')(dev, le(1, 1, 1, 1, 87, 1, 0, 0, 8, 0, 0), le(texel, 4, 0), out); const tex = get(); D('CreateShaderResourceView')(dev, tex, 0, out); const srv = get();
+    r.push(of('texSubImage2D').at(-1).at(-1).join());                 // B8G8R8A8: red and blue exchanged
+    D('CreateVertexShader')(dev, vs, 4096, 0, out); const hv = get(); D('CreatePixelShader')(dev, ps, 4096, 0, out); const hp = get();
+    D('CreateInputLayout')(dev, le(str('POSITION'), 0, 6, 0, 0, 0, 0), 1, vs, 4096, out); const lay = get();
+    const buf = (n, usage, bind) => { D('CreateBuffer')(dev, le(n, usage, bind, 0, 0, 0), 0, out); return get(); }, vb = buf(120, 0, 1), ib = buf(12, 0, 2), cb = buf(32, 2, 4), m = le(0, 0, 0);
+    c('Map')(ctx, cb, 0, 4, 0, m); x.write(x.r32(m), new Uint8Array(32).fill(7)); c('Unmap')(ctx, cb, 0);
+    c('OMSetRenderTargets')(ctx, 1, le(rtv), 0); c('RSSetViewports')(ctx, 1, fl(0, 0, 320, 200, 0, 1)); c('IASetInputLayout')(ctx, lay); c('IASetPrimitiveTopology')(ctx, 4);
+    c('IASetVertexBuffers')(ctx, 0, 1, le(vb), le(12), le(24)); c('IASetIndexBuffer')(ctx, ib, 57, 2); c('VSSetShader')(ctx, hv, 0, 0); c('PSSetShader')(ctx, hp, 0, 0);
+    c('VSSetConstantBuffers')(ctx, 0, 1, le(cb)); c('PSSetShaderResources')(ctx, 0, 1, le(srv)); c('ClearRenderTargetView')(ctx, rtv, fl(0, 0.5, 0, 1)); c('DrawIndexed')(ctx, 3, 1, 2);
+    const G2 = x.backend.webgl2();
+    r.push(of('clearBufferfv')[0][3].join(), of('vertexAttribPointer')[0].slice(1).map((v) => (v === G2.FLOAT ? 'f' : v)).join(), of('bufferData').some((v) => v[2] && v[2][31] === 7), of('drawElements').map((v) => [v[2], v[3] === G2.UNSIGNED_SHORT, v[4]].join()).join());
+    r.push(fn('dxgi.dll', 'IDXGISwapChain::Present')(sc, 0, 0), of('blitFramebuffer')[0].slice(1, 9).join(), x.backend.frames);
+    D('CreateTexture2D')(dev, le(1, 1, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0), 0, out); const back = get(); c('CopyResource')(ctx, back, tex); r.push(of('readPixels').length);
+    d('ID3D11Texture2D::Release')(tex); const held = of('deleteTexture').length; d('ID3D11ShaderResourceView::Release')(srv); r.push(held, of('deleteTexture').length);
+    got = r.join(' ');
+  } catch (e) { got = e.stack.slice(0, 300); }
+  eq('win32: Direct3D 11 at level 10_0 on WebGL2 -- device, texture, constants, an indexed draw, a present, a read back', got,
+    '0 a000 51,34,17,68 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4 0 0,0,320,200,0,200,320,0 1 1 0 1');
   // MIRAGE_W32MEM / an image's machine.mem: the RAM at least that.
   try { const { win32Memory } = await import('../src/win32/index.js'), exe = new Uint8Array(64);
     got = [win32Memory(exe) >> 20, win32Memory(exe, 300) >> 20, win32Memory(exe, 4096) >> 20].join(' ');
@@ -7485,6 +7533,19 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [a, h | 0, k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: SetLastError and GetLastError keep the last error; a file not found sets 2', got, '997 -1 2');
+  // VirtualAlloc at an address: MEM_RESERVE where a region lies already is refused (ERROR_INVALID_ADDRESS), free space is
+  // given and no later region laid over it; MEM_COMMIT inside a region is that address. Mono's next code block lay over a
+  // DLL's view, and its metadata became machine code.
+  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), va = k('VirtualAlloc');
+    const a = va(0, 0x101200, 0x3000, 4); x.w32(a + 0x10000, 0x1234); k('SetLastError')(0);
+    const over = va(a + 0x10000, 0x10000, 0x3000, 0x40), err = k('GetLastError')(), inside = va(a + 0x10000, 0x1000, 0x1000, 4) === a + 0x10000;
+    const next = a + 0x130000, own = va(next, 0x10000, 0x3000, 4) === next, big = va(0, 0x200000, 0x3000, 4);
+    got = [over, err, inside, own, big + 0x200000 <= next || big >= next + 0x10000, x.r32(a + 0x10000).toString(16)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: VirtualAlloc reserves no address space already held', got, '0 487 true true true 1234');
+  // The PEB's process parameters: normalized, so that a C runtime's thread start reads no packaged-app data.
+  try { const { x } = await w32(), p = x.r32(x.win.peb + 0x10); got = [p > 0x10000, x.r32(p + 8)].join(' '); } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the PEB points to the process parameters', got, 'true 1');
   // What a Unity 2019 player's start asks: a variable the environment has not leaves ERROR_ENVVAR_NOT_FOUND (Mono took any
   // other error for a variable set and empty), a module named without its .dll is found, a live thread is opened by its id
   // (another id: ERROR_INVALID_PARAMETER), inet_pton reads an address, a file's standard information has its size.
@@ -8919,6 +8980,30 @@ await (async () => { let got;
     got = String(await runPE(exe, () => null));
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: RaiseException calls the handler; ExceptionContinueExecution resumes at its context', got, '42'); })();
+// A page reads the local server's files by a synchronous request, as text of a charset that keeps the bytes; a browser
+// that finds a byte order mark first decodes UTF-8 all the same (XMLHttpRequest's "decode"). A game's XML in Chinese.
+await (async () => { let got; const had = globalThis.XMLHttpRequest, file = Uint8Array.from([0xef, 0xbb, 0xbf, 0x3c, 0xe9, 0x85, 0xb8, 0x80]);
+  try {
+    globalThis.XMLHttpRequest = class { open(m, url) { this.url = url; } overrideMimeType() {} send() { const b = /\/bytes\?/.test(this.url) ? Uint8Array.from([0, ...file]) : file; this.status = 200;
+      this.responseText = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? new TextDecoder().decode(b) : String.fromCharCode(...Array.from(b, (v) => (v < 128 ? v : 0xf700 + v))); } };
+    got = Array.from((await import('../src/linuxrun.js')).oasisHost('t').read('/a.xml'), (v) => v.toString(16)).join(' ');
+  } catch (e) { got = e.message.slice(0, 80); } finally { globalThis.XMLHttpRequest = had; }
+  eq('oasis: a page reads a file with a byte order mark byte for byte', got, 'ef bb bf 3c e9 85 b8 80'); })();
+// A fault of the CPU as Windows gives it: a read at 0 calls the vectored handler with C0000005h, then the stack's, whose
+// CONTEXT has every register; it moves Eip past the instruction (2 bytes) and sets Eax to the address read plus 42, and
+// the program goes on. The exit code: 42, 100 more when the vectored handler saw it first. Mono's null references.
+await (async () => { let got;
+  try {
+    const V = 0x60, H = 0x80, exe = mkPE({ imports: [{ dll: 'kernel32.dll', names: ['AddVectoredExceptionHandler', 'ExitProcess'] }], code: (at) => { const c = new Uint8Array(0xc0).fill(0x90); c.set([
+      0x68, ...le(at.d(V)), 0x6a, 1, 0xff, 0x15, ...le(at.iat['kernel32.dll!AddVectoredExceptionHandler']),
+      0x68, ...le(at.d(H)), 0x64, 0xff, 0x35, 0, 0, 0, 0, 0x64, 0x89, 0x25, 0, 0, 0, 0,        // push handler; push fs:[0]; mov fs:[0], esp
+      0x31, 0xdb, 0x8b, 0x03, 0x03, 0x05, ...le(at.d(0x400)), 0x50, 0xff, 0x15, ...le(at.iat['kernel32.dll!ExitProcess']), 0xf4]);   // xor ebx,ebx; mov eax,[ebx]; add eax,[mark]
+      c.set([0x8b, 0x44, 0x24, 0x04, 0x8b, 0x00, 0x81, 0x38, 5, 0, 0, 0xc0, 0x75, 0x0a, 0xc7, 0x05, ...le(at.d(0x400)), 100, 0, 0, 0, 0x31, 0xc0, 0xc2, 4, 0], V);   // the pointers' record's code; EXCEPTION_CONTINUE_SEARCH
+      c.set([0x8b, 0x44, 0x24, 0x04, 0x8b, 0x48, 0x18, 0x83, 0xc1, 42, 0x8b, 0x44, 0x24, 0x0c, 0x89, 0x88, 0xb0, 0, 0, 0, 0x83, 0x80, 0xb8, 0, 0, 0, 2, 0x31, 0xc0, 0xc3], H);
+      return c; } });
+    got = String(await runPE(exe, () => null));
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a fault of the CPU reaches the vectored handler, then the stack\'s, and resumes at its context', got, '142'); })();
 // The handler that takes it, as Delphi's and Visual C++'s do: an inner frame's handler searches on (1), the
 // outer one calls RtlUnwind to its own frame, which calls the inner one again with EXCEPTION_UNWINDING (it
 // marks it), and returns; the outer handler never goes back to the dispatcher. 10 * mark + 7.

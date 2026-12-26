@@ -514,6 +514,7 @@ function serve(img, host, port = 0) {
           if (op === 'lstat') return send(200, JSON.stringify(h.lstat(p)), 'application/json');
           if (op === 'list') return send(200, JSON.stringify(h.list(p)), 'application/json');
           if (op === 'read') return send(200, Buffer.from(h.read(p)));
+          if (op === 'bytes') return send(200, Buffer.concat([Buffer.alloc(1), h.read(p)]));   // as a page reads them (src/linuxrun.js oasisHost)
         } catch (e) { return send(404, String(e.message)); }
         return send(400, 'unknown');
       }

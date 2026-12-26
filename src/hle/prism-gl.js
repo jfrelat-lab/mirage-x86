@@ -125,6 +125,12 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
   // Direct3D 9 (src/win32/d3d9.js's COM objects): PRISM's device model on a WebGL2 canvas of its own,
   // the back buffer's size; its Present blits to the canvas, the swap hands the canvas over.
   let d3d = null, d3dCanvas = null;
+  const d3dContext = () => {
+    d3dCanvas ||= new OffscreenCanvas(size ? size.w : 640, size ? size.h : 480);
+    const g = d3dCanvas.getContext('webgl2', { antialias: false, depth: false, stencil: false, alpha: false, preserveDrawingBuffer: true });
+    if (!g) throw new Error('Direct3D: this browser has no WebGL2 for an OffscreenCanvas');
+    return g;
+  };
   let off = null;                                          // the pbuffer drawn on, or the window (null)
   const backend = {
     setVideoMode(w, h) {
@@ -156,15 +162,9 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
     // Frames not drawn by libGL: an X window's, an SDL surface's.
     xframes: 0,
     gl() { return 0; },
-    d3d9() {
-      if (!d3d) {
-        d3dCanvas = new OffscreenCanvas(size ? size.w : 640, size ? size.h : 480);
-        const g = d3dCanvas.getContext('webgl2', { antialias: false, depth: false, stencil: false, alpha: false, preserveDrawingBuffer: true });
-        if (!g) throw new Error('d3d9: this browser has no WebGL2 for an OffscreenCanvas');
-        d3d = createD3D9({ gl: g });
-      }
-      return d3d;
-    },
+    d3d9: () => (d3d ||= createD3D9({ gl: d3dContext() })),
+    // The context itself, for Direct3D 11's level 10 (src/win32/d3d11gl.js); its canvas is the picture, as above.
+    webgl2: typeof OffscreenCanvas === 'undefined' ? undefined : () => d3dContext(),
   };
   const viaPrism = (table) => prismEntries(M, table);
   if (!noGL) shimGL(M);

@@ -54,11 +54,13 @@ export function oasisHost(imgName) {
     x.send();
     if (x.status !== 200) return null;
     if (!binary) return JSON.parse(x.responseText);
-    const s = x.responseText, b = new Uint8Array(s.length);
-    for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 0xff;
+    // A zero comes before the bytes: a byte order mark at the start of a file (EF BB BF) would have the browser decode
+    // it as UTF-8, whatever charset is asked for.
+    const s = x.responseText, b = new Uint8Array(s.length - 1);
+    for (let i = 0; i < b.length; i++) b[i] = s.charCodeAt(i + 1) & 0xff;
     return b;
   };
-  return { lstat: (p) => sync('lstat', p), list: (p) => sync('list', p) || [], read: (p) => sync('read', p, true) };
+  return { lstat: (p) => sync('lstat', p), list: (p) => sync('list', p) || [], read: (p) => sync('bytes', p, true) };
 }
 
 /**

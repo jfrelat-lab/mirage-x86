@@ -97,12 +97,26 @@ export function kernel32Part(shared) {
     Sleep: ['u', (x, n) => { if (n === 0) { x.lx.yieldAfter = true; return 0; } return x.sleep(n / 1000); }],
     QueryPerformanceFrequency: ['p', (x, p) => { x.w32(p, 3579545); x.w32(p + 4, 0); return 1; }],   // XP's ACPI PM timer
     QueryPerformanceCounter: ['p', (x, p) => { const t = Math.floor(x.lx.mono() * 3579545); x.w32(p, t >>> 0); x.w32(p + 4, Math.floor(t / 4294967296)); return 1; }],
-    VirtualAlloc: ['puuu', (x, addr, size) => {
+    // At an address the program names, MEM_RESERVE (2000h) takes free address space alone: any of it held already --
+    // another region, a view, a module, a stack -- is ERROR_INVALID_ADDRESS, and the program asks elsewhere. (Mono asks
+    // for its next code block just after the last one, where a view of a DLL may lie: given it, it wrote over the DLL.)
+    VirtualAlloc: ['puuu', (x, addr, size, type) => {
+      if (addr && type & 0x2000) {
+        const from = (addr & ~0xffff) >>> 0, to = Math.ceil((addr + size) / 0x1000) * 0x1000, n = Math.ceil((to - from) / 0x10000) * 0x10000;
+        let held = to > 0x7fff0000 && !x.win.large || x.lx.lazy.some(([a, b]) => a < to && b > from);
+        for (let p = from; !held && p < to; p += 0x1000) held = x.lx.pages.has(p / 0x1000);
+        if (held) { setError(x, 487); return 0; }
+        for (const r of vaFree.splice(0)) for (const [a, b] of [[r[0], Math.min(r[0] + r[1], from)], [Math.max(r[0], from + n), r[0] + r[1]]]) if (b > a) vaFree.push([a, b - a]);
+        vaRegions.set(from, n); x.lx.lazy.push([from, from + n]); return from;
+      }
       if (addr) { if (![...vaRegions].some(([b, n]) => addr >= b && addr < b + n)) x.lx.lazy.push([addr, addr + size]); return addr; }
       const n = Math.ceil(size / 0x10000) * 0x10000, i = vaFree.findIndex(([, m]) => m >= n);
       let p;
       if (i >= 0) { p = vaFree[i][0]; if (vaFree[i][1] === n) vaFree.splice(i, 1); else vaFree[i] = [p + n, vaFree[i][1] - n]; }
-      else { p = vaNext; vaNext += n; }
+      else {
+        for (let hit; (hit = [...vaRegions].find(([b, m]) => b < vaNext + n && b + m > vaNext));) vaNext = hit[0] + hit[1];   // a region at an address of its own
+        p = vaNext; vaNext += n;
+      }
       vaRegions.set(p, n); x.lx.lazy.push([p, p + n]); return p;
     }],
     // MEM_DECOMMIT (4000h): those pages' contents go; MEM_RELEASE (8000h, size 0): the whole region.
@@ -329,7 +343,7 @@ export function kernel32Part(shared) {
     // with 0 back, the read had "failed" ("unknown error 0x00000000").
     GetLastError: ['', (x) => (st.lastError && st.lastError.get(x.lx.pid)) || 0],
     SetLastError: ['u', (x, e) => { setError(x, e); return 0; }],
-    SetUnhandledExceptionFilter: ['p', () => 0], SetErrorMode: ['u', () => 0],
+    SetUnhandledExceptionFilter: ['p', (x, fn) => { const old = st.topFilter || 0; st.topFilter = fn; return old; }], SetErrorMode: ['u', () => 0],
     CloseHandle: ['p', () => 1],
     /*
      * Files: a small disk of the program's own, by base name. On it: those `files` names ({ "gm.dls":
@@ -532,7 +546,11 @@ export function kernel32Part(shared) {
     // Exceptions (structured exception handling): see seh below.
     RtlUnwind: ['pppu', (x, target, ip, rec, value) => seh.unwind(x, target, rec, value)],
     RaiseException: ['uuup', (x, code, flags, n, args) => seh.raise(x, code, flags, n, args)],
-    UnhandledExceptionFilter: ['p', () => 1],                         // EXCEPTION_EXECUTE_HANDLER
+    // Asked by a C runtime's outermost handler: the program's own filter first; EXCEPTION_EXECUTE_HANDLER (1) ends it.
+    UnhandledExceptionFilter: ['p', (x, ep) => {
+      const rec = ep && x.r32(ep); if (rec) x.win.say(`unhandled exception ${x.r32(rec).toString(16)} at ${x.r32(rec + 12).toString(16)}`);
+      return st.topFilter ? send(x, [{ fn: st.topFilter, args: [ep] }], (r) => r || 1, 4) : 1;
+    }],
     TerminateProcess: ['pu', (x, h, code) => { x.lx.exitProcess(code); return 1; }],
     // ---- what Quake II's executable and its DLLs ask beyond WinQuake --------------------------------
     // Thread-local slots, one table per thread; TlsAlloc hands out indices from 0, as XP's first free.

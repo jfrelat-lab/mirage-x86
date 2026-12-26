@@ -22,6 +22,8 @@
 // Studio 2's runner): its size, the D3D9 version token, the bytecode's size and offset, then pairs
 // (count, offset) of the constant buffer, loop, unknown, sampler and runtime constant mappings.
 
+import { level10 } from './d3d11ten.js';
+
 const S_OK = 0, S_FALSE = 1, E_NOINTERFACE = 0x80004002, E_INVALIDARG = 0x80070057, E_NOTIMPL = 0x80004001;
 const DXGI_ERROR_NOT_FOUND = 0x887a0002, DXGI_ERROR_UNSUPPORTED = 0x887a0004, DXGI_ERROR_FRAME_STATISTICS_DISJOINT = 0x887a000b;
 const DXGI_STATUS_OCCLUDED = 0x087a0001;
@@ -71,6 +73,7 @@ const VTABLES = {
     CSGetShader:3 CSGetSamplers:3 CSGetConstantBuffers:3 ClearState:0 Flush:0 GetType:0 GetContextFlags:0 FinishCommandList:2`,
   ID3D11Buffer: `${RESOURCE} GetDesc:1`,
   ID3D11Texture2D: `${RESOURCE} GetDesc:1`,
+  ID3D11Texture3D: `${RESOURCE} GetDesc:1`,
   ID3D11ShaderResourceView: `${CHILD} GetResource:1 GetDesc:1`,
   ID3D11RenderTargetView: `${CHILD} GetResource:1 GetDesc:1`,
   ID3D11DepthStencilView: `${CHILD} GetResource:1 GetDesc:1`,
@@ -92,7 +95,7 @@ const G = {
   IDXGISurface: 'cafcb56c-6ac3-4889-bf47-9e23bbd260ec',
   ID3D11Device: 'db6f6ddb-ac77-4e88-8253-819df9bbf140', ID3D11DeviceChild: '1841e5c8-16b0-489b-bcc8-44cfb0d5deae',
   ID3D11DeviceContext: 'c0bfa96c-e089-44fb-8eaf-26f8796190da', ID3D11Resource: 'dc8e63f3-d12b-4952-b47b-5e45026a862d',
-  ID3D11Buffer: '48570b85-d1ee-4fcd-a250-eb350722b037', ID3D11Texture2D: '6f15aaf2-d208-4e89-9ab4-489535d34f9c',
+  ID3D11Buffer: '48570b85-d1ee-4fcd-a250-eb350722b037', ID3D11Texture2D: '6f15aaf2-d208-4e89-9ab4-489535d34f9c', ID3D11Texture3D: '037e866e-f56d-4357-a8af-9dabbe6e250e',
   ID3D11View: '839d1216-bb2e-412b-b7f4-a9dbebe08ed1', ID3D11ShaderResourceView: 'b0e06fe0-8192-4e1a-b1ca-36d7414710b2',
   ID3D11RenderTargetView: 'dfdba067-0b8d-4865-875b-d7b4516cc164', ID3D11DepthStencilView: '9fdac92a-1876-48c3-afad-25b94f84a9b6',
   ID3D11VertexShader: '3b301d64-d678-4289-8897-22f8928b72f3', ID3D11PixelShader: 'ea82e40d-51dc-4f33-93d4-db7c9125ae8c',
@@ -112,6 +115,7 @@ const IIDS = {
   ID3D11DeviceContext: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11DeviceContext'],
   ID3D11Buffer: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11Resource', 'ID3D11Buffer'],
   ID3D11Texture2D: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11Resource', 'ID3D11Texture2D'],
+  ID3D11Texture3D: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11Resource', 'ID3D11Texture3D'],
   ID3D11ShaderResourceView: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11View', 'ID3D11ShaderResourceView'],
   ID3D11RenderTargetView: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11View', 'ID3D11RenderTargetView'],
   ID3D11DepthStencilView: ['IUnknown', 'ID3D11DeviceChild', 'ID3D11View', 'ID3D11DepthStencilView'],
@@ -213,14 +217,8 @@ export function integerVariables(rdef) {
 /** The DLLs: d3d11.dll, dxgi.dll. `st` is user32's window state (the size a swap chain of 0 by 0 takes). */
 export function d3d11Apis(st) {
   const objs = new Map(), vtables = new Map();
-  let model = null, arena = 0, arenaEnd = 0, lastPresent = -1;
+  let model = null, lastPresent = -1;
   const getModel = (x) => model || (model = x.backend.d3d9 ? x.backend.d3d9() : null);
-  const galloc = (x, n) => {
-    if (!arena) { arena = 0x3a000000; arenaEnd = arena; }
-    const p = arena; arena += Math.ceil(Math.max(n, 1) / 0x1000) * 0x1000;
-    if (arena > arenaEnd) { x.lx.mapRange(arenaEnd, arena, true); arenaEnd = arena; }
-    return p;
-  };
   const make = (x, iface, props = {}) => {
     if (!vtables.has(iface)) {
       const mod = x.win.load(/^IDXGI/.test(iface) ? 'dxgi.dll' : 'd3d11.dll'), ms = METHODS[iface], v = x.win.heapAlloc(4 * ms.length);
@@ -264,6 +262,7 @@ export function d3d11Apis(st) {
       if (ob.implicit || ob.home) return 0;                            // the swap chain's buffer, a facet: as long as their owner
       { const hd = ob.iface === 'ID3D11Texture2D' ? ob.h9 : ob.h; if (hd && ob.model) ob.model.release(hd); }
       objs.delete(self >>> 0);
+      if (ob.drop) ob.drop(x, ob);                                       // level 10's: its WebGL object, what it views
       return 0;
     },
   };
@@ -356,14 +355,16 @@ export function d3d11Apis(st) {
     // Feature level 9_3 at most -- the level whose shaders carry their Direct3D 9 bytecode -- of those the
     // program accepts; none of them: E_INVALIDARG, as a card without them answers (DXGI_ERROR_UNSUPPORTED).
     const asked = n && levels ? Array.from({ length: n }, (_, i) => x.r32(levels + 4 * i)) : [0xb000, 0xa100, 0xa000, 0x9300, 0x9200, 0x9100];
-    const level = asked.find((l) => l <= 0x9300);
+    // A program that accepts no level 9 card: level 10_0, drawn by d3d11gl.js on WebGL2 (Unity since 2017.3).
+    const ten = !asked.some((l) => l <= 0x9300) && asked.includes(0xa000) && !!x.backend.webgl2;
+    const level = ten ? 0xa000 : asked.find((l) => l <= 0x9300);
     if (!level) { if (ppDev) x.w32(ppDev, 0); if (ppCtx) x.w32(ppCtx, 0); return DXGI_ERROR_UNSUPPORTED; }
     if (pLevel) x.w32(pLevel, level);
     if (!ppDev && !ppCtx) return S_FALSE;
     if (!factory) factory = make(x, 'IDXGIFactory1');
     const adapterPtr = make(x, 'IDXGIAdapter1', { factory: addRef(factory) });
-    const dev = make(x, 'ID3D11Device', { level, adapter: adapterPtr });
-    const ctx = make(x, 'ID3D11DeviceContext', { dev, state: freshState() });
+    const dev = make(x, 'ID3D11Device', { level, adapter: adapterPtr, ten });
+    const ctx = make(x, 'ID3D11DeviceContext', { dev, state: freshState(), ten });
     o(dev).ctx = ctx; o(ctx).ref = 0;
     if (ppDev) x.w32(ppDev, dev); else o(dev).ref = 0;
     if (ppCtx) { o(ctx).ref++; x.w32(ppCtx, ctx); }
@@ -381,8 +382,8 @@ export function d3d11Apis(st) {
     if (!w || !h) { w = st.w || 640; h = st.h || 480; }
     const d = o(devPtr); d.size = { w, h };
     st.glWindow = hwnd;
-    const sc = make(x, 'IDXGISwapChain', { dev: addRef(devPtr), factory: fac, w, h, format: r(4) || 28, count: r(10), hwnd, windowed: r(12), effect: r(13), flags: r(14), fullscreen: !r(12) });
-    D(x, devPtr);
+    const sc = make(x, 'IDXGISwapChain', { dev: addRef(devPtr), factory: fac, w, h, format: r(4) || 28, count: r(10), hwnd, windowed: r(12), effect: r(13), flags: r(14), fullscreen: !r(12), ten: d.ten });
+    if (d.ten) { if (x.backend.setVideoMode) x.backend.setVideoMode(w, h, false); } else D(x, devPtr);
     x.w32(pp, sc); return S_OK;
   };
   const swapChain = {
@@ -395,7 +396,7 @@ export function d3d11Apis(st) {
       if (sync && lastPresent >= 0 && now < lastPresent + sync / 60) return x.waitUntil(lastPresent + sync / 60);
       if (x.backend.swapReady && !x.backend.swapReady()) return x.waitUntil(now + 0.002);
       lastPresent = now;
-      const dev = D(x, sc.dev); if (dev) dev.present();
+      if (sc.ten) ten().show(x, sc); else { const dev = D(x, sc.dev); if (dev) dev.present(); }
       if (x.backend.swap) x.backend.swap();
       sc.presents = (sc.presents || 0) + 1;
       return S_OK;
@@ -497,6 +498,8 @@ export function d3d11Apis(st) {
     GetDesc: (x, self, p) => { const b = o(self); [b.size, b.usage, b.bind, b.cpu, b.misc, 0].forEach((v, i) => x.w32(p + 4 * i, v)); return 0; } };
   const texture2d = { ...resourceIface, GetType: (x, self, p) => { x.w32(p, 3); return 0; },
     GetDesc: (x, self, p) => { const t = o(self); [t.w, t.ht, t.levels, t.array || 1, t.format, 1, 0, t.usage || 0, t.bind, t.cpu || 0, t.misc || 0].forEach((v, i) => x.w32(p + 4 * i, v)); return 0; } };
+  const texture3d = { ...resourceIface, GetType: (x, self, p) => { x.w32(p, 4); return 0; },
+    GetDesc: (x, self, p) => { const t = o(self); [t.w, t.ht, t.depth3, t.levels, t.format, t.usage, t.bind, t.cpu, t.misc].forEach((v, i) => x.w32(p + 4 * i, v)); return 0; } };
   // Views: what they view, and its desc (kept as the program gave it, or made for the whole resource).
   const view = (iface, size) => ({ ...child,
     GetResource: (x, self, pp) => { x.w32(pp, addRef(o(self).res)); return 0; },
@@ -716,7 +719,7 @@ export function d3d11Apis(st) {
     let bytes, pitch;
     if (r.iface === 'ID3D11Buffer') { bytes = r.bytes; pitch = r.size; }
     else { const [w, h] = levelSize(r, sub); pitch = w * r.bpp; bytes = (r.lv[sub] ||= new Uint8Array(pitch * h)); }
-    const m = (r.maps ||= {}), first = !m[sub]; if (first) m[sub] = galloc(x, bytes.length);
+    const m = (r.maps ||= {}), first = !m[sub]; if (first) m[sub] = x.win.heapAlloc(bytes.length);
     // D3D11_MAP_WRITE_DISCARD (4): nothing to read. A buffer mapped before keeps its bytes in that memory,
     // the newest there unless they were changed since by other means (UpdateSubresource, a copy).
     if (type !== 4 && (r.iface !== 'ID3D11Buffer' || first || r.newer)) x.write(m[sub], bytes);
@@ -839,7 +842,7 @@ export function d3d11Apis(st) {
 
   const IMPL = {
     IDXGIFactory1: dxgiFactory, IDXGIAdapter1: adapter, IDXGIOutput: output, IDXGISwapChain: swapChain, IDXGIDevice1: dxgiDevice, IDXGISurface: dxgiSurface,
-    ID3D11Device: device, ID3D11DeviceContext: context, ID3D11Buffer: buffer, ID3D11Texture2D: texture2d,
+    ID3D11Device: device, ID3D11DeviceContext: context, ID3D11Buffer: buffer, ID3D11Texture2D: texture2d, ID3D11Texture3D: texture3d,
     ID3D11ShaderResourceView: view('ID3D11ShaderResourceView', 24), ID3D11RenderTargetView: view('ID3D11RenderTargetView', 20),
     ID3D11DepthStencilView: view('ID3D11DepthStencilView', 24),
     ID3D11VertexShader: child, ID3D11PixelShader: child, ID3D11GeometryShader: child, ID3D11InputLayout: child,
@@ -869,9 +872,14 @@ export function d3d11Apis(st) {
       return S_OK;
     }],
   };
+  // An object of a level 10 device: d3d11ten.js's method, where it has one.
+  let level10s = null;
+  const ten = () => level10s || (level10s = level10({ o, make, addRef, st, unknown, chunksOf: dxbcChunks, signature, levelsOf }));
+  const either = (iface, n, nine) => { let f; return (x, self, ...a) => { const ob = o(self); return ob && ob.ten && (f ||= ten()[iface][n] || nine) !== nine ? f(x, self, ...a) : nine(x, self, ...a); }; };
   let ord = 100;
   for (const [iface, ms] of Object.entries(METHODS)) for (const [n, sg] of ms) {
-    const f = unknown[n] || IMPL[iface][n] || NOT(iface, n);
+    let f = unknown[n] || IMPL[iface][n] || NOT(iface, n);
+    if (!unknown[n] && /^(ID3D11Device|ID3D11DeviceContext|IDXGISwapChain)$/.test(iface)) f = either(iface, n, f);
     (/^IDXGI/.test(iface) ? dxgi : d3d11)[`${iface}::${n}`] = [sigOf(sg), f, { ordinal: ord++ }];
   }
   return [{ dll: 'd3d11.dll', fns: d3d11 }, { dll: 'dxgi.dll', fns: dxgi }];

@@ -5,6 +5,21 @@
 // is win32/d3d9.js's recorder, its calls counted in the same summary.
 import { recordD3D9 } from '../win32/d3d9.js';
 
+/** A WebGL2 context that draws nothing: its calls in t.gl2calls, its constants numbers of their own, its objects empty. */
+function recordWebGL2(t) {
+  const log = (t.gl2calls = []), consts = new Map(), exts = new Map();
+  const value = (k) => { if (!consts.has(k)) consts.set(k, 0x10000 + 256 * consts.size); return consts.get(k); };
+  const answers = { getShaderParameter: () => true, getProgramParameter: () => true, isContextLost: () => false, checkFramebufferStatus: () => value('FRAMEBUFFER_COMPLETE'), getUniformBlockIndex: () => 0, getUniformLocation: (p, n) => ({ n }),
+    getShaderInfoLog: () => '', getExtension: (n) => { if (!exts.has(n)) exts.set(n, new Proxy({}, { get: (_, k) => value(k) })); return exts.get(n); } };
+  const fns = new Map();
+  return new Proxy({}, { get: (_, k) => {
+    if (typeof k !== 'string') return undefined;
+    if (/^[A-Z]/.test(k)) return value(k);
+    if (!fns.has(k)) fns.set(k, (...a) => { log.push([k, ...a]); return answers[k] ? answers[k](...a) : /^create/.test(k) ? { made: k.slice(6) } : undefined; });
+    return fns.get(k);
+  } });
+}
+
 export function traceBackend() {
   let next = 1;
   const t = {
@@ -14,6 +29,7 @@ export function traceBackend() {
     setGamma(g) { t.gamma = g; },
     swap() { t.frames++; },
     nextEvent() { return null; },
+    webgl2() { return t.gl2 || (t.gl2 = recordWebGL2(t)); },
     d3d9() { return t.d3d || (t.d3d = recordD3D9()); },
     gl(name, a) {
       switch (name) {
