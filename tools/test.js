@@ -4524,6 +4524,14 @@ await (async () => { const hex = (                                         // na
     '000000000100000000000000008004080080040883000000830000000500000000100000b865000000bb81000000b901' +
     '000000ba01000000cd80b86e00000031dbcd80b05ae681b801000000bb05000000cd80');
   eq('linux: a port opened by ioperm stays open under IOPL 0', runLinux(hex, ['/w/IOPERM']).status, 5); })();
+// tools/linux/ioperm2.asm: a port a child opens stays closed for its parent (139: SIGSEGV; 5 if the child's
+// bitmap were left in the TSS).
+await (async () => { const hex = (                                         // nasm -f bin tools/linux/ioperm2.asm
+    '7f454c460101010000000000000000000200030001000000548004083400000000000000000000003400200001000000' +
+    '00000000010000000000000000800408008004089f0000009f0000000500000000100000b802000000cd8085c07523b8' +
+    '65000000bb81000000b901000000ba01000000cd80b05ae681b80100000031dbcd8089c3b80700000031c931d2cd80b0' +
+    '5ae681b801000000bb05000000cd80');
+  eq('linux: a port a child opens with ioperm stays closed for its parent', runLinux(hex, ['/w/IOPERM2']).status, 139); })();
 // tools/linux/fork.asm: fork, a child that writes and exits 3, a parent that waits for it with wait4.
 // Docker: "child\nparent\n", status 13. MIRAGE-LINUX had no fork.
 await (async () => { const hex = (                                         // nasm -f bin tools/linux/fork.asm
@@ -7499,6 +7507,27 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = `${new Set(at).size} block place`;
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: big heap blocks freed give their memory back and are reused', got, '1 block place');
+  // A program marked LARGE_ADDRESS_AWARE has its large blocks above 2 GiB once 256 MiB of them are held, as
+  // 64-bit Windows lets it: Unity 5's player ran out at 256 MiB. Freed by a signed pointer, they are reused.
+  try { const { makeHeap } = await import('../src/win32/heap.js'), run = (high) => {
+      const words = new Map(), lx = { lazy: [], release: () => {}, wrBytes: (a, b) => words.set(a, b), rdBytes: (a) => words.get(a) };
+      const h = makeHeap(lx, 0x400000, 0x100000, { high }), at = [];
+      try { for (let i = 0; i < 6; i++) at.push(h.heapAlloc(64 << 20)); } catch (e) { return `${at.length} blocks, full`; }
+      h.heapFree(at[5] | 0); return `${at.length} blocks, ${at.filter((p) => p >= 0x80000000).length} high, ${h.heapAlloc(64 << 20) === at[5] ? 'reused' : 'lost'}`;
+    };
+    got = [run(false), run(true)].join('; ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a large-address-aware program has large blocks above 2 GiB', got, '3 blocks, full; 6 blocks, 3 high, reused');
+  // What Unity 5.6's player asks besides: the interface's language, Winsock 2's events (the kernel's, manual-reset;
+  // no socket ever signals one), a UDP socket by WSASocketA with nothing to read, a key's name in UTF-16.
+  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), w = (n) => fn('ws2_32.dll', n), e = w('WSACreateEvent')(), p = x.win.heapAlloc(64);
+    x.w32(p, e); const wait = () => w('WSAWaitForMultipleEvents')(1, p, 0, 0, 0).toString(16), r = [k('GetUserDefaultUILanguage')().toString(16), wait()];
+    w('WSASetEvent')(e); r.push(wait(), wait()); w('WSAResetEvent')(e); r.push(wait());
+    const s = w('WSASocketA')(2, 2, 17, 0, 0, 0); r.push(s > 0, w('WSARecvFrom')(s, p, 1, p, p, 0, 0, 0, 0), w('WSAGetLastError')());
+    const n = fn('user32.dll', 'GetKeyNameTextW')(0x1c0000, p, 16); r.push(Array.from({ length: n + 1 }, (_, i) => x.r16(p + 2 * i)).map((c) => String.fromCharCode(c)).join('') === 'Enter\0');
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Unity 5.6: the UI language, Winsock events, a socket with nothing to read, a key name', got, '409 102 0 0 102 true -1 10035 true');
   // Regions kept as rectangles: Storm (Diablo's menus) combines them and paints through GetRegionData's
   // rectangles -- with every region empty, it read rectangles from a block of no size.
   try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), a = g('CreateRectRgn')(0, 0, 10, 10), b = g('CreateRectRgn')(5, 5, 15, 15), d = g('CreateRectRgn')(0, 0, 0, 0);

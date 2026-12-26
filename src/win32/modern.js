@@ -6,6 +6,7 @@
 // A W function is its A twin wherever one exists: the UTF-16 string is copied to the heap as the
 // program's code page has it (Latin-1, as `wide` in api.js) and the A function answers; a string it
 // gives back is widened into the caller's buffer.
+import { fail, wsock32 } from './wsock32.js';
 import { cprintf, commandLineWords } from './ucrt.js';
 
 /** UTF-16 at `p` (NUL-terminated, or `n` units) as a JavaScript string. */
@@ -99,6 +100,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     }))],
     CopyFileW: ['ppi', (x, a, b, fail) => withA(x, a, (pa) => withA(x, b, (pb) => A(kernel32, 'CopyFileA')(x, pa, pb, fail)))],
     MoveFileW: ['pp', (x, a, b) => withA(x, a, (pa) => withA(x, b, (pb) => A(kernel32, 'MoveFileA')(x, pa, pb)))],
+    GetUserDefaultUILanguage: ['', () => st.lang || 0x409], GetSystemDefaultUILanguage: ['', () => st.lang || 0x409],
     GetSystemDefaultLangID: ['', () => st.lang || 0x409],              // the visitor's language, as GetUserDefaultLangID
     /*
      * PF_* as the CPU's profile has them (src/cpu-profile.js): MMX (3), SSE (6), SSE2 (10), the
@@ -143,6 +145,9 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     CreateEventW: ['puup', (x, sa, manual, initial, name) => withA(x, name, (n) => A(kernel32, 'CreateEventA')(x, sa, manual, initial, n))],
     // An alertable wait or sleep runs the calls queued to its thread (QueueUserAPC) and ends: WAIT_IO_COMPLETION
     // (C0h). They are looked at as the call is made again, a millisecond at a time.
+    SwitchToThread: ['', (x) => { if (!x.lx.procs.length) return 0; x.lx.yieldAfter = true; return 1; }],   // whether another could run
+    SetHandleInformation: ['puu', () => 1], SetDllDirectoryW: ['p', () => 1],
+    HeapQueryInformation: ['pupup', (x, heap, what, p, n, got) => { if (got) x.w32(got, 4); if (n < 4) return 0; x.w32(p, 0); return 1; }],   // a standard heap
     SleepEx: ['ui', (x, ms, alert) => (alert ? apcs(x, 8) : null) ?? A(kernel32, 'Sleep')(x, ms)],
     WaitForSingleObjectEx: ['pui', (x, h, ms, alert) => (alert ? apcs(x, 12) : null) ?? A(kernel32, 'WaitForSingleObject')(x, h, ms)],
     QueueUserAPC: ['ppu', (x, fn, thread, data) => {
@@ -181,8 +186,9 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     // VerifyVersionInfoW against Windows XP SP2 (5.1.2600): the "this version or later" question SDL asks
     // of Vista, 7 and 10 is answered no. The condition mask is not read (">=" is all a program asks).
     VerSetConditionMask: ['uuuu', (x, lo, hi, type, cond) => ({ eax: lo, edx: hi })],
-    VerifyVersionInfoW: ['puuu', (x, vi, type) => {
-      const want = [type & 2 ? x.r32(vi + 4) : 0, type & 1 ? x.r32(vi + 8) : 0, type & 0x20 ? x.r16(vi + 276) : 0], have = [5, 1, 2];
+    VerifyVersionInfoA: ['puuu', (x, vi, type) => k32.VerifyVersionInfoW[1](x, vi, type, 0, 0, 148)],   // szCSDVersion in bytes
+    VerifyVersionInfoW: ['puuu', (x, vi, type, lo, hi, sp = 276) => {
+      const want = [type & 2 ? x.r32(vi + 4) : 0, type & 1 ? x.r32(vi + 8) : 0, type & 0x20 ? x.r16(vi + sp) : 0], have = [5, 1, 2];
       for (let i = 0; i < 3; i++) if (have[i] !== want[i]) return have[i] > want[i] ? 1 : 0;
       return 1;
     }],
@@ -708,6 +714,7 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     // The time zone is UTC here: the local time is the time given.
     SystemTimeToTzSpecificLocalTime: ['ppp', (x, tz, utc, local) => { x.write(local, x.bytes(utc, 16)); return 1; }],
     CreateProcessW: ['pppppiuppp', (x, app, cmd, psa, tsa, inherit, flags, envp, cwd, si, pi) => st.spawnExe(x, app ? wstr(x, app) : null, cmd ? wstr(x, cmd) : '', pi, 1)],
+    CreateWaitableTimerA: ['pip', (x, sa, manual) => timer(x, manual)],
     CreateWaitableTimerW: ['pip', (x, sa, manual) => timer(x, manual)],
     CreateWaitableTimerExW: ['ppuu', (x, sa, name, flags) => timer(x, flags & 1)],
     // SetWaitableTimer(timer, &due, period ms, ...): a due time below zero is relative, in 100 ns; above,
@@ -781,6 +788,15 @@ export function modernApis({ st, kernel32, user32, gdi32, send, advapi32: reg, w
     InternetCanonicalizeUrlA: ['pppu', (x) => net(x, 12006)],
   };
   const ws2_32 = {
+    // An event of Winsock's is a manual-reset event of the kernel's; a socket never signals one (nothing arrives).
+    WSACreateEvent: ['', (x) => A(kernel32, 'CreateEventA')(x, 0, 1, 0, 0)], WSASetEvent: ['p', (x, h) => A(kernel32, 'SetEvent')(x, h)],
+    WSAResetEvent: ['p', (x, h) => A(kernel32, 'ResetEvent')(x, h)], WSACloseEvent: ['p', (x, h) => A(kernel32, 'CloseHandle')(x, h)],
+    WSAWaitForMultipleEvents: ['upiui', (x, n, hs, all, ms) => A(kernel32, 'WaitForMultipleObjects')(x, n, hs, all, ms)],
+    WSAEventSelect: ['ppu', () => 0],
+    WSAEnumNetworkEvents: ['ppp', (x, s, h, p) => { if (h) A(kernel32, 'ResetEvent')(x, h); x.write(p, new Uint8Array(44)); return 0; }],   // WSANETWORKEVENTS: none
+    WSASocketA: ['iiipuu', (x, af, type, proto) => A(wsock32, 'socket')(x, af, type, proto)],
+    WSARecvFrom: ['ppupppppp', () => fail(10035)],                 // WSAEWOULDBLOCK
+    getnameinfo: ['pupupui', () => 11001],
     getaddrinfo: ['pppp', (x, node, svc, hints, out) => { if (out) x.w32(out, 0); return 11001; }],   // WSAHOST_NOT_FOUND
     freeaddrinfo: ['p', () => 0], WSAAddressToStringA: ['puppp', () => -1],
   };

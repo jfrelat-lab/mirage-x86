@@ -12,7 +12,7 @@ const WOULDBLOCK = 10035, UNREACH = 10051;
 const sw16 = (v) => ((v & 0xff) << 8) | ((v >> 8) & 0xff), sw32 = (v) => (((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24)) >>> 0;
 let wsaErr = 0, sockNext = 0x100;
 const sockAddr = (x, p, n) => { if (!p) return; x.write(p, new Uint8Array(16)); x.w16(p, 2); x.write(p + 4, Uint8Array.of(127, 0, 0, 1)); if (n) x.w32(n, 16); };
-const fail = (e) => { wsaErr = e; return -1; };
+export const fail = (e) => { wsaErr = e; return -1; };
 export const wsock32 = {
   accept: ['ppp', () => fail(WOULDBLOCK), { ordinal: 1 }], bind: ['ppi', () => 0, { ordinal: 2 }], closesocket: ['p', () => 0, { ordinal: 3 }],
   connect: ['ppi', () => fail(UNREACH), { ordinal: 4 }], getpeername: ['ppp', () => fail(10057), { ordinal: 5 }],

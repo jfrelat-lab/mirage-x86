@@ -442,6 +442,11 @@ export function user32Part(shared) {
         || (vk >= 0x70 && vk <= 0x7b ? 'F' + (vk - 0x6f) : vk >= 0x30 && vk <= 0x5a ? String.fromCharCode(vk) : '');
       if (n <= 0) return 0; const t = name.slice(0, n - 1); x.write(buf, new TextEncoder().encode(t + '\0')); return t.length;
     }],
+    GetKeyNameTextW: ['ipi', (x, lp, buf, n) => {
+      const t = x.win.heapAlloc(32), k = user32.GetKeyNameTextA[1](x, lp, t, Math.min(n, 32));
+      for (let i = 0; i <= k && n > 0; i++) x.w16(buf + 2 * i, x.r8(t + i));
+      x.win.heapFree(t); return k;
+    }],
     GetDlgItem: ['pi', (x, dlg, id) => [...st.wins.values()].find((w) => w.parent === dlg && !w.dead && w.id === (id & 0xffff))?.hwnd || 0],
     // GWL_STYLE, GWL_EXSTYLE, GWL_WNDPROC of the window.
     GetWindowLongA: ['pi', (x, hwnd, i) => {

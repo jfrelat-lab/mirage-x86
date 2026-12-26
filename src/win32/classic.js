@@ -325,7 +325,7 @@ export function classicApis({ st, wm }) {
         x.w32(p + 32, 1); x.w32(p + 36, 8664); x.w32(p + 40, 0x10000); x.w16(p + 44, 6); x.w16(p + 46, 0x0101); return 0;
       }
       x.write(p, new Uint8Array(36));
-      x.w32(p + 4, 4096); x.w32(p + 8, 0x10000); x.w32(p + 12, 0x7ffeffff); x.w32(p + 16, 1); x.w32(p + 20, 1);
+      x.w32(p + 4, 4096); x.w32(p + 8, 0x10000); x.w32(p + 12, x.win.large ? 0xfffeffff : 0x7ffeffff); x.w32(p + 16, 1); x.w32(p + 20, 1);
       x.w32(p + 24, 586); x.w32(p + 28, 0x10000); x.w16(p + 32, 6); x.w16(p + 34, 0x0101); return 0;
     }],
     // MEMORY_BASIC_INFORMATION for the page at an address: committed, read-write, private (the C runtime asks

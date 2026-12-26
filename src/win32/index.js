@@ -48,7 +48,7 @@ export function peHeader(b) {
   const nsec = dv.getUint16(lf + 6, true), optsz = dv.getUint16(lf + 20, true), o = lf + 24;
   if (dv.getUint16(lf + 4, true) !== 0x14c || dv.getUint16(o, true) !== 0x10b) return null;   // i386, PE32
   const rd = (off) => (off + 4 <= b.length ? dv.getUint32(off, true) : 0);
-  const h = { entry: rd(o + 16), base: rd(o + 28), salign: rd(o + 32), falign: rd(o + 36), sizeImage: rd(o + 56), sizeHeaders: rd(o + 60),
+  const h = { large: !!(dv.getUint16(lf + 22, true) & 0x20), entry: rd(o + 16), base: rd(o + 28), salign: rd(o + 32), falign: rd(o + 36), sizeImage: rd(o + 56), sizeHeaders: rd(o + 60),
     subsystem: dv.getUint16(o + 68, true), ndirs: rd(o + 92), dirs: [], sections: [] };
   for (let i = 0; i < Math.min(h.ndirs, 16); i++) h.dirs.push({ rva: rd(o + 96 + 8 * i), size: rd(o + 100 + 8 * i) });
   const s = o + optsz;
@@ -91,7 +91,7 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   mapImage(exe, h, base);
 
   // ---- the process heap (src/win32/heap.js), the stack, the TEB and the PEB --------------------------
-  const { heapAlloc, heapFree, heapSize } = makeHeap(lx, base, h.sizeImage);
+  const { heapAlloc, heapFree, heapSize } = makeHeap(lx, base, h.sizeImage, { high: h.large });
   lx.lazy.push([STACK_TOP - STACK_RESERVE, STACK_TOP]);
   lx.mapRange(STACK_TOP - 0x3000, STACK_TOP, true);
   lx.mapRange(TEB, PEB + PAGE, true);
@@ -357,7 +357,7 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
   const win = {
     /** Whether a system DLL of that name is made here (ddraw.dll, dsound.dll...): it is "in" system32. */
     made: (name) => images.has(name.toLowerCase().replace(/^.*[\\/]/, '')),
-    base, path, args, modules, loaded, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, createThread, threadEnding,
+    large: h.large, base, path, args, modules, loaded, load, heapAlloc, heapFree, heapSize, peb: PEB, teb: TEB, createThread, threadEnding,
     /** A stub for a function not made here, which stops the program, named, when it is called. */
     missing,
     quiet: new Set(),                                                 // DisableThreadLibraryCalls' modules (src/win32/threadcalls.js)

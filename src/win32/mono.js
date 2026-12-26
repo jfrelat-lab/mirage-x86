@@ -45,6 +45,7 @@ export function monoApis({ st, kernel32, user32, gdi32, setError, bstr }) {
         if (name) putW(x, name, nn, ''); if (serial) x.w32(serial, 0x12345678); if (maxlen) x.w32(maxlen, 255); if (flags) x.w32(flags, 6); if (fs) putW(x, fs, nfs, 'NTFS'); return 1;
       }],
       GetDiskFreeSpaceExW: ['pppp', (x, dir, avail, total, free) => { for (const p of [avail, total, free]) if (p) { x.w32(p, 0x40000000); x.w32(p + 4, 0); } return 1; }],
+      GetDiskFreeSpaceExA: ['pppp', (x, dir, avail, total, free) => { for (const p of [avail, total, free]) if (p) { x.w32(p, 0x40000000); x.w32(p + 4, 0); } return 1; }],
       VerLanguageNameW: ['upu', (x, lang, buf, n) => putW(x, buf, n, 'English (United States)')],
       ReplaceFileW: refuse('pppupp'), CreatePipe: refuse('pppu'), OpenThread: refuse('uiu', 87), SignalObjectAndWait: refuse('ppui', 120, 0xffffffff),
     },

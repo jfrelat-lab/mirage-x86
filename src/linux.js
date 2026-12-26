@@ -455,7 +455,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // The GDT is read through paging like any other linear address: identity-mapped, supervisor only.
     setPte(GDT_LIN >>> 12, GDT_BASE, true, false);
     for (let i = 0; i < 3; i++) setPte((TSS_LIN >>> 12) + i, TSS_BASE + i * PAGE, true, false);
-    mem.u8.fill(0, TSS_BASE, TSS_BASE + IOMAP); mem.u8.fill(0xff, TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1);   // every port closed
+    mem.u8.fill(0, TSS_BASE, TSS_BASE + IOMAP); mem.u8.fill(0xff, TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1); lx.ioKept = null;   // every port closed
     dv.setUint16(TSS_BASE + 0x66, IOMAP, true);
     mem.u8.fill(0, GDT_BASE, GDT_BASE + GDT_ENTRIES * 8);
     lx.mmapNext = MMAP_BASE;
@@ -950,6 +950,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   lx.args = []; lx.idle = 0; lx.ran = 0; lx.ranAt = 0; lx.born = 0;
   const ranNow = () => lx.ran + cpu.cycles - lx.ranAt;
   const newborn = () => { lx.ran = 0; lx.ranAt = cpu.cycles; lx.born = lx.mono(); };
+  // The I/O permission bitmap is 8 KiB and hardly ever changes: lx.ioKept is a copy equal to what the TSS holds,
+  // shared by the threads put aside meanwhile (null once a port is opened or closed). Copied out and in at every
+  // switch, it was most of a switch's cost for Unity, whose loader changes threads fifteen thousand times a second.
   const snap = () => ({
     args: lx.args, ran: ranNow(), born: lx.born,                         // /proc: its arguments, cycles run, start
     pid: lx.pid, ppid: lx.ppid, vm: lx.vm, pages: lx.pages, brkStart: lx.brkStart, brk: lx.brk, mmapNext: lx.mmapNext, lazy: lx.lazy, elfMaps: lx.elfMaps, wake: lx.wake,
@@ -962,7 +965,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     fst: cpu.fst ? cpu.fst.slice() : null, ftop: cpu.ftop, fsw: cpu.fsw, fcw: cpu.fcw, focc: cpu.focc ? cpu.focc.slice() : null,
     xmm: cpu.xmm ? new Uint8Array(cpu.xmm.u8).slice() : null, mxcsr: cpu.xmm ? cpu.xmm.mxcsr : 0x1f80,   // a thread's own, as Windows saves it
     mm: cpu.mm ? cpu.mm.u8.slice() : null,                               // the MMX registers too (src/mmx.js keeps them beside the x87 stack)
-    tls: mem.u8.slice(TLS_A, TLS_Z), io: mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1),
+    tls: mem.u8.slice(TLS_A, TLS_Z), io: (lx.ioKept ||= mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1)),
     hle: lx.hle, hleTable: lx.hleTable,                                  // a Windows process's own DLLs in JavaScript (src/win32)
     wasm: lx.wasm,                                                       // a WebAssembly process's module
     x64: lx.x64Save ? lx.x64Save() : null,                               // an x86-64 process's CPU (src/cpu64/linux64.js)
@@ -980,7 +983,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // Another thread of the same address space: the page tables, the TLB and the translated code are
     // its own already -- remapping a Crinkler intro's 51,000 pages at each switch was 3% of its time.
     if (!shared) installPages(s.pages);
-    mem.u8.set(s.tls, TLS_A); mem.u8.set(s.io, TSS_BASE + IOMAP);
+    mem.u8.set(s.tls, TLS_A); if (s.io !== lx.ioKept) { mem.u8.set(s.io, TSS_BASE + IOMAP); lx.ioKept = s.io; }
     if (!shared) cpu.setCR3(cpu.cr3);
     // No machine.rec.reset(): the CR3 load above starts a new epoch, and a translated block is checked
     // against the frames it was built from before it runs again (ROADMAP D8) — another process's code
@@ -1300,7 +1303,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     // here, or it ran on at the old program's EIP; cpu64 takes the next one (src/cpu64/linux64.js).
     if (lx.x64 && lx.x64.active) cpu.tbudget = 0;
     if (lx.onExec) lx.onExec(argv);                                       // who watches: an OASIS build's progress
-    mem.u8.set(io, TSS_BASE + IOMAP);
+    mem.u8.set(io, TSS_BASE + IOMAP); lx.ioKept = null;
     lx.exe = p;
     machine.rec.reset();
     return undefined;                                                    // it does not return
@@ -3701,6 +3704,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     23: (v) => setid('u', v & 0xffff), 46: (v) => setid('g', v & 0xffff), 213: (v) => setid('u', v >>> 0), 214: (v) => setid('g', v >>> 0),   // setuid, setgid
     101: (from, num, on) => {                                              // ioperm: the ports are the emulated card's
       if (from + num > 0x10000) return -E.EINVAL;
+      lx.ioKept = null;
       for (let port = from; port < from + num; port++) {
         const a = TSS_BASE + IOMAP + (port >>> 3);
         mem.u8[a] = on ? mem.u8[a] & ~(1 << (port & 7)) : mem.u8[a] | (1 << (port & 7));
@@ -3798,7 +3802,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   // src/win32/ioperm.js -- a thread's bitmap is its own, kept as it is put aside).
   lx.ioperm = (from, num, on) => {
     const r = SYS[101](from, num, on);
-    if (r === 0) for (const q of lx.procs) if (q.vm === lx.vm && q.io) q.io = mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1);
+    if (r === 0) for (const q of lx.procs) if (q.vm === lx.vm && q.io) q.io = (lx.ioKept ||= mem.u8.slice(TSS_BASE + IOMAP, TSS_BASE + TSS_LIMIT + 1));
     return r;
   };
 

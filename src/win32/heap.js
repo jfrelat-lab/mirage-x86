@@ -15,6 +15,9 @@
 // of sizes that never repeat; kept on the lists by size, they ran the machine out of memory a minute
 // into the Undertale demo. Smaller blocks stay readable once freed, as in XP's heap: Diablo reads one
 // after freeing it (from 64 KiB, its pages read as zeros and it called address 4).
+// `high`: a program that says it takes addresses above 2 GiB (IMAGE_FILE_LARGE_ADDRESS_AWARE) has 4 GiB of
+// them on 64-bit Windows, and its large blocks go on at 80000000h once the first 256 MiB are full:
+// Unity 5's players say so, and Unitystation's sprites need more.
 // A program whose image is in that range (Unreal Tournament's is at 10900000h) has the segment cut
 // around it: grown into it, the heap -- Direct3D 7's textures, hundreds of mipmap levels -- wrote over
 // the program's data, and its allocator's vtable read as zero.
@@ -24,16 +27,16 @@ export const HEAP_BASE = 0x00140000;
 const HEAP_SIZE = 0x01000000;
 
 /** The heap of a process whose image is at `base` (`sizeImage` long): { heapAlloc, heapFree, heapSize }. */
-export function makeHeap(lx, base, sizeImage, { unit = 8, who = 'mirage-win32' } = {}) {
+export function makeHeap(lx, base, sizeImage, { unit = 8, who = 'mirage-win32', high = false } = {}) {
   const H = unit;
   const imageEnd = base + Math.ceil(sizeImage / PAGE) * PAGE;
   const around = (a, b) => (base < b && imageEnd > a ? [[a, base], [imageEnd, b]].filter(([s, e]) => e - s >= 0x100000) : [[a, b]]);
   const segments = [[HEAP_BASE, Math.min(HEAP_BASE + HEAP_SIZE, base > HEAP_BASE ? base : HEAP_BASE + HEAP_SIZE)], ...around(0x10000000, 0x20000000)];
-  const BIG = 0x7f000, BIG_BASE = 0x20000000, BIG_END = 0x30000000;
-  for (const [a, b] of [...segments, [BIG_BASE, BIG_END]]) lx.lazy.push([a, b]);
+  const BIG = 0x7f000, BIG_BASE = 0x20000000, BIG_END = 0x30000000, HIGH = high ? [[0x80000000, 0xb0000000]] : [];
+  for (const [a, b] of [...segments, [BIG_BASE, BIG_END], ...HIGH]) lx.lazy.push([a, b]);
   let seg = 0, heapNext = HEAP_BASE + H;
   const freeBySize = new Map();
-  const bigFree = [[BIG_BASE, BIG_END]];                             // free spans, by address
+  const bigFree = [[BIG_BASE, BIG_END], ...HIGH.map((s) => [...s])];                             // free spans, by address
   const hw32 = (va, v) => lx.wrBytes(va, Uint8Array.of(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255));
   const hr32 = (va) => { const b = lx.rdBytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
   const bigAlloc = (size) => {
@@ -84,10 +87,11 @@ export function makeHeap(lx, base, sizeImage, { unit = 8, who = 'mirage-win32' }
     hw32(p - 8, size);
     return p;
   };
-  const heapSize = (p) => (p ? hr32(p - 8) : 0);
+  const heapSize = (p) => (p ? hr32((p >>> 0) - 8) : 0);
   const heapFree = (p) => {
     if (!p) return;
-    if (p >= BIG_BASE && p < BIG_END) { bigRelease(p); return; }
+    p >>>= 0;                                                        // above 2 GiB, a pointer may come signed
+    if ((p >= BIG_BASE && p < BIG_END) || HIGH.some(([a, b]) => p >= a && p < b)) { bigRelease(p); return; }
     const size = heapSize(p);
     if (size >= MID) { midPut(p, size); return; }
     if (!freeBySize.has(size)) freeBySize.set(size, []);
