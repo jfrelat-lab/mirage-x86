@@ -69,7 +69,7 @@ export function oasisHost(imgName) {
  * machine goes on from in place of the entry's start -- its processes, files, console and clock as kept.
  * Returns { mc, lx, keep, resumed, stop }.
  */
-export async function startLinux({ canvas, img, host, user, moment = null, term = null, onOutput = () => {}, onStatus = () => {} }) {
+export async function startLinux({ canvas, img, host, user, moment = null, term = null, full = null, onOutput = () => {}, onStatus = () => {} }) {
   const m = img.machine || {};
   // world "win32": the entry is a PE .exe, run by MIRAGE-WIN32 (src/win32) on the same machinery; its
   // RAM is what its image reserves, which a Crinkler intro touches much of.
@@ -112,7 +112,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   lx.host = host;
   // machine.hle: libraries made in JavaScript in /usr/lib — ["sdl12", "gl", "glu", "asound"], the GL ones
   // PRISM's (src/hle/prism-gl.js) — for the Linux OpenGL intros of 2003-2010.
-  let hle = null, droid = null, preload = '', w32in = null, w32wm = null, w32loaded = null;
+  let hle = null, droid = null, phone = null, preload = '', w32in = null, w32wm = null, w32loaded = null;
   if (win32) {
     const [{ prismLibraries }, { win32Apis }] = await Promise.all([import('./hle/prism-gl.js'), import('./win32/api.js')]);
     const { WIN32_GL_EXTENSIONS } = await import('./win32/api.js');
@@ -155,6 +155,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     lx.epoch = Math.floor(Date.now() / 1000);
     hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
     droid = android.loadAndroid(lx, mc, so, { app, host, gl: hle.libs[0].fns, backend: hle.backend, size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });
+    if (canvas.parentElement) phone = (await import('./android/bar.js')).phoneBar(canvas, droid.input, full);
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
     // machine.glExtensions: PRISM's optional GL extensions the program is told of (Neverball requires three);
@@ -278,7 +279,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // A PRISM program's pointer: where it is over the frame, or captured (pointer lock) as motion when it asks (MOUSE_MODE 2).
   const pdShown = () => pd && pd.shown();
   const onDown = (ev) => {
-    if (droid) { droid.input.touch('down', ...screenPoint(ev)); ev.preventDefault(); return; }   // the pointer as a finger
+    if (droid) return;                                               // its fingers: onFinger, below
     if (pdShown()) {
       if (pd.pointer() === 2 && !locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
       if (pd.pointer() !== 2) pd.at(...screenPoint(ev));
@@ -302,7 +303,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons |= btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), true); else lx.mouseInput(0, 0, buttons); ev.preventDefault();
   };
   const onUp = (ev) => {
-    if (droid) { droid.input.touch('up', ...screenPoint(ev)); return; }
+    if (droid) return;
     if (pdShown()) { if (pd.pointer() !== 2) pd.at(...screenPoint(ev)); pd.button(ev.button, false); return; }
     if (xMouse) { if (!locked()) xAt(ev); xButtons(ev, false); return; }
     if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mouseup', button: sdlButton(ev), x: X, y: Y }); return; }
@@ -312,7 +313,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons &= ~btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), false); else lx.mouseInput(0, 0, buttons);
   };
   const onMove = (ev) => {
-    if (droid) { if (ev.buttons & 1) droid.input.touch('move', ...screenPoint(ev)); return; }
+    if (droid) return;
     if (pdShown()) {
       if (pd.pointer() === 2) { if (locked()) pd.move(ev.movementX, ev.movementY); } else if (ev.target === canvas) pd.at(...screenPoint(ev));
       return;
@@ -334,6 +335,15 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (free) { if (ev.target === canvas || buttons) free.at(...screenPoint(ev)); return; }
     if (locked() && (ev.movementX || ev.movementY)) { if (w32in) w32in.mouseMove(ev.movementX, ev.movementY); else lx.mouseInput(ev.movementX, ev.movementY, buttons); }
   };
+  // An Android game's fingers are pointer events: a touch screen gives a mouse's only once the finger has left.
+  const finger = new Set(), onFinger = (ev) => {
+    const kind = { pointerdown: 'down', pointermove: 'move', pointerup: 'up', pointercancel: 'up' }[ev.type];
+    if (kind === 'down') { if (ev.button !== 0 || finger.size) return; finger.add(ev.pointerId); canvas.setPointerCapture(ev.pointerId); canvas.focus(); ev.preventDefault(); } else if (!finger.has(ev.pointerId)) return;
+    if (kind === 'up') finger.delete(ev.pointerId);
+    droid.input.touch(kind, ...screenPoint(ev));
+  };
+  const FINGER = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
+  if (droid) { canvas.style.touchAction = 'none'; for (const t of FINGER) canvas.addEventListener(t, onFinger); }
   canvas.addEventListener('mousedown', onDown); window.addEventListener('mouseup', onUp); window.addEventListener('mousemove', onMove);
   // Windows draws its own cursor on the screen (src/win32/wm.js): the page's is hidden over it.
   if (w32in) { canvas.style.cursor = 'none'; canvas.addEventListener('mouseleave', () => w32in.leave()); }
@@ -440,6 +450,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       else onStatus(paused ? 'paused' : `${shown}${((mc.cpu.cycles - c0) / (now - last) / 1000).toFixed(1)} M instructions/s`);
       last = now; c0 = mc.cpu.cycles; f0 = f; busy = 0;
     }
+    if (phone) phone.show();
     raf = requestAnimationFrame(draw);
   };
   draw();
@@ -462,6 +473,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     wake() { if (!stopped) tick.port2.postMessage(0); },
     stop() {
       stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; if (!term) keyboard.detach(window);
+      if (droid) { canvas.style.touchAction = ''; for (const t of FINGER) canvas.removeEventListener(t, onFinger); } if (phone) phone.remove();
       if (pd) { pd.close(); pd = null; } shape(canvas, 0); window.removeEventListener('keydown', pdDown, true); window.removeEventListener('keyup', pdUp, true); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
       window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
       mc.rec.reset();                                                    // its compiled blocks go now: alive, they slowed the next machine's

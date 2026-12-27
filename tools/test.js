@@ -12364,12 +12364,17 @@ await (async () => {
   mc.onError = (e) => { error = e.message; };
   const app = { name: 'Test', assets: '/a', data: '/d', start: () => ({ java: { say: (...a) => { said.push(a.join('/')); } },
     frame: (native, shown) => native('frame', [7, 2.5, true], (v) => { counts.push(v); return v === 43 ? lx.exit(5) : shown(); }) }) };
-  loadAndroid(lx, mc, new Uint8Array(so), { app, host: { lstat: () => null, list: () => [], read: () => null }, gl: gl().fns, backend });
+  const loaded = loadAndroid(lx, mc, new Uint8Array(so), { app, host: { lstat: () => null, list: () => [], read: () => null }, gl: gl().fns, backend });
   for (let i = 0; i < 400 && !lx.done && !error; i++) mc.runSlice(20000);
   const ortho = backend.first.find(([n]) => n.startsWith('glOrtho'));
   eq('Android: a library loaded and called: constructor, JNI, bionic, OpenGL ES, SSSE3', [error, lx.status, counts, said[0], said.length, ortho && ortho[1].join(), backend.frames].join(' '), ' 5 41,42,43 007|2.50|1/83 3 0,1,2,3,-1,4 2');
   mc.rec.reset();
 
+  // The bar under the screen: where its level is dragged is how the phone leans, and a game with no use for it has no level.
+  { const { leanAt, beside } = await import('../src/android/bar.js'), r = { left: 100, top: 50, width: 218, height: 34 };
+    loaded.input.lean([1, 0]); const by = loaded.state.lean.join(); loaded.input.lean(null);
+    eq('Android: the phone leant from the page', [leanAt(r, 209, 67).join(), leanAt(r, 309, 101).join(), leanAt(r, 0, 67).join(), by, loaded.state.lean, loaded.input.tilt()].join(' | '), '0,0 | 0.9174311926605505,0.7555555555555555 | -1,0 | 1,0 |  | ');
+    eq('Android: its bar under the screen, beside it on a phone held on its side', [[934, 670], [1280, 800], [359, 269], [700, 300], [844, 390]].map((s) => beside(...s)).join(), 'false,false,false,true,true'); }
   const { cformat } = await import('../src/android/format.js');
   const ram = new DataView(new ArrayBuffer(4096)), strs = { 100: 'a word' };
   const x = { r32: (a) => ram.getUint32(a, true), f64: (a) => ram.getFloat64(a, true), str: (a, max) => strs[a].slice(0, max) };

@@ -152,9 +152,9 @@ export function framework(vm, { lx, state, disk, host, pkg, post, log = () => {}
   define(MP, { fields: { voice: null }, methods: { '<init>()V': none, [`static create(${C}Landroid/net/Uri;)${MP}`]: (c, u) => { const p = u.s.replace(/^file:\/\//, ''), b = disk.read(p); return b ? ev(MP, { voice: sound.voice(b, p) }) : null; }, 'start()V': function () { this.voice.start(); }, 'pause()V': function () { this.voice.pause(); }, 'stop()V': function () { this.voice.pause(); this.voice.at = 0; }, 'release()V': function () { this.voice.pause(); this.voice.ended = null; }, 'isPlaying()Z': function () { return this.voice.playing(); }, 'setLooping(Z)V': function (v) { this.voice.looping = !!v; }, 'setVolume(FF)V': function (l, r) { this.voice.left = l; this.voice.right = r; }, 'seekTo(I)V': function (ms) { this.voice.at = Math.round(ms * 44.1); },
     [`setOnCompletionListener(${DONE})V`]: function (l) { this.voice.ended = l && (() => post(() => call(l, 'onCompletion', `(${MP})V`, this))); } } });
 
-  // ---- the phone: held at fifty degrees, the arrows tilt it ----
+  // ---- the phone: held at fifty degrees, the arrows tilt it, or the page's level (bar.js) ----
   const tilt = [0, 0]; let nudge = 0, last = [state.width / 2, state.height / 2];
-  const lean = () => { const h = (k) => (state.held.has(k) ? 1 : 0), want = [h(0xe04d) - h(0xe04b), h(0xe050) - h(0xe048)]; for (let i = 0; i < 2; i++) tilt[i] += Math.max(-0.12, Math.min(0.12, want[i] - tilt[i])); };
+  const lean = () => { const h = (k) => (state.held.has(k) ? 1 : 0), want = state.lean || [h(0xe04d) - h(0xe04b), h(0xe050) - h(0xe048)]; for (let i = 0; i < 2; i++) tilt[i] += Math.max(-0.12, Math.min(0.12, want[i] - tilt[i])); };
   const gravity = () => { const pitch = (50 + 15 * tilt[1]) * (Math.PI / 180), up = GRAVITY * Math.sin(pitch), side = 5 * tilt[0], a = state.width > state.height ? [up, side] : [-side, up]; return [...a, GRAVITY * Math.cos(pitch)]; };
   const touchOf = (action, x, y) => post(function* () {
     if (!G.view && !stack.length) return; const e = ev('Landroid/view/MotionEvent;', { action, x, y }), v = G.view || stack.at(-1).content; if (!v) return;
@@ -162,7 +162,7 @@ export function framework(vm, { lx, state, disk, host, pkg, post, log = () => {}
     if (!(yield* call(v, 'onTouchEvent', '(Landroid/view/MotionEvent;)Z', e)) && stack.length) yield* call(stack.at(-1), 'onTouchEvent', '(Landroid/view/MotionEvent;)Z', e);
   });
   return {
-    data, stack, G, listeners,
+    data, stack, G, listeners, tilt,
     launch(cls) { starting++; post(() => enter(find(cls))); },
     touch(kind, x, y) {
       // A finger never comes down twice at the same place, as a mouse does: a game may look for that change.

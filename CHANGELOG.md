@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-27
 
 - A first Android game plays in OASIS (`android/tuxrider`, on the page's new Android machine): Tux Rider, from its own package with no Android, with its music and sounds.
+- Android games have Android's navigation bar, under the screen or beside it on a phone held sideways: Back, Menu and a level that leans the phone.
 - Daggerfall Unity (Unity 2019), with the 1996 game's files, starts its game and plays its opening film in a local test.
 - Large Windows games start sooner and take less memory: a file is unpacked when the game first reads it.
 - Large games no longer slow to a crawl after a few minutes of loading.

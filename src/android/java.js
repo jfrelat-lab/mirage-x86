@@ -43,7 +43,7 @@ export function javaApp(host) {
       const run = (r, then) => guard(() => vm.drive(r, leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
       return {
         vm, droid, uses: (f) => { native = f; }, run,
-        touch: droid.touch, key: droid.key,
+        touch: droid.touch, key: droid.key, tilt: () => (droid.listeners.size ? droid.tilt : null),
         /** One task, or one frame, or a wait. */
         turn(x, show) {
           const now = lx.mono(), i = tasks.findIndex((t) => t.at <= now);

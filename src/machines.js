@@ -56,7 +56,7 @@ $('rail').innerHTML = MACHINES.map((m) => `<a class="machine" href="?m=${m.id}"$
 $('vmName').textContent = machine.name;
 $('vmSpec').textContent = machine.spec;
 document.title = `MIRAGE — ${machine.name}`;
-installFullscreen($('stage'), $('fullscreen'));
+const { toggle: toggleFull } = installFullscreen($('stage'), $('fullscreen'), { fills: true });
 const setState = (text, cls = 'on') => { const p = $('vmState'); p.textContent = text; p.className = 'pill ' + cls; };
 // The log under the screen (machines.html #log): a line per step, kept to its last 400.
 const logEl = $('log'), logBtn = $('logBtn');
@@ -665,7 +665,7 @@ async function linux(world = 'linux') {
       }
       if (user) log(`user: ${user}`);
       try {
-        s = await startLinux({ canvas, img, host, user, moment,
+        s = await startLinux({ canvas, img, host, user, moment, full: toggleFull,
         onOutput: (t) => { logOutput(t); lastLine = (lastLine + t.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '')).split('\n').filter(Boolean).pop() || lastLine; hint.textContent = lastLine.slice(-120); },
         onStatus: (t) => {
           status.textContent = t;

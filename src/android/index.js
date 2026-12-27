@@ -39,7 +39,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 4
     made.set(name, p); return p;
   };
   const lib = loadSo(lx, so, BASE, resolve);
-  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set() };
+  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null };
   const game = app.start({ state, lx, disk, backend, log,
     /** A function the library exports, called with no argument; `then` answers what follows. */
     call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
@@ -91,5 +91,9 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 4
     input: {
       touch(kind, px, py) { game.touch && game.touch(kind, Math.round(px), Math.round(py)); mc.blocked = false; },
       key(down, scan, e0) { const k = (e0 ? 0xe000 : 0) | scan; if (down === state.held.has(k)) return; if (down) state.held.add(k); else state.held.delete(k); game.key && game.key(down, k); mc.blocked = false; },
+      /** The phone leant by hand, [right, towards you] from -1 to 1, or null: the arrow keys' again. */
+      lean(to) { state.lean = to; },
+      /** How it leans now; null when the game does not listen to the accelerometer. */
+      tilt: () => (game.tilt ? game.tilt() : null),
     } };
 }
