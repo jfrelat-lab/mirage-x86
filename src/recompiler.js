@@ -12,7 +12,7 @@
 // returning. The machine loop then fetches the next block.
 
 import { CF, PF, AF, ZF, SF, DF, OF, IF, TF, CS, SS, DS, ES, FS, GS } from './cpu.js';
-import { SSE, SSE_TABLE, VEX, XMM_SCRATCH, sseInline, xmmLoadPaged, xmmStorePaged } from './sse.js';
+import { SSE, SSE_TABLE, SSSE3_TABLE, VEX, XMM_SCRATCH, sseInline, xmmLoadPaged, xmmStorePaged } from './sse.js';
 import { MMX, MMX_OPS, MM_SCRATCH, MM_ENTER, mmxInline, mmLoadPaged, mmStorePaged } from './mmx.js';
 
 // Cap on basic-block length. Overridable because block boundaries are where IRQs are sampled, so
@@ -3303,6 +3303,7 @@ export class Recompiler {
           const op3 = f8();
           if (op3 === 0x23) { simple(SSE.PMOVSXWD, 8); return; }
           if (op3 === 0x31) { simple(SSE.PMOVZXBD, 4); return; }
+          if (SSSE3_TABLE[op3] !== undefined) { simple(SSSE3_TABLE[op3]); return; }
           if (endBefore()) return;
           throw new Error(unimplemented(`0f 38 ` + op3.toString(16).padStart(2, '0'), mask(linStart - ip0 + ip - 1), mem, rec));
         }
@@ -3310,6 +3311,7 @@ export class Recompiler {
           const op3 = f8();
           if (op3 === 0x21) { withImm(SSE.INSERTPS, 4); return; }
           if (op3 === 0x40) { withImm(SSE.DPPS); return; }
+          if (op3 === 0x0f) { withImm(SSE.PALIGNR); return; }
           if (endBefore()) return;
           throw new Error(unimplemented(`0f 3a ` + op3.toString(16).padStart(2, '0'), mask(linStart - ip0 + ip - 1), mem, rec));
         }

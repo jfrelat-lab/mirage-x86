@@ -38,6 +38,10 @@ export const SSE = {
   // SSE2's saturated and multiplying ones (NumPy's loops), and CVTPD2DQ.
   PACKSSWB: 115, PSUBUSB: 116, PSUBUSW: 117, PADDUSB: 118, PADDUSW: 119, PAVGW: 120, PMULHUW: 121, PMULHW: 122,
   PSUBSB: 123, PSUBSW: 124, PMINSW: 125, PADDSB: 126, PADDSW: 127, PMAXSW: 128, PMADDWD: 129, PSADBW: 130, CVTPD2DQ: 131,
+  // SSE3, and SSSE3 on XMM: what Android's x86 ABI lets a compiler use (its libraries are built for both).
+  MOVDDUP: 132, MOVSLDUP: 133, MOVSHDUP: 134, HADDPS: 135, HSUBPS: 136, HADDPD: 137, HSUBPD: 138, ADDSUBPS: 139, ADDSUBPD: 140,
+  PSHUFB: 141, PHADDW: 142, PHADDD: 143, PHADDSW: 144, PMADDUBSW: 145, PHSUBW: 146, PHSUBD: 147, PHSUBSW: 148, PSIGNB: 149, PSIGNW: 150, PSIGND: 151,
+  PMULHRSW: 152, PABSB: 153, PABSW: 154, PABSD: 155, PALIGNR: 156,
 };
 
 /**
@@ -71,8 +75,15 @@ export const SSE_TABLE = {
   '66e3': [SSE.PAVGW, X], '66e4': [SSE.PMULHUW, X], '66e5': [SSE.PMULHW, X], '66e8': [SSE.PSUBSB, X], '66e9': [SSE.PSUBSW, X],
   '66ea': [SSE.PMINSW, X], '66ec': [SSE.PADDSB, X], '66ed': [SSE.PADDSW, X], '66ee': [SSE.PMAXSW, X], '66f5': [SSE.PMADDWD, X],
   '66f6': [SSE.PSADBW, X], F2e6: [SSE.CVTPD2DQ, X],
+  // SSE3
+  F212: [SSE.MOVDDUP, SD], F312: [SSE.MOVSLDUP, X], F316: [SSE.MOVSHDUP, X], F2f0: [SSE.MOVAPS_LD, X], F27c: [SSE.HADDPS, X], F27d: [SSE.HSUBPS, X],
+  '667c': [SSE.HADDPD, X], '667d': [SSE.HSUBPD, X], F2d0: [SSE.ADDSUBPS, X], '66d0': [SSE.ADDSUBPD, X],
   '66f1': [SSE.PSLLW, X], '66f2': [SSE.PSLLD, X], '66f3': [SSE.PSLLQ, X],
 };
+
+/** SSSE3's operations by the third byte of 66 0F 38 xx; PALIGNR is 66 0F 3A 0F, with an immediate. */
+export const SSSE3_TABLE = { 0: SSE.PSHUFB, 1: SSE.PHADDW, 2: SSE.PHADDD, 3: SSE.PHADDSW, 4: SSE.PMADDUBSW, 5: SSE.PHSUBW, 6: SSE.PHSUBD, 7: SSE.PHSUBSW,
+  8: SSE.PSIGNB, 9: SSE.PSIGNW, 10: SSE.PSIGND, 11: SSE.PMULHRSW, 0x1c: SSE.PABSB, 0x1d: SSE.PABSW, 0x1e: SSE.PABSD };
 
 /**
  * The integer moves and operations a block emits as JavaScript instead of calling cpu.sse / cpu.xmm.op
@@ -135,6 +146,9 @@ export function sseInline(code, d, s, imm) {
     case SSE.MOVSD_LD: case SSE.MOVLO: return two(D, S);
     case SSE.MOVHI: case SSE.MOVLHPS: return two(D + 2, S);
     case SSE.MOVHLPS: case SSE.HI2LO: return two(D, S + 2);
+    case SSE.MOVDDUP: return four(S, S + 1, S, S + 1);
+    case SSE.MOVSLDUP: return four(S, S, S + 2, S + 2);
+    case SSE.MOVSHDUP: return four(S + 1, S + 1, S + 3, S + 3);
     case SSE.ANDNPS: case SSE.PANDN: return pre + L((k) => `${x(D + k)}=~${x(D + k)}&${x(S + k)};`);
     case SSE.PCMPEQD: return pre + L((k) => `${x(D + k)}=${x(D + k)}===${x(S + k)}?-1:0;`);
     // The zero bytes of a^b, four at once: 80h in each, then FFh (strlen and memchr of Visual C++ 2015+ loop on it).
@@ -515,6 +529,51 @@ export function installSSE(cpu) {
         for (let k = 0; k < 16; k++) { const j = code === SSE.PSLLDQ ? k - n : k + n; u8[D * 4 + k] = j >= 0 && j < 16 ? a[j] : 0; }
         return;
       }
+      default: sse3(code, D, S, imm);
+    }
+  };
+
+  // SSE3 and SSSE3: the destination and the source read whole first (one register may be both).
+  const a8 = new Uint8Array(32), aF = new Float32Array(a8.buffer), aD = new Float64Array(a8.buffer), aI = new Int32Array(a8.buffer), aW = new Int16Array(a8.buffer), aB = new Int8Array(a8.buffer);
+  const quiet = (v) => (v & 0x7fffffff) > 0x7f800000, quietD = (l, h) => { const k = h & 0x7fffffff; return k > 0x7ff00000 || (k === 0x7ff00000 && l !== 0); };
+  /** Lane `to` takes lane i of the copies + or - lane j, a NaN as the processor makes it (nanS's rule). */
+  const f1 = (to, i, j, minus) => {
+    const r = minus ? aF[i] - aF[j] : aF[i] + aF[j];
+    if (r === r) f[to] = r; else i32[to] = quiet(aI[i]) ? aI[i] | 0x400000 : quiet(aI[j]) ? aI[j] | 0x400000 : 0xffc00000 | 0;
+  };
+  const d1 = (to, i, j, minus) => {
+    const r = minus ? aD[i] - aD[j] : aD[i] + aD[j];
+    if (r === r) { d64[to] = r; return; }
+    const n = quietD(aI[2 * i], aI[2 * i + 1]) ? i : quietD(aI[2 * j], aI[2 * j + 1]) ? j : -1;
+    i32[2 * to] = n < 0 ? 0 : aI[2 * n]; i32[2 * to + 1] = n < 0 ? 0xfff80000 | 0 : aI[2 * n + 1] | 0x80000;
+  };
+  const sse3 = (code, D, S, imm) => {
+    const Db = D * 4, Dw = D * 2;
+    for (let k = 0; k < 4; k++) { aI[k] = i32[D + k]; aI[k + 4] = i32[S + k]; }          // the destination at 0, the source at 16
+    switch (code) {
+      case SSE.MOVDDUP: i32[D] = i32[D + 2] = aI[4]; i32[D + 1] = i32[D + 3] = aI[5]; return;
+      case SSE.MOVSLDUP: i32[D] = i32[D + 1] = aI[4]; i32[D + 2] = i32[D + 3] = aI[6]; return;
+      case SSE.MOVSHDUP: i32[D] = i32[D + 1] = aI[5]; i32[D + 2] = i32[D + 3] = aI[7]; return;
+      case SSE.HADDPS: case SSE.HSUBPS: for (let k = 0; k < 4; k++) f1(D + k, 2 * k, 2 * k + 1, code === SSE.HSUBPS); return;
+      case SSE.HADDPD: case SSE.HSUBPD: for (let k = 0; k < 2; k++) d1(D / 2 + k, 2 * k, 2 * k + 1, code === SSE.HSUBPD); return;
+      case SSE.ADDSUBPS: for (let k = 0; k < 4; k++) f1(D + k, k, k + 4, !(k & 1)); return;
+      case SSE.ADDSUBPD: d1(D / 2, 0, 2, true); d1(D / 2 + 1, 1, 3, false); return;
+      case SSE.PSHUFB: for (let k = 0; k < 16; k++) { const c = a8[16 + k]; u8[Db + k] = c & 0x80 ? 0 : a8[c & 15]; } return;
+      case SSE.PALIGNR: for (let k = 0; k < 16; k++) { const j = k + imm; u8[Db + k] = j < 16 ? a8[16 + j] : j < 32 ? a8[j - 16] : 0; } return;
+      case SSE.PHADDW: for (let k = 0; k < 8; k++) i16[Dw + k] = aW[2 * k] + aW[2 * k + 1]; return;
+      case SSE.PHSUBW: for (let k = 0; k < 8; k++) i16[Dw + k] = aW[2 * k] - aW[2 * k + 1]; return;
+      case SSE.PHADDSW: for (let k = 0; k < 8; k++) i16[Dw + k] = sat16s(aW[2 * k] + aW[2 * k + 1]); return;
+      case SSE.PHSUBSW: for (let k = 0; k < 8; k++) i16[Dw + k] = sat16s(aW[2 * k] - aW[2 * k + 1]); return;
+      case SSE.PHADDD: for (let k = 0; k < 4; k++) i32[D + k] = aI[2 * k] + aI[2 * k + 1]; return;
+      case SSE.PHSUBD: for (let k = 0; k < 4; k++) i32[D + k] = aI[2 * k] - aI[2 * k + 1]; return;
+      case SSE.PMADDUBSW: for (let k = 0; k < 8; k++) i16[Dw + k] = sat16s(a8[2 * k] * aB[16 + 2 * k] + a8[2 * k + 1] * aB[17 + 2 * k]); return;
+      case SSE.PMULHRSW: for (let k = 0; k < 8; k++) i16[Dw + k] = (((aW[k] * aW[8 + k]) >> 14) + 1) >> 1; return;
+      case SSE.PSIGNB: for (let k = 0; k < 16; k++) { const c = aB[16 + k]; u8[Db + k] = c < 0 ? -aB[k] : c ? aB[k] : 0; } return;
+      case SSE.PSIGNW: for (let k = 0; k < 8; k++) { const c = aW[8 + k]; i16[Dw + k] = c < 0 ? -aW[k] : c ? aW[k] : 0; } return;
+      case SSE.PSIGND: for (let k = 0; k < 4; k++) { const c = aI[4 + k]; i32[D + k] = c < 0 ? -aI[k] : c ? aI[k] : 0; } return;
+      case SSE.PABSB: for (let k = 0; k < 16; k++) u8[Db + k] = Math.abs(aB[16 + k]); return;
+      case SSE.PABSW: for (let k = 0; k < 8; k++) i16[Dw + k] = Math.abs(aW[8 + k]); return;
+      case SSE.PABSD: for (let k = 0; k < 4; k++) i32[D + k] = Math.abs(aI[4 + k]); return;
       default: throw new Error(`mirage: SSE operation ${code} not implemented`);
     }
   };

@@ -78,6 +78,13 @@ export const SSE_CASES = [
   c('dpps 31', F0, F1, [0x66, 0x0f, 0x3a, 0x40, 0xc1, 0x31], ST0),
   c('insertps 0x20', F0, F1, [0x66, 0x0f, 0x3a, 0x21, 0xc1, 0x20], ST0),
   c('insertps with zero mask', F0, F1, [0x66, 0x0f, 0x3a, 0x21, 0xc1, 0x4a], ST0),
+
+  // ---- SSE3, SSSE3: on two registers, then with one register as both ----
+  ...[['movddup', 0xf2, 0x12], ['movsldup', 0xf3, 0x12], ['movshdup', 0xf3, 0x16], ['haddps', 0xf2, 0x7c], ['hsubps', 0xf2, 0x7d], ['addsubps', 0xf2, 0xd0]]
+    .flatMap(([n, p, op]) => [c(n, F0, F1, [p, 0x0f, op, 0xc1], ST0), c(`${n} on itself`, F0, [p, 0x0f, op, 0xc0], ST0), c(`${n} on random bits`, LD0, LD1, [p, 0x0f, op, 0xc1], ST0)]),
+  ...[['haddpd', 0x7c], ['hsubpd', 0x7d], ['addsubpd', 0xd0]].flatMap(([n, op]) => [c(n, LD0, LD1, [0x66, 0x0f, op, 0xc1], ST0), c(`${n} on itself`, LD0, [0x66, 0x0f, op, 0xc0], ST0)]),
+  ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x1c, 0x1d, 0x1e].flatMap((op) => [c(`66 0f 38 ${op.toString(16)}`, LD0, LD1, [0x66, 0x0f, 0x38, op, 0xc1], ST0), c(`66 0f 38 ${op.toString(16)} reversed`, LD1, LD0, [0x66, 0x0f, 0x38, op, 0xc1], ST0), ...(op > 0 && op < 8 && op !== 4 ? [] : [c(`66 0f 38 ${op.toString(16)} on itself`, LD0, [0x66, 0x0f, 0x38, op, 0xc0], ST0)])]),   // not PHADD/PHSUB: Unicorn's QEMU writes the destination while it reads it (fixed in QEMU in 2022); test.js has those
+  ...[0, 5, 16, 23, 32].map((n) => c(`palignr ${n}`, LD0, LD1, [0x66, 0x0f, 0x3a, 0x0f, 0xc1, n], ST0)),
 ];
 
 // x87 compares that write EFLAGS (P6): FCOMI/FUCOMI (DB F0+i / DB E8+i) and their popping forms

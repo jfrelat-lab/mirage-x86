@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-27
 
+- A first Android game runs: Tux Rider's own x86 code, with its sound and no Android, at 60 frames a second in a local test.
 - Daggerfall Unity (Unity 2019), with the 1996 game's files, starts its game and plays its opening film in a local test.
 - Large Windows games start sooner and take less memory: a file is unpacked when the game first reads it.
 - Large games no longer slow to a crawl after a few minutes of loading.

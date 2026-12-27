@@ -112,7 +112,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   lx.host = host;
   // machine.hle: libraries made in JavaScript in /usr/lib — ["sdl12", "gl", "glu", "asound"], the GL ones
   // PRISM's (src/hle/prism-gl.js) — for the Linux OpenGL intros of 2003-2010.
-  let hle = null, preload = '', w32in = null, w32wm = null, w32loaded = null;
+  let hle = null, droid = null, preload = '', w32in = null, w32wm = null, w32loaded = null;
   if (win32) {
     const [{ prismLibraries }, { win32Apis }] = await Promise.all([import('./hle/prism-gl.js'), import('./win32/api.js')]);
     const { WIN32_GL_EXTENSIONS } = await import('./win32/api.js');
@@ -145,6 +145,16 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       w32loaded = win64Mod.loadPE64(lx, mc, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend, engine: 'rec' });
       mc.runSlice = (blocks = 20000) => { mc.blocked = false; w32loaded.run(blocks * 10); };
     } else w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend });
+  } else if (m.android) {
+    // machine.android: an Android game whose code is native, its library run here (src/android), entry.run its lib/x86/*.so.
+    const [{ prismLibraries }, android] = await Promise.all([import('./hle/prism-gl.js'), import('./android/index.js')]);
+    if (!android.APPS[m.android]) throw new Error(`machine.android: no adapter "${m.android}"`);
+    const app = await android.APPS[m.android](), so = host.read((img.entry || {}).run);
+    if (!so) throw new Error(`${(img.entry || {}).run}: not in the image`);
+    hle = await prismLibraries(lx, mc.mem, ['gl']);
+    lx.epoch = Math.floor(Date.now() / 1000);
+    droid = android.loadAndroid(lx, mc, so, { app, host, gl: hle.libs[0].fns, backend: hle.backend, size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput });
+    if (app.sound) droid.state.sound = (await import('./android/sound.js')).gameSounds({ lx, read: host.read, exists: (p) => !!host.lstat(p), file: app.sound });
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
     // machine.glExtensions: PRISM's optional GL extensions the program is told of (Neverball requires three);
@@ -178,7 +188,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   else if (user) { const u = lx.setUser(user); env.push(`USER=${u}`, `LOGNAME=${u}`); }   // the visitor's name, on uid 0
   if (m.fb) { const [w, h] = String(m.fb).split('x').map(Number); lx.setFb(w, h); }   // machine.fb: /dev/fb0's size, "1024x768"
   if (m.hz) lx.hz = m.hz;                                                    // machine.hz: a 1997 kernel's timeouts, in clock ticks
-  if (!win32) {
+  if (!win32 && !droid) {
     const image = lx.readFile(e.run);
     if (!image) throw new Error(`${e.run}: not in the image`);
     await lx.prepareWasm(image);
@@ -220,6 +230,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const toWin32 = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } w32in.key(!(c & 0x80), c & 0x7f, e0); e0 = false; } };
   // A program on MIRAGE's libSDL (machine.hle "sdl12": Tux Racer) gets its keys and its mouse as SDL
   // events, once it has a window -- the scancodes as SDLK keys (src/hle/sdl12.js) -- not on the console.
+  const toDroid = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } droid.input.key(!(c & 0x80), c & 0x7f, e0); e0 = false; } };
   const sdlIn = hle && m.hle && (m.hle.includes('sdl12') || m.hle.includes('sdl2')) && hle.backend.events ? hle.backend : null;
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
   // An X program on MIRAGE's libX11 (machine.hle "x11", src/hle/x11.js) gets them as KeyPress and KeyRelease,
@@ -231,8 +242,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const toX = x64 ? (codes) => { for (const c of codes) if (c !== 0xe0) xIn.push({ down: !(c & 0x80), scan: c & 0x7f, ascii: 0 }); }
     : (codes) => { xPush(codes); mc.blocked = false; };
   const xMouse = xIn && !x64 && hle.backend.xmouse;
-  const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn ? { length: 0, shift() {}, push() {} } : typed,
-    pushScancodes: (a) => { if (w32in) toWin32(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
+  const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn || droid ? { length: 0, shift() {}, push() {} } : typed,
+    pushScancodes: (a) => { if (w32in) toWin32(a); else if (droid) toDroid(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
   // A PRISM program's keys, before the console's (capture): its scan codes and characters, as PRISM's page sends them.
   const pdKey = (down) => (e) => { if (pd && pd.shown() && pd.key(e, down)) { e.preventDefault(); e.stopImmediatePropagation(); } };
   const pdDown = pdKey(true), pdUp = pdKey(false);
@@ -267,6 +278,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // A PRISM program's pointer: where it is over the frame, or captured (pointer lock) as motion when it asks (MOUSE_MODE 2).
   const pdShown = () => pd && pd.shown();
   const onDown = (ev) => {
+    if (droid) { droid.input.touch('down', ...screenPoint(ev)); ev.preventDefault(); return; }   // the pointer as a finger
     if (pdShown()) {
       if (pd.pointer() === 2 && !locked()) { canvas.requestPointerLock && canvas.requestPointerLock(); return; }
       if (pd.pointer() !== 2) pd.at(...screenPoint(ev));
@@ -290,6 +302,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons |= btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), true); else lx.mouseInput(0, 0, buttons); ev.preventDefault();
   };
   const onUp = (ev) => {
+    if (droid) { droid.input.touch('up', ...screenPoint(ev)); return; }
     if (pdShown()) { if (pd.pointer() !== 2) pd.at(...screenPoint(ev)); pd.button(ev.button, false); return; }
     if (xMouse) { if (!locked()) xAt(ev); xButtons(ev, false); return; }
     if (sdlIn) { const [X, Y] = screenPoint(ev); sdlIn.events.push({ type: 'mouseup', button: sdlButton(ev), x: X, y: Y }); return; }
@@ -299,6 +312,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     buttons &= ~btn(ev.button); if (w32in) w32in.mouseButton(wbtn(ev), false); else lx.mouseInput(0, 0, buttons);
   };
   const onMove = (ev) => {
+    if (droid) { if (ev.buttons & 1) droid.input.touch('move', ...screenPoint(ev)); return; }
     if (pdShown()) {
       if (pd.pointer() === 2) { if (locked()) pd.move(ev.movementX, ev.movementY); } else if (ev.target === canvas) pd.at(...screenPoint(ev));
       return;

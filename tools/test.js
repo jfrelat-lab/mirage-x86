@@ -1712,7 +1712,7 @@ await (async () => {
   let seed = 7, n = 0, bad = 0; const codes = new Set();
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 8; };
   for (let it = 0; it < 60000; it++) {
-    const code = rnd() % 132, d = rnd() % 9, s = rnd() % 4 === 0 ? -1 : rnd() % 9, imm = rnd() % 4 === 0 ? rnd() % 80 : rnd() & 255;
+    const code = rnd() % 157, d = rnd() % 9, s = rnd() % 4 === 0 ? -1 : rnd() % 9, imm = rnd() % 4 === 0 ? rnd() % 80 : rnd() & 255;
     const js = sseInline(code, d, s, imm);
     if (js === null) continue;
     for (let k = 0; k < 36; k++) a.xmm.i32[k] = b.xmm.i32[k] = rnd() % 3 ? edge[rnd() % edge.length] : rnd() % 2 ? 0x3f000000 + rnd() : rnd() * 251;
@@ -1720,7 +1720,11 @@ await (async () => {
     new Function('cpu', js)(b); n++; codes.add(code + (s < 0 ? 'i' : ''));
     for (let k = 0; k < 36; k++) if (a.xmm.i32[k] !== b.xmm.i32[k]) { if (bad++ === 0) console.log('  first difference:', code, d, s, imm, js); break; }
   }
-  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 80 true');
+  // PHADDD and PHSUBSW of a register with itself: Unicorn's QEMU has them wrong (tools/x86-sse-cases.mjs), so by hand.
+  a.xmm.i32.set([1, 2, 30, 40], 0); a.xmm.op(SSE.PHADDD, 0, 0, 0); const sums = [...a.xmm.i32.subarray(0, 4)].join();
+  a.xmm.i32.set([0x00010005, 0x7fff8000, 0, 9], 0); a.xmm.op(SSE.PHSUBSW, 0, 0, 0);
+  eq('SSSE3: PHADDD and PHSUBSW of one register', `${sums} ${[...a.xmm.i32.subarray(0, 4)].map((v) => (v >>> 0).toString(16))}`, '3,70,3,70 80000004,90000,80000004,90000');
+  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 83 true');
   const cvt = (mxcsr) => { a.xmm.mxcsr = mxcsr; a.xmm.f.set([-7e23, 2.5, -2.5, 2147483648], 4); a.sse(SSE.CVTPS2DQ, 0, 1, 0); const r = [...a.xmm.i32.subarray(0, 4)].join(); a.xmm.mxcsr = 0x1f80; return r; };
   eq('CVTPS2DQ: 80000000h out of range, and MXCSR\'s rounding (nearest, down, up, toward zero)', [0x1f80, 0x3f80, 0x5f80, 0x7f80].map(cvt).join(' '),
     '-2147483648,2,-2,-2147483648 -2147483648,2,-3,-2147483648 -2147483648,3,-2,-2147483648 -2147483648,2,-2,-2147483648');
@@ -12347,6 +12351,51 @@ await (async () => {
     if (fits ? hit !== 0 || r === true || BigInt(cpu.reg[0]) !== BigInt.asUintN(32, q) || BigInt(cpu.reg[2]) !== BigInt.asUintN(32, n % s) : hit !== 1 || r !== true || cpu.reg[0] !== lo || cpu.reg[2] !== hi) bad = `${signed ? 'idiv' : 'div'} ${hi}:${lo} / ${d}`;
   }
   eq('div32, idiv32: the quotient, the remainder and #DE, as BigInt has them', bad, '');
+})();
+// MIRAGE-ANDROID (src/android): a library made for it (tools/android/testso.asm) loaded, its constructor and JNI_OnLoad
+// run, its native method called at each turn; and the formats, the sounds and Tux Rider's keys and touches.
+await (async () => {
+  const { loadAndroid } = await import('../src/android/index.js'), { gl } = await import('../src/hle/gl.js'), { traceBackend } = await import('../src/hle/trace.js');
+  const so = Buffer.from('f0VMRgEBAQAAAAAAAAAAAAMAAwABAAAAAAAAADQAAAB0AAAAAAAAADQAIAACACgAAQAAAAEAAAAAAAAAAAAAAAAAAABEAwAAhAMAAAcAAAAAEAAAAgAAAEgBAABIAQAASAEAADgAAAA4AAAABgAAAAQAAAAAAAAACwAAAAIAAADAAAAAwAAAAFAAAAAAAAAAAAAAAAQAAAAQAAAAAHNwcmludGYAc3RybGVuAGdsT3J0aG9mAEpOSV9PbkxvYWQAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAABIAAAAJAAAAAAAAAAAAAAASAAAAEAAAAAAAAAAAAAAAEgAAABkAAAAJAgAAAAAAABIAAQCEAQAACAAAAIgBAAAIAAAAjAEAAAgAAACAAQAACAAAAJABAAAHAQAAlAEAAAYCAACYAQAAAQMAAAUAAACcAAAABgAAAMAAAAARAAAAEAEAABIAAAA4AAAAGQAAAIABAAAbAAAABAAAAAAAAAAAAAAA8AEAAJwBAACiAQAAZAIAAAAAAAAAAAAAAAAAAGZyYW1lAChJRFopSQBUZXN0AHNheQAoTGphdmEvbGFuZy9TdHJpbmc7SSlWACUwM2R8JS4yZnwlZACQkJCQkJCQkJCQAQAAAAIAAAAeAAAAKAAAAFPoAAAAAFuB6/YBAADHg0QDAAAoAAAAW8NTVugAAAAAW4HrEAIAAItEJAyLCGgGAAEAjZNIAwAAUlD/URiDxAyLs0gDAACNg6kBAABQVosO/1EYg8QIagGNk4QBAABSUFaLDv+RXAMAAIPEELgGAAEAXlvDU1ZX6AAAAABbgetsAgAA/4NEAwAA/3QkJP90JCT/dCQk/3QkJI2DyQEAAFCNg0wDAABQ/5OQAQAAg8QYaAAAgEBoAACAv2gAAEBAaAAAAEBoAACAP2oA/5OYAQAAg8QYDxCD4AEAAGYPOALAZg84AsBmD37HjYNMAwAAUP+TlAEAAIPEBAHHi7NIAwAAjYOyAQAAUI2DrgEAAFD/dCQcVosO/5HEAQAAg8QQV1CNg0wDAABQVosO/5GcAgAAg8QIWlBS/3QkIFaLDv+RNAIAAIPEFIuDRAMAAF9eW8OQkJA=', 'base64');
+  const mc = new Machine({ memSize: 32 << 20, cpu: '686' }); installBIOS(mc);
+  const lx = installLinux(mc, {}), backend = traceBackend(), said = [], counts = []; let error = '';
+  mc.onError = (e) => { error = e.message; };
+  const app = { name: 'Test', assets: '/a', data: '/d', start: () => ({ java: { say: (...a) => { said.push(a.join('/')); } },
+    frame: (native, shown) => native('frame', [7, 2.5, true], (v) => { counts.push(v); return v === 43 ? lx.exit(5) : shown(); }) }) };
+  loadAndroid(lx, mc, new Uint8Array(so), { app, host: { lstat: () => null, list: () => [], read: () => null }, gl: gl().fns, backend });
+  for (let i = 0; i < 400 && !lx.done && !error; i++) mc.runSlice(20000);
+  const ortho = backend.first.find(([n]) => n.startsWith('glOrtho'));
+  eq('Android: a library loaded and called: constructor, JNI, bionic, OpenGL ES, SSSE3', [error, lx.status, counts, said[0], said.length, ortho && ortho[1].join(), backend.frames].join(' '), ' 5 41,42,43 007|2.50|1/83 3 0,1,2,3,-1,4 2');
+  mc.rec.reset();
+
+  const { cformat } = await import('../src/android/format.js');
+  const ram = new DataView(new ArrayBuffer(4096)), strs = { 100: 'a word' };
+  const x = { r32: (a) => ram.getUint32(a, true), f64: (a) => ram.getFloat64(a, true), str: (a, max) => strs[a].slice(0, max) };
+  const put = (...v) => { let a = 1024; for (const [t, n] of v) { if (t === 'd') { ram.setFloat64(a, n, true); a += 8; } else { ram.setUint32(a, n, true); a += 4; } } return 1024; };
+  eq('Android: printf as C writes it', [cformat(x, '%5d|%-5d|%05d|%+d|%x|%X|%u', put(['i', -42], ['i', 7], ['i', 42], ['i', 3], ['i', 255], ['i', 255], ['i', -1])), cformat(x, '%.3f|%8.2f|%e|%g|%s|%.1s|%c|%%', put(['d', 1.0625], ['d', -3.14159], ['d', 12345.678], ['d', 0.0001], ['i', 100], ['i', 100], ['i', 65]))].join(' # '),
+    '  -42|7    |00042|+3|ff|FF|4294967295 # 1.062|   -3.14|1.234568e+04|0.0001|a word|a|A|%');
+
+  // Sounds: two mixed, a loop goes round, a volume out of 128, a music asked for again goes on.
+  const { gameSounds } = await import('../src/android/sound.js');
+  let now = 0, drain = null; const files = { '/s/a': 1, '/m/b': 2 };
+  const snd = gameSounds({ lx: { mono: () => now, setSoundSource: (d) => { drain = d; } }, read: (p) => files[p] && Uint8Array.of(files[p]), exists: (p) => p in files, file: (n, m) => `/${m ? 'm' : 's'}/${n}`,
+    decode: async (b) => { const c = new Float32Array(b[0] === 1 ? 4 : 12).fill(b[0] === 1 ? 0.5 : 0.25); if (b[0] === 2) c[10] = 0.125; return [c, c]; } });
+  const take = (n) => { now += (n + 0.01) / 44100; const s = drain().samples; return [s[0], s[s.length - 2]].join(); };
+  drain(); snd.volume('a', 64); snd.start('a', false); snd.music('b', true); await new Promise((r) => setTimeout(r, 0));
+  const first = take(10); snd.music('b', true); const second = take(1); snd.start('a', true); const third = take(8); snd.music('none', true); snd.stop('a');
+  eq('Android: the sounds mixed', [first, second, third, take(4)].join(' '), '16383,8191 4095,4095 16383,16383 0,0');
+
+  const { tuxrider } = await import('../src/android/apps/tuxrider.js'), sent = [], state = { width: 1, height: 1, held: new Set() }; let mode = 3, broken = 0;
+  const game = tuxrider.start({ state, lx: { exit: () => 0 }, call: (n, then) => { broken++; return then(); } });
+  const frame = () => game.frame((n, a, then) => { sent.push(a); then(mode); }, () => 0);
+  frame(); sent.length = 0;
+  game.key(true, 0xe04b); game.touch('down', 5, 6); game.touch('up', 5, 6); for (let i = 0; i < 4; i++) frame();
+  const menu = sent.splice(0).map((a) => `${a[0]},${a[1]},${a[3]}`).join(' ');
+  mode = 6; frame(); sent.length = 0; state.held.add(0xe04b); game.key(true, 0xe04b); game.key(true, 0x39); game.key(false, 0x39); mode = 7; for (let i = 0; i < 10; i++) frame(); game.key(false, 0xe04b); frame();
+  eq('Tux Rider: a click apart from the last one, the tilt and its key, the jump', `${menu} | ${[0, 1, 2, 9, 10].map((i) => sent[i].slice(2).map((v) => +Number(v).toFixed(2)).join()).join(' ')}`,
+    '-1000,-1000,-1 -1000,-1000,-1 5,6,-1 5,6,-1 | -0.12,4,1,0 -0.24,101,0,0 -0.36,101,0,1 -1,-1,0,0 -1,4,1,1');
+  mode = 6; for (let i = 0; i < 1000; i++) frame();
+  eq('Tux Rider: its track broken before its arrays end', broken, 2);
 })();
 
 console.log(`\nmirage recompiler: ${pass} passed, ${fail} failed`);
