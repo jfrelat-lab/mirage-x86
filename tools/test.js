@@ -12375,6 +12375,10 @@ await (async () => {
   eq('Android: printf as C writes it', [cformat(x, '%5d|%-5d|%05d|%+d|%x|%X|%u', put(['i', -42], ['i', 7], ['i', 42], ['i', 3], ['i', 255], ['i', 255], ['i', -1])), cformat(x, '%.3f|%8.2f|%e|%g|%s|%.1s|%c|%%', put(['d', 1.0625], ['d', -3.14159], ['d', 12345.678], ['d', 0.0001], ['i', 100], ['i', 100], ['i', 65]))].join(' # '),
     '  -42|7    |00042|+3|ff|FF|4294967295 # 1.062|   -3.14|1.234568e+04|0.0001|a word|a|A|%');
 
+  // The libc against Android's own, call by call: tools/test-bionic.mjs says which differ.
+  const { testBionic } = await import('./test-bionic.mjs'), libc = testBionic();
+  eq('Android: the libc answers as bionic does', `${libc.calls > 5000} ${libc.wrong.slice(0, 3).map((w) => `${w.call}: ${w.got}, not ${w.want}`).join('; ')}`, 'true ');
+
   // Sounds: two mixed, a loop goes round, a volume out of 128, a music asked for again goes on.
   const { gameSounds } = await import('../src/android/sound.js');
   let now = 0, drain = null; const files = { '/s/a': 1, '/m/b': 2 };

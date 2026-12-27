@@ -1,9 +1,12 @@
 // bionic.js — Android's libc and libm (bionic, i386) in JavaScript, for an application's native library: the functions a
 // game calls, on the application's own files (`disk`). Each entry is [signature, fn], as src/hle/index.js reads them; a
 // name a library imports and this table has not stops the program, named, when it is called.
-import { cformat, cscan } from './format.js';
+import { cformat, cscan, cfloat, scale } from './format.js';
+import { ctime } from './time.js';
 
-const E = { ENOENT: 2, EBADF: 9, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38 };
+const E = { ENOENT: 2, EBADF: 9, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
+// strerror's texts by number, as bionic says them.
+const ERRORS = 'Success|Operation not permitted|No such file or directory|No such process|Interrupted system call|I/O error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Try again|Out of memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Cross-device link|No such device|Not a directory|Is a directory|Invalid argument|File table overflow|Too many open files|Not a typewriter|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Math argument out of domain of func|Math result not representable|Resource deadlock would occur|File name too long|No record locks available|Function not implemented|Directory not empty|Too many symbolic links encountered||No message of desired type|Identifier removed|Channel number out of range|Level 2 not synchronized|Level 3 halted|Level 3 reset|Link number out of range|Protocol driver not attached|No CSI structure available|Level 2 halted|Invalid exchange|Invalid request descriptor|Exchange full|No anode|Invalid request code|Invalid slot||Bad font file format|Device not a stream|No data available|Timer expired|Out of streams resources|Machine is not on the network|Package not installed|Object is remote|Link has been severed|Advertise error|Srmount error|Communication error on send|Protocol error|Multihop attempted|RFS specific error|Not a data message|Value too large for defined data type|Name not unique on network|File descriptor in bad state|Remote address changed|Can not access a needed shared library|Accessing a corrupted shared library|.lib section in a.out corrupted|Attempting to link in too many shared libraries|Cannot exec a shared library directly|Illegal byte sequence|Interrupted system call should be restarted|Streams pipe error|Too many users|Socket operation on non-socket|Destination address required|Message too long|Protocol wrong type for socket|Protocol not available|Protocol not supported|Socket type not supported|Operation not supported on transport endpoint|Protocol family not supported|Address family not supported by protocol|Address already in use|Cannot assign requested address|Network is down|Network is unreachable|Network dropped connection because of reset|Software caused connection abort|Connection reset by peer|No buffer space available|Transport endpoint is already connected|Transport endpoint is not connected|Cannot send after transport endpoint shutdown|Too many references: cannot splice|Connection timed out|Connection refused|Host is down|No route to host|Operation already in progress|Operation now in progress|Stale NFS file handle|Structure needs cleaning|Not a XENIX named type file|No XENIX semaphores available|Is a named type file|Remote I/O error|Quota exceeded|No medium found|Wrong medium type|Operation Canceled|Required key not available|Key has expired|Key has been revoked|Key was rejected by service|Owner died|State not recoverable||'.split('|');
 const latin = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const FILE = 84;                                              // bionic's struct __sFILE on i386: &__sF[1] is stdout
 
@@ -15,7 +18,7 @@ export function appDisk(host, from, at) {
   const own = new Map();                                      // path -> { data } or { dir: true } or { gone: true }
   const norm = (p, cwd = '/') => { const out = []; for (const s of (p.startsWith('/') ? p : `${cwd}/${p}`).split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); } return '/' + out.join('/'); };
   const there = (p) => (p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : null);
-  const above = (p) => p === '/' || at.startsWith(p + '/');
+  const above = (p) => p === '/' || p === at || at.startsWith(p + '/');
   return {
     norm, own,
     stat(p) {
@@ -36,13 +39,19 @@ export function appDisk(host, from, at) {
 }
 
 export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} }) {
-  const fds = new Map(); let nextFd = 3;
+  const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
-  const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0, tok: 0, sF: 0 };
+  const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
   let errnoAt = 0;
   const errno = () => (errnoAt ||= guest.malloc(4));
   const fail = (x, e) => { x.w32(errno(), e); return -1; };
-  const path = (x, p) => disk.norm(x.str(p), st.cwd);
+  /** The path at `p`, or null, errno set, where a directory on the way is missing. */
+  const path = (x, p) => {
+    const s = x.str(p); if (!s) { fail(x, E.ENOENT); return null; }
+    const q = disk.norm(s, st.cwd);
+    for (let i = q.indexOf('/', 1); i > 0; i = q.indexOf('/', i + 1)) { const d = disk.stat(q.slice(0, i)); if (!d || !d.dir) { fail(x, d ? E.ENOTDIR : E.ENOENT); return null; } }
+    return q;
+  };
   const malloc = (n) => { const p = guest.malloc(n); st.sizes.set(p, n); return p; };
   const free = (p) => { if (p && st.sizes.delete(p)) guest.free(p); };
   const realloc = (x, p, n) => { if (!p) return malloc(n); if (!n) { free(p); return 0; } const old = st.sizes.get(p) || 0; if (n <= old && n > old / 2) return p; const q = malloc(n); x.write(q, x.bytes(p, Math.min(old, n))); free(p); return q; };
@@ -50,16 +59,21 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
 
   // ---- descriptors: a file's bytes, where it is read, whether it is written back ----
   const open = (x, p, { read = true, write = false, create = false, trunc = false, append = false, excl = false } = {}) => {
+    if (p === null) return -1;
     const s = disk.stat(p);
     if (!s && !create) return fail(x, E.ENOENT);
     if (s && excl) return fail(x, E.EEXIST);
     if (s && s.dir && write) return fail(x, E.EISDIR);
     const data = trunc || !s || s.dir ? new Uint8Array(0) : disk.read(p) || new Uint8Array(0);
     const f = { path: p, data, size: data.length, pos: 0, read, write, append, dirty: trunc || !s, eof: false, own: false };
-    fds.set(nextFd, f); return nextFd++;
+    let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, f); return fd;
   };
   const save = (f) => { if (f.dirty) { disk.write(f.path, f.data.slice(0, f.size)); f.dirty = false; } };
-  const readFd = (f, n) => { const b = f.data.subarray(f.pos, Math.min(f.size, f.pos + n)); f.pos += b.length; if (b.length < n) f.eof = true; return b; };
+  const readFd = (f, n) => {
+    let b = f.data.subarray(f.pos, Math.min(f.size, f.pos + n)); f.pos += b.length; if (b.length < n) f.eof = true;
+    if (f.back !== undefined && b.length) { b = b.slice(); b[0] = f.back; f.back = undefined; }      // ungetc's byte
+    return b;
+  };
   const writeFd = (f, b) => {
     if (f.out) { log(String.fromCharCode(...b)); return b.length; }
     if (f.append) f.pos = f.size;
@@ -71,31 +85,35 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
   for (const fd of [1, 2]) fds.set(fd, { out: true, data: new Uint8Array(0), size: 0, pos: 0 });
   const fdOf = (F) => (st.sF && F >= st.sF && F < st.sF + 3 * FILE ? (F - st.sF) / FILE : files.get(F));
   const fileOf = (F) => fds.get(fdOf(F));
-  const seek = (f, off, whence) => { const p = whence === 0 ? off : whence === 1 ? f.pos + off : f.size + off; if (p < 0) return -1; f.pos = p; f.eof = false; return p; };
+  const seek = (f, off, whence) => { const p = whence === 0 ? off : whence === 1 ? f.pos + off : whence === 2 ? f.size + off : -1; if (p < 0) return -1; f.pos = p; f.eof = false; f.back = undefined; return p; };
   const putStat = (x, p, s) => {                              // struct stat, the kernel's stat64
     x.write(p, new Uint8Array(96));
     x.w32(p + 16, s.dir ? 0o40755 : 0o100644); x.w32(p + 20, 1); x.w32(p + 44, s.size); x.w32(p + 52, 4096); x.w32(p + 56, Math.ceil(s.size / 512));
     for (const o of [64, 72, 80]) x.w32(p + o, Math.floor(lx.now()));
     return 0;
   };
-  const tm = (x, p, d) => {
-    const f = [d.getUTCSeconds(), d.getUTCMinutes(), d.getUTCHours(), d.getUTCDate(), d.getUTCMonth(), d.getUTCFullYear() - 1900, d.getUTCDay(), Math.floor((d - Date.UTC(d.getUTCFullYear(), 0, 1)) / 864e5), 0, 0, 0];
+  const tm = (x, p, d, zone = 'UTC') => {
+    const f = [d.getUTCSeconds(), d.getUTCMinutes(), d.getUTCHours(), d.getUTCDate(), d.getUTCMonth(), d.getUTCFullYear() - 1900, d.getUTCDay(), Math.floor((d - Date.UTC(d.getUTCFullYear(), 0, 1)) / 864e5), 0, 0, guest.string(zone)];
     f.forEach((v, i) => x.w32(p + 4 * i, v)); return p;
   };
+  const { asctime, strftime, seconds } = ctime();
   const varargs = (x, n) => (x.cpu.reg[4] >>> 0) + 4 + 4 * n;  // after `n` named arguments
-  const print = (x, F, s) => { const f = fileOf(F); if (!f) return -1; writeFd(f, latin(s)); return s.length; };
+  const put = (x, f, b) => { return f && (f.write || f.out) ? writeFd(f, b) : fail(x, E.EBADF); };
+  const print = (x, F, s) => put(x, fileOf(F), latin(s));
   const into = (x, buf, n, s) => { if (n) x.write(buf, latin(s.slice(0, n - 1) + '\0')); return s.length; };
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  const strtol = (x, p, end, base, signed) => {
-    const s = x.str(p, 256), m = /^\s*([-+]?)(0[xX](?=[\da-fA-F]))?/.exec(s); let i = m[0].length, v = 0;
+  const strtol = (x, p, end, base, signed, bits = 32) => {
+    if (base < 0 || base === 1 || base > 36) { if (end) x.w32(end, p); fail(x, E.EINVAL); return 0; }
+    const s = x.str(p, 256), m = /^\s*([-+]?)(0[xX](?=[\da-fA-F]))?/.exec(s); let i = m[0].length, v = 0n;
     if (m[2] && base !== 0 && base !== 16) i -= 2;
     if (!base) base = m[2] ? 16 : s[i] === '0' ? 8 : 10;
-    const from = i; for (; i < s.length; i++) { const d = parseInt(s[i], 36); if (!(d < base)) break; v = v * base + d; }
+    const from = i; for (; i < s.length; i++) { const d = parseInt(s[i], 36); if (!(d < base)) break; v = v * BigInt(base) + BigInt(d); }
     if (end) x.w32(end, p + (i > from ? i : 0));
     if (m[1] === '-') v = -v;
-    if (signed && (v > 0x7fffffff || v < -0x80000000)) { x.w32(errno(), E.ERANGE); return v > 0 ? 0x7fffffff : 0x80000000; }
-    if (Math.abs(v) > 0xffffffff) { x.w32(errno(), E.ERANGE); return 0xffffffff; }
-    return v >>> 0;
+    const top = 1n << BigInt(bits - 1);
+    if (signed ? v >= top || v < -top : v >= 2n * top || v <= -2n * top) { x.w32(errno(), E.ERANGE); v = !signed ? 2n * top - 1n : v > 0n ? top - 1n : -top; }
+    const at = (n) => Number(BigInt.asUintN(32, v >> n));
+    return bits === 64 ? { eax: at(0n), edx: at(32n) } : at(0n);
   };
   // qsort: a merge sort whose comparisons are the program's function, one entered after the other.
   const qsort = (x, base, n, size, fn) => {
@@ -116,20 +134,42 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     };
     return step();
   };
+  const strtod = (x, s, end, narrow = (v) => v) => {
+    const n = cfloat(x.str(s, 512)), v = n ? narrow(n.value) : 0; if (end) x.w32(end, s + (n ? n.text.length : 0));
+    if (n && (n.range || (!Number.isFinite(v) && Number.isFinite(n.value)))) x.w32(errno(), E.ERANGE);
+    return { st0: v };
+  };
+  const bsearch = (x, key, base, n, size, fn) => {              // the comparisons one after the other, as qsort's
+    let lo = 0, hi = n;
+    const step = () => { if (lo >= hi) return 0; const mid = (lo + hi) >> 1; return guest.callThen(fn, [key, base + mid * size], 'i32', (v) => { if (!v) return base + mid * size; if (v < 0) hi = mid; else lo = mid + 1; return step(); }); };
+    return step();
+  };
+  const rand48 = () => (st.seed = (st.seed * 0x5deece66dn + 0xbn) & 0xffffffffffffn);
+  const span = (x, s, set, want) => { const t = x.str(s), by = x.str(set); let i = 0; while (i < t.length && by.includes(t[i]) === want) i++; return i; };
+  const rint = (v) => { const r = Math.round(v); return Object.is(v, -0) || (r === 0 && v < 0) ? -0 : r - v === 0.5 && r % 2 ? r - 1 : r; };
+  const round = (v) => (v < 0 || Object.is(v, -0) ? -Math.floor(-v + 0.5) : v === 0.49999999999999994 ? 0 : Math.abs(v) < 2 ** 52 ? Math.floor(v + 0.5) : v);
+  const remainder = (a, b) => { const p = Math.abs(b); let r = Math.abs(a) % (p <= 8.9e307 ? 2 * p : p); if (r + r > p) { r -= p; if (r + r >= p) r -= p; } return a < 0 || Object.is(a, -0) ? -r : r; };
+  const pow = (a, b) => (a === 1 || (a === -1 && Math.abs(b) === Infinity) ? 1 : a ** b);
+  const pick = (f) => (a, b) => (Number.isNaN(a) ? b : Number.isNaN(b) ? a : f(a, b));
+  const m2 = (f) => ['dd', (x, a, b) => ({ st0: f(a, b) })], m2f = (f) => ['ff', (x, a, b) => ({ st0: Math.fround(f(a, b)) })];
   const m1 = (f) => ['d', (x, a) => ({ st0: f(a) })], m1f = (f) => ['f', (x, a) => ({ st0: Math.fround(f(a)) })];
   const is = (re) => ['i', (x, c) => (c >= 0 && c < 256 && re.test(String.fromCharCode(c)) ? 1 : 0)];
   const ok = (sig) => [sig, () => 0];
   const math = {};
-  for (const n of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor']) { math[n] = m1(Math[n]); math[n + 'f'] = m1f(Math[n]); }
+  for (const n of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor', 'trunc', 'log2', 'cbrt', 'expm1', 'log1p']) { math[n] = m1(Math[n]); math[n + 'f'] = m1f(Math[n]); }
+  for (const [n, f] of Object.entries({ fabs: Math.abs, rint, nearbyint: rint, round, exp2: (v) => 2 ** v })) { math[n] = m1(f); math[n + 'f'] = m1f(f); }
+  for (const [n, f] of Object.entries({ atan2: Math.atan2, pow, fmod: (a, b) => a % b, hypot: Math.hypot, fmin: pick(Math.min), fmax: pick(Math.max), remainder, copysign: (a, b) => (b < 0 || Object.is(b, -0) ? -Math.abs(a) : Math.abs(a)) })) { math[n] = m2(f); math[n + 'f'] = m2f(f); }
+  for (const [n, f] of [['lrint', rint], ['lround', round]]) { math[n] = ['d', (x, v) => f(v) | 0]; math[n + 'f'] = ['f', (x, v) => f(v) | 0]; }
+  // A function of a path: `f` gets it with what is there, null for nothing.
+  const at = (f) => (x, p, ...a) => { const q = path(x, p); return q === null ? -1 : f(x, q, disk.stat(q), ...a); }, there = (f) => at((x, q, s, ...a) => (s ? f(x, q, s, ...a) : fail(x, E.ENOENT)));
+  const stat = ['pp', there((x, q, s, b) => putStat(x, b, s))], lower = (s) => s.replace(/[A-Z]+/g, (t) => t.toLowerCase());
+  const rmdir = there((x, q, s) => { if (!s.dir) return fail(x, E.ENOTDIR); if (disk.list(q).length) return fail(x, E.ENOTEMPTY); disk.remove(q); return 0; });
+  const unlink = there((x, q, s) => { if (s.dir) return fail(x, E.EISDIR); disk.remove(q); return 0; });
   const fns = {
     ...math,
-    fabs: m1(Math.abs), fabsf: m1f(Math.abs),
-    atan2: ['dd', (x, a, b) => ({ st0: Math.atan2(a, b) })], atan2f: ['ff', (x, a, b) => ({ st0: Math.fround(Math.atan2(a, b)) })],
-    pow: ['dd', (x, a, b) => ({ st0: a === 1 ? 1 : a ** b })], powf: ['ff', (x, a, b) => ({ st0: Math.fround(a === 1 ? 1 : a ** b) })],
-    fmod: ['dd', (x, a, b) => ({ st0: a % b })], fmodf: ['ff', (x, a, b) => ({ st0: a % b })], hypot: ['dd', (x, a, b) => ({ st0: Math.hypot(a, b) })],
-    ldexp: ['di', (x, a, n) => ({ st0: a * 2 ** n })],
+    ldexp: ['di', (x, a, n) => ({ st0: scale(a, n) })], abs: ['i', (x, v) => Math.abs(v) | 0], labs: ['i', (x, v) => Math.abs(v) | 0],
     frexp: ['dp', (x, v, p) => { let e = 0, a = Math.abs(v); if (a && Number.isFinite(a)) { e = Math.floor(Math.log2(a)) + 1; let m = v / 2 ** e; while (Math.abs(m) >= 1) { m /= 2; e++; } while (Math.abs(m) < 0.5) { m *= 2; e--; } v = m; } x.w32(p, e); return { st0: v }; }],
-    modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return { st0: Number.isFinite(v) ? v - i : 0 }; }],
+    modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? v - i || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
     // ---- memory ----
     malloc: ['u', (x, n) => malloc(n)], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
     memcpy: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }], memmove: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }],
@@ -141,7 +181,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     strncpy: ['ppu', (x, d, s, n) => { const b = new Uint8Array(n); b.set(latin(x.str(s, n))); x.write(d, b); return d; }],
     strcat: ['pp', (x, d, s) => { x.write(d + x.str(d).length, latin(x.str(s) + '\0')); return d; }],
     strcmp: ['pp', (x, a, b) => cmp(x.str(a), x.str(b))], strncmp: ['ppu', (x, a, b, n) => cmp(x.str(a, n), x.str(b, n))],
-    strcasecmp: ['pp', (x, a, b) => cmp(x.str(a).toLowerCase(), x.str(b).toLowerCase())],
+    strcasecmp: ['pp', (x, a, b) => cmp(lower(x.str(a)), lower(x.str(b)))], strncasecmp: ['ppu', (x, a, b, n) => cmp(lower(x.str(a, n)), lower(x.str(b, n)))],
+    strspn: ['pp', (x, s, t) => span(x, s, t, true)], strcspn: ['pp', (x, s, t) => span(x, s, t, false)], strnlen: ['pu', (x, s, n) => x.str(s, n).length],
+    strncat: ['ppu', (x, d, s, n) => { x.write(d + x.str(d).length, latin(x.str(s, n) + '\0')); return d; }],
+    strlcpy: ['ppu', (x, d, s, n) => into(x, d, n, x.str(s))], strlcat: ['ppu', (x, d, s, n) => { const at = x.str(d, n).length; return at + into(x, d + at, n - at, x.str(s)); }],
     strchr: ['pi', (x, s, c) => { const t = x.str(s), i = (t + '\0').indexOf(String.fromCharCode(c & 255)); return i < 0 ? 0 : s + i; }],
     strrchr: ['pi', (x, s, c) => { const i = (x.str(s) + '\0').lastIndexOf(String.fromCharCode(c & 255)); return i < 0 ? 0 : s + i; }],
     strstr: ['pp', (x, s, t) => { const i = x.str(s).indexOf(x.str(t)); return i < 0 ? 0 : s + i; }],
@@ -153,14 +196,15 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
       let j = i; while (j < t.length && !by.includes(t[j])) j++;
       st.tok = j < t.length ? p + j + 1 : 0; x.w8(p + j, 0); return p + i;
     }],
-    strdup: ['p', (x, s) => strdup(x, x.str(s))], strerror: ['i', (x, e) => guest.string(Object.keys(E).find((k) => E[k] === e) || `error ${e}`)],
-    atoi: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atol: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atof: ['p', (x, s) => ({ st0: parseFloat(x.str(s, 256)) || 0 })],
+    strdup: ['p', (x, s) => strdup(x, x.str(s))], strndup: ['pu', (x, s, n) => strdup(x, x.str(s, n))], strerror: ['i', (x, e) => guest.string(ERRORS[e] || `Unknown error ${e}`)],
+    atoi: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atol: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atof: ['p', (x, s) => strtod(x, s, 0)],
     strtol: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true)], strtoul: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false)],
-    strtod: ['pp', (x, s, e) => { const m = /^\s*[-+]?(inf(inity)?|nan|(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)/i.exec(x.str(s, 512)); if (e) x.w32(e, s + (m ? m[0].length : 0)); return { st0: m ? Number(m[0].trim().replace(/^([-+]?)inf.*/i, '$1Infinity')) : 0 }; }],
-    isalpha: is(/[A-Za-z]/), islower: is(/[a-z]/), isupper: is(/[A-Z]/), isspace: is(/[ \t-\r]/), isxdigit: is(/[\da-fA-F]/), isdigit: is(/\d/), isalnum: is(/[A-Za-z\d]/), ispunct: is(/[!-/:-@[-`{-~]/), isprint: is(/[ -~]/),
+    strtoll: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true, 64)], strtoull: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false, 64)], strtof: ['pp', (x, s, e) => strtod(x, s, e, Math.fround)],
+    strtod: ['pp', (x, s, e) => strtod(x, s, e)],
+    isalpha: is(/[A-Za-z]/), islower: is(/[a-z]/), isupper: is(/[A-Z]/), isspace: is(/[ \t-\r]/), isxdigit: is(/[\da-fA-F]/), isdigit: is(/\d/), isalnum: is(/[A-Za-z\d]/), ispunct: is(/[!-/:-@[-`{-~]/), isprint: is(/[ -~]/), isgraph: is(/[!-~]/), iscntrl: is(/[\0-\x1f\x7f]/),
     tolower: ['i', (x, c) => (c >= 65 && c <= 90 ? c + 32 : c)], toupper: ['i', (x, c) => (c >= 97 && c <= 122 ? c - 32 : c)],
-    qsort: ['puup', qsort], srand48: ['i', (x, s) => { st.seed = (BigInt(s >>> 0) << 16n) | 0x330en; return 0; }],
-    lrand48: ['', () => { st.seed = (BigInt(st.seed) * 0x5deece66dn + 0xbn) & 0xffffffffffffn; return Number(st.seed >> 17n); }],
+    qsort: ['puup', qsort], bsearch: ['ppuup', bsearch], srand48: ['i', (x, s) => { st.seed = (BigInt(s >>> 0) << 16n) | 0x330en; return 0; }],
+    lrand48: ['', () => Number(rand48() >> 17n)], mrand48: ['', () => Number(rand48() >> 16n) | 0], drand48: ['', () => ({ st0: Number(rand48()) / 2 ** 48 })],
     // ---- text out and in ----
     printf: ['p', (x, f) => print(x, st.sF + FILE, cformat(x, x.str(f), varargs(x, 1)))], fprintf: ['pp', (x, F, f) => print(x, F, cformat(x, x.str(f), varargs(x, 2)))],
     vprintf: ['pp', (x, f, ap) => print(x, st.sF + FILE, cformat(x, x.str(f), ap))], vfprintf: ['ppp', (x, F, f, ap) => print(x, F, cformat(x, x.str(f), ap))],
@@ -169,12 +213,17 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     asprintf: ['pp', (x, pp, f) => { const s = cformat(x, x.str(f), varargs(x, 2)); x.w32(pp, strdup(x, s)); return s.length; }],
     vasprintf: ['ppp', (x, pp, f, ap) => { const s = cformat(x, x.str(f), ap); x.w32(pp, strdup(x, s)); return s.length; }],
     sscanf: ['pp', (x, s, f) => cscan(x, x.str(s), x.str(f), varargs(x, 2))],
-    puts: ['p', (x, s) => print(x, st.sF + FILE, x.str(s) + '\n')], putchar: ['i', (x, c) => (print(x, st.sF + FILE, String.fromCharCode(c & 255)), c & 255)],
+    puts: ['p', (x, s) => (print(x, st.sF + FILE, x.str(s) + '\n') < 0 ? -1 : 10)], putchar: ['i', (x, c) => (print(x, st.sF + FILE, String.fromCharCode(c & 255)), c & 255)],
     fputc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)], putc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)],
-    fputs: ['pp', (x, s, F) => print(x, F, x.str(s))], perror: ['p', (x, s) => { log(`${x.str(s)}: error ${x.r32(errno())}\n`); return 0; }],
+    fputs: ['pp', (x, s, F) => (print(x, F, x.str(s)) < 0 ? -1 : 0)], perror: ['p', (x, s) => { log(`${x.str(s)}: ${ERRORS[x.r32(errno())] || 'Unknown error'}\n`); return 0; }],
+    fscanf: ['pp', (x, F, f) => {                             // the rest of the file read as a text, then as far as %n says
+      const h = fileOf(F); if (!h) return -1;
+      const s = String.fromCharCode(...h.data.subarray(h.pos, Math.min(h.size, h.pos + 65536))), end = {}, n = cscan(x, s, x.str(f), varargs(x, 2), end);
+      h.pos += end.at; if (h.pos >= h.size) h.eof = true; return n;
+    }],
     // ---- files ----
     fopen: ['pp', (x, p, m) => {
-      const mode = x.str(m), w = mode[0], plus = mode.includes('+');
+      const mode = x.str(m), w = mode[0], plus = mode.includes('+'); if (!/^[rwa]/.test(mode)) { fail(x, E.EINVAL); return 0; }
       const fd = open(x, path(x, p), { read: w === 'r' || plus, write: w !== 'r' || plus, create: w !== 'r', trunc: w === 'w', append: w === 'a' });
       if (fd < 0) return 0;
       const F = guest.malloc(FILE); files.set(F, fd); return F;
@@ -182,27 +231,28 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     fdopen: ['ip', (x, fd) => { if (!fds.has(fd)) { fail(x, E.EBADF); return 0; } const F = guest.malloc(FILE); files.set(F, fd); return F; }],
     fclose: ['p', (x, F) => { const fd = files.get(F); if (fd === undefined) return -1; files.delete(F); guest.free(F); return close(fd); }],
     fread: ['puup', (x, b, s, n, F) => { const f = fileOf(F); if (!f || !s) return 0; const got = readFd(f, s * n); x.write(b, got); return Math.floor(got.length / s); }],
-    fwrite: ['puup', (x, b, s, n, F) => { const f = fileOf(F); if (!f || !s) return 0; writeFd(f, x.bytes(b, s * n)); return n; }],
-    fgets: ['pip', (x, b, n, F) => { const f = fileOf(F); if (!f || f.pos >= f.size) { if (f) f.eof = true; return 0; } let e = f.data.subarray(0, f.size).indexOf(10, f.pos); e = Math.min(e < 0 ? f.size : e + 1, f.pos + n - 1); x.write(b, f.data.subarray(f.pos, e)); x.w8(b + e - f.pos, 0); f.pos = e; return b; }],
+    fwrite: ['puup', (x, b, s, n, F) => (s && n && put(x, fileOf(F), x.bytes(b, s * n)) >= 0 ? n : 0)],
+    fgets: ['pip', (x, b, n, F) => { const f = fileOf(F); if (!f || f.pos >= f.size) { if (f) f.eof = true; return 0; } let e = f.data.subarray(0, f.size).indexOf(10, f.pos); if (e < 0 && f.size - f.pos < n - 1) f.eof = true; e = Math.min(e < 0 ? f.size : e + 1, f.pos + n - 1); x.write(b, f.data.subarray(f.pos, e)); x.w8(b + e - f.pos, 0); f.pos = e; return b; }],
     fgetc: ['p', (x, F) => { const f = fileOf(F), b = f && readFd(f, 1); return b && b.length ? b[0] : -1; }], getc: ['p', (x, F) => { const f = fileOf(F), b = f && readFd(f, 1); return b && b.length ? b[0] : -1; }],
-    fseek: ['pii', (x, F, o, w) => { const f = fileOf(F); return f && seek(f, o, w) >= 0 ? 0 : -1; }], ftell: ['p', (x, F) => { const f = fileOf(F); return f ? f.pos : -1; }], rewind: ['p', (x, F) => { const f = fileOf(F); if (f) seek(f, 0, 0); return 0; }],
-    feof: ['p', (x, F) => (fileOf(F)?.eof ? 1 : 0)], ferror: ok('p'), fflush: ['p', (x, F) => { const f = fileOf(F); if (f && !f.out) save(f); return 0; }], fileno: ['p', (x, F) => fdOf(F) ?? -1],
+    fseek: ['pii', (x, F, o, w) => { const f = fileOf(F); return f && seek(f, o, w) >= 0 ? 0 : fail(x, E.EINVAL); }], ftell: ['p', (x, F) => { const f = fileOf(F); return f ? f.pos : -1; }], rewind: ['p', (x, F) => { const f = fileOf(F); if (f) seek(f, 0, 0); return 0; }],
+    feof: ['p', (x, F) => (fileOf(F)?.eof ? 1 : 0)], ferror: ok('p'), clearerr: ['p', (x, F) => { const f = fileOf(F); if (f) f.eof = false; return 0; }],
+    ungetc: ['ip', (x, c, F) => { const f = fileOf(F); if (!f || c === -1 || !f.pos) return -1; f.pos--; f.back = c & 255; f.eof = false; return c & 255; }], fflush: ['p', (x, F) => { const f = fileOf(F); if (f && !f.out) save(f); return 0; }], fileno: ['p', (x, F) => fdOf(F) ?? -1],
     open: ['pii', (x, p, fl) => open(x, path(x, p), { read: (fl & 3) !== 1, write: (fl & 3) !== 0, create: !!(fl & 0x40), excl: !!(fl & 0x80), trunc: !!(fl & 0x200), append: !!(fl & 0x400) })],
     close: ['i', (x, fd) => (close(fd) ? fail(x, E.EBADF) : 0)],
-    read: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); if (!f) return fail(x, E.EBADF); const got = readFd(f, n); x.write(b, got); return got.length; }],
-    write: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); return f ? writeFd(f, x.bytes(b, n)) : fail(x, E.EBADF); }],
-    lseek: ['iii', (x, fd, o, w) => { const f = fds.get(fd); return f ? seek(f, o, w) : fail(x, E.EBADF); }],
-    stat: ['pp', (x, p, b) => { const s = disk.stat(path(x, p)); return s ? putStat(x, b, s) : fail(x, E.ENOENT); }], lstat: ['pp', (x, p, b) => { const s = disk.stat(path(x, p)); return s ? putStat(x, b, s) : fail(x, E.ENOENT); }],
+    read: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); if (!f || !f.read) return fail(x, E.EBADF); const got = readFd(f, n); x.write(b, got); return got.length; }],
+    write: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); return put(x, f, x.bytes(b, n)); }],
+    lseek: ['iii', (x, fd, o, w) => { const f = fds.get(fd); if (!f) return fail(x, E.EBADF); const p = seek(f, o, w); return p < 0 ? fail(x, E.EINVAL) : p; }],
+    stat, lstat: stat,
     fstat: ['ip', (x, fd, b) => { const f = fds.get(fd); return f ? putStat(x, b, { size: f.size }) : fail(x, E.EBADF); }],
-    access: ['pi', (x, p) => (disk.stat(path(x, p)) ? 0 : fail(x, E.ENOENT))],
-    mkdir: ['pu', (x, p) => { const q = path(x, p); if (disk.stat(q)) return fail(x, E.EEXIST); disk.mkdir(q); return 0; }],
-    unlink: ['p', (x, p) => { const q = path(x, p); if (!disk.stat(q)) return fail(x, E.ENOENT); disk.remove(q); return 0; }], remove: ['p', (x, p) => { const q = path(x, p); if (!disk.stat(q)) return fail(x, E.ENOENT); disk.remove(q); return 0; }],
-    rename: ['pp', (x, a, b) => { const p = path(x, a), d = disk.read(p); if (!d) return fail(x, E.ENOENT); disk.write(path(x, b), d); disk.remove(p); return 0; }],
-    chdir: ['p', (x, p) => { const q = path(x, p), s = disk.stat(q); if (!s || !s.dir) return fail(x, E.ENOENT); st.cwd = q; return 0; }],
-    getcwd: ['pu', (x, b, n) => { const p = b || malloc(n || st.cwd.length + 1); into(x, p, n || st.cwd.length + 1, st.cwd); return p; }],
-    realpath: ['pp', (x, p, b) => { const q = path(x, p); if (!disk.stat(q)) { fail(x, E.ENOENT); return 0; } const to = b || malloc(4096); into(x, to, 4096, q); return to; }],
+    access: ['pi', there(() => 0)],
+    mkdir: ['pu', at((x, q, s) => { if (s) return fail(x, E.EEXIST); disk.mkdir(q); return 0; })], rmdir: ['p', rmdir],
+    unlink: ['p', unlink], remove: ['p', (x, p) => { const q = path(x, p); return q !== null && disk.stat(q)?.dir ? rmdir(x, p) : unlink(x, p); }],
+    rename: ['pp', (x, a, b) => { const p = path(x, a), q = p && path(x, b); if (!p || !q) return -1; const d = disk.read(p); if (!d) return fail(x, E.ENOENT); disk.write(q, d); if (p !== q) disk.remove(p); return 0; }],
+    chdir: ['p', there((x, q, s) => { if (!s.dir) return fail(x, E.ENOTDIR); st.cwd = q; return 0; })],
+    getcwd: ['pu', (x, b, n) => { if (b && n <= st.cwd.length) { fail(x, n ? E.ERANGE : E.EINVAL); return 0; } const p = b || malloc(n || st.cwd.length + 1); into(x, p, n || st.cwd.length + 1, st.cwd); return p; }],
+    realpath: ['pp', (x, p, b) => { const q = path(x, p); if (q === null) return 0; if (!disk.stat(q)) { fail(x, E.ENOENT); return 0; } const to = b || malloc(4096); into(x, to, 4096, q); return to; }],
     readlink: ['ppu', (x) => fail(x, E.EINVAL)],
-    opendir: ['p', (x, p) => { const q = path(x, p), s = disk.stat(q); if (!s || !s.dir) { fail(x, E.ENOENT); return 0; } const D = guest.malloc(288); dirs.set(D, { names: ['.', '..', ...disk.list(q)], path: q, i: 0 }); return D; }],
+    opendir: ['p', (x, p) => { const q = path(x, p); if (q === null) return 0; const s = disk.stat(q); if (!s || !s.dir) { fail(x, s ? E.ENOTDIR : E.ENOENT); return 0; } const D = guest.malloc(288); dirs.set(D, { names: ['.', '..', ...disk.list(q)], path: q, i: 0 }); return D; }],
     // struct dirent: d_ino and d_off 64 bits, d_reclen, d_type at 18, d_name at 19
     readdir: ['p', (x, D) => { const d = dirs.get(D); if (!d || d.i >= d.names.length) return 0; const n = d.names[d.i++], s = disk.stat(disk.norm(n, d.path)); x.write(D, new Uint8Array(20)); x.w32(D, d.i + 1); x.w16(D + 16, 280); x.w8(D + 18, s && !s.dir ? 8 : 4); x.write(D + 19, latin(n.slice(0, 255) + '\0')); return D; }],
     rewinddir: ['p', (x, D) => { const d = dirs.get(D); if (d) d.i = 0; return 0; }], closedir: ['p', (x, D) => { dirs.delete(D); guest.free(D); return 0; }],
@@ -211,8 +261,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     time: ['p', (x, p) => { const t = Math.floor(lx.now()); if (p) x.w32(p, t); return t; }],
     gettimeofday: ['pp', (x, p) => { const t = lx.now(); x.w32(p, Math.floor(t)); x.w32(p + 4, Math.floor((t % 1) * 1e6)); return 0; }],
     clock: ['', () => Math.floor(lx.mono() * 1e6)], tzset: ok(''),
-    localtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000))], gmtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000))],
-    localtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000))], gmtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000))],
+    localtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000))], gmtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000), 'GMT')],
+    asctime: ['p', (x, t) => { x.write(st.asc ||= guest.malloc(32), latin(asctime(x, t) + '\0')); return st.asc; }], mktime: ['p', (x, t) => { const s = seconds(x, t); tm(x, t, new Date(s * 1000)); return s; }],
+    strftime: ['pupp', (x, b, n, f, t) => { const s = strftime(x, x.str(f), t); if (s.length >= n) return 0; x.write(b, latin(s + '\0')); return s.length; }],
+    localtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000))], gmtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000), 'GMT')],
     // ---- the process ----
     zlibVersion: ['', () => guest.string('1.2.11')],
     __errno: ['', () => errno()], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
