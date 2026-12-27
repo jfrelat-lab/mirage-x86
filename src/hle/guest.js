@@ -89,13 +89,13 @@ export function pagedGuest(lx, mem) {
     let i = list.length - 1;
     while (i >= 0 && list[i].base !== sp + 4) i--;
     if (i < 0) throw new Error('hle: a function called by a library returned to no call of it');
-    const c = list[i], v = c.ret === 'i32' ? m.r32(sp) | 0 : c.ret === 'f64' ? cpu.fst[cpu.ftop] : undefined;
+    const c = list[i], v = c.ret === 'i32' ? m.r32(sp) | 0 : c.ret === 'i64' ? (BigInt(cpu.reg[2] | 0) << 32n) | BigInt(m.r32(sp)) : c.ret === 'f64' ? cpu.fst[cpu.ftop] : undefined;
     if (c.ret === 'f64') { cpu.focc[cpu.ftop] = 0; cpu.ftop = (cpu.ftop + 1) & 7; }
     list.length = i;                                          // and those a longjmp left
     if (!i) calls.delete(lx.pid);
     // As at the library call's own trap: what `then` answers is that call's, a wait makes it again.
     cpu.reg[4] = c.sp; cpu.eip = c.eip; cpu.reg[0] = c.id;
-    return answer(lx, c.then(v));
+    const r = c.then(v); return r && typeof r === 'object' ? r : answer(lx, r);   // { st0 }, { eax, edx }: as the library's own call
   };
   const callThen = (fn, args, ret, then) => {
     if (!lx.hleTable) throw new Error('hle: a library calls the program back: i386 programs only');

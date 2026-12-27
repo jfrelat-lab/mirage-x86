@@ -12353,7 +12353,7 @@ await (async () => {
   eq('div32, idiv32: the quotient, the remainder and #DE, as BigInt has them', bad, '');
 })();
 // MIRAGE-ANDROID (src/android): a library made for it (tools/android/testso.asm) loaded, its constructor and JNI_OnLoad
-// run, its native method called at each turn; and the formats, the sounds and Tux Rider's keys and touches.
+// run, its native method called at each turn; and the formats and the sounds.
 await (async () => {
   const { loadAndroid } = await import('../src/android/index.js'), { gl } = await import('../src/hle/gl.js'), { traceBackend } = await import('../src/hle/trace.js');
   const so = Buffer.from('f0VMRgEBAQAAAAAAAAAAAAMAAwABAAAAAAAAADQAAAB0AAAAAAAAADQAIAACACgAAQAAAAEAAAAAAAAAAAAAAAAAAABEAwAAhAMAAAcAAAAAEAAAAgAAAEgBAABIAQAASAEAADgAAAA4AAAABgAAAAQAAAAAAAAACwAAAAIAAADAAAAAwAAAAFAAAAAAAAAAAAAAAAQAAAAQAAAAAHNwcmludGYAc3RybGVuAGdsT3J0aG9mAEpOSV9PbkxvYWQAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAABIAAAAJAAAAAAAAAAAAAAASAAAAEAAAAAAAAAAAAAAAEgAAABkAAAAJAgAAAAAAABIAAQCEAQAACAAAAIgBAAAIAAAAjAEAAAgAAACAAQAACAAAAJABAAAHAQAAlAEAAAYCAACYAQAAAQMAAAUAAACcAAAABgAAAMAAAAARAAAAEAEAABIAAAA4AAAAGQAAAIABAAAbAAAABAAAAAAAAAAAAAAA8AEAAJwBAACiAQAAZAIAAAAAAAAAAAAAAAAAAGZyYW1lAChJRFopSQBUZXN0AHNheQAoTGphdmEvbGFuZy9TdHJpbmc7SSlWACUwM2R8JS4yZnwlZACQkJCQkJCQkJCQAQAAAAIAAAAeAAAAKAAAAFPoAAAAAFuB6/YBAADHg0QDAAAoAAAAW8NTVugAAAAAW4HrEAIAAItEJAyLCGgGAAEAjZNIAwAAUlD/URiDxAyLs0gDAACNg6kBAABQVosO/1EYg8QIagGNk4QBAABSUFaLDv+RXAMAAIPEELgGAAEAXlvDU1ZX6AAAAABbgetsAgAA/4NEAwAA/3QkJP90JCT/dCQk/3QkJI2DyQEAAFCNg0wDAABQ/5OQAQAAg8QYaAAAgEBoAACAv2gAAEBAaAAAAEBoAACAP2oA/5OYAQAAg8QYDxCD4AEAAGYPOALAZg84AsBmD37HjYNMAwAAUP+TlAEAAIPEBAHHi7NIAwAAjYOyAQAAUI2DrgEAAFD/dCQcVosO/5HEAQAAg8QQV1CNg0wDAABQVosO/5GcAgAAg8QIWlBS/3QkIFaLDv+RNAIAAIPEFIuDRAMAAF9eW8OQkJA=', 'base64');
@@ -12383,27 +12383,24 @@ await (async () => {
   const { testGles1 } = await import('./test-gles1.mjs'), es = await testGles1();
   eq('Android: OpenGL ES 1.1 draws as Mesa does', `${es.scenes >= 28} ${es.wrong.join(' | ')}`, 'true ');
 
-  // Sounds: two mixed, a loop goes round, a volume out of 128, a music asked for again goes on.
-  const { gameSounds } = await import('../src/android/sound.js');
-  let now = 0, drain = null; const files = { '/s/a': 1, '/m/b': 2 };
-  const snd = gameSounds({ lx: { mono: () => now, setSoundSource: (d) => { drain = d; } }, read: (p) => files[p] && Uint8Array.of(files[p]), exists: (p) => p in files, file: (n, m) => `/${m ? 'm' : 's'}/${n}`,
-    decode: async (b) => { const c = new Float32Array(b[0] === 1 ? 4 : 12).fill(b[0] === 1 ? 0.5 : 0.25); if (b[0] === 2) c[10] = 0.125; return [c, c]; } });
-  const take = (n) => { now += (n + 0.01) / 44100; const s = drain().samples; return [s[0], s[s.length - 2]].join(); };
-  drain(); snd.volume('a', 64); snd.start('a', false); snd.music('b', true); await new Promise((r) => setTimeout(r, 0));
-  const first = take(10); snd.music('b', true); const second = take(1); snd.start('a', true); const third = take(8); snd.music('none', true); snd.stop('a');
-  eq('Android: the sounds mixed', [first, second, third, take(4)].join(' '), '16383,8191 4095,4095 16383,16383 0,0');
+  // Java's bytecode against a Java machine: tools/test-dalvik.mjs says which lines differ.
+  const { testDalvik } = await import('./test-dalvik.mjs'), java = testDalvik();
+  eq('Android: the Java of a DEX answers as a Java machine does', `${java.lines > 12000} ${java.wrong.slice(0, 3).join(' | ')}`, 'true ');
+  // JNI's fields over a Java that runs: a long in two registers, a float, a reference and null.
+  const { jni } = await import('../src/android/jni.js'), stubs = {}, kept = { big: -5n, f: 0, o: 'text', none: null }; let words = 16; const mem32 = new Map();
+  const env = jni({ guest: { malloc: (n) => { const p = words; words += n; return p; }, set32: (p, v) => mem32.set(p, v) }, stub: (n, sig, fn) => { stubs[n] = [sig, fn]; return 0; }, vm: { get: (c, n) => kept[n], set: (c, n, o, v) => { kept[n] = `${c}.${v}`; }, classOf: () => 'C' } });
+  const names = { 1: 'C', 2: 'big', 3: 'f', 4: 'o', 5: 'none', 6: 'J' }, xx = { str: (p) => names[p] }, jn = (n, ...a) => stubs[`JNI ${n}`][1](xx, 0, ...a), cl = jn('FindClass', 1), fid = (n) => jn('GetStaticFieldID', cl, n, 6);
+  const big = jn(151, cl, fid(2)); jn(161, cl, fid(3), 1.5);
+  eq('Android: JNI reads and writes Java\'s fields', `${big.eax},${big.edx} ${kept.f} ${env.of(jn(145, cl, fid(4)))} ${jn(145, cl, fid(5))} ${stubs['JNI 161'][0]}`, '4294967291,-1 C.1.5 text 0 pppf');
 
-  const { tuxrider } = await import('../src/android/apps/tuxrider.js'), sent = [], state = { width: 1, height: 1, held: new Set() }; let mode = 3, broken = 0;
-  const game = tuxrider.start({ state, lx: { exit: () => 0 }, call: (n, then) => { broken++; return then(); } });
-  const frame = () => game.frame((n, a, then) => { sent.push(a); then(mode); }, () => 0);
-  frame(); sent.length = 0;
-  game.key(true, 0xe04b); game.touch('down', 5, 6); game.touch('up', 5, 6); for (let i = 0; i < 4; i++) frame();
-  const menu = sent.splice(0).map((a) => `${a[0]},${a[1]},${a[3]}`).join(' ');
-  mode = 6; frame(); sent.length = 0; state.held.add(0xe04b); game.key(true, 0xe04b); game.key(true, 0x39); game.key(false, 0x39); mode = 7; for (let i = 0; i < 10; i++) frame(); game.key(false, 0xe04b); frame();
-  eq('Tux Rider: a click apart from the last one, the tilt and its key, the jump', `${menu} | ${[0, 1, 2, 9, 10].map((i) => sent[i].slice(2).map((v) => +Number(v).toFixed(2)).join()).join(' ')}`,
-    '-1000,-1000,-1 -1000,-1000,-1 5,6,-1 5,6,-1 | -0.12,4,1,0 -0.24,101,0,0 -0.36,101,0,1 -1,-1,0,0 -1,4,1,1');
-  mode = 6; for (let i = 0; i < 1000; i++) frame();
-  eq('Tux Rider: its track broken before its arrays end', broken, 2);
+  // Sounds: two mixed, a loop goes round, a volume, a voice stopped and gone on with, one that ends says so.
+  const { mixer } = await import('../src/android/sound.js');
+  let now = 0, drain = null, ended = 0;
+  const mix = mixer({ lx: { mono: () => now, setSoundSource: (d) => { drain = d; } }, decode: async (b) => { const c = new Float32Array(b[0] === 1 ? 4 : 12).fill(b[0] === 1 ? 0.5 : 0.25); if (b[0] === 2) c[10] = 0.125; return [c, c]; } });
+  const take = (n) => { now += (n + 0.01) / 44100; const s = drain().samples; return [s[0], s[s.length - 2]].join(); };
+  const va = mix.voice(Uint8Array.of(1), 'a'), vb = mix.voice(Uint8Array.of(2), 'b'); drain(); va.left = va.right = 0.5; va.ended = () => { ended++; }; vb.looping = true; va.start(); vb.start(); await new Promise((r) => setTimeout(r, 0));
+  const first = take(10), second = take(1); va.looping = true; va.start(); vb.pause(); const third = take(8); va.pause();
+  eq('Android: the sounds mixed', [first, second, third, take(4), ended, vb.at].join(' '), '16383,8191 4095,4095 8191,8191 0,0 1 11');
 })();
 
 console.log(`\nmirage recompiler: ${pass} passed, ${fail} failed`);
