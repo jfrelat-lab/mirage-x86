@@ -265,7 +265,7 @@ export function dalvik({ log = () => {} } = {}) {
   function invoke(i, k, u, k_, gen) {
     const o = i.op >= 0x74 ? i.op - 6 : i.op, m = i.method, p = id(m.name, m.sig), args = []; let r = 0; const self = o === 0x71 ? null : u(i.regs[r++]);
     for (const t of m.args) { args.push(narrow(t, u(i.regs[r]))); r += t === 'J' || t === 'D' ? 2 : 1; }
-    const c = named(m.cls); if (c.auto) c.auto(p, m); const list = args.join(', '), rest = [self, ...args].join(', '), key = o === 0x71 || o === 0x70 ? owner(c, m, o === 0x71) : p, y = waiting.has(key) ? 'yield* ' : '';
+    const c = named(m.cls); if (c.auto) { const t = c.auto(p, m); if (o !== 0x71 && waiting.has(p)) patient(t, p); } const list = args.join(', '), rest = [self, ...args].join(', '), key = o === 0x71 || o === 0x70 ? owner(c, m, o === 0x71) : p, y = waiting.has(key) ? 'yield* ' : '';
     if (o === 0x71) { const s = `${k_(c.statics)}.${p}`; known(c.statics, p, m); return c.state < 2 ? `(${gen && slowly(c.desc) ? `${k_(c)}.state < 2 && (yield* J.started(${k_(c)}))` : `J.init(${k_(c)})`}, ${y}${s}(${list}))` : `${y}${s}(${list})`; }
     if (o === 0x70) { known(c.proto, p, m); return `${y}${k_(c.proto)}.${p}.call(${rest})`; }
     if (o === 0x6f) { known(k.super.proto, p, m); return `${y}${k_(k.super.proto)}.${p}.call(${rest})`; }
@@ -279,6 +279,9 @@ export function dalvik({ log = () => {} } = {}) {
   /** The class a direct or static method is declared in, as `waiting` names it. */
   const owner = (c, m, stat) => { for (let k = c; k; k = k.super) { const key = `${k.desc} ${m.name}${m.sig}`; if (waiting.has(key) || (k.dex && k.dex.methods.some((x) => x.name === m.name && x.sig === m.sig && x.static === stat))) return key; } return ''; };
 
+  /** A method made here under a name that waits elsewhere answers as those do. */
+  const patient = (table, p) => { const f = table[p]; if (Object.getPrototypeOf(f) !== GENERATOR) table[p] = function* (...a) { const r = f.apply(this, a); return asks(r) ? yield* r : r; }; };
+
   /** An application's DEX: its classes known, and which methods may leave JavaScript worked out. */
   function load(...files) {
     const all = files.flatMap((bytes) => readDex(bytes)); for (const c of all) dexes.set(c.desc, c);
@@ -289,8 +292,7 @@ export function dalvik({ log = () => {} } = {}) {
     }
     const direct = ([x, stat]) => { for (let d = x.cls; d;) { const key = `${d} ${x.name}${x.sig}`; if (waiting.has(key)) return true; const c = dexes.get(d); if (!c || c.methods.some((y) => y.name === x.name && y.sig === x.sig && y.static === stat)) return false; d = c.super; } return false; };
     for (let more = true; more;) { more = false; for (const [key, list] of calls) if (!waiting.has(key) && list.some((c) => (typeof c === 'string' ? waiting.has(c) : c.init ? slowly(c.init) : direct(c)))) { waiting.add(key); more = true; } }
-    // A method made here under a name that waits elsewhere answers as those do.
-    for (const c of classes.values()) if (c.made) for (const p of Object.getOwnPropertyNames(c.proto)) if (waiting.has(p)) { const f = c.proto[p]; if (Object.getPrototypeOf(f) !== GENERATOR) c.proto[p] = function* (...a) { const r = f.apply(this, a); return asks(r) ? yield* r : r; }; }
+    for (const c of classes.values()) if (c.made) for (const p of Object.getOwnPropertyNames(c.proto)) if (waiting.has(p)) patient(c.proto, p);
     return all;
   }
 

@@ -21,7 +21,7 @@ const CARE = {
 /** The application in `host` (an APK's files), as loadAndroid's `app`. */
 export function javaApp(host) {
   const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'), more = []; for (let n = 2, b; host.lstat(`/classes${n}.dex`) && (b = host.read(`/classes${n}.dex`)); n++) more.push(b); if (!bytes || !dex) throw new Error('world "android": an APK\'s AndroidManifest.xml and classes.dex are needed');
-  const { package: pkg, launcher, activities } = readManifest(bytes), data = `/data/data/${pkg}`, dpi = 240, held = (activities[launcher] || {}).screenOrientation;
+  const { package: pkg, launcher, activities, version } = readManifest(bytes), data = `/data/data/${pkg}`, dpi = 240, held = (activities[launcher] || {}).screenOrientation;
   return {
     /** Which way the phone is held: as the first activity asks, else upright. */
     portrait: ![0, 6, 8, 11].includes(held),
@@ -39,7 +39,7 @@ export function javaApp(host) {
       const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); };
       const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
       const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk: 23 });
-      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, post, unpost, res, activities, log, exit, thread: () => on, guest, es });
+      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, post, unpost, res, activities, log, exit, thread: () => on, guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
       droid.launch(`L${launcher.replace(/\./g, '/')};`);
       /** Nothing of Java's leaves here but the end of the application, by its exit or by what nothing caught. */
@@ -66,6 +66,7 @@ export function javaApp(host) {
         turn(x, show) {
           const now = lx.mono(); let i = -1; tasks.forEach((t, k) => { if (t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; });   // the earliest due, first posted first
           if (i >= 0) { const [t] = tasks.splice(i, 1); on = t.on; return t.go ? guard(() => t.go()) : guard(() => vm.drive(t.fn(), leave, () => 0)); }
+          on = null;                                               // what is drawn is the first thread's
           const wants = droid.wants(), stale = droid.ui.dirty; if (stale && now >= next) { if (!wants) next = Math.max(next + 1 / 60, now - 1 / 60); return run(droid.ui.draw(), () => { state.frames++; return 0; }); }
           const later = Math.min(wants || stale || droid.listeners.size ? next : Infinity, ...tasks.map((t) => t.at));
           if (now < later) return x.waitUntil(Math.min(later, now + 0.1));

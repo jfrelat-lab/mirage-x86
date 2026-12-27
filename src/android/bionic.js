@@ -31,7 +31,7 @@ export function appDisk(host, from, at) {
     mkdir(p) { own.set(p, { dir: true }); },
     remove(p) { own.set(p, { gone: true }); },
     list(p) {
-      const h = there(p), names = new Set(h && this.stat(p) ? host.list(h) : []), pre = p === '/' ? '/' : p + '/';
+      const h = there(p), names = new Set(h && host.lstat(h) ? host.list(h) : []), pre = p === '/' ? '/' : p + '/';
       for (const [k, o] of own) if (k.startsWith(pre) && !k.slice(pre.length).includes('/')) { if (o.gone) names.delete(k.slice(pre.length)); else names.add(k.slice(pre.length)); }
       return [...names];
     },

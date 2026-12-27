@@ -4,9 +4,12 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.nio.*;
 import java.util.*;
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.security.*;
 import java.text.MessageFormat;
+import java.text.SimpleDateFormat;
 import java.util.concurrent.*;
 import java.util.regex.*;
 import java.util.zip.*;
@@ -97,9 +100,34 @@ public class Library {
         ExecutorService pool = Executors.newFixedThreadPool(2); Future<Integer> f = pool.submit(new Callable<Integer>() { public Integer call() { return Slow.next() + 1; } }), bad = pool.submit(new Callable<Integer>() { public Integer call() { throw new IllegalStateException("no"); } }); say("future", f.get() + " " + f.isDone()); try { bad.get(); } catch (ExecutionException e) { say("future lost", e.getCause()); } pool.shutdown();
         say("places", new Locale("fr", "CA", "x").getVariant() + " " + new Locale("de", "DE").getISO3Language() + new Locale("de", "DE").getISO3Country() + new Locale("fr").equals(new Locale("fr", ""))); say("encoded", java.net.URLEncoder.encode("a b&c=\u00e9*(~)!'", "UTF-8")); File q = new File("/a/b/c.txt"); say("parents", q.getParent() + " " + q.getParentFile().getParentFile().getParentFile() + " " + new File("x").getParent());
     }
+    static byte[] all(InputStream s) throws IOException { ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[700]; for (int n; (n = s.read(b)) > 0;) o.write(b, 0, n); return o.toByteArray(); }
+    static void decimals() {
+        String[] all = { "0", "0.00", "1", "-1.50", "123456789012345678901234567890.123", "1e3", "-2.5E-9", "0.000001", "0.0000001", "7", "100", "-0.375", "3E+2", ".5", "9.995" }; BigDecimal[] d = new BigDecimal[all.length]; int i = 0; for (String s : all) { BigDecimal b = d[i++] = new BigDecimal(s); say("decimal " + s, b + " " + b.toPlainString() + " " + b.scale() + " " + b.precision() + " " + b.signum() + " " + b.hashCode() + " " + b.stripTrailingZeros() + " " + b.intValue() + " " + b.longValue() + " " + b.doubleValue() + " " + b.floatValue() + " " + b.toBigInteger() + " " + b.movePointLeft(2) + " " + b.movePointRight(3) + " " + b.negate() + b.pow(2)); for (RoundingMode m : RoundingMode.values()) try { say("rounded " + m, b.setScale(1, m) + " " + b.setScale(-1, m)); } catch (ArithmeticException e) { say("rounded " + m, e); } }
+        for (BigDecimal a : d) for (BigDecimal b : d) { say("pair", a.add(b) + " " + a.subtract(b) + " " + a.multiply(b) + " " + a.compareTo(b) + a.equals(b) + " " + a.max(b)); try { say("shared", a.divide(b, 5, RoundingMode.HALF_EVEN) + " " + a.remainder(b)); say("divided", a.divide(b)); } catch (ArithmeticException e) { say("not divided", "" + e.getMessage()); } }
+        for (double v : new double[] { 0.1, 1e21, -3.75, 5e-324, 1e10 }) say("from " + v, BigDecimal.valueOf(v) + " " + new BigDecimal(v)); for (String s : new String[] { "", "x", "1e", "1.2.3", "--1", " 1" }) try { say("read", new BigDecimal(s)); } catch (NumberFormatException e) { say("not read", s); }
+    }
+    static void blocks() { for (String p : new String[] { "\\p{InHiragana}", "[\\p{InKatakana}x]+", "\\P{InHangul_Syllables}", "(?<=\\p{InCJK_Unified_Ideographs})|(?=\\p{InCJK_Unified_Ideographs})", "\\p{Punct}", "[^\\p{Alpha}]", "\\p{Upper}\\p{Lower}*", "\\p{InCJK Symbols and Punctuation}" }) say("blocks " + p, "aZ x!\u3042\u30a2\uac00\u4e00\u3001-9".replaceAll(p, "_")); }
+    static void packed() throws Exception {
+        byte[] big = new byte[70000]; for (int i = 0; i < big.length; i++) big[i] = (byte) (i % 251 * (i >> 9)); CRC32 c = new CRC32();
+        ByteArrayOutputStream o = new ByteArrayOutputStream(); GZIPOutputStream g = new GZIPOutputStream(o); g.write(big); g.write(7); g.close(); byte[] r = all(new GZIPInputStream(new ByteArrayInputStream(o.toByteArray()))); c.update(r); say("gzip back", r.length + " " + c.getValue() + " " + (o.size() < 60000));
+        o = new ByteArrayOutputStream(); DeflaterOutputStream d = new DeflaterOutputStream(o, new Deflater(9)); d.write(big, 5, 3000); d.finish(); d.close(); r = all(new InflaterInputStream(new ByteArrayInputStream(o.toByteArray()))); c.reset(); c.update(r); say("deflate back", r.length + " " + c.getValue());
+        Deflater x = new Deflater(); x.setInput(big, 0, 500); x.finish(); byte[] z = new byte[2000]; int n = 0; while (!x.finished()) n += x.deflate(z, n, 50); Inflater y = new Inflater(); y.setInput(z, 0, n); byte[] w = new byte[600]; int m = y.inflate(w); say("by hand", m + " " + y.finished() + Arrays.equals(Arrays.copyOf(w, 500), Arrays.copyOf(big, 500)));
+        o = new ByteArrayOutputStream(); CheckedOutputStream k = new CheckedOutputStream(o, new CRC32()); k.write(65); k.write(new byte[] { 66, 67, 68 }, 1, 2); k.close(); say("checked", o + " " + k.getChecksum().getValue());
+    }
+
+    static void dates() throws Exception {
+        TimeZone u = TimeZone.getTimeZone("UTC"); long[] at = { 0, 1234567890123L, -86400001L, 951782399999L, 1767225599000L, 1798416000000L, 4102444800000L };
+        for (String p : new String[] { "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "EEE, d MMM yy h:mm a", "EEEE MMMM dd ''yy K k D F u", "HHmmss Z X XXX", "'quoted ''it'' y' w W" }) { SimpleDateFormat f = new SimpleDateFormat(p, Locale.US); f.setTimeZone(u); for (long t : at) say("date " + p, f.format(new Date(t))); }
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US); f.setTimeZone(TimeZone.getTimeZone("GMT+5:30")); say("zone", f.format(new Date(0)) + " " + f.parse("2001-02-03 04:05").getTime() + " " + TimeZone.getTimeZone("GMT-8").getID() + TimeZone.getTimeZone("GMT-8").getRawOffset()); try { f.parse("today"); } catch (java.text.ParseException e) { say("no date", "today"); }
+        SimpleDateFormat q = new SimpleDateFormat("yyyyMMddHHmmss", Locale.US); q.setTimeZone(u); say("tight", q.parse("20200229235959").getTime()); q = new SimpleDateFormat("dd MMM yyyy hh:mm a Z", Locale.US); say("words", q.parse("7 Mar 1999 12:30 PM +0200").getTime());
+        Calendar c = new GregorianCalendar(u, Locale.US); for (long t : at) { c.setTimeInMillis(t); StringBuilder s = new StringBuilder(); for (int k = 0; k < 15; k++) s.append(c.get(k)).append(' '); say("calendar " + t, s.append(c.getActualMaximum(Calendar.DAY_OF_MONTH)).append(' ').append(c.getActualMaximum(Calendar.DAY_OF_YEAR))); }
+        for (long t = 1104537600000L; t < 1577836800000L; t += 86400000L * 37 + 5) { c.setTimeInMillis(t); c.setFirstDayOfWeek(1); int a = c.get(Calendar.WEEK_OF_YEAR), b = c.get(Calendar.WEEK_OF_MONTH); say("weeks", a + " " + b + " " + c.get(Calendar.DAY_OF_WEEK_IN_MONTH)); }
+        c.setTimeInMillis(1706659200000L); c.add(Calendar.MONTH, 1); say("a month on", c.getTimeInMillis()); c.add(Calendar.YEAR, 1); c.add(Calendar.DATE, -400); c.add(Calendar.HOUR, 30); say("on and back", c.getTimeInMillis()); c.set(2024, Calendar.JANUARY, 32); say("over", c.get(Calendar.MONTH) + " " + c.get(Calendar.DATE)); c.set(Calendar.HOUR_OF_DAY, 25); c.set(Calendar.MINUTE, -1); say("set", c.getTimeInMillis()); c.set(Calendar.DAY_OF_YEAR, 60); say("day of the year", c.getTimeInMillis()); c.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY); say("day of the week", c.getTimeInMillis()); c.set(Calendar.AM_PM, Calendar.AM); say("morning", c.getTimeInMillis());
+        Date d = new Date(5), e = new Date(6); say("order", d.after(e) + " " + d.before(e) + d.compareTo(e) + d.equals(new Date(5)) + new Date(1L << 40).hashCode()); Calendar o = (Calendar) c.clone(); o.add(Calendar.SECOND, 1); say("clone", c.before(o) + " " + o.after(c) + c.compareTo(o));
+    }
     static byte[] hexed(String s) { byte[] b = new byte[s.length() / 2]; for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16); return b; }
 
     static volatile int shared;
-    public static String run() { out.setLength(0); String[] names = { "collections", "strings", "formats", "patterns", "random", "streams", "reflection", "buffers", "larger" }; for (int i = 0; i < names.length; i++) try { switch (i) { case 0: collections(); break; case 1: strings(); break; case 2: formats(); break; case 3: patterns(); break; case 4: random(); break; case 5: streams(); break; case 6: reflection(); break; case 7: buffers(); break; default: larger(); } } catch (Exception e) { say(names[i], e.toString()); } return out.toString(); }
+    public static String run() { out.setLength(0); String[] names = { "collections", "strings", "formats", "patterns", "random", "streams", "reflection", "buffers", "larger", "packed", "dates", "blocks", "decimals" }; for (int i = 0; i < names.length; i++) try { switch (i) { case 0: collections(); break; case 1: strings(); break; case 2: formats(); break; case 3: patterns(); break; case 4: random(); break; case 5: streams(); break; case 6: reflection(); break; case 7: buffers(); break; case 8: larger(); break; case 9: packed(); break; case 10: dates(); break; case 11: blocks(); break; default: decimals(); } } catch (Exception e) { say(names[i], e.toString()); } return out.toString(); }
     public static void main(String[] a) { System.out.print(Cases.run() + run()); }
 }

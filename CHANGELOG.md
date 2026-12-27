@@ -6,7 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2026-12-28
 
 - Android games written in Java with OpenGL ES 2 begin to run: a pinball plays whole, its nine tables included, in local tests.
-- Android games made with libGDX begin to run: AppleFlinger plays a round against the computer in local tests.
+- Android games made with libGDX run: AppleFlinger, Shattered Pixel Dungeon and Klooni 1010! play in local tests.
 
 ## 2026-12-27
 

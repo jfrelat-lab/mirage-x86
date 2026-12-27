@@ -21,7 +21,7 @@ public class Demo extends Activity implements View.OnClickListener {
         Dial(Context c) { super(c); ink.setTextSize(20); ink.setColor(Color.rgb(255, 128, 0)); }
         protected void onMeasure(int w, int h) { setMeasuredDimension(MeasureSpec.getSize(w), 100); }
         protected void onDraw(Canvas c) {
-            box.set(0, 0, getWidth(), getHeight()); c.drawRect(box, ink); c.save(); c.translate(50, 50); c.rotate(90 * turned); c.drawText("needle", 30, 0, ink); c.restore(); c.drawText(told + " " + getWidth() + "x" + getHeight(), 10, 90, ink);
+            if (Thread.currentThread().getName().equals("field")) told = "drawn by the field's thread"; box.set(0, 0, getWidth(), getHeight()); c.drawRect(box, ink); c.save(); c.translate(50, 50); c.rotate(90 * turned); c.drawText("needle", 30, 0, ink); c.restore(); c.drawText(told + " " + getWidth() + "x" + getHeight(), 10, 90, ink);
         }
         public boolean onTouchEvent(MotionEvent e) { if (e.getAction() == MotionEvent.ACTION_DOWN) { told = "down " + (int) e.getX() + "," + (int) e.getY(); turned++; invalidate(); } return true; }
     }
@@ -88,6 +88,8 @@ public class Demo extends Activity implements View.OnClickListener {
             FloatBuffer f = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder()).asFloatBuffer(); f.put(new float[] { 0, 1, -1, -1, 1, -1 }).position(0); int[] id = new int[1]; GLES20.glGenBuffers(1, id, 0); GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, id[0]); GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 24, f, GLES20.GL_STATIC_DRAW);
         }
         public void onSurfaceChanged(javax.microedition.khronos.opengles.GL10 g, int w, int h) { GLES20.glViewport(0, 0, w, h); }
-        public void onDrawFrame(javax.microedition.khronos.opengles.GL10 g) { GLES20.glUseProgram(program); int at = GLES20.glGetAttribLocation(program, "at"); GLES20.glEnableVertexAttribArray(at); GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, 0); GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "ink"), 1, new float[] { 9, 1, .5f, 0, 1 }, 1); GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3); }
+        /** A name GL10 has too, and that waits: GL10's answer is taken as one that may. */
+        static class Late { String glGetString(int n) { try { Thread.sleep(1); } catch (InterruptedException e) { } return "late"; } }
+        public void onDrawFrame(javax.microedition.khronos.opengles.GL10 g) { if (new Late().glGetString(1).length() + g.glGetString(0x1F01).length() < 5) return; GLES20.glUseProgram(program); int at = GLES20.glGetAttribLocation(program, "at"); GLES20.glEnableVertexAttribArray(at); GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, 0); GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "ink"), 1, new float[] { 9, 1, .5f, 0, 1 }, 1); GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3); }
     }
 }

@@ -30,11 +30,11 @@ export function readAxml(bytes, typed = false) {
 }
 
 /**
- * { package, launcher, activities }: the application's name, the class of the activity a phone starts, by its whole name, and
+ * { package, launcher, activities, version }: the application's name, the class of the activity a phone starts, by its whole name, and
  * what the manifest says of each activity: { label, theme, screenOrientation... }.
  */
 export function readManifest(bytes) {
-  const all = readAxml(bytes), pkg = all.find((e) => e.name === 'manifest').attrs.package; const activities = {}; let activity = null, main = false, launcher = null, app = {};
+  const all = readAxml(bytes), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}; let activity = null, main = false, launcher = null, app = {};
   const whole = (n) => (n[0] === '.' ? pkg + n : n.includes('.') ? n : `${pkg}.${n}`);
   for (const e of all) {
     if (e.name === 'activity' || e.name === 'activity-alias') activity = whole(e.attrs.targetActivity || e.attrs.name);
@@ -44,5 +44,5 @@ export function readManifest(bytes) {
     if (e.name === 'action' && e.attrs.name === 'android.intent.action.MAIN') main = true;
     if (e.name === 'category' && e.attrs.name === 'android.intent.category.LAUNCHER' && main) launcher ??= activity;
   }
-  return { package: pkg, launcher, activities };
+  return { package: pkg, launcher, activities, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
 }

@@ -35,7 +35,7 @@ export function glJava(vm, { es, guest, state }) {
       const r = f[1](...words); for (const [p, u8] of lent) { if (u8) u8.set(guest.copyIn(p, u8.length)); guest.free(p); } return back(r);
     };
   };
-  const auto = (table) => (p, m) => { if (p in table()) return; table()[p] = bound(m) || (() => { throw new Error(`mirage-android: OpenGL ES has no ${m.name}${m.sig} here`); }); };
+  const auto = (table) => (p, m) => { const t = table(); if (!(p in t)) t[p] = bound(m) || (() => { throw new Error(`mirage-android: OpenGL ES has no ${m.name}${m.sig} here`); }); return t; };
   define(GL, { implements: GL_INTERFACES.map((n) => `L${n.replace(/\./g, '/')};`) }); for (const n of ['GL10', 'GL10Ext', 'GL11', 'GL11Ext', 'GL11ExtensionPack']) find(`${KH}${n};`).auto = auto(() => find(GL).proto);
   for (const n of ['GLES10', 'GLES10Ext', 'GLES11', 'GLES11Ext', 'GLES20']) { const c = define(`Landroid/opengl/${n};`); c.auto = auto(() => c.statics); }
 

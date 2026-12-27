@@ -59,7 +59,7 @@ package android.widget; public class GridView extends AdapterView<ListAdapter> {
 === android/widget/ListView
 package android.widget; public class ListView extends AdapterView<ListAdapter> { public ListView(android.content.Context c) { super(c); } public void setAdapter(ListAdapter a) { } }
 === javax/microedition/khronos/opengles/GL10
-package javax.microedition.khronos.opengles; public interface GL10 { }
+package javax.microedition.khronos.opengles; public interface GL10 { String glGetString(int n); }
 === javax/microedition/khronos/egl/EGLConfig
 package javax.microedition.khronos.egl; public abstract class EGLConfig { }
 === android/opengl/GLSurfaceView
