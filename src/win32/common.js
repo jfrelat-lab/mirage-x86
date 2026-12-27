@@ -123,7 +123,8 @@ export function windowStatePart(shared) {
   // The desktop's size, "800x600" (the page's choice, an image's machine.desktop): 1024x768 otherwise.
   { const [dw, dh] = String(desk || '').split('x').map(Number); if (dw >= 320 && dh >= 200) st.desk = { w: dw, h: dh }; }
   st.files = [];                                                      // handle - 4000h -> { f, pos }
-  st.env = new Map(Object.entries(env).map(([k, v]) => [k.toUpperCase(), String(v)]));   // the environment beyond PATH (GetEnvironmentVariable)
+  st.env = new Map(Object.entries({ USERNAME: 'mirage', COMPUTERNAME: 'MIRAGE', ...env }).map(([k, v]) => [k.toUpperCase(), String(v)]));   // the environment beyond PATH; the names GetUserName and GetComputerName give
+  st.envBlock = () => ['PATH=C:\\WINDOWS\\system32', ...[...st.env].map(([k, v]) => `${k}=${v}`), '', ''].join('\0');
   st.events = new Map(); st.dcBitmaps = new Map(); st.dcStates = new Map();
   // Kernel objects -- events, mutexes, waitable timers -- by handle, numbered from 200000h in fours as
   // Windows' handles are (they took 3000h + n, and a game's two thousandth event met a mutex's constant
@@ -262,9 +263,12 @@ export function windowStatePart(shared) {
   };
   const relPath = (p) => partsOf(p.toLowerCase()).join('/');
   const baseName = (p) => p.replace(/^.*[\\/]/, '').toLowerCase();
+  // A file given as { size, load }: its bytes there when the program first reads them. Daggerfall's folder is 700 MB,
+  // most of it never opened in a run.
+  const whenRead = ({ size, load }) => ({ size, get bytes() { return this.bytes = load(); }, set bytes(v) { Object.defineProperty(this, 'bytes', { value: v, writable: true, enumerable: true, configurable: true }); } });
   // The disk (C:): the files given; a child process's (CreateProcess) its parent's, the same map -- what the one
   // writes the other reads (Unreal Tournament's Detected.ini).
-  st.disk = disk || new Map(Object.entries(files).map(([n, b]) => [relPath(n), { bytes: b, size: b.length }]));
+  st.disk = disk || new Map(Object.entries(files).map(([n, b]) => [relPath(n), b.load ? whenRead(b) : { bytes: b, size: b.length }]));
   // The names as they were written, by the lower-case path, a directory's too: Windows finds a file by any case and
   // lists it with its own. Daggerfall Unity takes its text tables' names from their files' ("MainMenu").
   const names = (st.disk.names ||= new Map());

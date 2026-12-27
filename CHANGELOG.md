@@ -5,7 +5,9 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-27
 
-- Daggerfall Unity (Unity 2019) opens on its 3D village and its setup screen in a local test.
+- Daggerfall Unity (Unity 2019), with the 1996 game's files, starts its game and plays its opening film in a local test.
+- Large Windows games start sooner and take less memory: a file is unpacked when the game first reads it.
+- Large games no longer slow to a crawl after a few minutes of loading.
 - Windows programs see their files and folders with the capitals they were given.
 - Direct3D 11 games that draw many small things run faster.
 

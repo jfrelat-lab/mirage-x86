@@ -327,14 +327,15 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
       threadExitStub = heapAlloc(8);
       for (const [i, b] of [0x50, 0xb8, exitT & 255, (exitT >>> 8) & 255, (exitT >>> 16) & 255, exitT >>> 24, 0xff, 0xd0].entries()) lx.wrBytes(threadExitStub + i, Uint8Array.of(b));
     }
-    let sp = top - 16;
-    w32(sp, threadExitStub); w32(sp + 4, param >>> 0); w32(sp + 8, 0);
+    // EBP starts on a frame of two zeros above, as the process' does: where a walk of the frames ends.
+    const sp = top - 16;
+    w32(sp, threadExitStub); w32(sp + 4, param >>> 0); w32(sp + 8, 0); w32(sp + 12, 0);
     tlsBlocks(teb);
     // DLL_THREAD_ATTACH (src/win32/threadcalls.js): a stub makes the calls, then jumps to the start routine.
     const calls = threadCalls(win, base, tls.find((r) => r.base === base));
     let eip = start;
     if (calls.length) { const b = stub32(calls, THREAD_ATTACH, { start }); eip = heapAlloc(b.length); wr(eip, b); }
-    const tid = lx.spawnThread({ eip, esp: sp, fsIndex: FS_SEL >> 3, fsBase: teb });
+    const tid = lx.spawnThread({ eip, esp: sp, ebp: sp + 8, fsIndex: FS_SEL >> 3, fsBase: teb });
     w32(teb + 0x24, tid);
     made.add(tid);
     return tid;
@@ -445,6 +446,9 @@ export function loadPE(lx, mem, cpu, exe, { path = 'C:\\intro.exe', args = '', a
     start = heapAlloc(code.length); wr(start, Uint8Array.from(code));
   }
   lx.enterUser(start, sp, { fs: FS_SEL });
+  // EBP: a frame of two zeros at the stack's top (12FFF0h on XP), where a walk of the frames ends -- Unity's crash
+  // handler reads the frame before it looks at the address.
+  w32(STACK_TOP - 0x10, 0); w32(STACK_TOP - 0xc, 0); cpu.reg[5] = STACK_TOP - 0x10;
   cpu.reg[3] = PEB;                                                   // EBX: XP starts a process with the PEB there
   cpu.reg[0] = base + h.entry;                                        // EAX: the entry point
   cpu.fcw = 0x027f;                                                   // a Win32 process starts at 53 bits, not FNINIT's 0x037F

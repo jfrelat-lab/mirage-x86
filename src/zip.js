@@ -59,7 +59,9 @@ export async function unzip(zip, { dirs = false, want = null, lazy = false } = {
     const data = zip.subarray(start, start + csize);
     if (lazy && (method === 0 || method === 8)) {
       const load = () => {
-        const bytes = method === 0 ? data.slice() : inflateAt(data, 0, size).bytes;
+        const r = method === 0 ? { bytes: data.slice() } : inflateAt(data, 0, size, size);
+        if (!r) throw new Error(`${name}: damaged (not a deflate stream of ${size} bytes)`);
+        const { bytes } = r;
         if (bytes.length !== size) throw new Error(`${name}: ${bytes.length} bytes unpacked, the directory says ${size}`);
         return bytes;
       };

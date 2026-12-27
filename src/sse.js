@@ -137,6 +137,8 @@ export function sseInline(code, d, s, imm) {
     case SSE.MOVHLPS: case SSE.HI2LO: return two(D, S + 2);
     case SSE.ANDNPS: case SSE.PANDN: return pre + L((k) => `${x(D + k)}=~${x(D + k)}&${x(S + k)};`);
     case SSE.PCMPEQD: return pre + L((k) => `${x(D + k)}=${x(D + k)}===${x(S + k)}?-1:0;`);
+    // The zero bytes of a^b, four at once: 80h in each, then FFh (strlen and memchr of Visual C++ 2015+ loop on it).
+    case SSE.PCMPEQB: return pre + L((k) => `{let v=${x(D + k)}^${x(S + k)};v=~(((v&2139062143)+2139062143)|v|2139062143)>>>7;${x(D + k)}=(v<<8)-v;}`);
     case SSE.PCMPGTD: return pre + L((k) => `${x(D + k)}=${x(D + k)}>${x(S + k)}?-1:0;`);
     case SSE.SHUFPS: return four(D + (imm & 3), D + ((imm >> 2) & 3), S + ((imm >> 4) & 3), S + ((imm >> 6) & 3));
     case SSE.SHUFPD: { const a = D + 2 * (imm & 1), b = S + (imm & 2); return four(a, a + 1, b, b + 1); }

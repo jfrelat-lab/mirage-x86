@@ -13,7 +13,10 @@ export function kernel32Part(shared) {
   // A region released (VirtualFree, MEM_RELEASE) is handed out again, first fit: StarCraft allocates and
   // frees 64 KiB twelve thousand times by its first mission, and regions never reused climbed past
   // 50000000h, where its DLLs are -- storm.dll's code read as zeros under the fresh pages.
-  let vaNext = 0x30000000;
+  // Their end is a bound: a program that holds more (Daggerfall Unity loading its world: 508 MiB) goes on above
+  // 2 GiB, past the heap's part of it, if it takes such addresses, and is refused memory if not. Climbing on into
+  // the DLLs, a texture was written over UnityPlayer's code.
+  let vaNext = 0x30000000, vaEnd = 0x4f000000;
   const flushView = (x, p, v) => { if (v.write && v.f.bytes) { const n = Math.min(v.size, v.f.size - v.lo); if (n > 0) v.f.bytes.set(x.bytes(p, n), v.lo); } };
   const globals = new Set();                                          // GlobalAlloc's and LocalAlloc's blocks
   const globalAlloc = (x, flags, n) => { const p = x.win.heapAlloc(n); if (flags & 0x40) x.write(p, new Uint8Array(n)); globals.add(p); return p; };
@@ -114,7 +117,12 @@ export function kernel32Part(shared) {
       let p;
       if (i >= 0) { p = vaFree[i][0]; if (vaFree[i][1] === n) vaFree.splice(i, 1); else vaFree[i] = [p + n, vaFree[i][1] - n]; }
       else {
-        for (let hit; (hit = [...vaRegions].find(([b, m]) => b < vaNext + n && b + m > vaNext));) vaNext = hit[0] + hit[1];   // a region at an address of its own
+        const past = () => { for (let hit; (hit = [...vaRegions].find(([b, m]) => b < vaNext + n && b + m > vaNext));) vaNext = hit[0] + hit[1]; return vaNext + n > vaEnd; };   // a region at an address of its own
+        if (past() && x.win.large && vaEnd < 0x80000000) {
+          if (vaNext < vaEnd) vaFree.push([vaNext, vaEnd - vaNext]);   // for the smaller ones
+          vaNext = 0xb0000000; vaEnd = 0xfff00000;
+        }
+        if (past()) { setError(x, 8); return 0; }                     // ERROR_NOT_ENOUGH_MEMORY
         p = vaNext; vaNext += n;
       }
       vaRegions.set(p, n); x.lx.lazy.push([p, p + n]); return p;
@@ -154,7 +162,7 @@ export function kernel32Part(shared) {
        */
       if (!m && !r && !x.lx.pages.has(page >>> 12)) {
         const kept = x.lx.reservedAt(page);
-        let next = kept ? kept[1] : 0x7fff0000;
+        let next = kept ? kept[1] : page < 0x7fff0000 ? 0x7fff0000 : 0xffff0000;
         const near = (b) => { if (b > page && b < next) next = b; };
         for (const k of x.lx.pages.keys()) near(k * 4096);
         for (const [b] of x.lx.lazy) near(b);
@@ -499,9 +507,9 @@ export function kernel32Part(shared) {
       const m = h && h !== x.win.base ? x.win.moduleAt(h) : null, s = m ? (m.file ? m.path || `C:\\${m.name}` : `C:\\WINDOWS\\system32\\${m.name}`) : x.win.path;
       const k = Math.min(s.length, n - 1); if (n) x.write(buf, new TextEncoder().encode(s.slice(0, k) + '\0')); return k;
     }],
-    // The environment: one variable, as a block of NUL-terminated strings ending in an empty one.
-    GetEnvironmentStrings: ['', (x) => (st.envA ||= (() => { const b = new TextEncoder().encode('PATH=C:\\WINDOWS\\system32\0\0'), p = x.win.heapAlloc(b.length); x.write(p, b); return p; })())],
-    GetEnvironmentStringsW: ['', (x) => (st.envW ||= (() => { const w = wide('PATH=C:\\WINDOWS\\system32\0\0'), p = x.win.heapAlloc(w.length); x.write(p, w); return p; })())],
+    // The environment: a block of NUL-terminated strings ending in an empty one.
+    GetEnvironmentStrings: ['', (x) => (st.envA ||= (() => { const b = new TextEncoder().encode(st.envBlock()), p = x.win.heapAlloc(b.length); x.write(p, b); return p; })())],
+    GetEnvironmentStringsW: ['', (x) => (st.envW ||= (() => { const w = wide(st.envBlock()), p = x.win.heapAlloc(w.length); x.write(p, w); return p; })())],
     FreeEnvironmentStringsA: ['p', () => 1], FreeEnvironmentStringsW: ['p', () => 1], SetEnvironmentVariableA: ['pp', () => 1],
     GlobalMemoryStatus: ['p', (x, p) => {                            // MEMORYSTATUS: 64 MiB of RAM, half free, a 2 GiB address space
       const v = [32, 0, 64 << 20, 32 << 20, 192 << 20, 160 << 20, 0x7ffe0000, 0x7f000000];

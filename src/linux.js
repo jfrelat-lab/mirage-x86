@@ -1060,12 +1060,12 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
    * switch saves and restores) based at `fsBase` -- Win32's TEB, a thread's own behind one selector.
    * It waits in the queue; the caller goes on. Returns its id.
    */
-  lx.spawnThread = ({ eip, esp, fsIndex, fsBase }) => {
+  lx.spawnThread = ({ eip, esp, ebp = 0, fsIndex, fsBase }) => {
     const me = snapshot(), tid = lx.nextPid++;
     const t = { ...me, ran: 0, born: lx.mono(), pid: tid, ppid: lx.pid, reg: new Uint32Array(8), eip: eip >>> 0, flags: 0x0002, wake: null,
       fst: me.fst ? new Float64Array(me.fst.length) : null, ftop: 0, fsw: 0, fcw: 0x037f, focc: me.focc ? new Uint8Array(me.focc.length) : null,
       xmm: me.xmm ? new Uint8Array(me.xmm.length) : null, mxcsr: 0x1f80, mm: me.mm ? new Uint8Array(me.mm.length) : null, tls: me.tls.slice() };
-    t.reg[4] = esp >>> 0;
+    t.reg[4] = esp >>> 0; t.reg[5] = ebp >>> 0;
     if (fsIndex !== undefined) {                                          // its own descriptor in its copy of the TLS slots
       const a = (fsIndex - TLS_MIN) * 8, lim = 0xfff;
       t.tls[a] = lim & 0xff; t.tls[a + 1] = (lim >>> 8) & 0xff; t.tls[a + 2] = fsBase & 0xff; t.tls[a + 3] = (fsBase >>> 8) & 0xff;

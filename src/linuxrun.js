@@ -129,7 +129,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     // program's own folder, the program at C:'s root.
     const root = img.entry.root ? img.entry.root.replace(/\/+$/, '') || '/' : null;
     const files = {}, dir = root || img.entry.run.replace(/\/[^/]*$/, '') || '/';
-    (function walk(d, rel) { for (const n of host.list(d)) { const p = `${d === '/' ? '' : d}/${n}`, st = host.lstat(p); if (st && st.type === 'dir') walk(p, rel + n + '/'); else if (st && st.type === 'file') files[rel + n] = host.read(p); } })(dir, '');
+    (function walk(d, rel) { for (const n of host.list(d)) { const p = `${d === '/' ? '' : d}/${n}`, st = host.lstat(p); if (st && st.type === 'dir') walk(p, rel + n + '/'); else if (st && st.type === 'file') files[rel + n] = { size: st.size, load: () => host.read(p) }; } })(dir, '');
     // entry.env: the program's environment (SDL's hints); machine.codepage: the system's code page, 932 for a
     // Japanese Windows (Cave Story's Shift-JIS text).
     // The visitor's language (machine.lang, else the browser's, when the code page can write it): the

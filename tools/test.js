@@ -1720,7 +1720,7 @@ await (async () => {
     new Function('cpu', js)(b); n++; codes.add(code + (s < 0 ? 'i' : ''));
     for (let k = 0; k < 36; k++) if (a.xmm.i32[k] !== b.xmm.i32[k]) { if (bad++ === 0) console.log('  first difference:', code, d, s, imm, js); break; }
   }
-  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 79 true');
+  eq('SSE inline: the same registers as cpu.sse and cpu.xmm.op, on random and edge operands', `${bad} ${codes.size} ${n > 5000}`, '0 80 true');
   const cvt = (mxcsr) => { a.xmm.mxcsr = mxcsr; a.xmm.f.set([-7e23, 2.5, -2.5, 2147483648], 4); a.sse(SSE.CVTPS2DQ, 0, 1, 0); const r = [...a.xmm.i32.subarray(0, 4)].join(); a.xmm.mxcsr = 0x1f80; return r; };
   eq('CVTPS2DQ: 80000000h out of range, and MXCSR\'s rounding (nearest, down, up, toward zero)', [0x1f80, 0x3f80, 0x5f80, 0x7f80].map(cvt).join(' '),
     '-2147483648,2,-2,-2147483648 -2147483648,2,-3,-2147483648 -2147483648,3,-2,-2147483648 -2147483648,2,-2,-2147483648');
@@ -6865,6 +6865,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     '04488b721c01de8b048601d80fb60dec0040000fb615ed01400001d151ffd0cc4578697450726f63657373002a').match(/../g), (v) => parseInt(v, 16));
     const mc = new Machine({ memSize: 64 << 20, cpu: '686' }); installBIOS(mc); const lx = installLinux(mc);
     if (opts.imageBase) new DataView(exe.buffer).setUint32(0x38, opts.imageBase, true);   // the program's image base
+    if (opts.large) exe[0x1a] |= 0x20;                               // IMAGE_FILE_LARGE_ADDRESS_AWARE
     const apis = win32Apis(opts), { x } = loadPE(lx, mc.mem, mc.cpu, exe, { apis, args, backend: traceBackend() });
     const fn = (dll, name) => { const f = apis.find((d) => d.dll === dll).fns[name][1]; return (...a) => f(x, ...a); };
     const str = (t) => { const b = new TextEncoder().encode(t + '\0'), p = x.win.heapAlloc(b.length); x.write(p, b); return p; };
@@ -7560,6 +7561,43 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [over, err, inside, own, big + 0x200000 <= next || big >= next + 0x10000, x.r32(a + 0x10000).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: VirtualAlloc reserves no address space already held', got, '0 487 true true true 1234');
+  // VirtualAlloc's space has an end: a program holding more than 508 MiB is refused memory (ERROR_NOT_ENOUGH_MEMORY), or goes on
+  // above 2 GiB if it takes such addresses. Daggerfall Unity's textures were written over UnityPlayer.dll's code, at 50000000h.
+  try { got = []; for (const large of [false, true]) { const { fn, x } = await w32('', { large }), k = (n) => fn('kernel32.dll', n), at = [];
+    for (let i = 0; i < 10; i++) at.push(k('VirtualAlloc')(0, 0x3f00000, 0x3000, 4) >>> 0);
+    got.push([at.slice(0, 7).every((a) => a >= 0x30000000 && a + 0x3f00000 <= 0x4f000000), at.slice(7).map((a) => a.toString(16)), large ? '' : k('GetLastError')(), k('VirtualAlloc')(0, 0x10000, 0x3000, 4) >>> 0 < 0x4f000000].join(' ')); }
+    got = got.join('; ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: VirtualAlloc stays out of the DLLs, above 2 GiB or refused', got, 'true 0,0,0 8 true; true b0000000,b3f00000,b7e00000  true');
+  // The inflater of the lazy ZIP files: every kind of block, where the stream ends, and a stream cut short refused.
+  try { const { inflateAt } = await import('../src/wise.js'), z = await import('zlib'), src = Uint8Array.from({ length: 90000 }, (_, i) => i % 7 ? (i * i >> 5) & 0xff : 65), out = [];
+    for (const o of [{ level: 0 }, { level: 9 }, { level: 6, strategy: z.constants.Z_FIXED }, { level: 6, strategy: z.constants.Z_HUFFMAN_ONLY }]) {
+      const d = z.deflateRawSync(src, o), pad = Buffer.concat([Buffer.alloc(3, 0xff), d, Buffer.alloc(9, 0xaa)]), r = inflateAt(pad, 3, src.length, src.length);
+      out.push(Buffer.compare(Buffer.from(r.bytes), Buffer.from(src)) === 0 && r.end === 3 + d.length && inflateAt(d.subarray(0, d.length - 5), 0, src.length, src.length) === null);
+    }
+    got = out.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('inflate: stored, fixed and dynamic blocks, the end of the stream, one cut short', got, 'true true true true');
+  // A file given as { size, load } is read when the program reads it, once; opened, sized and listed without.
+  try { let n = 0; const { fn, x, str } = await w32('', { files: { 'Big.dat': { size: 4, load: () => { n++; return Uint8Array.of(1, 2, 3, 4); } } } }), k = (f) => fn('kernel32.dll', f), buf = x.win.heapAlloc(16), got1 = [];
+    const h = k('CreateFileA')(str('C:\\big.dat'), 0x80000000, 1, 0, 3, 0x80, 0); got1.push(k('GetFileSize')(h, 0), n);
+    k('ReadFile')(h, buf, 2, buf + 8, 0); k('ReadFile')(h, buf + 2, 2, buf + 8, 0); got1.push(...x.bytes(buf, 4), n);
+    const w = k('CreateFileA')(str('C:\\big.dat'), 0x40000000, 1, 0, 3, 0x80, 0); k('WriteFile')(w, buf + 3, 1, buf + 8, 0); k('SetFilePointer')(h, 0, 0, 0); k('ReadFile')(h, buf, 4, buf + 8, 0);
+    got = [...got1, ...x.bytes(buf, 4), n].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: a file\'s bytes are asked for when it is first read', got, '4 0 1 2 3 4 1 4 2 3 4 1');
+  // The names GetUserName and GetComputerName give are in the environment too, and in its block: without USERNAME Mono's
+  // Environment.UserName reads address 0.
+  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), out = x.win.heapAlloc(64), get = (n) => { k('GetEnvironmentVariableA')(str(n), out, 64); return x.str(out); };
+    let p = k('GetEnvironmentStrings')(); const all = []; for (let s; (s = x.str(p)); p += s.length + 1) all.push(s);
+    got = [get('USERNAME'), get('COMPUTERNAME'), all.join('|')].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the user\'s and the computer\'s names in the environment', got, 'mirage MIRAGE PATH=C:\\WINDOWS\\system32|USERNAME=mirage|COMPUTERNAME=MIRAGE');
+  // EBP starts on a frame of two zeros (12FFF0h on XP), a thread's as well: a walk of the frames ends there.
+  try { const { mc, lx, x } = await w32(), b = mc.cpu.reg[5] >>> 0, tid = x.win.createThread(0x401000, 0), t = lx.procs.find((q) => q.pid === tid), c = t.reg[5] >>> 0;
+    got = [b.toString(16), x.r32(b), x.r32(b + 4), c > t.reg[4], x.r32(c), x.r32(c + 4)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the first frame of a process and of a thread, two zeros', got, '12fff0 0 0 true 0 0');
   // The PEB's process parameters: normalized, so that a C runtime's thread start reads no packaged-app data.
   try { const { x } = await w32(), p = x.r32(x.win.peb + 0x10); got = [p > 0x10000, x.r32(p + 8)].join(' '); } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: the PEB points to the process parameters', got, 'true 1');

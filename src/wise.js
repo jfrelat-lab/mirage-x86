@@ -18,26 +18,36 @@ const DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 3
 const DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 const CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-/** A canonical Huffman code from code lengths: counts per length and symbols in code order. */
+/** A canonical Huffman code from code lengths: counts per length and symbols in code order, and for the codes of at
+ *  most FAST bits a table by the next FAST bits of the stream (symbol << 4 | length; 0: a longer code, or none). */
+const FAST = 10;
 function huffman(lengths) {
-  const count = new Uint16Array(16), sym = new Uint16Array(lengths.length), offs = new Uint16Array(16);
+  const count = new Uint16Array(16), sym = new Uint16Array(lengths.length), offs = new Uint16Array(16), next = new Uint16Array(17), fast = new Uint16Array(1 << FAST);
   for (const l of lengths) count[l]++;
   count[0] = 0;
-  for (let i = 1; i < 16; i++) offs[i] = offs[i - 1] + count[i - 1];
-  lengths.forEach((l, s) => { if (l) sym[offs[l]++] = s; });
-  return { count, sym };
+  for (let i = 1; i < 16; i++) { offs[i] = offs[i - 1] + count[i - 1]; next[i + 1] = (next[i] + count[i]) << 1; }
+  for (let s = 0; s < lengths.length; s++) {
+    const l = lengths[s]; if (!l) continue;
+    sym[offs[l]++] = s;
+    if (l <= FAST) { let c = next[l]++, r = 0; for (let k = 0; k < l; k++, c >>= 1) r = r << 1 | (c & 1); for (; r < fast.length; r += 1 << l) fast[r] = s << 4 | l; }
+  }
+  return { count, sym, fast };
 }
 
 /**
  * Inflate the raw deflate stream at `src[at..]`, to at most `limit` bytes (a guard against a false
- * start). Returns { bytes, end } -- `end` the offset just past the stream -- or null when the bytes
- * there are not a stream.
+ * start). `size`: the bytes it is known to make, allocated at once. Returns { bytes, end } -- `end` the
+ * offset just past the stream -- or null when the bytes there are not a stream.
  */
-export function inflateAt(src, at, limit = 1 << 26) {
+export function inflateAt(src, at, limit = 1 << 26, size = 1 << 16) {
+  // `bit` holds the next `bits` bits of the stream, read ahead by whole bytes: given back where a byte's edge matters.
   let pos = at, bit = 0, bits = 0;
-  const need = (n) => { while (bits < n) { if (pos >= src.length) throw new Error('eof'); bit |= src[pos++] << bits; bits += 8; } };
-  const get = (n) => { need(n); const v = bit & ((1 << n) - 1); bit >>>= n; bits -= n; return v; };
+  const fill = () => { while (bits <= 24 && pos < src.length) { bit |= src[pos++] << bits; bits += 8; } };
+  const get = (n) => { if (bits < n) { fill(); if (bits < n) throw new Error('eof'); } const v = bit & ((1 << n) - 1); bit >>>= n; bits -= n; return v; };
   const decode = (h) => {
+    if (bits < 15) fill();
+    const e = h.fast[bit & ((1 << FAST) - 1)], l = e & 15;
+    if (l) { if (l > bits) throw new Error('eof'); bit >>>= l; bits -= l; return e >> 4; }
     let code = 0, first = 0, index = 0;
     for (let len = 1; len < 16; len++) {
       code |= get(1);
@@ -47,20 +57,22 @@ export function inflateAt(src, at, limit = 1 << 26) {
     }
     throw new Error('bad code');
   };
-  let out = new Uint8Array(1 << 16), n = 0;
-  const put = (b) => { if (n === out.length) { if (n >= limit) throw new Error('too long'); const o = new Uint8Array(n * 2); o.set(out); out = o; } out[n++] = b; };
+  let out = new Uint8Array(Math.max(1, size)), n = 0;
+  const grow = (to) => { let k = out.length; while (k < to) { if (k >= limit) throw new Error('too long'); k *= 2; } const o = new Uint8Array(k); o.set(out.subarray(0, n)); out = o; };
   try {
     let last;
     do {
       last = get(1);
       const type = get(2);
       if (type === 0) {
-        bit = 0; bits = 0;
+        pos -= bits >> 3; bit = 0; bits = 0;
         if (pos + 4 > src.length) return null;
         const len = src[pos] | (src[pos + 1] << 8), nlen = src[pos + 2] | (src[pos + 3] << 8);
         if ((len ^ 0xffff) !== nlen) return null;
         pos += 4;
-        for (let i = 0; i < len; i++) put(src[pos++]);
+        if (pos + len > src.length) return null;
+        if (n + len > out.length) grow(n + len);
+        out.set(src.subarray(pos, pos + len), n); n += len; pos += len;
       } else if (type === 1 || type === 2) {
         let lit, dist;
         if (type === 1) {
@@ -81,19 +93,20 @@ export function inflateAt(src, at, limit = 1 << 26) {
         }
         for (;;) {
           const s = decode(lit);
-          if (s < 256) put(s);
+          if (s < 256) { if (n === out.length) grow(n + 1); out[n++] = s; }
           else if (s === 256) break;
           else {
             const li = s - 257; if (li >= 29) return null;
             const len = LBASE[li] + get(LEXT[li]), di = decode(dist); if (di >= 30) return null;
             const d = DBASE[di] + get(DEXT[di]); if (d > n) return null;
-            for (let k = 0; k < len; k++) put(out[n - d]);
+            if (n + len > out.length) grow(n + len);
+            for (const to = n + len; n < to; n++) out[n] = out[n - d];
           }
         }
       } else return null;
     } while (!last);
   } catch { return null; }
-  return { bytes: out.slice(0, n), end: pos };
+  return { bytes: n === out.length ? out : out.slice(0, n), end: pos - (bits >> 3) };
 }
 
 /** The end of the stub: its last section's raw data. */
