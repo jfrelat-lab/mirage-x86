@@ -17,7 +17,7 @@ const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b
  * `host`: the image's files; `backend`: prism-gl.js's. Leaves the CPU at the loop that calls the adapter.
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
-export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 480], log = () => {} }) {
+export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 480], log = () => {}, stdio = () => {} }) {
   const mem = mc.mem, cpu = mc.cpu;
   lx.prepareSpace();
   const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = pagedGuest(lx, mem);
@@ -30,7 +30,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 4
     lx.wrBytes(p, Uint8Array.of(0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3)); return p;
   };
   const disk = appDisk(host, app.assets, app.data);
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest), made = new Map();
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest), made = new Map();
   const resolve = (name) => {
     if (c.data[name]) return c.data[name]();
     if (made.has(name)) return made.get(name);

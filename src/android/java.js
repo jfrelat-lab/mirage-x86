@@ -18,7 +18,7 @@ const CARE = {
 
 /** The application in `host` (an APK's files), as loadAndroid's `app`. */
 export function javaApp(host) {
-  const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'); if (!bytes || !dex) throw new Error('machine.android: an APK\'s AndroidManifest.xml and classes.dex are needed');
+  const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'); if (!bytes || !dex) throw new Error('world "android": an APK\'s AndroidManifest.xml and classes.dex are needed');
   const { package: pkg, launcher } = readManifest(bytes), data = `/data/data/${pkg}`;
   return {
     name: pkg, assets: '/\0', data,

@@ -61,6 +61,7 @@
   main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 26%); min-height: 0; }
   html.embed header.site, html.embed aside { display: none !important; }   /* site.css gives the header an id's weight */
   html.embed body { grid-template-rows: minmax(0, 1fr); } html.embed main { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  @media (max-width: 1400px) { .machine .msub { display: none; } }   /* five machines: their names alone fit */
   @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); } aside { border-left: none; border-top: 1px solid var(--edge); } }
   /* A phone: the page scrolls — the screen at its own 4:3 above the shelf, the header on two rows. */
   @media (max-width: 600px) {

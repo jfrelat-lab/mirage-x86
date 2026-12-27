@@ -272,9 +272,11 @@ async function pullLayer(l) {
 /** A whole ZIP under `into`, in a Linux tree: unpacked there (a cache of its own: DOS and Win32 read
  *  the archive itself from theirs). */
 const unpacked = (l) => (l.zip && (l.into || l.unzip) && !l.member && !l.files && !l.lha ? { ...l, unzip: true } : null);
+/** The worlds whose files are a Linux tree: Linux's own, and an Android package's. */
+const onLinux = (img) => img.world === 'linux' || img.world === 'android';
 async function pull(img) {
-  for (const l of img.layers || []) if (!l.build && needsPull(l)) await pullLayer(img.world === 'linux' && unpacked(l) ? unpacked(l) : l);
-  if (img.world === 'linux' && (img.layers || []).some((l) => l.run)) await linuxRoot(img);   // builds its `run` layers
+  for (const l of img.layers || []) if (!l.build && needsPull(l)) await pullLayer(onLinux(img) && unpacked(l) ? unpacked(l) : l);
+  if (onLinux(img) && (img.layers || []).some((l) => l.run)) await linuxRoot(img);   // builds its `run` layers
 }
 
 /** A `run` layer: a command run once on MIRAGE-LINUX over the layers before it, what it wrote kept as
@@ -617,7 +619,8 @@ async function run(img, args, out) {
     const dir = await dosDir(img);
     return child('tools/dos/run.mjs', [join(dir, e.run.toUpperCase()), ...argv], { MIRAGE_CPU: (img.machine && img.machine.cpu) || '586' }, () => rmSync(dir, { recursive: true, force: true }));
   }
-  if (world === 'linux') {
+  if (onLinux(img)) {
+    if (world === 'android' && out !== 'window') throw new Error('oasis: an Android game needs a window (--window)');
     const root = await linuxRoot(img);
     if (out === 'window') return window(img, `linux.html`, hostOver(root));
     const spec = join(CACHE, 'run-' + process.pid + '.json');

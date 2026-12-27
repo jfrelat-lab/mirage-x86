@@ -12377,6 +12377,13 @@ await (async () => {
   eq('Android: printf as C writes it', [cformat(x, '%5d|%-5d|%05d|%+d|%x|%X|%u', put(['i', -42], ['i', 7], ['i', 42], ['i', 3], ['i', 255], ['i', 255], ['i', -1])), cformat(x, '%.3f|%8.2f|%e|%g|%s|%.1s|%c|%%', put(['d', 1.0625], ['d', -3.14159], ['d', 12345.678], ['d', 0.0001], ['i', 100], ['i', 100], ['i', 65]))].join(' # '),
     '  -42|7    |00042|+3|ff|FF|4294967295 # 1.062|   -3.14|1.234568e+04|0.0001|a word|a|A|%');
 
+  // What a library prints on stdout and stderr goes to `stdio`, not to the page's log, as a phone shows neither.
+  { const { bionic } = await import('../src/android/bionic.js'), shown = [], thrown = [];
+    const { fns } = bionic({ lx: {}, guest: { malloc: () => 0 }, disk: {}, log: (t) => shown.push(t), stdio: (t) => thrown.push(t) });
+    const gx = { bytes: () => new Uint8Array([72, 105]), str: () => 'open', r32: () => 2, w32() {} };
+    for (const fd of [1, 2]) fns.write[1](gx, fd, 0, 2); fns.perror[1](gx, 0);
+    eq('Android: a library\'s stdout and stderr stay out of the page\'s log', `${shown.length} ${thrown.join('|')}`, '0 Hi|Hi|open: No such file or directory\n'); }
+
   // The libc against Android's own, call by call: tools/test-bionic.mjs says which differ.
   const { testBionic } = await import('./test-bionic.mjs'), libc = testBionic();
   eq('Android: the libc answers as bionic does', `${libc.calls > 5000} ${libc.wrong.slice(0, 3).map((w) => `${w.call}: ${w.got}, not ${w.want}`).join('; ')}`, 'true ');

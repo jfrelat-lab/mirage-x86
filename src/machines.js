@@ -35,13 +35,14 @@ const params = new URLSearchParams(location.search);
 smoothWhenShrunk(canvas);
 if (RENAMED[params.get('run')]) params.set('run', RENAMED[params.get('run')]);   // an image renamed: an old link still starts it
 // ...in its new world, when it moved to another (linux/heretic:prism is dos/heretic:prism: MIRAGE's DOS runs it)
-if (/^(\w+)\//.test(params.get('run') || '') && params.get('m') && params.get('m') !== params.get('run').split('/')[0] && ['dos', 'linux', 'win32'].includes(params.get('run').split('/')[0])) params.set('m', params.get('run').split('/')[0]);
+if (/^(\w+)\//.test(params.get('run') || '') && params.get('m') && params.get('m') !== params.get('run').split('/')[0] && ['dos', 'linux', 'win32', 'android'].includes(params.get('run').split('/')[0])) params.set('m', params.get('run').split('/')[0]);
 
 const MACHINES = [
   { id: 'dos', name: 'DOS', sub: 'built-in DOS · no image', spec: '586 · 16 MB · VGA · SB16 · XMS · EMS · DPMI' },
   { id: 'linux', name: 'Linux', sub: 'system calls in JS · no kernel', spec: 'i686 · 64 MB · tty1 · VGA · ELF and a.out' },
   { id: 'pc', name: 'PC', sub: 'bare metal · BIOS', spec: 'BIOS · VGA/VBE · floppy · IDE · CD-ROM' },
   { id: 'win32', name: 'Windows', sub: 'Win32 API in JS · no Windows', spec: 'i686 · PE · user32 · gdi32 · opengl32 on WebGL2' },
+  { id: 'android', name: 'Android', sub: 'a game\'s package · no Android', spec: 'i686 · DEX to JS · bionic · OpenGL ES 1.1 on WebGL2' },
 ];
 const mid = MACHINES.some((m) => m.id === params.get('m')) ? params.get('m') : 'dos';
 const machine = MACHINES.find((m) => m.id === mid);
@@ -441,11 +442,12 @@ async function pc() {
 const USER_KEY = 'mirage.linux.user';
 const savedUser = () => { try { return localStorage.getItem(USER_KEY) || ''; } catch { return ''; } };
 const linuxUser = (img) => savedUser() || (img && (img.hostUser || img.user)) || 'player';
-// `world`: 'linux', or 'win32' — MIRAGE-WIN32's images, run the same way (src/linuxrun.js loads a PE),
+// `world`: 'linux', or 'win32' — MIRAGE-WIN32's images, run the same way (src/linuxrun.js loads a PE), or
+// 'android', a game's own package (src/android),
 // without what is Linux's own: the examples' intros, the user's name, a program of one's own.
 async function linux(world = 'linux') {
-  const isLinux = world === 'linux';
-  const shelfTitle = isLinux ? 'Linux intros and OASIS images' : 'Windows programs (OASIS images)';
+  const isLinux = world === 'linux', isWin = world === 'win32';
+  const shelfTitle = isLinux ? 'Linux intros and OASIS images' : isWin ? 'Windows programs (OASIS images)' : 'Android games (OASIS images)';
   const userBtn = $('userBtn');
   userBtn.hidden = !isLinux;
   const showUser = () => { userBtn.textContent = `User: ${savedUser() || 'player'}`; };
@@ -467,15 +469,15 @@ async function linux(world = 'linux') {
   const fbKey = isLinux ? 'mirage.linux.fb' : 'mirage.win32.desktop';
   // Windows' screen is its desktop until the program's first picture (the canvas is empty while the layers
   // come and the program starts): the classic blue, not a black screen of another size.
-  if (!isLinux) canvas.style.background = '#3a6ea5';
-  fbSel.hidden = false; openBtn.hidden = !isLinux;
-  if (!isLinux) fbSel.title = 'The Windows desktop\'s size: a change starts the program again';
+  if (isWin) canvas.style.background = '#3a6ea5';
+  fbSel.hidden = !isLinux && !isWin; openBtn.hidden = !isLinux;
+  if (isWin) fbSel.title = 'The Windows desktop\'s size: a change starts the program again';
   try { const f = localStorage.getItem(fbKey); if (f && [...fbSel.options].some((o) => o.value === f)) fbSel.value = f; } catch { /* storage refused */ }
   let chosenSize = fbSel.value;                                     // the user's own choice; an image may show a larger one
   fbSel.onchange = () => {
     chosenSize = fbSel.value;
     try { localStorage.setItem(fbKey, fbSel.value); } catch { /* storage refused */ }
-    if (!isLinux && new URLSearchParams(location.search).get('run')) location.reload();
+    if (isWin && new URLSearchParams(location.search).get('run')) location.reload();
   };
   const runBytes = async (title, fileName, bytes, fb, from, id = null) => {
     if (window.mirage && window.mirage.stop) window.mirage.stop();
@@ -653,8 +655,8 @@ async function linux(world = 'linux') {
     const moment = id && !fresh ? await moments.get('linux', id) : null;
     forgetBtn.hidden = !moment;
     try {
-      const user = isLinux ? linuxUser(img) : null;              // a Linux account; Win32 has none
-      if (!isLinux) {
+      const user = isLinux ? linuxUser(img) : null;              // a Linux account; Win32 and Android have none
+      if (isWin) {
         // The list shows the desktop the program gets: the image's own when it asks more (a size not in the list joins it).
         const desk = (await import('./linux.js')).desktopFor(chosenSize, (img.machine || {}).desktop);
         if (![...fbSel.options].some((o) => o.value === desk)) fbSel.add(new Option(desk));
@@ -667,7 +669,7 @@ async function linux(world = 'linux') {
         onOutput: (t) => { logOutput(t); lastLine = (lastLine + t.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '')).split('\n').filter(Boolean).pop() || lastLine; hint.textContent = lastLine.slice(-120); },
         onStatus: (t) => {
           status.textContent = t;
-          if (/^exited/.test(t)) { setState('exited', ''); log(t); if (!isLinux && again && /^exited with status 0$/.test(t) && s) desktop(m, s, again); }
+          if (/^exited/.test(t)) { setState('exited', ''); log(t); if (isWin && again && /^exited with status 0$/.test(t) && s) desktop(m, s, again); }
         } });
       } catch (err) {
         if (!moment) throw err;
@@ -743,10 +745,12 @@ async function linux(world = 'linux') {
     const needs = (m, why) => {
       over.className = 'over needs'; over.hidden = false;
       over.innerHTML = `<div class="panel">${m && m.thumb ? `<img src="${esc(m.thumb)}" alt="">` : ''}
-        <h2>${esc(m ? m.title : isLinux ? 'Linux programs, from OASIS images' : 'Windows programs, from OASIS images')}</h2>
+        <h2>${esc(m ? m.title : isLinux ? 'Linux programs, from OASIS images' : isWin ? 'Windows programs, from OASIS images' : 'Android games, from OASIS images')}</h2>
         ${m ? `<p>${esc(why)}</p>` : isLinux ? `<p>The Linux machine answers Linux's system calls in JavaScript — there is no kernel — and takes its programs from
         OASIS images, which bring their files from where their authors published them: Debian's archive, idgames. Choose an image:
-        this page fetches its layers once, keeps them in your browser, and starts it.</p>` : `<p>The Windows machine answers the Win32 API in JavaScript — there is no Windows and no Microsoft DLL — and
+        this page fetches its layers once, keeps them in your browser, and starts it.</p>` : !isWin ? `<p>The Android machine runs a game from its own package with no Android: its Java is made JavaScript, its
+        x86 library runs on MIRAGE, and Android's classes, C library and OpenGL ES are JavaScript too. Choose an image:
+        this page fetches it once, keeps it in your browser, and starts it.</p>` : `<p>The Windows machine answers the Win32 API in JavaScript — there is no Windows and no Microsoft DLL — and
         takes its programs from OASIS images, which bring their files from where their authors published them: id's FTP, scene.org,
         GitHub releases. Choose an image: this page fetches it once, keeps it in your browser, and starts it.</p>`}
         <p class="dim">An official image from Docker Hub (amd64, or i386/), here with no Docker: <a href="https://oasis-images.pages.dev/#docker">the OASIS page</a> looks one up and starts it. On a computer, every image: <code>node tools/oasis.mjs serve --open</code></p>
@@ -768,7 +772,7 @@ async function linux(world = 'linux') {
     const wanted = listed.find((m) => m.name === params.get('run'));
     if (wantedIntro) runIntro(wantedIntro);
     else if (isLinux && params.get('docker')) runDocker(params.get('docker'), (why) => needs({ name: '', title: params.get('docker') }, why));
-    else if (wanted) runHere(wanted); else { needs(null); setState('choose', ''); status.textContent = 'choose an intro or an image — or drop a Linux program on the screen'; }
+    else if (wanted) runHere(wanted); else { needs(null); setState('choose', ''); status.textContent = isLinux ? 'choose an intro or an image — or drop a Linux program on the screen' : 'choose an image'; }
     return;
   }
   const run = async (m) => {
@@ -789,4 +793,4 @@ async function linux(world = 'linux') {
   if (wanted) run(wanted);
 }
 
-({ dos, pc, linux, win32: () => linux('win32') })[mid]().catch((e) => { status.textContent = String(e.message || e); setState('failed', 'err'); console.error(e); });
+({ dos, pc, linux, win32: () => linux('win32'), android: () => linux('android') })[mid]().catch((e) => { status.textContent = String(e.message || e); setState('failed', 'err'); console.error(e); });

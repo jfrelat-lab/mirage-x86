@@ -38,7 +38,7 @@ export function appDisk(host, from, at) {
   };
 }
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} }) {
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {} }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
@@ -75,7 +75,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     return b;
   };
   const writeFd = (f, b) => {
-    if (f.out) { log(String.fromCharCode(...b)); return b.length; }
+    if (f.out) { stdio(String.fromCharCode(...b)); return b.length; }       // Android leaves an application's on /dev/null
     if (f.append) f.pos = f.size;
     const end = f.pos + b.length;
     if (end > f.data.length || !f.own) { const d = new Uint8Array(Math.max(end, f.data.length * 2, 256)); d.set(f.data.subarray(0, f.size)); f.data = d; f.own = true; }
@@ -215,7 +215,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {} })
     sscanf: ['pp', (x, s, f) => cscan(x, x.str(s), x.str(f), varargs(x, 2))],
     puts: ['p', (x, s) => (print(x, st.sF + FILE, x.str(s) + '\n') < 0 ? -1 : 10)], putchar: ['i', (x, c) => (print(x, st.sF + FILE, String.fromCharCode(c & 255)), c & 255)],
     fputc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)], putc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)],
-    fputs: ['pp', (x, s, F) => (print(x, F, x.str(s)) < 0 ? -1 : 0)], perror: ['p', (x, s) => { log(`${x.str(s)}: ${ERRORS[x.r32(errno())] || 'Unknown error'}\n`); return 0; }],
+    fputs: ['pp', (x, s, F) => (print(x, F, x.str(s)) < 0 ? -1 : 0)], perror: ['p', (x, s) => { stdio(`${x.str(s)}: ${ERRORS[x.r32(errno())] || 'Unknown error'}\n`); return 0; }],
     fscanf: ['pp', (x, F, f) => {                             // the rest of the file read as a text, then as far as %n says
       const h = fileOf(F); if (!h) return -1;
       const s = String.fromCharCode(...h.data.subarray(h.pos, Math.min(h.size, h.pos + 65536))), end = {}, n = cscan(x, s, x.str(f), varargs(x, 2), end);

@@ -145,15 +145,16 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       w32loaded = win64Mod.loadPE64(lx, mc, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend, engine: 'rec' });
       mc.runSlice = (blocks = 20000) => { mc.blocked = false; w32loaded.run(blocks * 10); };
     } else w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend });
-  } else if (m.android) {
-    // machine.android: an Android game (src/android), the image an APK's files, entry.run its lib/x86/*.so.
+  } else if (img.world === 'android') {
+    // world "android": a game (src/android), the image an APK's files, entry.run its lib/x86/*.so. What its library prints
+    // on stdout and stderr a phone throws away: here it is in the browser's console (its "verbose" level).
     const [{ prismLibraries }, android, { javaApp }] = await Promise.all([import('./hle/prism-gl.js'), import('./android/index.js'), import('./android/java.js')]);
     const app = javaApp(host), so = host.read((img.entry || {}).run);
     if (!so) throw new Error(`${(img.entry || {}).run}: not in the image`);
     hle = await prismLibraries(lx, mc.mem, ['gl']);
     lx.epoch = Math.floor(Date.now() / 1000);
     hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
-    droid = android.loadAndroid(lx, mc, so, { app, host, gl: hle.libs[0].fns, backend: hle.backend, size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput });
+    droid = android.loadAndroid(lx, mc, so, { app, host, gl: hle.libs[0].fns, backend: hle.backend, size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);
     // machine.glExtensions: PRISM's optional GL extensions the program is told of (Neverball requires three);

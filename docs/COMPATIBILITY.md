@@ -361,7 +361,7 @@ x86 library does not run.
 
 | | Image | Status | Notes | Run |
 |---|---|---|---|---|
-| <img src="compat/linux-tuxrider.png" width="160" alt=""> | Tux Rider 1.5.0 (`tuxrider`, F-Droid's build) | 🟢 Plays | from its menu to the finish at 60 fps in Chrome, with its music and sounds; the arrows tilt the phone, F1 changes the view; nothing kept between visits | 2026-12-27 |
+| <img src="compat/android-tuxrider.png" width="160" alt=""> | Tux Rider 1.5.0 (`tuxrider`, F-Droid's build) | 🟢 Plays | from its menu to the finish at 60 fps in Chrome, with its music and sounds; the arrows tilt the phone, F1 changes the view; nothing kept between visits | 2026-12-27 |
 
 ## The CPU
 
