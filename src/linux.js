@@ -1916,6 +1916,15 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     mapRange(at, at + size, true); cpu.setCR3(cpu.cr3);
     return at;
   };
+  /** As lx.alloc, in frames that follow each other in the machine's memory; 0 when no such run is left. */
+  lx.allocTogether = (n) => {
+    const size = Math.ceil(Math.max(1, n) / PAGE) * PAGE; if (lx.nextFrame + size + 0x10000 > ramTop()) return 0;
+    const at = takeRange(size); if (!at) return 0;
+    for (let v = at >>> 22; v <= (at + size - 1) >>> 22; v++) { const a = PD_BASE + v * 4; if (!(dv.getUint32(a, true) & 1)) dv.setUint32(a, (allocFrame() | 7) >>> 0, true); }
+    const f = lx.nextFrame; lx.nextFrame += size; mem.u8.fill(0, f, f + size);
+    for (let i = 0; i < size; i += PAGE) { lx.pages.set((at + i) >>> 12, { frame: f + i, write: true }); setPte((at + i) >>> 12, f + i, true); mem.refreshPage((at + i) >>> 12); }
+    cpu.setCR3(cpu.cr3); return at;
+  };
   lx.addFile = (path, bytes) => { const p = norm(path, '/'), old = watchers.size && getNode(p); mkdirs(parent(p)); fs.set(p, { data: Uint8Array.from(bytes), size: bytes.length, mtime: lx.now() }); gone.delete(p); if (watchers.size) { tell(p, old ? IN.MODIFY : IN.CREATE); tell(p, IN.CLOSE_WRITE); } };
   /** A file removed from outside (a page's editor, src/live.js), as unlink would. */
   lx.removeFile = (path) => { const p = norm(path, '/'); const n = fs.get(p); if (!n || n.dir) return false; fs.delete(p); gone.add(p); n.nlink = (n.nlink ?? 1) - 1; tellGone(p, n); return true; };

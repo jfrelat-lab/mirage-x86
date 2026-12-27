@@ -289,5 +289,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     __stack_chk_guard: () => (st.guard ||= (() => { const p = guest.malloc(4); guest.set32(p, 0x5bd1e995); return p; })()),
   };
   data.__sF();
+  // setjmp and longjmp are code of their own: where to return, EBX, ESP, EBP, ESI and EDI, in the program's jmp_buf.
+  const kept = [0x8b, 0x4c, 0x24, 4, 0x8b, 0x14, 0x24, 0x89, 0x11, 0x89, 0x59, 4, 0x89, 0x61, 8, 0x89, 0x69, 12, 0x89, 0x71, 16, 0x89, 0x79, 20, 0x31, 0xc0, 0xc3];
+  const back = [0x8b, 0x54, 0x24, 4, 0x8b, 0x44, 0x24, 8, 0x8b, 0x0a, 0x8b, 0x5a, 4, 0x8b, 0x62, 8, 0x8b, 0x6a, 12, 0x8b, 0x72, 16, 0x8b, 0x7a, 20, 0x85, 0xc0, 0x75, 1, 0x40, 0x89, 0x0c, 0x24, 0xc3];
+  const code = (b) => { let p = 0; return () => { if (!p) guest.copyOut(p = guest.malloc(b.length), Uint8Array.from(b)); return p; }; }, set = code(kept), jump = code(back);
+  for (const n of ['setjmp', '_setjmp', 'sigsetjmp']) data[n] = set; for (const n of ['longjmp', '_longjmp', 'siglongjmp']) data[n] = jump;
   return { fns, data, state: st };
 }

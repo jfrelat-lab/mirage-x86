@@ -4,7 +4,12 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.nio.*;
 import java.util.*;
+import java.math.BigInteger;
+import java.security.*;
+import java.text.MessageFormat;
+import java.util.concurrent.*;
 import java.util.regex.*;
+import java.util.zip.*;
 
 public class Library {
     static StringBuilder out = new StringBuilder();
@@ -67,7 +72,34 @@ public class Library {
         ByteBuffer m = ByteBuffer.wrap(new byte[] { 1, 2, 3, 4, 5 }, 1, 3); say("wrapped", marks(m) + m.get()); m.mark(); m.get(); m.reset(); say("mark", marks(m)); say("equal", ByteBuffer.wrap(new byte[] { 1, 2 }).equals(ByteBuffer.wrap(new byte[] { 0, 1, 2 }, 1, 2)) + " " + ByteBuffer.wrap(new byte[] { 1, 2 }).compareTo(ByteBuffer.wrap(new byte[] { 1, 3 }))); IntBuffer q = IntBuffer.allocate(3); q.put(4).put(5); q.put(2, 6); say("ints", Arrays.toString(q.array()) + marks(q));
     }
 
+    static class Fields { public Map<String, int[]> map; public List<? extends Number>[] lists; @Deprecated public int old; private String kept; transient int skipped; }
+    /** A class whose static initialiser waits, and one that needs it. */
+    static class Slow { static int made; static { try { Thread.sleep(2); } catch (InterruptedException e) { } made = 41; } static int next() { return ++made; } }
+    static class Slower extends Slow { static final int from = made * 2; static int v = Slow.next(); }
+    /** It reads its superclass's own bytes, as libGDX's does. */
+    static class Bytes extends ByteArrayOutputStream { Bytes(int n) { super(n); } public synchronized byte[] toByteArray() { return count == buf.length ? buf : super.toByteArray(); } int kept() { return count; } }
+    static String hex(byte[] b) { StringBuilder s = new StringBuilder(); for (byte x : b) s.append(String.format("%02x", x)); return s.toString(); }
+    static String kind(Type t) { if (!(t instanceof ParameterizedType)) return t instanceof GenericArrayType ? "[" + kind(((GenericArrayType) t).getGenericComponentType()) : t instanceof Class ? ((Class<?>) t).getName() : "?"; ParameterizedType p = (ParameterizedType) t; StringBuilder s = new StringBuilder(((Class<?>) p.getRawType()).getName()).append('<'); for (Type a : p.getActualTypeArguments()) s.append(kind(a)).append(','); return s.append('>').toString(); }
+
+    static class Late { static final int WHEN; static { try { Thread.sleep(3); } catch (InterruptedException e) { } WHEN = 5; } int then = WHEN; }
+    static void larger() throws Exception {
+        say("late", ((Late) Class.forName("Library$Late").newInstance()).then + " " + Late.class.getDeclaredConstructor().newInstance().then);
+        for (String n : new String[] { "map", "lists", "old", "kept", "skipped" }) { Field f = Fields.class.getDeclaredField(n); say("field " + n, kind(f.getGenericType()) + " " + f.isAnnotationPresent(Deprecated.class) + f.getModifiers() + f.getDeclaringClass().getName()); }
+        say("waited for", Slower.from + " " + Slower.v + " " + Slow.next());
+        Bytes b = new Bytes(4); b.write(new byte[] { 1, 2, 3 }); say("own bytes", Arrays.toString(b.toByteArray()) + b.kept()); b.write(9); say("own bytes full", Arrays.toString(b.toByteArray()) + b.kept());
+        ResourceBundle r = new PropertyResourceBundle(new StringReader("# no\n! nor this\na=1\nb : two words \nc\\ d = x\\ty\\u00e9\nlong = one\\\n    two\nempty=\nalone\n")); for (String k : new String[] { "a", "b", "c d", "long", "empty", "alone" }) say("bundle " + k, "[" + r.getString(k) + "]"); say("bundle keys", new TreeSet<String>(r.keySet())); try { r.getString("z"); } catch (MissingResourceException e) { say("bundle z", e.getKey() + " " + r.containsKey("z")); }
+        say("message", MessageFormat.format("{0} of {1}, it''s '{0}' {2} {0}{3}", "a", 1234567, null)); say("message number", new MessageFormat("{0}/{1}", Locale.US).format(new Object[] { 1.23456, 'c' }));
+        byte[] big = new byte[200000]; for (int i = 0; i < big.length; i++) big[i] = (byte) (i * 7); for (String h : new String[] { "MD5", "SHA-1", "SHA-256" }) { MessageDigest d = MessageDigest.getInstance(h); say(h, hex(d.digest("abc".getBytes("UTF-8")))); d.update(big); d.update((byte) 1); d.update(big, 5, 10); say(h + " long", hex(d.digest())); say(h + " none", hex(d.digest())); } try { MessageDigest.getInstance("NONE-9"); } catch (NoSuchAlgorithmException e) { say("no digest", e.getClass().getName()); }
+        CRC32 c = new CRC32(); c.update("123456789".getBytes("UTF-8")); say("crc", c.getValue()); c.reset(); c.update(big, 3, 1000); c.update(5); say("crc part", c.getValue());
+        BigInteger x = new BigInteger("123456789012345678901234567890"), y = new BigInteger("-ff00ff00ff", 16); say("big", x.add(y) + " " + x.multiply(y) + " " + x.divide(y) + " " + x.remainder(y) + " " + y.mod(BigInteger.TEN) + " " + y.subtract(x) + " " + y.negate() + " " + x.compareTo(y) + x.equals(y) + x.signum() + y.signum()); say("big bytes", Arrays.toString(y.toByteArray()) + new BigInteger(new byte[] { -1, 0 }) + " " + new BigInteger(1, new byte[] { -1, 0 }) + " " + y.toString(16) + " " + x.bitLength() + " " + x.longValue() + " " + x.intValue()); try { x.divide(BigInteger.ZERO); } catch (ArithmeticException e) { say("big by none", e.getMessage()); }
+        byte[] z = hexed("1f8b08000000000002ff4b54c8c9cc4bd55148cc4b514804b31512d31333f3f4a03c6ac900007dbd4b2668000000"); try { InputStream g = new GZIPInputStream(new ByteArrayInputStream(z)); byte[] w = new byte[200]; int n = 0; for (int k; (k = g.read(w, n, 200 - n)) > 0;) n += k; say("gzip", n + new String(w, 0, n, "UTF-8")); } catch (IOException e) { say("gzip", "bad"); }
+        BufferedReader m = new BufferedReader(new StringReader("one\ntwo\nthree")); m.readLine(); m.mark(50); String s = m.readLine(); m.reset(); say("read again", s + m.readLine() + m.readLine() + m.readLine());
+        ExecutorService pool = Executors.newFixedThreadPool(2); Future<Integer> f = pool.submit(new Callable<Integer>() { public Integer call() { return Slow.next() + 1; } }), bad = pool.submit(new Callable<Integer>() { public Integer call() { throw new IllegalStateException("no"); } }); say("future", f.get() + " " + f.isDone()); try { bad.get(); } catch (ExecutionException e) { say("future lost", e.getCause()); } pool.shutdown();
+        say("places", new Locale("fr", "CA", "x").getVariant() + " " + new Locale("de", "DE").getISO3Language() + new Locale("de", "DE").getISO3Country() + new Locale("fr").equals(new Locale("fr", ""))); say("encoded", java.net.URLEncoder.encode("a b&c=\u00e9*(~)!'", "UTF-8")); File q = new File("/a/b/c.txt"); say("parents", q.getParent() + " " + q.getParentFile().getParentFile().getParentFile() + " " + new File("x").getParent());
+    }
+    static byte[] hexed(String s) { byte[] b = new byte[s.length() / 2]; for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16); return b; }
+
     static volatile int shared;
-    public static String run() { out.setLength(0); String[] names = { "collections", "strings", "formats", "patterns", "random", "streams", "reflection", "buffers" }; for (int i = 0; i < names.length; i++) try { switch (i) { case 0: collections(); break; case 1: strings(); break; case 2: formats(); break; case 3: patterns(); break; case 4: random(); break; case 5: streams(); break; case 6: reflection(); break; default: buffers(); } } catch (Exception e) { say(names[i], e.toString()); } return out.toString(); }
+    public static String run() { out.setLength(0); String[] names = { "collections", "strings", "formats", "patterns", "random", "streams", "reflection", "buffers", "larger" }; for (int i = 0; i < names.length; i++) try { switch (i) { case 0: collections(); break; case 1: strings(); break; case 2: formats(); break; case 3: patterns(); break; case 4: random(); break; case 5: streams(); break; case 6: reflection(); break; case 7: buffers(); break; default: larger(); } } catch (Exception e) { say(names[i], e.toString()); } return out.toString(); }
     public static void main(String[] a) { System.out.print(Cases.run() + run()); }
 }

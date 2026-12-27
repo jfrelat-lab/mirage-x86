@@ -45,5 +45,5 @@ export function nio(vm, { guest = null }) {
   }
   define('Ljava/nio/MappedByteBuffer;', { extends: cls('Byte') });
   /** `n` bytes of the process at `p`, as a library hands them to Java (NewDirectByteBuffer). */
-  return { at: (p, n) => { const u8 = guest.view(p, n); if (!u8) throw new Error('mirage-android: a library\'s buffer lies in pages apart'); return over('Byte', u8, 0, n, { ptr: p, big: true }); }, none };
+  return { mapped: (bytes) => { const b = direct(bytes.length); b.u8.set(bytes); return Object.assign(b, { cls: find('Ljava/nio/MappedByteBuffer;') }); }, at: (p, n) => { const u8 = guest.view(p, n); if (!u8) throw new Error('mirage-android: a library\'s buffer lies in pages apart'); return over('Byte', u8, 0, n, { ptr: p, big: true }); }, none };
 }

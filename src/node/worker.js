@@ -16,6 +16,7 @@ import { inspect } from './inspect.js';
 import { buffer } from './buffer.js';
 import { stream } from './stream.js';
 import { fs } from './fs.js';
+import { hashes } from './hashes.js';
 import { crypto } from './crypto.js';
 import { process as proc } from './process.js';
 import { child } from './child.js';
@@ -32,7 +33,7 @@ import { esm } from './esm.js';
 import { repl } from './repl.js';
 import { main } from './main.js';
 
-const PARTS = [kernel, path, events, inspect, buffer, stream, fs, crypto, proc, child, threads, modules, zlib, brotli, brotliDict, http, natives, net, fetchPart, esm, repl, main];
+const PARTS = [kernel, path, events, inspect, buffer, stream, fs, hashes, crypto, proc, child, threads, modules, zlib, brotli, brotliDict, http, natives, net, fetchPart, esm, repl, main];
 const ST = 0, RUN = 0, REQ = 1, DONE = 2, FAIL = 3;
 const inNode = typeof globalThis.process === 'object' && !!globalThis.process.versions?.node && typeof globalThis.WorkerGlobalScope === 'undefined';
 

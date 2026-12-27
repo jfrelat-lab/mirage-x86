@@ -13,7 +13,7 @@ function mutf8(b, at) {
   for (;;) { const c = b[at++]; if (!c) return s; s += String.fromCharCode(c < 0x80 ? c : c < 0xe0 ? ((c & 31) << 6) | (b[at++] & 63) : ((c & 15) << 12) | ((b[at++] & 63) << 6) | (b[at++] & 63)); }
 }
 
-/** The file's classes: [{ desc, access, super, interfaces, fields: [{ name, type, static, value }], methods: [...] }]. */
+/** The file's classes: [{ desc, access, super, interfaces, fields: [{ name, type, static, access, value, notes, generic }], methods: [...] }]. */
 export function readDex(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), v = new DataView(b.buffer, b.byteOffset, b.length);
   if (String.fromCharCode(...b.subarray(0, 4)) !== 'dex\n') throw new Error('dalvik: not a DEX file');
@@ -29,15 +29,19 @@ export function readDex(bytes) {
   const method = memo((i) => { const o = u32(92) + 8 * i; return { cls: type(u16(o)), name: string(u32(o + 4)), ...proto(u16(o + 2)) }; });
   const NOTHING = 0xffffffff;
 
-  /** An encoded_value: a static field's first value. */
+  /** An encoded_value: a static field's first value, or an annotation's. */
   const value = () => {
     const h = b[at++], t = h & 31, n = (h >> 5) + 1; if (t === 0x1e) return null; if (t === 0x1f) return h >> 5;
-    if (t === 0x1c || t === 0x1d) throw new Error('dalvik: an array or an annotation as a first value');
+    if (t === 0x1c) return Array.from({ length: uleb() }, value); if (t === 0x1d) return note();
     let r = 0n; for (let i = 0; i < n; i++) r |= BigInt(b[at++]) << BigInt(8 * i);
     if (t === 0x10 || t === 0x11) { const d = new DataView(new ArrayBuffer(8)), w = t === 0x10 ? 4 : 8; d.setBigUint64(0, r << BigInt(8 * (8 - n)), true); return w === 4 ? d.getFloat32(4, true) : d.getFloat64(0, true); }
     if (t === 0x17) return string(Number(r)); if (t === 0x18) return { type: type(Number(r)) };
     return t === 6 ? BigInt.asIntN(8 * n, r) : t === 3 ? Number(r) : Number(BigInt.asIntN(8 * n, r));
   };
+
+  const note = () => ({ note: type(uleb()), values: Object.fromEntries(Array.from({ length: uleb() }, () => [string(uleb()), value()])) });
+  /** The annotations of an annotation_set: [{ note: its class, values }]. */
+  const notes = (o) => Array.from({ length: u32(o) }, (_, i) => { at = u32(o + 4 + 4 * i) + 1; return note(); });
 
   /** A method's code: { regs, ins, insns: [{ pc, op, ... }], tries: [{ from, to, handlers: [{ type, pc }], all }] }. */
   const code = (o) => {
@@ -78,13 +82,18 @@ export function readDex(bytes) {
 
   const classes = [];
   for (let k = 0; k < u32(96); k++) {
-    const o = u32(100) + 32 * k, c = { desc: type(u32(o)), access: u32(o + 4), super: u32(o + 8) === NOTHING ? null : type(u32(o + 8)), interfaces: list(u32(o + 12)), fields: [], methods: [] }, data = u32(o + 24), first = u32(o + 28);
+    const o = u32(100) + 32 * k, c = { desc: type(u32(o)), access: u32(o + 4), super: u32(o + 8) === NOTHING ? null : type(u32(o + 8)), interfaces: list(u32(o + 12)), fields: [], methods: [] }, about = u32(o + 20), data = u32(o + 24), first = u32(o + 28);
     if (data) {
       at = data; const [ns, ni, nd, nv] = [uleb(), uleb(), uleb(), uleb()], raw = [];
-      for (const [n, stat] of [[ns, true], [ni, false]]) for (let i = 0, id = 0; i < n; i++) { id += uleb(); uleb(); raw.push([id, stat]); }
+      for (const [n, stat] of [[ns, true], [ni, false]]) for (let i = 0, id = 0; i < n; i++) { id += uleb(); raw.push([id, stat, uleb()]); }
       const ms = []; for (const [n, direct] of [[nd, true], [nv, false]]) for (let i = 0, id = 0; i < n; i++) { id += uleb(); const access = uleb(), off = uleb(); ms.push([id, access, off, direct]); }
-      c.fields = raw.map(([id, stat]) => ({ ...field(id), static: stat }));
+      c.fields = raw.map(([id, stat, access]) => ({ ...field(id), static: stat, access }));
       c.methods = ms.map(([id, access, off, direct]) => { let made; return { ...method(id), access, static: !!(access & 8), native: !!(access & 0x100), abstract: !!(access & 0x400), direct, get code() { return off ? (made ??= code(off)) : null; } }; });
+    }
+    // Generics are an annotation of the compiler's own: a field's type with its parameters, in pieces.
+    if (about) {
+      const n = u32(about + 4), own = new Map(); for (let i = 0; i < n; i++) own.set(field(u32(about + 16 + 8 * i)).name, u32(about + 20 + 8 * i));
+      for (const f of c.fields) if (own.has(f.name)) { const all = notes(own.get(f.name)), g = all.find((a) => a.note === 'Ldalvik/annotation/Signature;'); f.notes = all.filter((a) => a !== g).map((a) => a.note); if (g) f.generic = g.values.value.join(''); }
     }
     if (first) { at = first; const n = uleb(), st = c.fields.filter((f) => f.static); for (let i = 0; i < n; i++) st[i].value = value(); }
     classes.push(c);

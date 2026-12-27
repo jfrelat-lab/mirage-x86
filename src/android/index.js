@@ -5,10 +5,14 @@
 import { loadSo } from './elf.js';
 import { bionic, appDisk } from './bionic.js';
 import { jni } from './jni.js';
+import { together } from './heap.js';
 import { gles1 } from './gles1.js';
 import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { pagedGuest } from '../hle/guest.js';
+
+/** A name as JNI writes it in a function's. */
+const mangled = (s) => s.replace(/[^A-Za-z0-9]/g, (c) => ({ _: '_1', ';': '_2', '[': '_3', '/': '_', '.': '_' }[c] || `_0${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 
 const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b;
 
@@ -20,7 +24,7 @@ const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b
 export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {} }) {
   const mem = mc.mem, cpu = mc.cpu;
   lx.prepareSpace();
-  const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = pagedGuest(lx, mem);
+  const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = together(pagedGuest(lx, mem), lx);
   lx.lazy.push([STACK_TOP - STACK, STACK_TOP]); lx.mapRange(STACK_TOP - 0x4000, STACK_TOP, true);
   // A stub of `mov eax, id ; int 80h ; ret` in the program's memory, one a function.
   let at = 0, end = 0;
@@ -32,14 +36,16 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   const disk = appDisk(host, app.assets, app.data);
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
   const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place), made = new Map();
-  const resolve = (name) => {
-    if (c.data[name]) return c.data[name]();
+  const exported = new Map(), resolve = (name) => {
+    if (c.data[name]) return c.data[name](); if (exported.has(name)) return exported.get(name);
     if (made.has(name)) return made.get(name);
     const f = c.fns[name] || es[name];
     const p = f ? stub(name, f[0], c.fns[name] ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
     made.set(name, p); return p;
   };
-  const lib = so ? loadSo(lx, so, BASE, resolve) : { init: [], exports: new Map() };
+  // Its libraries: the image's own, or all of an application's, those another needs before it.
+  const libs = [], lib = { exports: exported }, put = (bytes, base) => { const l = loadSo(lx, bytes, base, resolve); libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
+  if (so && app.libraries) { let base = BASE; for (const b of app.libraries()) base = put(b, base); } else if (so) put(so, BASE);
   const game = app.start({ state, lx, disk, backend, log, guest, es,
     /** A function the library exports, called with no argument; `then` answers what follows. */
     call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
@@ -54,7 +60,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   } });
   // A native method Java calls: registered by the library, or exported by its name.
   if (game.uses) game.uses(({ cls, method: m, self, args }, then) => {
-    const n = env.natives.get(m.name), short = `Java_${cls.name.replace(/_/g, '_1').replace(/\./g, '_')}_${m.name.replace(/_/g, '_1')}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${m.args.join('').replace(/[_;[/]/g, (c) => ({ _: '_1', ';': '_2', '[': '_3', '/': '_' })[c])}`);
+    const n = env.natives.get(m.name), short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`);
     if (!fn) throw new Error(`mirage-android: the library has no ${cls.name}.${m.name}${m.sig}`);
     const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });
     const t = m.ret, kind = t === 'F' || t === 'D' ? 'f64' : t === 'J' ? 'i64' : t === 'V' ? 'void' : 'i32';
@@ -63,8 +69,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
-  const steps = lib.init.map((fn) => () => guest.callThen(fn, [], 'void', () => 0));
-  steps.push(() => { const f = lib.exports.get('JNI_OnLoad'); return f ? guest.callThen(f, [env.vm, 0], 'i32', () => 0) : 0; });
+  const steps = libs.flatMap((l) => [...l.init.map((fn) => () => guest.callThen(fn, [], 'void', () => 0)), () => { const f = l.exports.get('JNI_OnLoad'); return f ? guest.callThen(f, [env.vm, 0], 'i32', () => 0) : 0; }]);
   /** A native method registered by the library, called with its arguments by its signature; `then` gets what it answers. */
   const native = (name, args, then = () => 0) => {
     const n = env.natives.get(name); if (!n) throw new Error(`mirage-android: the library registered no ${name}`);

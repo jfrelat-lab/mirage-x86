@@ -12370,6 +12370,19 @@ await (async () => {
   eq('Android: a library loaded and called: constructor, JNI, bionic, OpenGL ES, SSSE3', [error, lx.status, counts, said[0], said.length, ortho && ortho[1].join(), backend.frames].join(' '), ' 5 41,42,43 007|2.50|1/83 3 0,1,2,3,-1,4 2');
   mc.rec.reset();
 
+  // Two libraries, the one another needs loaded first whatever their order: setjmp and longjmp, a method's name as JNI
+  // writes it, a function one takes from the other. And the memory they are given: each block one run of the machine's.
+  { const { needs } = await import('../src/android/elf.js'), two = new Uint8Array(Buffer.from('f0VMRgEBAQAAAAAAAAAAAAMAAwABAAAAAAAAADQAAAB0AAAAAAAAADQAIAACACgAAQAAAAEAAAAAAAAAAAAAAAAAAAAYAgAAGAIAAAcAAAAAEAAAAgAAAFgBAABYAQAAWAEAADAAAAAwAAAABgAAAAQAAAAAAAAACwAAAAIAAADeAAAA3gAAAGAAAAAAAAAAAAAAAAQAAAAQAAAAAHNldGptcABsb25nam1wAEpOSV9PbkxvYWQASmF2YV9hXzFiX0NfMDAwMjREX2dvAGxpbmtzAGxpYnRlc3Quc28AAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAABIAAAAIAAAAAAAAAAAAAAASAAAAEAAAAAAAAAAAAAAAEgAAABsAAACUAQAAAAAAABIAAQAxAAAA6wEAAAAAAAASAAEAiAEAAAcBAACMAQAABwIAAJABAAAGAwAAkJABAAAANwAAAAUAAACcAAAABgAAAN4AAAARAAAAPgEAABIAAAAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABTVlfoAAAAAFuB65wBAAC+6AMAAL/IAAAAjYMAAgAAUP+TiAEAAIPEBIXAdQkx9jH/6AgAAAAB8AH4X15bw4PsQGoHjYMAAgAAUIuLjAEAADHbMe3/0fRT6AAAAABbgevxAQAAi4OQAQAAW8MAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'base64')), one = new Uint8Array(so);
+    const m2 = new Machine({ memSize: 32 << 20, cpu: '686' }); installBIOS(m2); const l2 = installLinux(m2, {}), got = []; let bad = '', native = null, sym = null, g2 = null; m2.onError = (e) => { bad = e.message; };
+    const app2 = { name: 'Two', assets: '/a', data: '/d', libraries: () => [one, two], start: ({ symbol, guest }) => { sym = symbol; g2 = guest; return { java: { say() {} }, uses: (f) => { native = f; }, frame: () => native({ cls: { name: 'a_b.C$D', desc: 'La_b/C$D;' }, method: { name: 'go', sig: '()I', args: [], ret: 'I', static: true }, self: null, args: [] }, (v) => { got.push(v); return g2.callThen(sym('links'), [], 'i32', (p) => { got.push(p === sym('JNI_OnLoad')); return l2.exit(0); }); }) }; } };
+    loadAndroid(l2, m2, one, { app: app2, host: { lstat: () => null, list: () => [], read: () => null }, gl: gl().fns, backend: traceBackend() });
+    for (let i = 0; i < 400 && !l2.done && !bad; i++) m2.runSlice(20000);
+    eq('Android: two libraries, setjmp and longjmp', [bad, got.join(), needs(two).join(), needs(one).join()].join(' '), ' 1207,true libtest.so ');
+    const ps = [24, 24, 5000, 70000, 3 << 20, 5 << 20, 100, 900000].map((n) => g2.malloc(n)); ps.forEach((p, i) => g2.fill(p, [24, 24, 5000, 70000, 3 << 20, 5 << 20, 100, 900000][i], i + 1));
+    const sizes = [24, 24, 5000, 70000, 3 << 20, 5 << 20, 100, 900000], whole = ps.every((p, i) => { const v = g2.view(p, sizes[i]); return v && v.length === sizes[i] && v.every((b) => b === i + 1); });
+    for (const i of [2, 3, 4]) g2.free(ps[i]); const again = g2.malloc(5000), joined = g2.malloc((3 << 20) + 70000); g2.free(ps[0]); const small = g2.malloc(20);
+    eq('Android: a library\'s memory in one run', [whole, again === ps[2], joined > 0 && !!g2.view(joined, (3 << 20) + 70000), small === ps[0], g2.get32(small), g2.malloc(1 << 30), ps.every((p) => p % 16 === 0)].join(' '), 'true true true true 0 0 true'); m2.rec.reset(); }
+
   // The bar under the screen: where its level is dragged is how the phone leans, and a game with no use for it has no level.
   { const { leanAt, beside } = await import('../src/android/bar.js'), r = { left: 100, top: 50, width: 218, height: 34 };
     loaded.input.lean([1, 0]); const by = loaded.state.lean.join(); loaded.input.lean(null);
@@ -12428,10 +12441,28 @@ await (async () => {
   const first = take(10), second = take(1); va.looping = true; va.start(); vb.pause(); const third = take(8); va.pause();
   eq('Android: the sounds mixed', [first, second, third, take(4), ended, vb.at].join(' '), '16383,8191 4095,4095 8191,8191 0,0 1 11');
 
+  // What a program's shaders say of their attributes and uniforms, which GL is asked for; a view's own chooser of a configuration and its context's version.
+  { const { gles1: over } = await import('../src/android/gles1.js'), ram = new Uint8Array(8192), dv = new DataView(ram.buffer); let top = 64; const str = (s) => { const p = top; for (const c of `${s}\0`) ram[top++] = c.charCodeAt(0); return p; };
+    const g3 = { get8: (p) => ram[p], get32: (p) => dv.getUint32(p, true), set32: (p, v) => dv.setUint32(p, v, true), set8: (p, v) => { ram[p] = v; }, copyOut: (p, b) => ram.set(b, p), string: str, malloc: () => 4096, free() {} }, nothing = (sig) => [sig, () => undefined];
+    const e3 = over({ ...Object.fromEntries(Object.entries(gl().fns).map(([k, [sig]]) => [k, nothing(sig)])), glShaderSource: nothing('uipp'), glAttachShader: nothing('uu'), glGetProgramiv: ['uup', (p, w, v) => dv.setUint32(v, 77, true)] }, g3), src = (n, s) => { const p = str(s); top = (top + 3) & ~3; dv.setUint32(top, p, true); e3.glShaderSource[1](n, 1, top, 0); top += 4; e3.glAttachShader[1](9, n); };
+    src(1, 'attribute vec4 at; attribute vec2 uv, unused; // uniform vec3 no;\nuniform mat4 m; varying vec2 t; void main() { t = uv; gl_Position = m * at; }'); src(2, '#define N 3\nuniform lowp sampler2D tex; uniform vec4 inks[N]; varying vec2 t; void main() { gl_FragColor = texture2D(tex, t) * inks[1]; }');
+    const told = []; for (const [f, n] of [['glGetActiveAttrib', 3], ['glGetActiveUniform', 3]]) for (let i = 0; i < n; i++) { ram.fill(0, 6000, 6100); e3[f][1](9, i, 32, 6000, 6004, 6008, 6012); told.push(`${Buffer.from(ram.subarray(6012, ram.indexOf(0, 6012))).toString()}:${dv.getUint32(6004, true)}:${dv.getUint32(6008, true).toString(16)}`); }
+    for (const w of [0x8b89, 0x8b86, 0x8b87, 0x8b82]) { e3.glGetProgramiv[1](9, w, 6000); told.push(dv.getUint32(6000, true)); }
+    eq('Android: a program\'s attributes and uniforms', told.join(' '), 'at:1:8b52 uv:1:8b50 :0:0 m:1:8b5c tex:1:8b5e inks[0]:3:8b52 2 3 8 77');
+    eq('OpenGL: blending\'s two factors and equations are entries', ['glBlendFuncSeparate', 'glBlendEquation', 'glBlendEquationSeparate', 'glGetShaderSource'].map((n) => gl().fns[n]?.[0]).join(), 'uuuu,u,uu,uipp'); }
+  { const { framework: fw } = await import('../src/android/framework.js'), { appDisk } = await import('../src/android/bionic.js'), vm = dvm(), st = { width: 2, height: 1, held: new Set(), make: () => ({}), es: 1 }, d3 = appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d');
+    fw(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: st, disk: d3, host: {}, pkg: 'test', post() {}, exit() {} });
+    const RAF = 'Ljava/io/RandomAccessFile;', X = 'Ljava/lang/String;', raf = vm.create(vm.find(RAF), `(${X}${X})V`, '/d/x.bin', 'rw'), c = (o, n, s, ...a) => vm.call(o, n, s, ...a), out = [];
+    c(raf, 'write', '([B)V', Int8Array.of(1, 2, 3, 4)); c(raf, 'seek', '(J)V', 2n); c(raf, 'write', '(I)V', 9); out.push(c(raf, 'read', '()I'), c(raf, 'read', '()I'), c(raf, 'length', '()J')); const map = c(c(raf, 'getChannel', '()Ljava/nio/channels/FileChannel;'), 'map', '(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;', null, 1n, 3n); out.push(c(map, 'get', '()B'), c(map, 'get', '()B'), c(map, 'remaining', '()I'));
+    try { vm.create(vm.find(RAF), `(${X}${X})V`, '/d/none', 'r'); } catch (e) { out.push(e.cls.name); }
+    eq('Android: a file read, written and mapped', out.join(' '), '4 -1 4 2 9 1 java.io.FileNotFoundException');
+    const K = 'Ljavax/microedition/khronos/egl/', E = vm.find(`${K}EGL10;`), egl10 = vm.create(E), cfgs = [null], n = new Int32Array(1), choose = (...w) => { cfgs[0] = null; c(egl10, 'eglChooseConfig', `(${K}EGLDisplay;[I[${K}EGLConfig;I[I)Z`, null, Int32Array.of(...w, 0x3038), cfgs, 1, n); return `${n[0]}${!!cfgs[0]}`; };
+    eq('Android: EGL\'s configurations and contexts', [choose(0x3024, 5, 0x3025, 16), choose(0x3031, 4), choose(0x3025, 32), c(egl10, 'eglCreateContext', `(${K}EGLDisplay;${K}EGLConfig;${K}EGLContext;[I)${K}EGLContext;`, null, null, null, Int32Array.of(0x3098, 2, 0x3038)).version].join(' '), '1true 0false 0false 2'); }
+
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
   const { lists } = await import('./android/app/demo.mjs'), listed = await lists();
-  eq('Android: a grid, a list and OpenGL ES 2', listed.map((l) => l.replace(/10737\d+/g, 'P')).join('\n'), `start: one@24,47 two@264,47 three@24,119 row 0@0,166
+  eq('Android: a grid, a list and OpenGL ES 2', listed.map((l) => l.replace(/\b107\d{7}\b/g, "P")).join('\n'), `start: one@24,47 two@264,47 three@24,119 row 0@0,166
 two: one@24,47 two@264,47 three@24,119 not two@264,119 row 0@0,166 row 1@0,195 row 2@0,224
 glViewport(0, 0, 480, 510)
 glCreateProgram()

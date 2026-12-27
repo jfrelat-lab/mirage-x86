@@ -59,3 +59,11 @@ export function loadSo(lx, bytes, base, resolve) {
   }
   return { exports, init, end, needed: needed.map(str) };
 }
+
+/** The names of the libraries one needs, from its file alone. */
+export function needs(bytes) {
+  const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), g = (o) => f.getUint32(o, true), ph = Array.from({ length: f.getUint16(44, true) }, (_, i) => g(28) + 32 * i), loads = ph.filter((o) => g(o) === 1), dyn = ph.find((o) => g(o) === 2);
+  if (!dyn) return []; const place = (va) => { const o = loads.find((p) => va >= g(p + 8) && va < g(p + 8) + g(p + 16)); return va - g(o + 8) + g(o + 4); }, names = []; let strings = 0;
+  for (let o = place(g(dyn + 8)); g(o); o += 8) { if (g(o) === 1) names.push(g(o + 4)); else if (g(o) === 5) strings = place(g(o + 4)); }
+  return names.map((n) => { let s = ''; for (let i = strings + n; bytes[i]; i++) s += String.fromCharCode(bytes[i]); return s; });
+}

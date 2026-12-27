@@ -184,6 +184,30 @@ export function gles1(gl, guest, at = () => [0, 0]) {
   let own = 0; for (const n of ['glBindFramebuffer', 'glBindFramebufferOES']) { const f = es[n]; if (f) es[n] = [f[0], (...a) => { own = a[1]; return f[1](...a); }]; }
   const off = () => (own ? [0, 0] : at()); for (const n of ['glViewport', 'glScissor', 'glReadPixels', 'glCopyTexImage2D', 'glCopyTexSubImage2D']) { const f = es[n], i = { glCopyTexImage2D: 3, glCopyTexSubImage2D: 4 }[n] || 0; if (f) es[n] = [f[0], (...a) => { const [x, y] = off(); a[i] += x; a[i + 1] += y; return f[1](...a); }]; }
   for (const [n, get, set] of [['glGetIntegerv', guest.get32, guest.set32], ['glGetFloatv', guest.getf32, guest.setf32]]) { const f = es[n]; if (f) es[n] = [f[0], (p, to) => { const r = f[1](p, to); if (p === 0x0ba2 || p === 0x0c10) off().forEach((d, i) => set(to + 4 * i, (n === 'glGetFloatv' ? get(to + 4 * i) : get(to + 4 * i) | 0) - d)); return r; }]; }
+  es.glReleaseShaderCompiler ||= ['', () => undefined];
+  es.glGetShaderPrecisionFormat ||= ['uupp', (stage, kind, range, bits) => { const real = kind < 0x8df3; guest.set32(range, real ? 127 : 31); guest.set32(range + 4, real ? 127 : 30); guest.set32(bits, real ? 23 : 0); }];
+  // A program's active attributes and uniforms, which PRISM does not tell yet: those its shaders' texts declare and use.
+  if (!es.glGetActiveAttrib && es.glShaderSource) {
+    const text = new Map(), made = new Map(), str = (p) => { let t = ''; for (let c; (c = guest.get8(p) & 255); p++) t += String.fromCharCode(c); return t; };
+    const after = (n, f) => { const g = es[n]; if (g) es[n] = [g[0], (...a) => { f(...a); return g[1](...a); }]; };
+    after('glShaderSource', (n, k, list, lens) => { let t = ''; for (let i = 0; i < k; i++) { const p = guest.get32(list + 4 * i), l = lens ? guest.get32(lens + 4 * i) | 0 : -1; t += l < 0 ? str(p) : str(p).slice(0, l); } text.set(n, t.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, ' ')); });
+    after('glAttachShader', (p, n) => { if (!made.has(p)) made.set(p, new Set()); made.get(p).add(n); });
+    const TYPES = { float: 0x1406, vec2: 0x8b50, vec3: 0x8b51, vec4: 0x8b52, int: 0x1404, ivec2: 0x8b53, ivec3: 0x8b54, ivec4: 0x8b55, bool: 0x8b56, bvec2: 0x8b57, bvec3: 0x8b58, bvec4: 0x8b59, mat2: 0x8b5a, mat3: 0x8b5b, mat4: 0x8b5c, sampler2D: 0x8b5e, samplerCube: 0x8b60 };
+    const active = (p, kind) => {
+      const all = new Map();
+      for (const n of made.get(p) || []) {
+        const t = text.get(n) || '', defs = new Map([...t.matchAll(/^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(\d+)/gm)].map((m) => [m[1], +m[2]]));
+        for (const [, type, names] of t.matchAll(new RegExp(`\\b${kind}\\s+(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;]+);`, 'g'))) for (const w of names.split(',')) {
+          const m = /^\s*(\w+)\s*(?:\[\s*(\w+)\s*\])?/.exec(w); if (!m || !TYPES[type] || (t.match(new RegExp(`\\b${m[1]}\\b`, 'g')) || []).length < 2) continue;
+          all.set(m[1], { name: m[2] ? `${m[1]}[0]` : m[1], size: m[2] ? defs.get(m[2]) ?? +m[2] : 1, type: TYPES[type] });
+        }
+      }
+      return [...all.values()];
+    };
+    for (const [n, kind] of [['glGetActiveAttrib', 'attribute'], ['glGetActiveUniform', 'uniform']]) es[n] = ['uuippp' + 'p', (p, i, room, length, size, type, name) => { const v = active(p, kind)[i]; if (!v) return undefined; const t = v.name.slice(0, Math.max(0, room - 1)); if (length) guest.set32(length, t.length); guest.set32(size, v.size); guest.set32(type, v.type); if (room > 0) guest.copyOut(name, Uint8Array.from(`${t}\0`, (c) => c.charCodeAt(0))); return undefined; }];
+    const COUNTS = { 0x8b89: (p) => active(p, 'attribute').length, 0x8b86: (p) => active(p, 'uniform').length, 0x8b8a: (p) => Math.max(0, ...active(p, 'attribute').map((v) => v.name.length + 1)), 0x8b87: (p) => Math.max(0, ...active(p, 'uniform').map((v) => v.name.length + 1)), 0x8b85: (p) => (made.get(p) || new Set()).size };
+    const iv = es.glGetProgramiv; if (iv) es.glGetProgramiv = [iv[0], (p, what, v) => (COUNTS[what] ? void guest.set32(v, COUNTS[what](p)) : iv[1](p, what, v))];
+  }
   limit('glGetIntegerv', guest.set32); limit('glGetFloatv', guest.setf32); limit('glGetBooleanv', (p, v) => guest.set8(p, v ? 1 : 0), 1);
   return es;
 }

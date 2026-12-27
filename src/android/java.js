@@ -3,6 +3,7 @@
 import { dalvik } from './dalvik.js';
 import { framework } from './framework.js';
 import { readManifest } from './manifest.js';
+import { needs } from './elf.js';
 import { readResources } from './resources.js';
 
 /**
@@ -25,6 +26,12 @@ export function javaApp(host) {
     /** Which way the phone is held: as the first activity asks, else upright. */
     portrait: ![0, 6, 8, 11].includes(held),
     name: pkg, assets: '/\0', data,
+    /** The bytes of its libraries, one that another needs before it. */
+    libraries() {
+      const dir = '/lib/x86', at = new Map(host.list(dir).filter((n) => n.endsWith('.so')).sort().map((n) => [n, host.read(`${dir}/${n}`)])), out = [], seen = new Set();
+      const add = (n) => { if (seen.has(n)) return; seen.add(n); const b = at.get(n); if (!b) return; for (const k of needs(b)) add(k); out.push(b); };
+      for (const n of at.keys()) add(n); return out;
+    },
     start({ state, lx, disk, backend, log, call, guest, es }) {
       const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, on = null;   // `on`: the thread that runs
       const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0, of = null, what = null, on = null) => { tasks.push({ fn, at, of, what, on }); };
@@ -40,7 +47,10 @@ export function javaApp(host) {
         try { return f(); } catch (e) {
           if (e === EXIT) return lx.exit(EXIT.exit);
           const lost = e instanceof TypeError && /([\w$]+\$\d+) is not a function/.exec(e.message), m = lost && vm.named(lost[1]); if (m) throw new Error(`mirage-android: ${m[0]}${m[1]} is not made here`, { cause: e });
-          if (e && e.cls) throw new Error(`mirage-android: uncaught ${vm.call(e, 'toString', '()Ljava/lang/String;')}`, { cause: e.js });
+          if (e && e.cls) {
+            const told = (x) => { try { return vm.atOnce(x, 'toString', '()Ljava/lang/String;'); } catch { return `${x.cls.name}: ${x.message}`; } }; let why = told(e); for (let c = e.cause, n = 0; c && c.cls && n < 5; c = c.cause, n++) why += `, caused by ${told(c)}`;
+            throw new Error(`mirage-android: uncaught ${why}`, { cause: e.js });
+          }
           throw e;
         }
       };

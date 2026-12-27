@@ -45,6 +45,7 @@ glBindFramebufferEXT uu; glFramebufferTexture2DEXT uuuui; glCheckFramebufferStat
 glFramebufferRenderbufferEXT uuuu; glGenerateMipmapEXT u; glBlitFramebufferEXT iiiiiiiiuu; glIsFramebufferEXT u; glIsRenderbufferEXT u;
 glScaled ddd; glIsList u; glFogi ui; glFogf uf; glAccum uf; glClearAccum ffff; glStencilFunc uiu; glStencilOp uuu; glColorMask uuuu; glDrawBuffer u; glReadBuffer u; glCallList u; glEndList ; glNewList uu;
 glGetTexLevelParameterfv uiup; glPrioritizeTextures ipp; glTexGenf uuf;
+glBlendFuncSeparate uuuu; glBlendEquation u; glBlendEquationSeparate uu; glGetTexParameteriv uup; glGetTexParameterfv uup; glGetShaderSource uipp;
 `;
 
 /** The vectors some entry points take by pointer: their length in floats (or doubles, `d`). */

@@ -17,11 +17,11 @@ const DIR = new URL('./android/dalvik/', import.meta.url), at = (n) => fileURLTo
 
 /** { lines, wrong: ["case: got, not want"] }. */
 export function testDalvik() {
-  const vm = dalvik({ log: console.log });
-  framework(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: { width: 2, height: 1, held: new Set(), make: () => ({}) }, disk: {}, host: {}, pkg: 'test', post() {}, exit() {} });
+  const vm = dalvik({ log: console.log }), later = [];
+  framework(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: { width: 2, height: 1, held: new Set(), make: () => ({}) }, disk: {}, host: {}, pkg: 'test', post: (f) => later.push(f), exit() {} });
   vm.load(readFileSync(at('cases.dex')));
   const want = gunzipSync(readFileSync(at('cases.txt.gz'))).toString().split('\n');
-  const run = (c) => vm.drive(vm.callStatic(vm.find(c), 'run', '()Ljava/lang/String;'), () => { throw new Error('nothing here waits'); }, (r) => r);
+  const run = (c) => vm.drive(vm.callStatic(vm.find(c), 'run', '()Ljava/lang/String;'), (ask, go) => { if (ask.wait === undefined) throw new Error('no library here'); for (const f of later.splice(0)) for (const g = f(); !g.next().done;); return go(); }, (r) => r);
   const got = (run('LCases;') + run('LLibrary;')).split('\n'), wrong = [];
   for (let i = 0; i < Math.max(got.length, want.length); i++) if (got[i] !== want[i]) wrong.push(`line ${i + 1}: ${got[i]}, not ${want[i]}`);
   return { lines: want.length - 1, wrong, got, vm };
