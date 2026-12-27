@@ -46,7 +46,7 @@
     "type": "git",
     "url": "git+https://github.com/jfrelat-lab/mirage-x86.git"
   },
-  "homepage": "https://mirage-x86.pages.dev",
+  "homepage": "https://oasis-images.pages.dev",
   "bugs": {
     "url": "https://github.com/jfrelat-lab/mirage-x86/issues"
   }

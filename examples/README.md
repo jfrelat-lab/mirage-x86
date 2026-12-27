@@ -1,6 +1,6 @@
 # Examples
 
-The programs on the home page (`index.html`), listed in `manifest.json`.
+Programs their authors allow passing on, which OASIS's images and the machines' own shelves run, listed in `manifest.json`.
 
 - `demos/` (one level up) holds the demos written for MIRAGE, under its MIT licence.
 - `boot/` holds MIRAGE's FreeDOS disk (`freedos.img.gz`, its packages' licences in `licenses/freedos.txt`).

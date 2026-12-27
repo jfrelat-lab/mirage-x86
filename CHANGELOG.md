@@ -1,10 +1,11 @@
 # What's new
 
-What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
+What changed in MIRAGE, as [OASIS](https://oasis-images.pages.dev) runs it, newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-27
 
+- MIRAGE's showcase is now [OASIS](https://oasis-images.pages.dev): every game, demo and intro it showed is an image there, and its old address leads to it.
 - A first Android game plays in OASIS (`android/tuxrider`, on the page's new Android machine): Tux Rider, from its own package with no Android, with its music and sounds.
 - Android games have Android's navigation bar, under the screen or beside it on a phone held sideways: Back, Menu and a level that leans the phone.
 - Daggerfall Unity (Unity 2019), with the 1996 game's files, starts its game and plays its opening film in a local test.

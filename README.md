@@ -1,6 +1,6 @@
 # MIRAGE
 
-[![tests](https://github.com/jfrelat-lab/mirage-x86/actions/workflows/test.yml/badge.svg)](https://github.com/jfrelat-lab/mirage-x86/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Run it in your browser](https://img.shields.io/badge/%E2%96%B6%20run%20it-in%20your%20browser-00d0a0)](https://mirage-x86.pages.dev) [![site](https://img.shields.io/website?url=https%3A%2F%2Fmirage-x86.pages.dev&label=site)](https://mirage-x86.pages.dev) [![Node 26+](https://img.shields.io/badge/node-%E2%89%A526-339933?logo=node.js&logoColor=white)](package.json) [![No WebAssembly](https://img.shields.io/badge/WebAssembly-none-555)](docs/ARCHITECTURE.md)
+[![tests](https://github.com/jfrelat-lab/mirage-x86/actions/workflows/test.yml/badge.svg)](https://github.com/jfrelat-lab/mirage-x86/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Run it in your browser](https://img.shields.io/badge/%E2%96%B6%20run%20it-in%20your%20browser-00d0a0)](https://oasis-images.pages.dev) [![site](https://img.shields.io/website?url=https%3A%2F%2Foasis-images.pages.dev&label=site)](https://oasis-images.pages.dev) [![Node 26+](https://img.shields.io/badge/node-%E2%89%A526-339933?logo=node.js&logoColor=white)](package.json) [![No WebAssembly](https://img.shields.io/badge/WebAssembly-none-555)](docs/ARCHITECTURE.md)
 
 ### DOS games, Linux programs and the demoscene's Windows intros, run from their original binaries in your browser tab.
 
@@ -11,23 +11,23 @@ runs at once, with no operating system to boot.**
 The emulator has no WebAssembly in it (it runs WebAssembly programs, though: below), no build step, no dependencies beyond its sibling [PRISM](https://github.com/jfrelat-lab/prism)
 (a submodule, for OpenGL and Direct3D 9). It runs in a browser and in Node.
 
-**Try it: [mirage-x86.pages.dev](https://mirage-x86.pages.dev)** — Windows 4K intros, Linux programs from
+**Try it on [OASIS](https://oasis-images.pages.dev)**, the catalogue MIRAGE and [PRISM](https://github.com/jfrelat-lab/prism) run — Windows 4K intros, Linux programs from
 1994 on, DOS games and demos, an Android game, boot sectors and a FreeDOS disk, each a click away.
 
-<p align="center"><a href="https://mirage-x86.pages.dev/machines.html?m=win32&run=win32%2Felevated-2009"><picture><source srcset="assets/elevated.webp" type="image/webp"><img src="assets/elevated.gif" width="640" alt="Elevated, RGBA and TBC's 4K intro of 2009, running in MIRAGE: its Win32 and Direct3D 9 calls answered in JavaScript, drawn through WebGL2"></picture></a><br><sub><b>Elevated</b> (RGBA &amp; TBC, 4K, 2009): the Windows executable, unmodified, running in MIRAGE in a browser tab (<a href="assets/elevated.mp4">with its music, MP4</a>)</sub></p>
+<p align="center"><a href="https://oasis-images.pages.dev/run.html?m=win32&run=win32%2Felevated-2009"><picture><source srcset="assets/elevated.webp" type="image/webp"><img src="assets/elevated.gif" width="640" alt="Elevated, RGBA and TBC's 4K intro of 2009, running in MIRAGE: its Win32 and Direct3D 9 calls answered in JavaScript, drawn through WebGL2"></picture></a><br><sub><b>Elevated</b> (RGBA &amp; TBC, 4K, 2009): the Windows executable, unmodified, running in MIRAGE in a browser tab (<a href="assets/elevated.mp4">with its music, MP4</a>)</sub></p>
 
 <table>
 <tr>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/machines.html?m=win32&run=win32%2Felevated-2009"><img src="https://mirage-x86.pages.dev/oasis/thumbs/win32-elevated-2009.png" width="200" alt="Elevated, RGBA and TBC's 4K intro, drawn by MIRAGE"></a><br><sub><b>Elevated (4K, 2009)</b><br>Windows · Direct3D 9</sub></td>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/machines.html?m=win32&run=win32%2Fhartverdrahtet-2012"><img src="https://mirage-x86.pages.dev/oasis/thumbs/win32-hartverdrahtet-2012.png" width="200" alt="Hartverdrahtet, Akronyme Analogiker's 4K intro, drawn by MIRAGE"></a><br><sub><b>Hartverdrahtet (4K, 2012)</b><br>Windows · OpenGL</sub></td>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/machines.html?m=linux&run=linux%2Fdoom-x11"><img src="https://mirage-x86.pages.dev/oasis/thumbs/linux-doom-x11.png" width="200" alt="id's X11 DOOM built by gcc 2.7.2 inside MIRAGE, on XFree86 3.3"></a><br><sub><b>DOOM on X11 (1997)</b><br>Linux · built inside MIRAGE</sub></td>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/machines.html?m=linux&run=linux%2Fmesa-1997"><img src="https://mirage-x86.pages.dev/oasis/thumbs/linux-mesa-1997.png" width="200" alt="Mesa 2.2's demos on XFree86 3.3, in MIRAGE"></a><br><sub><b>Mesa 2.2 (1997)</b><br>Linux · OpenGL in software</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/run.html?m=win32&run=win32%2Felevated-2009"><img src="https://oasis-images.pages.dev/oasis/thumbs/win32-elevated-2009.png" width="200" alt="Elevated, RGBA and TBC's 4K intro, drawn by MIRAGE"></a><br><sub><b>Elevated (4K, 2009)</b><br>Windows · Direct3D 9</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/run.html?m=win32&run=win32%2Fhartverdrahtet-2012"><img src="https://oasis-images.pages.dev/oasis/thumbs/win32-hartverdrahtet-2012.png" width="200" alt="Hartverdrahtet, Akronyme Analogiker's 4K intro, drawn by MIRAGE"></a><br><sub><b>Hartverdrahtet (4K, 2012)</b><br>Windows · OpenGL</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/run.html?m=linux&run=linux%2Fdoom-x11"><img src="https://oasis-images.pages.dev/oasis/thumbs/linux-doom-x11.png" width="200" alt="id's X11 DOOM built by gcc 2.7.2 inside MIRAGE, on XFree86 3.3"></a><br><sub><b>DOOM on X11 (1997)</b><br>Linux · built inside MIRAGE</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/run.html?m=linux&run=linux%2Fmesa-1997"><img src="https://oasis-images.pages.dev/oasis/thumbs/linux-mesa-1997.png" width="200" alt="Mesa 2.2's demos on XFree86 3.3, in MIRAGE"></a><br><sub><b>Mesa 2.2 (1997)</b><br>Linux · OpenGL in software</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/dos.html?zip=examples%2Fgames%2Funreal11.zip&run=UNREAL"><img src="https://mirage-x86.pages.dev/examples/thumbs/unreal.png" width="200" alt="Future Crew's Unreal, in MIRAGE's DOS"></a><br><sub><b>Unreal (1992)</b><br>DOS · Sound Blaster</sub></td>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/dos.html?load=examples%2Fintros%2Fpuls.com&run=puls"><img src="https://mirage-x86.pages.dev/examples/thumbs/puls.png" width="200" alt="Řrřola's Puls, 256 bytes, in MIRAGE's DOS"></a><br><sub><b>Puls (256 bytes, 2009)</b><br>DOS · x87</sub></td>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/boot.html?img=examples%2Fboot%2Ffreedos.img.gz&cpu=586&mem=64"><img src="https://mirage-x86.pages.dev/examples/thumbs/freedos.png" width="200" alt="FreeDOS 1.4 booted by MIRAGE's bare PC"></a><br><sub><b>FreeDOS 1.4</b><br>Bare PC · boots</sub></td>
-<td align="center" width="25%"><a href="https://mirage-x86.pages.dev/#boot"><img src="https://mirage-x86.pages.dev/examples/thumbs/os-win98.png" width="200" alt="Windows 98's desktop, booted by MIRAGE"></a><br><sub><b>Windows 98</b><br>Bare PC · your own disk</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/run.html?dos&zip=examples/games/unreal11.zip&run=UNREAL"><img src="examples/thumbs/unreal.png" width="200" alt="Future Crew's Unreal, in MIRAGE's DOS"></a><br><sub><b>Unreal (1992)</b><br>DOS · Sound Blaster</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/run.html?m=dos&run=dos/puls"><img src="examples/thumbs/puls.png" width="200" alt="Řrřola's Puls, 256 bytes, in MIRAGE's DOS"></a><br><sub><b>Puls (256 bytes, 2009)</b><br>DOS · x87</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/boot.html?img=examples%2Fboot%2Ffreedos.img.gz&cpu=586&mem=64"><img src="examples/thumbs/freedos.png" width="200" alt="FreeDOS 1.4 booted by MIRAGE's bare PC"></a><br><sub><b>FreeDOS 1.4</b><br>Bare PC · boots</sub></td>
+<td align="center" width="25%"><a href="https://oasis-images.pages.dev/#systems"><img src="examples/thumbs/os-win98.png" width="200" alt="Windows 98's desktop, booted by MIRAGE"></a><br><sub><b>Windows 98</b><br>Bare PC · your own disk</sub></td>
 </tr>
 </table>
 
@@ -65,6 +65,28 @@ MIDI, enough to boot Windows 95 and 98 from their own disks).
 Not yet: Windows XP and later, a network card for booted systems, a 64-bit desktop. Per-title status is in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), what fails and why in [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
+### Systems booted from their own disks
+
+<table>
+<tr>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=pentiumpro&amp;mem=256&amp;pci=1&amp;for=Windows+2000"><img src="examples/thumbs/os-win2k.png" width="160" alt="Windows 2000, booted by MIRAGE"></a><br><sub><b>Windows 2000</b><br>2000</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=586&amp;mem=128&amp;pci=0&amp;for=Windows+ME"><img src="examples/thumbs/os-winme.png" width="160" alt="Windows ME, booted by MIRAGE"></a><br><sub><b>Windows ME</b><br>2000</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=586&amp;mem=128&amp;pci=0&amp;for=Windows+98"><img src="examples/thumbs/os-win98.png" width="160" alt="Windows 98, booted by MIRAGE"></a><br><sub><b>Windows 98</b><br>1998</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=586&amp;mem=64&amp;pci=1&amp;for=Windows+NT+3.51"><img src="examples/thumbs/os-nt351.png" width="160" alt="Windows NT 3.51, booted by MIRAGE"></a><br><sub><b>Windows NT 3.51</b><br>1995</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=586&amp;mem=64&amp;pci=0&amp;for=Windows+95"><img src="examples/thumbs/os-win95.png" width="160" alt="Windows 95, booted by MIRAGE"></a><br><sub><b>Windows 95</b><br>1995</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=386&amp;mem=16&amp;pci=0&amp;for=Windows+3.1"><img src="examples/thumbs/os-win31.png" width="160" alt="Windows 3.1, booted by MIRAGE"></a><br><sub><b>Windows 3.1</b><br>1992</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=386&amp;mem=16&amp;pci=0&amp;for=Windows+3.0"><img src="examples/thumbs/os-win30.png" width="160" alt="Windows 3.0, booted by MIRAGE"></a><br><sub><b>Windows 3.0</b><br>1990</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=386&amp;mem=16&amp;pci=0&amp;for=Windows+2"><img src="examples/thumbs/os-win2.png" width="160" alt="Windows 2, booted by MIRAGE"></a><br><sub><b>Windows 2</b><br>1987</sub></td>
+<td align="center" width="20%"><a href="https://oasis-images.pages.dev/boot.html?cpu=386&amp;mem=16&amp;pci=0&amp;for=Windows+1.01"><img src="examples/thumbs/os-win101.png" width="160" alt="Windows 1.01, booted by MIRAGE"></a><br><sub><b>Windows 1.01</b><br>1985</sub></td>
+</tr>
+</table>
+
+<sub>These disks are not ours to share: each picture is a frame MIRAGE drew, and its link opens the bare PC set up for that
+system, for your own copy. Nothing is uploaded. Windows is a trademark of the Microsoft group of companies; MIRAGE is not
+affiliated with or endorsed by Microsoft.</sub>
+
 ## How fast
 
 Linux programs run at 450–460 M x86 instructions a second on Dhrystone; Windows 98 reaches its desktop
@@ -78,7 +100,6 @@ figure and how to reproduce it.
 
 ```bash
 python3 tools/serve.py 8761      # with the oasis-fetch relay OASIS images are fetched through; any static server runs the rest
-# http://localhost:8761/            the home page, with the examples
 # http://localhost:8761/machines.html  DOS, Linux, Windows and the bare PC on one page
 # http://localhost:8761/dos.html    the DOS player: drop a .COM, .EXE or a folder
 # http://localhost:8761/boot.html   the bare PC: boot a floppy, hard-disk or ISO image
@@ -110,7 +131,7 @@ changed. [docs/notes/](docs/notes/README.md) keeps the investigations as they we
 
 ## Third-party software
 
-The repository holds MIRAGE, its own small demos (`demos/`) and the home page's **examples**
+The repository holds MIRAGE, its own small demos (`demos/`) and **examples**
 (`examples/`): programs their authors allow passing on, each with its licence in `examples/licenses/`
 ([examples/README.md](examples/README.md)), and a FreeDOS 1.4 disk whose source is served beside it.
 OASIS images are recipes: what they run is fetched from where its authors published it (Debian,

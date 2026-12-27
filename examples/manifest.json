@@ -357,7 +357,7 @@
     "tags": ["hard disk", "operating system"]
   },
   {
-    "id": "thelight",
+    "id": "thelight", "image": "linux/thelight",
     "tag": "Linux 256 bytes",
     "kind": "linux",
     "file": "examples/linux/the_light_1920x1080x32",
@@ -373,7 +373,7 @@
     "tags": ["256 bytes", "AVX2", "framebuffer"]
   },
   {
-    "id": "calcspace",
+    "id": "calcspace", "image": "linux/calcspace",
     "tag": "Linux 256 bytes",
     "kind": "linux",
     "file": "examples/linux/CalculatingSpace_1920x1080x32",
@@ -389,7 +389,7 @@
     "tags": ["256 bytes", "AVX", "framebuffer"]
   },
   {
-    "id": "campers",
+    "id": "campers", "image": "linux/campers",
     "tag": "Linux 256 bytes",
     "kind": "linux",
     "file": "examples/linux/Campers_1920x1080x32",
@@ -405,7 +405,7 @@
     "tags": ["256 bytes", "AVX", "BMI2"]
   },
   {
-    "id": "apollonian",
+    "id": "apollonian", "image": "linux/apollonian",
     "tag": "Linux 256 bytes",
     "kind": "linux",
     "file": "examples/linux/Apollonian_1920x1080x32",
@@ -501,7 +501,7 @@
     "shelf": false
   },
   {
-    "id": "blinelfom",
+    "id": "blinelfom", "image": "linux/blinelfom",
     "tag": "Linux 256 bytes",
     "kind": "linux",
     "url": "https://yolp.omgwtf.ru/yolp_-_blin_elfom.tar.bz2",
@@ -534,7 +534,7 @@
     "shelf": false
   },
   {
-    "id": "attraction",
+    "id": "attraction", "image": "linux/attraction",
     "tag": "Linux 256 bytes",
     "kind": "linux",
     "url": "https://raw.githubusercontent.com/dominikfhnw/demoscene_releases/main/outline2026/attraction_decay.zip",

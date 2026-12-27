@@ -3,6 +3,10 @@
 How [mirage-x86.pages.dev](https://mirage-x86.pages.dev) is made, and how to put MIRAGE's pages on a
 host of your own. The README's [Quick start](../README.md#quick-start) covers running MIRAGE locally.
 
+The showcase is [OASIS](https://oasis-images.pages.dev), whose site is this export with OASIS's pages over it: on
+MIRAGE's own address `index.html` only leads there, and the machines (`machines.html`, `dos.html`, `boot.html`)
+keep their addresses.
+
 ## Building it
 
 `node tools/site.mjs` writes `site/`, the pages as any static host serves them. It ships only files

@@ -513,7 +513,7 @@ async function linux(world = 'linux') {
     replace({ m: 'linux', prog: e.id });
     await runBytes(e.title, (e.member || e.file).split('/').pop(), bytes, e.fb || fbSel.value, `(${e.license}, ${e.author})`, e.id);
   };
-  const introItems = intros.map((e) => ({ id: e.id, title: e.title, year: e.year, author: e.author, thumb: `examples/thumbs/${e.id}.png`, tags: [e.tag || 'Linux intro'],
+  const introItems = intros.filter((e) => !e.image).map((e) => ({ id: e.id, title: e.title, year: e.year, author: e.author, thumb: `examples/thumbs/${e.id}.png`, tags: [e.tag || 'Linux intro'],
     note: `${e.tag || 'Linux intro'} · ${e.fb || ''}`, open: () => runIntro(e) }));
   const wantedIntro = intros.find((e) => e.id === params.get('prog'));
   openBtn.onclick = () => openFile.click();

@@ -195,7 +195,7 @@ resumes a program at the instant it was taken. The name: what a mirage promises,
 | **`oasis test` for CI**: run headless and compare the output or the screen with a reference — continuous integration for period software (16-bit code, Turbo Pascal), as a GitHub Action | M |
 | **A period speed, guaranteed**: `--cpu 386@33MHz`, held in cycles, for programs that time themselves on the CPU | S |
 | **OASIS in the pages, for every world**: the page's OASIS panel speaks of Linux alone, while images are `dos` too (C-Dogs, DOOM) and will be `win16`/`win32`. One OASIS source for the pages, each image started on the machine its `world` names; the hosted examples (`examples/manifest.json`: a file, its licence, a picture) stay beside it, simpler for what is kept here — a 4 KB demo needs no recipe of layers | M |
-| **One showcase**: the home page has three kinds of cards (the DOS examples, the OASIS Linux images, "Booted by MIRAGE"), each from its own list and drawn its own way; the machines page another. One list — the examples' manifest and the OASIS index merged, each entry with its world, picture and provenance (kept here, or fetched from its source) — filtered by world wherever it is shown. The Linux intros of pouët and scene.org enter it as any entry | M |
+| **One shelf**: OASIS is the one showcase (2026-12-27); the machines page's own shelves still read two lists, the examples' manifest and the OASIS index. One list, the images', once the DOS machine keeps a title's moment and takes its command from an image | S |
 
 ## Node in a web page — for developers
 
@@ -231,7 +231,6 @@ sockets only, AF_INET answers EAFNOSUPPORT (src/linux.js). In the order they mat
 
 | Item | Effort |
 |---|---|
-| The home page exists (`index.html`: boot-sector programs, MIRAGE's demos, freeware and shareware DOS games, free intros, a FreeDOS disk — `examples/manifest.json`); to do: publish it, ship the GPL systems' sources beside them (FreeDOS), KolibriOS | S |
 | `boot.html`: a memory choice that matches what the examples ask for, drag-and-drop of an image | S |
 | Tools that find `nasm`, `qemu` and `dosbox-x` on the PATH instead of in Homebrew's directory | S |
 | Sort `tools/`: the gates and probes apart from the one-off investigations | M |

@@ -609,7 +609,7 @@ async function run(img, args, out) {
     }
     if (out === 'window') {
       const zip = (img.layers || []).find((l) => l.zip), adds = (img.layers || []).filter((l) => l.file);
-      if (!zip || needsPull(zip)) throw new Error('oasis: a DOS window needs a zip layer from the repository for now');
+      if (!zip || needsPull(zip)) return window(img, `machines.html?m=dos&run=${encodeURIComponent(img.name)}`);   // its tree built in the page
       const q = new URLSearchParams({ zip: zip.zip, run: e.run.replace(/\.(exe|com|bat)$/i, '') });
       if (argv.length) q.set('args', argv.join(' '));
       if (adds.length) q.set('add', adds.map((l) => l.file).join(','));
