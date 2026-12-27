@@ -12400,6 +12400,16 @@ await (async () => {
   // Java's bytecode against a Java machine: tools/test-dalvik.mjs says which lines differ.
   const { testDalvik } = await import('./test-dalvik.mjs'), java = testDalvik();
   eq('Android: the Java of a DEX answers as a Java machine does', `${java.lines > 12000} ${java.wrong.slice(0, 3).join(' | ')}`, 'true ');
+  // Where Android puts views: weights that share a lack, a table's columns, rules that name another view.
+  const { measure: lay, params: lp } = await import('../src/android/layout.js'), box = (kind, l, o = {}, ...children) => ({ kind, lp: lp(l), pad: [0, 0, 0, 0], children, ...o }), sized = (w, h, l = {}, o = {}) => box('view', l, { want: () => [w, h], ...o }), told = (v) => v.children.map((c) => [c.l, c.t, c.mw, c.mh].join()).join(' ');
+  const lack = box('linear', {}, { vertical: true }, sized(100, 75, { w: -1, weight: 1 }), box('view', { w: -1, h: -1, weight: 1 })); lay(lack, 1, 480, 1, 854);
+  const table = box('table', {}, { stretch: [1] }, box('row', { w: -1 }, {}, sized(30, 10), sized(50, 20, { gravity: 0x10 })), box('row', { w: -1 }, {}, sized(80, 10), sized(20, 10))); lay(table, 1, 300, 1, 200);
+  const rules = box('relative', {}, {}, sized(60, 20, { rules: { below: 7, alignParentRight: true } }, { id: 1 }), sized(100, 40, { rules: { centerHorizontal: true }, m: [0, 5, 0, 6] }, { id: 7 }), sized(9, 9, { rules: { centerInParent: true } }, { id: 2 })); lay(rules, 1, 300, 1, 200);
+  eq('Android: views laid out as Android does', [told(lack), told(table), table.children.map(told).join(' / '), told(rules)].join(' | '), '0,0,480,38 0,38,480,816 | 0,0,300,20 0,20,300,10 | 0,0,80,10 80,0,220,20 / 0,0,80,10 80,0,220,10 | 240,51,60,20 100,5,100,40 145,95,9,9');
+  // An application of ours (tools/android/app/Demo.java), touched: its views, the one that draws itself, a surface its thread draws on, a dialog, another activity's answer.
+  const { demo } = await import('./android/app/demo.mjs'), screens = await demo();
+  eq('Android: an application\'s screens', screens.map((l) => l.replace(/@\d+,\d+/g, '').replace('MORE ASK GO ', '')).join(' | '), 'start: 0 clicks needle none 480x100 field 4 | more: 1 clicks needle none 480x100 field 4 | dial: 1 clicks needle down 200,30 480x100 field 4 | ask: 1 clicks needle down 200,30 480x100 field 4 Sure? NO YES | yes: 100 clicks needle down 200,30 480x100 field 4 | go: OTHER 100 | back: answer 7 -1 back100 needle down 200,30 480x100 field 6');
+  eq('Android: where they are written', `${screens[0]} / ${screens[2].match(/needle@\S+/)}`, 'start: MORE@59,38 ASK@224,38 GO@390,38 0 clicks@0,92 needle@80,150 none 480x100@10,190 field 4@5,225 / needle@50,180');
   // JNI's fields over a Java that runs: a long in two registers, a float, a reference and null.
   const { jni } = await import('../src/android/jni.js'), stubs = {}, kept = { big: -5n, f: 0, o: 'text', none: null }; let words = 16; const mem32 = new Map();
   const env = jni({ guest: { malloc: (n) => { const p = words; words += n; return p; }, set32: (p, v) => mem32.set(p, v) }, stub: (n, sig, fn) => { stubs[n] = [sig, fn]; return 0; }, vm: { get: (c, n) => kept[n], set: (c, n, o, v) => { kept[n] = `${c}.${v}`; }, classOf: () => 'C' } });

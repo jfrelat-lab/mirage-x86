@@ -1,24 +1,27 @@
 // manifest.js — an APK's AndroidManifest.xml, which is compiled XML (AXML): the package, its activities and which one starts.
 
-/** The elements in their order: [{ name, attrs: { name: value }, depth }]; a reference to a resource is its number. */
-export function readAxml(bytes) {
+/** A pool of strings (ResStringPool) at `o`: an array. */
+export function stringPool(b, o) {
+  const v = new DataView(b.buffer, b.byteOffset, b.length), u16 = (a) => v.getUint16(a, true), u32 = (a) => v.getUint32(a, true);
+  const n = u32(o + 8), utf8 = u32(o + 16) & 0x100, start = o + u32(o + 20);
+  return Array.from({ length: n }, (_, i) => {
+    let p = start + u32(o + 28 + 4 * i);
+    if (utf8) { p += b[p] & 128 ? 2 : 1; let len = b[p++]; if (len & 128) len = ((len & 127) << 8) | b[p++]; return new TextDecoder().decode(b.slice(p, p + len)); }
+    let len = u16(p); p += 2; if (len & 0x8000) { len = ((len & 0x7fff) << 16) | u16(p); p += 2; }
+    let s = ''; for (let k = 0; k < len; k++) s += String.fromCharCode(u16(p + 2 * k)); return s;
+  });
+}
+
+/** The elements in their order: [{ name, attrs: { name: value }, depth }]; a reference to a resource is its number. `typed`: a value as { type, data, text }, as resources.js has them. */
+export function readAxml(bytes, typed = false) {
   const b = bytes, v = new DataView(b.buffer, b.byteOffset, b.length), u16 = (o) => v.getUint16(o, true), u32 = (o) => v.getUint32(o, true), out = [];
   let strings = [], depth = 0;
-  const pool = (o) => {
-    const n = u32(o + 8), utf8 = u32(o + 16) & 0x100, start = o + u32(o + 20);
-    return Array.from({ length: n }, (_, i) => {
-      let p = start + u32(o + 28 + 4 * i);
-      if (utf8) { p += b[p] & 128 ? 2 : 1; let len = b[p++]; if (len & 128) len = ((len & 127) << 8) | b[p++]; return new TextDecoder().decode(b.slice(p, p + len)); }
-      let len = u16(p); p += 2; if (len & 0x8000) { len = ((len & 0x7fff) << 16) | u16(p); p += 2; }
-      let s = ''; for (let k = 0; k < len; k++) s += String.fromCharCode(u16(p + 2 * k)); return s;
-    });
-  };
   for (let o = u16(2); o + 8 <= b.length;) {
     const type = u16(o), size = u32(o + 4); if (size < 8) break;
-    if (type === 0x0001) strings = pool(o);
+    if (type === 0x0001) strings = stringPool(b, o);
     else if (type === 0x0102) {
       const attrs = {}, at = o + 16 + u16(o + 24), step = u16(o + 26), n = u16(o + 28);
-      for (let i = 0; i < n; i++) { const a = at + step * i, kind = b[a + 15], data = u32(a + 16); attrs[strings[u32(a + 4)]] = kind === 3 ? strings[data] : kind === 0x12 ? data !== 0 : data; }
+      for (let i = 0; i < n; i++) { const a = at + step * i, kind = b[a + 15], data = u32(a + 16); attrs[strings[u32(a + 4)]] = typed ? { type: kind, data, text: kind === 3 ? strings[data] : null } : kind === 3 ? strings[data] : kind === 0x12 ? data !== 0 : data; }
       out.push({ name: strings[u32(o + 20)], attrs, depth: depth++ });
     } else if (type === 0x0103) depth--;
     o += size;
@@ -26,15 +29,20 @@ export function readAxml(bytes) {
   return out;
 }
 
-/** { package, launcher }: the application's name and the class of the activity a phone starts, by its whole name. */
+/**
+ * { package, launcher, activities }: the application's name, the class of the activity a phone starts, by its whole name, and
+ * what the manifest says of each activity: { label, theme, screenOrientation... }.
+ */
 export function readManifest(bytes) {
-  const all = readAxml(bytes), pkg = all.find((e) => e.name === 'manifest').attrs.package; let activity = null, main = false, launcher = null;
+  const all = readAxml(bytes), pkg = all.find((e) => e.name === 'manifest').attrs.package; const activities = {}; let activity = null, main = false, launcher = null, app = {};
   const whole = (n) => (n[0] === '.' ? pkg + n : n.includes('.') ? n : `${pkg}.${n}`);
   for (const e of all) {
     if (e.name === 'activity' || e.name === 'activity-alias') activity = whole(e.attrs.targetActivity || e.attrs.name);
+    if (e.name === 'application') app = e.attrs;
+    if (e.name === 'activity') activities[activity] = { theme: app.theme, label: app.label, ...e.attrs };
     if (e.name === 'intent-filter') main = false;
     if (e.name === 'action' && e.attrs.name === 'android.intent.action.MAIN') main = true;
     if (e.name === 'category' && e.attrs.name === 'android.intent.category.LAUNCHER' && main) launcher ??= activity;
   }
-  return { package: pkg, launcher };
+  return { package: pkg, launcher, activities };
 }

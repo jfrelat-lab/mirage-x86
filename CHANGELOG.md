@@ -7,6 +7,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 - MIRAGE's showcase is now [OASIS](https://oasis-images.pages.dev): every game, demo and intro it showed is an image there, and its old address leads to it.
 - A first Android game plays in OASIS (`android/tuxrider`, on the page's new Android machine): Tux Rider, from its own package with no Android, with its music and sounds.
+- Android applications written in Java, with their screens, lists of settings, dialogs and drawings, begin to run: a chess clock and a small game play in local tests.
 - Android games have Android's navigation bar, under the screen or beside it on a phone held sideways: Back, Menu and a level that leans the phone.
 - Daggerfall Unity (Unity 2019), with the 1996 game's files, starts its game and plays its opening film in a local test.
 - Large Windows games start sooner and take less memory: a file is unpacked when the game first reads it.

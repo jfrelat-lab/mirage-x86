@@ -1,0 +1,50 @@
+// apk.mjs — an Android application (an APK, unpacked) on MIRAGE-ANDROID, headless: what its screens say, and where.
+//
+//   node tools/android/apk.mjs <the APK unpacked> [guest seconds]
+//   MIRAGE_ANDROID_TOUCH=2:400,240|2.1:up|3:+e04b|4:-e04b|5:=abc   touches, keys (scan codes) and letters at those guest seconds
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Machine } from '../../src/machine.js';
+import { installBIOS } from '../../src/bios.js';
+import { installLinux } from '../../src/linux.js';
+import { gl as glTable } from '../../src/hle/gl.js';
+import { traceBackend } from '../../src/hle/trace.js';
+import { loadAndroid } from '../../src/android/index.js';
+import { javaApp } from '../../src/android/java.js';
+
+/** A 2D canvas that draws nothing and keeps what it is told to write: `said`, [text, x, y] since it was last cleared. */
+export function paper(width, height) {
+  let m = [1, 0, 0, 1, 0, 0]; const kept = [], said = [], fills = [];
+  const by = ([a, b, c, d, e, f]) => { const [A, B, C, D, E, F] = m; m = [A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d, A * e + C * f + E, B * e + D * f + F]; };
+  const at = (x, y) => [Math.round(m[0] * x + m[2] * y + m[4]), Math.round(m[1] * x + m[3] * y + m[5])];
+  const g = { font: '10px x', globalAlpha: 1, save() { kept.push([m, g.font, g.globalAlpha, g.fillStyle]); }, restore() { [m, g.font, g.globalAlpha, g.fillStyle] = kept.pop(); }, translate: (x, y) => by([1, 0, 0, 1, x, y]), scale: (x, y) => by([x, 0, 0, y, 0, 0]), rotate: (r) => by([Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0]), transform: (...a) => by(a),
+    setTransform(...a) { m = a; said.length = fills.length = 0; }, measureText: (t) => { const s = parseFloat(/([\d.]+)px/.exec(g.font)[1]); return { width: t.length * s * 0.5 }; }, fillText(t, x, y) { said.push([t, ...at(x, y)]); }, fillRect(x, y, w, h) { fills.push([g.fillStyle, ...at(x, y), ...at(x + w, y + h)]); }, createLinearGradient: () => ({ addColorStop() {} }) };
+  const none = () => {}; for (const n of ['beginPath', 'rect', 'roundRect', 'ellipse', 'arc', 'moveTo', 'lineTo', 'quadraticCurveTo', 'bezierCurveTo', 'closePath', 'fill', 'stroke', 'clip', 'clearRect', 'strokeRect', 'strokeText', 'setLineDash', 'putImageData']) g[n] = none;
+  g.drawImage = (c, x, y) => { if (c.said) for (const [t, X, Y] of c.said) said.push([t, ...at(x + X, y + Y)]); };
+  return { width, height, said, fills, getContext: () => g };
+}
+
+/** Start the application of `host`: { lx, mc, run, sheet(), until(seconds) }; `until` throws what it stopped on. */
+export function launch(host, { log = () => {}, stdio } = {}) {
+  const mc = new Machine({ memSize: 128 << 20, cpu: '686' }); installBIOS(mc);
+  const lx = installLinux(mc, {}), backend = traceBackend(); let sheet = null, error = null; mc.onError = (e) => { error = e; };
+  const app = javaApp(host), libs = host.lstat('/lib/x86') ? host.list('/lib/x86') : [];
+  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl: glTable().fns, backend, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
+  return { lx, mc, run, backend, sheet: () => sheet, until(s) { while (!lx.done && !error && lx.mono() < s) { mc.runSlice(20000); if (mc.blocked) mc.blocked = false; } if (error) throw error; } };
+}
+
+/** The files under `dir`, as the image's. */
+export const folder = (dir) => { const at = (p) => join(dir, p); return { lstat: (p) => { if (!existsSync(at(p))) return null; const s = lstatSync(at(p)); return { type: s.isDirectory() ? 'dir' : 'file', size: s.size }; }, list: (p) => readdirSync(at(p)), read: (p) => (existsSync(at(p)) ? new Uint8Array(readFileSync(at(p))) : null) }; };
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [dir, secs = '2'] = process.argv.slice(2); if (!dir) { console.error('usage: apk.mjs <directory> [seconds]'); process.exit(2); }
+  const it = launch(folder(dir), { log: (s) => process.stdout.write(s) }); let was = '';
+  const show = () => { const s = it.sheet() ? it.sheet().said.map(([t, x, y]) => `${JSON.stringify(t)}@${x},${y}`).join(' ') : ''; if (s !== was) console.log(`${it.lx.mono().toFixed(2)} s: ${was = s}`); };
+  const steps = (process.env.MIRAGE_ANDROID_TOUCH || '').split('|').filter(Boolean).map((s) => { const i = s.indexOf(':'); return [Number(s.slice(0, i)), s.slice(i + 1)]; });
+  try {
+    for (const [t, p] of steps) { it.until(t); show(); const i = it.run.input; if (p === 'up') i.touch('up', ...it.last); else if (p[0] === '=') { for (const c of p.slice(1)) i.type(c); } else if (p[0] === '+' || p[0] === '-') i.key(p[0] === '+', parseInt(p.slice(1), 16) & 0x7f, p.length > 3); else { it.last = p.split(',').map(Number); i.touch('down', ...it.last); } }
+    it.until(Number(secs)); show();
+  } catch (e) { show(); console.log(e.stack || e, e.cause ? `\n${e.cause.stack}` : ''); process.exitCode = 1; }
+  if (it.lx.done) console.log(`exit ${it.lx.status}`);
+}

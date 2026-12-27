@@ -3,6 +3,7 @@
 import { dalvik } from './dalvik.js';
 import { framework } from './framework.js';
 import { readManifest } from './manifest.js';
+import { readResources } from './resources.js';
 
 /**
  * What an application's own faults need, by package. Tux Rider: the track Tux leaves is one strip, two vertices a frame,
@@ -18,37 +19,45 @@ const CARE = {
 
 /** The application in `host` (an APK's files), as loadAndroid's `app`. */
 export function javaApp(host) {
-  const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'); if (!bytes || !dex) throw new Error('world "android": an APK\'s AndroidManifest.xml and classes.dex are needed');
-  const { package: pkg, launcher } = readManifest(bytes), data = `/data/data/${pkg}`;
+  const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'), more = []; for (let n = 2, b; host.lstat(`/classes${n}.dex`) && (b = host.read(`/classes${n}.dex`)); n++) more.push(b); if (!bytes || !dex) throw new Error('world "android": an APK\'s AndroidManifest.xml and classes.dex are needed');
+  const { package: pkg, launcher, activities } = readManifest(bytes), data = `/data/data/${pkg}`, dpi = 240, held = (activities[launcher] || {}).screenOrientation;
   return {
+    /** Which way the phone is held: as the first activity asks, else upright. */
+    portrait: ![0, 6, 8, 11].includes(held),
     name: pkg, assets: '/\0', data,
     start({ state, lx, disk, backend, log, call }) {
-      let tasks = [], native = null, next = 0; const EXIT = { exit: 0 };
-      const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0) => { tasks.push({ fn, at }); };
-      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, post, log, exit });
-      vm.load(dex); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
+      const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, on = null;   // `on`: the thread that runs
+      const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0, of = null, what = null, on = null) => { tasks.push({ fn, at, of, what, on }); };
+      /** Take back what was posted for `of` (a Runnable, a Handler and its message). */
+      const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); };
+      const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
+      const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk: 23 });
+      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, post, unpost, res, activities, log, exit, thread: () => on });
+      vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
       droid.launch(`L${launcher.replace(/\./g, '/')};`);
       /** Nothing of Java's leaves here but the end of the application, by its exit or by what nothing caught. */
       const guard = (f) => {
         try { return f(); } catch (e) {
           if (e === EXIT) return lx.exit(EXIT.exit);
+          const lost = e instanceof TypeError && /([\w$]+\$\d+) is not a function/.exec(e.message), m = lost && vm.named(lost[1]); if (m) throw new Error(`mirage-android: ${m[0]}${m[1]} is not made here`, { cause: e });
           if (e && e.cls) throw new Error(`mirage-android: uncaught ${vm.call(e, 'toString', '()Ljava/lang/String;')}`, { cause: e.js });
           throw e;
         }
       };
       const leave = (ask, go) => {
-        if (ask.wait !== undefined) { tasks.push({ go, at: lx.mono() + ask.wait }); return 0; }
-        return native(ask, (v) => guard(() => go(v)));
+        if (ask.wait !== undefined) { tasks.push({ go, at: lx.mono() + ask.wait, on }); return 0; }
+        const by = on; return native(ask, (v) => { on = by; return guard(() => go(v)); });
       };
       const run = (r, then) => guard(() => vm.drive(r, leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
       return {
         vm, droid, uses: (f) => { native = f; }, run,
-        touch: droid.touch, key: droid.key, tilt: () => (droid.listeners.size ? droid.tilt : null),
+        touch: droid.touch, key: droid.key, type: droid.type, tilt: () => (droid.listeners.size ? droid.tilt : null),
         /** One task, or one frame, or a wait. */
         turn(x, show) {
-          const now = lx.mono(), i = tasks.findIndex((t) => t.at <= now);
-          if (i >= 0) { const [t] = tasks.splice(i, 1); return t.go ? guard(() => t.go()) : guard(() => vm.drive(t.fn(), leave, () => 0)); }
-          const wants = droid.wants(), later = Math.min(wants || droid.listeners.size ? next : Infinity, ...tasks.map((t) => t.at));
+          const now = lx.mono(); let i = -1; tasks.forEach((t, k) => { if (t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; });   // the earliest due, first posted first
+          if (i >= 0) { const [t] = tasks.splice(i, 1); on = t.on; return t.go ? guard(() => t.go()) : guard(() => vm.drive(t.fn(), leave, () => 0)); }
+          const wants = droid.wants(), stale = droid.ui.dirty; if (stale && now >= next) { if (!wants) next = Math.max(next + 1 / 60, now - 1 / 60); return run(droid.ui.draw(), () => { state.frames++; return 0; }); }
+          const later = Math.min(wants || stale || droid.listeners.size ? next : Infinity, ...tasks.map((t) => t.at));
           if (now < later) return x.waitUntil(Math.min(later, now + 0.1));
           if (wants && backend.swapReady && !backend.swapReady()) return x.waitUntil(now + 0.001);
           next = Math.max(next + 1 / 60, now - 1 / 60);

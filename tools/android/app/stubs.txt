@@ -1,0 +1,44 @@
+// Stubs.txt — the shape of Android's classes that Demo.java names, for the Java compiler alone: none of it runs.
+
+=== android/content/Context
+package android.content; public abstract class Context { public static final int MODE_PRIVATE = 0; }
+=== android/content/DialogInterface
+package android.content; public interface DialogInterface { interface OnClickListener { void onClick(DialogInterface d, int n); } }
+=== android/content/Intent
+package android.content; public class Intent { public Intent() { } public Intent(Context c, Class<?> k) { } public Intent putExtra(String k, int v) { return this; } public Intent putExtra(String k, String v) { return this; } public int getIntExtra(String k, int d) { return d; } public String getStringExtra(String k) { return null; } }
+=== android/content/SharedPreferences
+package android.content; public interface SharedPreferences { int getInt(String k, int d); Editor edit(); interface Editor { Editor putInt(String k, int v); boolean commit(); } }
+=== android/app/Activity
+package android.app; public class Activity extends android.content.Context { public static final int RESULT_OK = -1; protected void onCreate(android.os.Bundle b) { } public android.content.SharedPreferences getPreferences(int m) { return null; } public void setContentView(android.view.View v) { } public void startActivityForResult(android.content.Intent i, int n) { } protected void onActivityResult(int c, int r, android.content.Intent i) { } public android.content.Intent getIntent() { return null; } public final void setResult(int r, android.content.Intent i) { } public void finish() { } }
+=== android/app/AlertDialog
+package android.app; public class AlertDialog { public static class Builder { public Builder(android.content.Context c) { } public Builder setTitle(CharSequence t) { return this; } public Builder setPositiveButton(CharSequence t, android.content.DialogInterface.OnClickListener l) { return this; } public Builder setNegativeButton(CharSequence t, android.content.DialogInterface.OnClickListener l) { return this; } public AlertDialog show() { return null; } } }
+=== android/os/Bundle
+package android.os; public class Bundle { }
+=== android/os/Message
+package android.os; public class Message { public int what; }
+=== android/os/Handler
+package android.os; public class Handler { public void handleMessage(Message m) { } public final boolean sendEmptyMessageDelayed(int w, long n) { return true; } }
+=== android/graphics/Color
+package android.graphics; public class Color { public static final int BLACK = 0xff000000; public static int rgb(int r, int g, int b) { return 0; } }
+=== android/graphics/Paint
+package android.graphics; public class Paint { public static final int ANTI_ALIAS_FLAG = 1; public Paint() { } public Paint(int f) { } public void setTextSize(float s) { } public void setColor(int c) { } }
+=== android/graphics/RectF
+package android.graphics; public class RectF { public void set(float l, float t, float r, float b) { } }
+=== android/graphics/Canvas
+package android.graphics; public class Canvas { public void drawRect(RectF r, Paint p) { } public int save() { return 0; } public void restore() { } public void translate(float x, float y) { } public void rotate(float a) { } public void drawText(String s, float x, float y, Paint p) { } public void drawColor(int c) { } }
+=== android/view/MotionEvent
+package android.view; public class MotionEvent { public static final int ACTION_DOWN = 0; public final int getAction() { return 0; } public final float getX() { return 0; } public final float getY() { return 0; } }
+=== android/view/ViewGroup
+package android.view; public abstract class ViewGroup extends View { public ViewGroup(android.content.Context c) { super(c); } public void addView(View v) { } public void addView(View v, LayoutParams p) { } public static class LayoutParams { } }
+=== android/view/View
+package android.view; public class View { public interface OnClickListener { void onClick(View v); } public static class MeasureSpec { public static int getSize(int s) { return 0; } } public View(android.content.Context c) { } protected void onMeasure(int w, int h) { } protected final void setMeasuredDimension(int w, int h) { } protected void onDraw(android.graphics.Canvas c) { } public boolean onTouchEvent(MotionEvent e) { return false; } public final int getWidth() { return 0; } public final int getHeight() { return 0; } public void invalidate() { } public void setOnClickListener(OnClickListener l) { } }
+=== android/view/SurfaceHolder
+package android.view; public interface SurfaceHolder { void addCallback(Callback c); android.graphics.Canvas lockCanvas(); void unlockCanvasAndPost(android.graphics.Canvas c); interface Callback { void surfaceCreated(SurfaceHolder h); void surfaceChanged(SurfaceHolder h, int f, int w, int n); void surfaceDestroyed(SurfaceHolder h); } }
+=== android/view/SurfaceView
+package android.view; public class SurfaceView extends View { public SurfaceView(android.content.Context c) { super(c); } public SurfaceHolder getHolder() { return null; } }
+=== android/widget/TextView
+package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c) { super(c); } public void setText(CharSequence t) { } public void setTextSize(float s) { } }
+=== android/widget/Button
+package android.widget; public class Button extends TextView { public Button(android.content.Context c) { super(c); } }
+=== android/widget/LinearLayout
+package android.widget; public class LinearLayout extends android.view.ViewGroup { public static final int VERTICAL = 1; public LinearLayout(android.content.Context c) { super(c); } public void setOrientation(int o) { } public static class LayoutParams extends android.view.ViewGroup.LayoutParams { public LayoutParams(int w, int h) { } public LayoutParams(int w, int h, float k) { } } }

@@ -13,11 +13,11 @@ import { pagedGuest } from '../hle/guest.js';
 const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b;
 
 /**
- * Start `so` (the library's bytes) as `app` (javaApp of java.js, or an adapter) wants it. `gl`: libGL's entries ({ name: [sig, fn] });
- * `host`: the image's files; `backend`: prism-gl.js's. Leaves the CPU at the loop that calls the adapter.
+ * Start `so` (the library's bytes, null for an application all in Java) as `app` (javaApp of java.js, or an adapter) wants it. `gl`: libGL's entries ({ name: [sig, fn] });
+ * `host`: the image's files; `screen(w, h)`: a canvas for what its views draw; `backend`: prism-gl.js's. Leaves the CPU at the loop that calls the adapter.
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
-export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 480], log = () => {}, stdio = () => {} }) {
+export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {} }) {
   const mem = mc.mem, cpu = mc.cpu;
   lx.prepareSpace();
   const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = pagedGuest(lx, mem);
@@ -38,8 +38,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 4
     const p = f ? stub(name, f[0], c.fns[name] ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
     made.set(name, p); return p;
   };
-  const lib = loadSo(lx, so, BASE, resolve);
-  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null };
+  const lib = so ? loadSo(lx, so, BASE, resolve) : { init: [], exports: new Map() };
+  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
   const game = app.start({ state, lx, disk, backend, log,
     /** A function the library exports, called with no argument; `then` answers what follows. */
     call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
@@ -91,6 +91,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 4
     input: {
       touch(kind, px, py) { game.touch && game.touch(kind, Math.round(px), Math.round(py)); mc.blocked = false; },
       key(down, scan, e0) { const k = (e0 ? 0xe000 : 0) | scan; if (down === state.held.has(k)) return; if (down) state.held.add(k); else state.held.delete(k); game.key && game.key(down, k); mc.blocked = false; },
+      /** A letter typed, for the text being written if there is one. */
+      type(letter) { game.type && game.type(letter); mc.blocked = false; },
       /** The phone leant by hand, [right, towards you] from -1 to 1, or null: the arrow keys' again. */
       lean(to) { state.lean = to; },
       /** How it leans now; null when the game does not listen to the accelerometer. */

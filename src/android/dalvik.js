@@ -17,9 +17,9 @@ const float = new DataView(new ArrayBuffer(8));
 const bits32 = (n) => { float.setInt32(0, n); return float.getFloat32(0); }, bits64 = (n) => { float.setBigInt64(0, n); return float.getFloat64(0); };
 
 export function dalvik({ log = () => {} } = {}) {
-  const classes = new Map(), dexes = new Map(), ids = new Map();
+  const classes = new Map(), dexes = new Map(), ids = new Map(), names = new Map(), strung = {};
   /** A method's property: its name and signature by number, readable in a profile. */
-  const id = (name, sig) => { const k = name + sig; let v = ids.get(k); if (!v) ids.set(k, v = `${name.replace(/\W/g, '_')}$${ids.size}`); return v; };
+  const id = (name, sig) => { const k = name + sig; let v = ids.get(k); if (!v) { ids.set(k, v = `${name.replace(/\W/g, '_')}$${ids.size}`); names.set(v, [name, sig]); } return v; };
   const waiting = new Set();                                   // the ids of the methods that are generators
   const directId = (cls, m) => (m.direct || m.static ? `${cls} ${m.name}${m.sig}` : id(m.name, m.sig));
 
@@ -36,13 +36,20 @@ export function dalvik({ log = () => {} } = {}) {
   const define = (desc, { extends: sup = desc === 'Ljava/lang/Object;' ? null : 'Ljava/lang/Object;', implements: ifs = [], fields = {}, statics = {}, methods = {} } = {}) => {
     const c = make(desc, sup && find(sup), ifs.map(find)); c.own = fields; c.made = true;
     for (const [n, v] of Object.entries(statics)) c.fields.set(n, { static: true, prop: n }), c.statics[n] = v;
+    also(desc, methods); return c;
+  };
+  const asks = (r) => r && typeof r.next === 'function' && !r.cls, truth = function* (r) { return (yield* r) ? 1 : 0; }, GENERATOR = Object.getPrototypeOf(function* () {});
+  /** More methods for a class made here, by "name(args)ret" as `define` has them. */
+  const also = (desc, methods) => {
+    const c = classes.get(desc);
     for (const [key, f] of Object.entries(methods)) {
       const [, stat, wait, name, sig] = /^(static )?(wait )?([^(]+)(\(.*)$/.exec(key), p = id(name, sig);
-      (stat ? c.statics : c.proto)[p] = sig.endsWith('Z') ? function (...a) { return f.apply(this, a) ? 1 : 0; } : f;
+      (stat ? c.statics : c.proto)[p] = sig.endsWith('Z') && !wait ? function (...a) { const r = f.apply(this, a); return asks(r) ? truth(r) : r ? 1 : 0; } : f;
       if (wait) waiting.add(stat || name === '<init>' ? `${desc} ${name}${sig}` : p);
     }
-    return c;
   };
+  /** Static fields of a class made here, given once its objects can be. */
+  const constants = (desc, all) => { const c = find(desc); for (const [n, v] of Object.entries(all)) { c.fields.set(n, { static: true, prop: n }); c.statics[n] = v; } };
   const arrayClass = (desc) => { const c = make(desc, find('Ljava/lang/Object;'), []); c.name = desc.replace(/\//g, '.'); c.element = desc.slice(1); c.proto[id('clone', '()Ljava/lang/Object;')] = function () { const a = this.slice(); a.desc = this.desc; return a; }; return c; };
   function find(desc) {
     const c = classes.get(desc); if (c) return c;
@@ -73,9 +80,10 @@ export function dalvik({ log = () => {} } = {}) {
   /** A new object of `c`, its fields at zero, no constructor run. */
   const constructor = (c) => {
     if (c.ctor) return c.ctor;
-    const own = [], base = []; for (let k = c; k; k = k.super) { const set = []; for (const f of k.fields.values()) if (!f.static) set.push(`this.${f.prop} = ${isRef(f.type) ? 'null' : f.type === 'J' ? '0n' : '0'};`); own.unshift(...set); if (k.own) for (const n of Object.keys(k.own)) base.push([n, k.own[n]]); }
+    const own = [], all = {}; for (let k = c; k; k = k.super) { const set = []; for (const f of k.fields.values()) if (!f.static) set.push(`this.${f.prop} = ${isRef(f.type) ? 'null' : f.type === 'J' ? '0n' : '0'};`); own.unshift(...set); if (k.own) for (const n of Object.keys(k.own)) if (!(n in all)) all[n] = k.own[n]; }   // a class's own value before its superclass's
+    const base = Object.entries(all);
     const init = base.map(([n, v]) => `this.${n} = ${typeof v === 'function' ? `B[${JSON.stringify(n)}]()` : JSON.stringify(v)};`);
-    c.ctor = new Function('B', `return function ${c.name.replace(/\W/g, '_')}() { ${init.join(' ')} ${own.join(' ')} }`)(Object.fromEntries(base)); c.ctor.prototype = c.proto; return c.ctor;
+    c.ctor = new Function('B', `return function ${c.name.replace(/\W/g, '_')}() { ${init.join(' ')} ${own.join(' ')} }`)(all); c.ctor.prototype = c.proto; return c.ctor;
   };
   const create = (c, sig, ...args) => { init(c); const o = new (constructor(c))(); if (sig) o[id('<init>', sig)](...args); return o; };
   /** A class's static initialiser, its superclass's first. */
@@ -113,6 +121,7 @@ export function dalvik({ log = () => {} } = {}) {
       if (e instanceof RangeError && /call stack/.test(e.message)) return raise('Ljava/lang/StackOverflowError;');
       throw e;
     },
+    newString(sig, ...a) { const f = strung[sig]; if (!f) throw new Error(`mirage-android: java.lang.String.<init>${sig} is not made here`); return f(...a); },
     npe: () => raise('Ljava/lang/NullPointerException;'),
   };
 
@@ -200,6 +209,7 @@ export function dalvik({ log = () => {} } = {}) {
       else if (o <= 0x15) set(isRef(td) ? 'null' : td === 'F' ? number(bits32(i.lit)) : String(i.lit)); else if (o <= 0x19) set(td === 'D' ? number(bits64(BigInt(i.lit))) : `${BigInt(i.lit)}n`);
       else if (o <= 0x1b) set(JSON.stringify(i.string).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')); else if (o === 0x1c) set(k_(classObject(i.type)));
       else if (o === 0x1f) set(`J.cast(${u(i.a)}, ${cls(i.type)})`); else if (o === 0x20) set(`J.isA(${u(i.b)}, ${cls(i.type)})`); else if (o === 0x21) set(`${u(i.b)}.length`);
+      else if (o === 0x22 && i.type === 'Ljava/lang/String;') set('""');
       else if (o === 0x22) { const c = find(i.type); set(`new (${k_(constructor(c))})()`); if (c.state < 2) body.splice(body.length - 1, 0, `J.init(${k_(c)});`); }
       else if (o === 0x23) set(`J.array(${JSON.stringify(i.type)}, ${u(i.b)})`);
       else if (o === 0x24 || o === 0x25) { say(`$r = J.array(${JSON.stringify(i.type)}, ${i.regs.length});`); i.regs.forEach((r, j) => say(`$r[${j}] = ${u(r)};`)); }
@@ -212,6 +222,7 @@ export function dalvik({ log = () => {} } = {}) {
       else if (o <= 0x51) { const arr = u(i.b), x = u(i.c); say(`if (${arr} === null || ${x} >>> 0 >= ${arr}.length) J.index(${arr}, ${x});`); say(`${arr}[${x}] = ${u(i.a)};`); }
       else if (o <= 0x5f) { const f = fieldOf(i.field); if (o < 0x59) set(`${u(i.b)}.${f.prop}`); else say(`${u(i.b)}.${f.prop} = ${narrow(i.field.type, u(i.a))};`); }
       else if (o <= 0x6d) { const f = fieldOf(i.field); if (f.c.state < 2) say(`J.init(${k_(f.c)});`); if (o < 0x67) set(`${k_(f.c.statics)}.${f.prop}`); else say(`${k_(f.c.statics)}.${f.prop} = ${narrow(i.field.type, u(i.a))};`); }
+      else if (o <= 0x78 && i.method.name === '<init>' && i.method.cls === 'Ljava/lang/String;') { let r = 1; say(`${u(i.regs[0])} = J.newString(${[JSON.stringify(i.method.sig), ...i.method.args.map((t) => { const v = u(i.regs[r]); r += t === 'J' || t === 'D' ? 2 : 1; return v; })].join(', ')});`); }   // a string made: JavaScript's own
       else if (o <= 0x78) say(`$r = ${invoke(i, k, u, k_)};`);
       else if (o <= 0x8f) { const v = u(i.b); set([`-${v} | 0`, `~${v}`, `BigInt.asIntN(64, -${v})`, `~${v}`, `-${v}`, `-${v}`, `BigInt(${v})`, `J.fround(${v})`, v, `Number(BigInt.asIntN(32, ${v}))`, `J.fround(Number(${v}))`, `Number(${v})`, `J.toInt(${v})`, `J.toLong(${v})`, v, `J.toInt(${v})`, `J.toLong(${v})`, `J.fround(${v})`, `${v} << 24 >> 24`, `${v} & 65535`, `${v} << 16 >> 16`][o - 0x7b]); }
       else if (o <= 0xcf) { const two = o >= 0xb0; set(arithmetic(two ? o - 0xb0 : o - 0x90, u(two ? i.a : i.b), u(two ? i.b : i.c))); }
@@ -252,14 +263,16 @@ export function dalvik({ log = () => {} } = {}) {
   const owner = (c, m, stat) => { for (let k = c; k; k = k.super) { const key = `${k.desc} ${m.name}${m.sig}`; if (waiting.has(key) || (k.dex && k.dex.methods.some((x) => x.name === m.name && x.sig === m.sig && x.static === stat))) return key; } return ''; };
 
   /** An application's DEX: its classes known, and which methods may leave JavaScript worked out. */
-  function load(bytes) {
-    const all = readDex(bytes); for (const c of all) dexes.set(c.desc, c);
+  function load(...files) {
+    const all = files.flatMap((bytes) => readDex(bytes)); for (const c of all) dexes.set(c.desc, c);
     const calls = []; for (const c of all) for (const m of c.methods) {
       const key = m.name === '<clinit>' ? `${c.desc} <clinit>()V` : directId(c.desc, m); if (m.native) { waiting.add(key); continue; }
       if (m.code) calls.push([key, m.code.insns.filter((i) => i.method).map((i) => { const o = i.op >= 0x74 ? i.op - 6 : i.op, x = i.method; return o === 0x71 || o === 0x70 ? [x, o === 0x71] : id(x.name, x.sig); })]);
     }
     const direct = ([x, stat]) => { for (let d = x.cls; d;) { const key = `${d} ${x.name}${x.sig}`; if (waiting.has(key)) return true; const c = dexes.get(d); if (!c || c.methods.some((y) => y.name === x.name && y.sig === x.sig && y.static === stat)) return false; d = c.super; } return false; };
     for (let more = true; more;) { more = false; for (const [key, list] of calls) if (!waiting.has(key) && list.some((c) => (typeof c === 'string' ? waiting.has(c) : direct(c)))) { waiting.add(key); more = true; } }
+    // A method made here under a name that waits elsewhere answers as those do.
+    for (const c of classes.values()) if (c.made) for (const p of Object.getOwnPropertyNames(c.proto)) if (waiting.has(p)) { const f = c.proto[p]; if (Object.getPrototypeOf(f) !== GENERATOR) c.proto[p] = function* (...a) { const r = f.apply(this, a); return asks(r) ? yield* r : r; }; }
     return all;
   }
 
@@ -268,11 +281,11 @@ export function dalvik({ log = () => {} } = {}) {
    * wait) and calls `go` with its answer; `then` gets the result. Returns what the last of them returns.
    */
   function drive(r, leave, then) {
-    if (!r || typeof r.next !== 'function' || r.cls) return then(r);
+    if (!asks(r)) return then(r);
     const step = (v, error) => { const s = error ? r.throw(error) : r.next(v); return s.done ? then(s.value) : leave(s.value, step); };
     return step();
   }
-  return { define, find, init, create, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
+  return { define, also, constants, named: (p) => names.get(p), isA: (o, d) => instance(o, find(d)), set newString(all) { Object.assign(strung, all); }, now: () => 0, find, init, create, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
     /** Call a method by name on an object, or a static one of a class. */
     call: (o, name, sig, ...a) => J.vt(o)[id(name, sig)].call(o, ...a), callStatic: (c, name, sig, ...a) => init(c).statics[id(name, sig)](...a),
     has: (o, name, sig) => id(name, sig) in J.vt(o), get made() { return made; }, waiting };

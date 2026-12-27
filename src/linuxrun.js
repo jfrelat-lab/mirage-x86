@@ -146,11 +146,12 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       mc.runSlice = (blocks = 20000) => { mc.blocked = false; w32loaded.run(blocks * 10); };
     } else w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend });
   } else if (img.world === 'android') {
-    // world "android": a game (src/android), the image an APK's files, entry.run its lib/x86/*.so. What its library prints
+    // world "android": a game (src/android), the image an APK's files, entry.run its lib/x86/*.so,
+    // or its classes.dex when it is all Java. What its library prints
     // on stdout and stderr a phone throws away: here it is in the browser's console (its "verbose" level).
     const [{ prismLibraries }, android, { javaApp }] = await Promise.all([import('./hle/prism-gl.js'), import('./android/index.js'), import('./android/java.js')]);
-    const app = javaApp(host), so = host.read((img.entry || {}).run);
-    if (!so) throw new Error(`${(img.entry || {}).run}: not in the image`);
+    const app = javaApp(host), run = (img.entry || {}).run, java = /\.dex$/.test(run), so = java ? null : host.read(run);
+    if (!so && !java) throw new Error(`${(img.entry || {}).run}: not in the image`);
     hle = await prismLibraries(lx, mc.mem, ['gl']);
     lx.epoch = Math.floor(Date.now() / 1000);
     hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
@@ -343,7 +344,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     droid.input.touch(kind, ...screenPoint(ev));
   };
   const FINGER = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
-  if (droid) { canvas.style.touchAction = 'none'; for (const t of FINGER) canvas.addEventListener(t, onFinger); }
+  // A letter for the text an application is asking for, as the visitor's keyboard writes it.
+  const onType = (ev) => { if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey) droid.input.type(ev.key); };
+  if (droid) { window.addEventListener('keydown', onType); canvas.style.touchAction = 'none'; for (const t of FINGER) canvas.addEventListener(t, onFinger); }
   canvas.addEventListener('mousedown', onDown); window.addEventListener('mouseup', onUp); window.addEventListener('mousemove', onMove);
   // Windows draws its own cursor on the screen (src/win32/wm.js): the page's is hidden over it.
   if (w32in) { canvas.style.cursor = 'none'; canvas.addEventListener('mouseleave', () => w32in.leave()); }
@@ -364,7 +367,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
    */
   let presents = 0, busy = 0;
   if (hle && hle.backend && hle.backend.swap) { const swap = hle.backend.swap.bind(hle.backend); hle.backend.swap = (...a) => { presents++; return swap(...a); }; }
-  const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0) + ((hle && hle.backend && hle.backend.xframes) || 0) + (pd ? pd.frames() : 0);
+  const programFrames = () => presents + (w32wm && w32wm.presented ? w32wm.presented() : 0) + ((hle && hle.backend && hle.backend.xframes) || 0) + (pd ? pd.frames() : 0) + (droid ? droid.state.frames : 0);
   let sleepTo = 0;                                                        // everyone waits until then: the machine need not run
   tick.port1.onmessage = () => {
     if (stopped) return;
@@ -415,7 +418,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (stopped) return;
     const d0 = performance.now();
     if (pd && pd.ended()) { pd.close(false); pd = null; video.imgW = -1; shape(canvas, 0); }   // the PRISM program ended: the console again, its canvas size back
-    const glFrame = hle && hle.frame(), cr = glFrame && w32wm && w32wm.clientRect();
+    const glFrame = hle && hle.frame(), sheet = droid && droid.state.sheet && (droid.state.over || !glFrame) ? droid.state.sheet : null, cr = glFrame && w32wm && w32wm.clientRect();
     if (w32in && locked() && !w32in.captures()) document.exitPointerLock();   // the program let the mouse go
     if (xMouse && locked() && !hle.backend.xgrabbed()) document.exitPointerLock();
     if (free) free.pump();
@@ -428,6 +431,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       const v = w32wm.version ? w32wm.version() : -1;
       if (v < 0 || v !== deskVersion || canvas.width !== cr.screen.w || canvas.height !== cr.screen.h) { video.render(); deskVersion = v; }
       canvas.getContext('2d').drawImage(glFrame, cr.x, cr.y, cr.w, cr.h);
+    } else if (sheet) {                                                  // an Android screen: its views, over the game's picture
+      if (canvas.width !== sheet.width || canvas.height !== sheet.height) { canvas.width = sheet.width; canvas.height = sheet.height; }
+      const g = canvas.getContext('2d'); if (glFrame) g.drawImage(glFrame, 0, 0); g.drawImage(sheet, 0, 0);
     } else if (glFrame) {                                                // an SDL OpenGL window: PRISM's picture
       if (hle.gamma) showGamma(hle.gamma());
       if (canvas.width !== glFrame.width || canvas.height !== glFrame.height) { canvas.width = glFrame.width; canvas.height = glFrame.height; }
@@ -475,7 +481,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       stopped = true; cancelAnimationFrame(raf); canvas.style.filter = ''; if (!term) keyboard.detach(window);
       if (droid) { canvas.style.touchAction = ''; for (const t of FINGER) canvas.removeEventListener(t, onFinger); } if (phone) phone.remove();
       if (pd) { pd.close(); pd = null; } shape(canvas, 0); window.removeEventListener('keydown', pdDown, true); window.removeEventListener('keyup', pdUp, true); window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
+      if (droid) window.removeEventListener('keydown', onType); window.removeEventListener('keydown', wake); window.removeEventListener('pointerdown', wake); audio.close();
       mc.rec.reset();                                                    // its compiled blocks go now: alive, they slowed the next machine's
     },
   };
