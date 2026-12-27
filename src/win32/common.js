@@ -92,6 +92,12 @@ export function langIdOf(tag, codepage = 1252) {
   const t = String(tag || '').toLowerCase(), e = LANGIDS[t] || LANGIDS[t.split('-')[0]];
   return e && e[1] === (codepage === 932 ? 932 : 1252) ? e[0] : 0x409;
 }
+/** A LANGID's name, as Windows writes it: "fr-CA", and "fr-FR" for the language alone. */
+const REGIONS = { en: 'US', da: 'DK', sv: 'SE', ca: 'ES', ja: 'JP', ko: 'KR', zh: 'CN', cs: 'CZ', el: 'GR' };
+export function localeName(id) {
+  const tag = (Object.entries(LANGIDS).find(([, v]) => v[0] === id) || ['en'])[0], [lang, region] = tag.split('-');
+  return lang + '-' + (region || REGIONS[lang] || (lang === 'nb' ? 'NO' : lang)).toUpperCase();
+}
 
 // The OpenGL extensions opengl32.dll names besides PRISM's own: GL_ARB_multitexture, as every Windows
 // driver had by 1999. Warcraft III (2002) enables its texture coordinates for unit 0, then disables
@@ -245,19 +251,28 @@ export function windowStatePart(shared) {
    * by its base name alone, as the disk was before it had directories: Half-Life asks for
    * "valve\\cl_dlls\\client.dll" from wherever it believes it was installed.
    */
-  const relPath = (p) => {
+  const partsOf = (p) => {
     const out = [];
     // Win32 drops a name's trailing spaces and dots ("demo.mp3 " is demo.mp3: Winamp 2's playlist).
-    for (const raw of p.toLowerCase().replace(/\\/g, '/').replace(/^[a-z]:/, '').split('/')) {
+    for (const raw of p.replace(/\\/g, '/').replace(/^[a-z]:/i, '').split('/')) {
       const part = raw === '.' || raw === '..' ? raw : raw.replace(/[ .]+$/, '');
       if (part === '..') out.pop(); else if (part && part !== '.') out.push(part);
     }
-    return out.join('/');
+    return out;
   };
+  const relPath = (p) => partsOf(p.toLowerCase()).join('/');
   const baseName = (p) => p.replace(/^.*[\\/]/, '').toLowerCase();
   // The disk (C:): the files given; a child process's (CreateProcess) its parent's, the same map -- what the one
   // writes the other reads (Unreal Tournament's Detected.ini).
   st.disk = disk || new Map(Object.entries(files).map(([n, b]) => [relPath(n), { bytes: b, size: b.length }]));
+  // The names as they were written, by the lower-case path, a directory's too: Windows finds a file by any case and
+  // lists it with its own. Daggerfall Unity takes its text tables' names from their files' ("MainMenu").
+  const names = (st.disk.names ||= new Map());
+  const named = (p) => { let k = ''; partsOf(p).forEach((s, i, all) => { k += (i ? '/' : '') + s.toLowerCase(); if (i === all.length - 1 || !names.has(k)) names.set(k, s); }); };
+  if (!disk) for (const n in files) named(n);
+  st.nameOf = (k) => names.get(k) || baseName(k);
+  /** A file made at the path p, or moved there; one written over keeps its name. */
+  st.putFile = (p, f) => { const k = relPath(p); if (!st.disk.has(k)) named(p); st.disk.set(k, f); };
   // ...and the machine's fonts in C:\WINDOWS\Fonts, after them (a game's own arial.ttf is found first).
   if (!disk) for (const [n, b] of fontFiles(fonts)) if (!st.disk.has(n)) st.disk.set(n, { bytes: b, size: b.length });
   // What the program reads from its standard input (handle 10h, descriptor 0): bytes given, as a file read once; else nothing.
@@ -270,7 +285,7 @@ export function windowStatePart(shared) {
   st.disk.dirs ||= new Set();
   const diskDir = (p) => { const k = relPath(p); return !k || st.disk.dirs.has(k) || [...st.disk.keys()].some((n) => n.startsWith(k + '/')); };
   /** Make the directory p: 1, or 0 when something is there already. */
-  st.makeDir = (p) => { const k = relPath(p); if (!k || st.disk.has(k) || diskDir(p)) return 0; st.disk.dirs.add(k); return 1; };
+  st.makeDir = (p) => { const k = relPath(p); if (!k || st.disk.has(k) || diskDir(p)) return 0; named(p); st.disk.dirs.add(k); return 1; };
   st.relPath = relPath; st.diskFile = diskFile; st.diskDir = diskDir;
   // A name in the system directory (system32, or 95's SYSTEM) of a DLL made here, with no wildcard.
   const sysDll = (x, p) => /^windows\/system(32)?\/[^/*?]+$/.test(relPath(p)) && !!x.win.made && x.win.made(baseName(p));

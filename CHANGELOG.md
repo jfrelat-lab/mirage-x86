@@ -3,6 +3,12 @@
 What changed on [mirage-x86.pages.dev](https://mirage-x86.pages.dev), newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-27
+
+- Daggerfall Unity (Unity 2019) opens on its 3D village and its setup screen in a local test.
+- Windows programs see their files and folders with the capitals they were given.
+- Direct3D 11 games that draw many small things run faster.
+
 ## 2026-12-26
 
 - Windows games that need a Direct3D 10 or 11 card start: Fungus Cave and Cave (Unity 2019) play in local tests.

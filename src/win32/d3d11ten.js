@@ -117,26 +117,40 @@ export function level10({ o, make, addRef, st, unknown, chunksOf, signature, lev
   };
 
   // ---- what the program wrote through Map, given to the buffer when it is next used -------------------------
-  const sync = (x, b) => {
-    if (!b || !b.dirty) return b; b.dirty = false;
-    const now = x.bytes(b.maps[0], b.size), was = b.bytes; let lo = 0, hi = b.size;
-    // By words first: a vertex buffer of megabytes is mapped at every draw.
-    if (!(now.byteOffset & 3) && !(was.byteOffset & 3)) {
-      const n = b.size >> 2, u = new Int32Array(now.buffer, now.byteOffset, n), v = new Int32Array(was.buffer, was.byteOffset, n); let i = 0, j = n;
-      while (i < n && u[i] === v[i]) i++;
-      if (!(hi & 3)) { while (j > i && u[j - 1] === v[j - 1]) j--; hi = 4 * j; }
-      lo = 4 * i;
+  // Unity's interface maps a megabyte of vertices for each of its draws, which reads a hundred bytes: a draw gives what
+  // it reads, [from, to), and b.seen is what was compared since the last Unmap.
+  const sync = (x, b, from = 0, to = b ? b.size : 0) => {
+    if (!b || !b.dirty) return b;
+    let lo = Math.max(0, from & ~3), hi = Math.min(b.size, to + 3 & ~3); const seen = b.seen;
+    if (hi <= lo || (seen && lo >= seen[0] && hi <= seen[1])) return b;
+    b.seen = seen && lo <= seen[1] && hi >= seen[0] ? [Math.min(lo, seen[0]), Math.max(hi, seen[1])] : [lo, hi];
+    if (b.seen[0] === 0 && b.seen[1] === b.size) b.dirty = false;
+    const now = x.bytes(b.maps[0] + lo, hi - lo), was = b.bytes.subarray(lo, hi); let i = 0, j = hi - lo;
+    if (!(now.byteOffset & 3)) {                                       // by words first
+      const n = j >> 2, u = new Int32Array(now.buffer, now.byteOffset, n), v = new Int32Array(was.buffer, was.byteOffset, n); let k = 0;
+      while (k < n && u[k] === v[k]) k++;
+      i = 4 * k;
+      if (!(j & 3)) { k = n; while (4 * k > i && u[k - 1] === v[k - 1]) k--; j = 4 * k; }
     }
-    while (lo < hi && now[lo] === was[lo]) lo++;
-    while (hi > lo && now[hi - 1] === was[hi - 1]) hi--;
-    if (lo < hi) { was.set(now.subarray(lo, hi), lo); G(x).touched(b, lo, hi); }
+    while (i < j && now[i] === was[i]) i++;
+    while (j > i && now[j - 1] === was[j - 1]) j--;
+    if (i < j) { was.set(now.subarray(i, j), i); G(x).touched(b, lo + i, lo + j); }
     return b;
+  };
+  // The vertices a draw reads: [first, last]. An indexed one's are in its indices, FFFFh in a strip being none.
+  const verticesOf = (s, d) => {
+    if (!d.indexed) return [d.start, d.start + d.n - 1];
+    const { b, fmt, offset } = s.ib, wide = fmt === 42, size = wide ? 4 : 2, at = offset + d.start * size, n = Math.min(d.n, Math.floor((b.size - at) / size));
+    if (n <= 0 || at % size) return null;
+    const ix = new (wide ? Uint32Array : Uint16Array)(b.bytes.buffer, b.bytes.byteOffset + at, n), cut = wide ? 0xffffffff : 0xffff; let lo = Infinity, hi = -1;
+    for (let i = 0; i < n; i++) { const v = ix[i]; if (v === cut) continue; if (v < lo) lo = v; if (v > hi) hi = v; }
+    return hi < 0 ? null : [lo + d.base, hi + d.base];
   };
   const map = (x, self, res, sub, type, flags, pm) => {
     const r = o(res); if (!r) return E_INVALIDARG;
     const m = (r.maps ||= {}), first = !m[sub];
     if (r.bytes) {
-      if (first) m[sub] = x.win.heapAlloc(r.size); sync(x, r);
+      if (first) m[sub] = x.win.heapAlloc(r.size);   // what no draw has read yet stays in it
       if (type !== 4 && (first || r.newer)) x.write(m[sub], r.bytes); r.newer = false;
       x.w32(pm, m[sub]); x.w32(pm + 4, r.size); x.w32(pm + 8, r.size);
     } else {
@@ -150,7 +164,7 @@ export function level10({ o, make, addRef, st, unknown, chunksOf, signature, lev
   const unmap = (x, self, res, sub) => {
     const r = o(res); if (!r || !r.mapped) return 0;
     const { type } = r.mapped; r.mapped = null; if (type === 1) return 0;   // read alone
-    if (r.bytes) { r.dirty = true; return 0; }
+    if (r.bytes) { r.dirty = true; r.seen = null; return 0; }
     const [w, h] = sizeOf(r, sub % r.levels), row = rowOf(r.fmt, w); writeSub(x, r, sub, null, r.maps[sub], row, row * rowsOf(r.fmt, h));
     return 0;
   };
@@ -189,8 +203,14 @@ export function level10({ o, make, addRef, st, unknown, chunksOf, signature, lev
   const draw = (x, self, d) => {
     const s = S(self), gg = G(x);
     if (!s.vs) return 0;
-    for (const e of s.layout ? s.layout.els : []) { const v = s.vb[e.slot]; if (v && v.b.dirty) sync(x, v.b); }
-    if (d.indexed && s.ib && s.ib.b.dirty) sync(x, s.ib.b);
+    if (d.indexed && s.ib && s.ib.b.dirty) { const size = s.ib.fmt === 42 ? 4 : 2, at = s.ib.offset + d.start * size; sync(x, s.ib.b, at, at + d.n * size); }
+    let read;
+    for (const e of s.layout ? s.layout.els : []) {
+      const v = s.vb[e.slot]; if (!v || !v.b.dirty) continue;
+      if (e.rate !== null || !v.stride || (d.indexed && !s.ib)) { sync(x, v.b); continue; }        // one for each instance, or for all
+      if (read === undefined) read = verticesOf(s, d);
+      if (read) sync(x, v.b, v.offset + read[0] * v.stride, v.offset + (read[1] + 1) * v.stride); else sync(x, v.b);
+    }
     for (const k of s.vs.refl.cbs.keys()) if (s.vsCb[k] && s.vsCb[k].dirty) sync(x, s.vsCb[k]);
     if (s.ps) for (const k of s.ps.refl.cbs.keys()) if (s.psCb[k] && s.psCb[k].dirty) sync(x, s.psCb[k]);
     gg.draw(s, d); return 0;

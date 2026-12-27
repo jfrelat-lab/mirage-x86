@@ -321,6 +321,8 @@ export function kernel32Part(shared) {
       [[0xbc, 1], [0xc8, 2], [0x98, 3], [0x94, 0], [0x90, 4], [0x8c, 5]].forEach(([o, s]) => x.w32(ctx + o, seg[s] & 0xffff));
       return 1;
     }],
+    // The caller's registers as the call returns: one argument, where GetThreadContext takes two (x64's: src/win64/seh.js).
+    RtlCaptureContext: ['p', (x, ctx) => { kernel32.GetThreadContext[1](x, 0xfffffffe, ctx); x.w32(ctx + 0xc4, (x.cpu.reg[4] >>> 0) + 8); }],
     SetThreadContext: ['pp', (x, h, ctx) => {
       const t = threadOf(x, h), q = t === x.lx.pid ? null : x.lx.procs.find((p) => p.pid === t);
       if (!q) return t === x.lx.pid ? 1 : 0;
@@ -369,7 +371,7 @@ export function kernel32Part(shared) {
       if (!f && disp === 3 && sysDll(x, name)) { const b = new Uint8Array(64); b[0] = 0x4d; b[1] = 0x5a; return openHandle({ bytes: b, size: 64 }); }
       if (disp === 2 || disp === 5 || (!f && (disp === 1 || disp === 4))) {   // CREATE_ALWAYS, TRUNCATE_EXISTING, or made
         if (disp === 5 && !f) { setError(x, 2); return -1; }
-        f = { bytes: new Uint8Array(0), size: 0 }; st.disk.set(relPath(name), f);
+        f = { bytes: new Uint8Array(0), size: 0 }; st.putFile(name, f);
       } else if (!f || disp === 1) { setError(x, f ? 80 : 2); return -1; }   // INVALID_HANDLE_VALUE: ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND
       return openHandle(f);
     }],
@@ -589,9 +591,9 @@ export function kernel32Part(shared) {
     CopyFileA: ['ppi', (x, a, b, fail) => {
       const f = diskFile(x.str(a)); if (!f || !f.bytes) { setError(x, 2); return 0; }
       const k = relPath(x.str(b)); if (fail && st.disk.has(k)) { setError(x, 80); return 0; }
-      st.disk.set(k, { bytes: f.bytes.slice(0, f.size), size: f.size }); return 1;
+      st.putFile(x.str(b), { bytes: f.bytes.slice(0, f.size), size: f.size }); return 1;
     }],
-    MoveFileA: ['pp', (x, a, b) => { const f = diskFile(x.str(a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; if (!k) return 0; st.disk.delete(k); st.disk.set(relPath(x.str(b)), f); return 1; }],
+    MoveFileA: ['pp', (x, a, b) => { const f = diskFile(x.str(a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; if (!k) return 0; st.disk.delete(k); st.putFile(x.str(b), f); return 1; }],
     // A path on C:, whose root is the program's directory: "C:\\" and the name, the part after the last
     // backslash pointed at.
     GetFullPathNameA: ['pupp', (x, name, n, buf, part) => {
@@ -676,7 +678,7 @@ export function kernel32Part(shared) {
   function findFill(x, fd, name) {
     const dir = !st.disk.has(name) && st.diskDir(name);
     x.write(fd, new Uint8Array(320)); x.w32(fd, dir ? 0x10 : 0x20); x.w32(fd + 32, dir ? 0 : st.disk.has(name) ? st.disk.get(name).size : 0x10000);
-    x.write(fd + 44, new TextEncoder().encode(baseName(name).slice(0, 259) + '\0'));
+    x.write(fd + 44, new TextEncoder().encode(st.nameOf(name).slice(0, 259) + '\0'));
   }
   // printf's formatting, the arguments read from `ap` on: %d %i %u %x %X %c %s %f %g %%, with flags,
   // width and precision (doubles take 8 bytes there, as cdecl's varargs lay them out).

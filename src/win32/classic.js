@@ -182,7 +182,7 @@ export function classicApis({ st, wm }) {
     }
     const text = [...secs.values()].map((t) => `[${t.name}]\r\n${t.entries.map(([a, b]) => `${a}=${b}\r\n`).join('')}`).join('\r\n');
     const bytes = Uint8Array.from(text, (c) => c.charCodeAt(0) & 0xff);
-    st.disk.set(st.relPath(iniPath(x, file)), { bytes, size: bytes.length });
+    st.putFile(iniPath(x, file), { bytes, size: bytes.length });
     return 1;
   };
   const putStr = (x, buf, n, s) => { if (!buf || n <= 0) return 0; const b = Uint8Array.from(s.slice(0, n - 1), (c) => c.charCodeAt(0) & 0xff); x.write(buf, b); x.w8(buf + b.length, 0); return b.length; };
@@ -917,7 +917,7 @@ export function classicApis({ st, wm }) {
       Save: (x, self, name) => {                                         // its name in UTF-16
         let f = ''; for (let i = 0; ; i++) { const c = x.r16(name + 2 * i); if (!c) break; f += String.fromCharCode(c); }
         const L = linkOf(self), b = new TextEncoder().encode(`[MIRAGE shortcut]\r\nTarget=${L.path}\r\nArguments=${L.args}\r\nDirectory=${L.dir}\r\n`);
-        st.disk.set(st.relPath(f), { bytes: b, size: b.length }); return 0;
+        st.putFile(f, { bytes: b, size: b.length }); return 0;
       } },
     IMalloc: { Alloc: (x, self, n) => x.win.heapAlloc(n), Realloc: (x, self, p, n) => { const q = x.win.heapAlloc(n); if (p) x.write(q, x.bytes(p, n)); return q; },
       Free: () => 0, GetSize: () => -1, DidAlloc: () => -1, HeapMinimize: () => 0 },

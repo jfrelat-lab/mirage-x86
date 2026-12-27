@@ -1,13 +1,24 @@
 // unityplayer.js — what a Unity 2017.3 player and later (UnityPlayer.dll, mono-2.0-bdwgc.dll) imports that the tables
 // had not: Windows 7's calls. Those that name a service this machine has none of refuse, as on a system without it.
 import { wstr, putW } from './modern.js';
+import { localeName } from './common.js';
 
 export function unityPlayerApis({ st, kernel32, advapi32, setError }) {
   const A = (t, name) => t[name][1];
   const refuse = (sig, err = 120, ret = 0) => [sig, (x) => { setError(x, err); return ret; }];
   const E_NOTIMPL = 0x80004001 | 0;
+  // DYNAMIC_TIME_ZONE_INFORMATION: a TIME_ZONE_INFORMATION (172 bytes), the zone's key, no daylight time. UTC, as
+  // GetTimeZoneInformation says; .NET takes them from the API set's name.
+  const zone = (x, p) => { x.write(p, new Uint8Array(432)); putW(x, p + 4, 32, 'UTC'); putW(x, p + 88, 32, 'UTC'); putW(x, p + 172, 128, 'UTC'); x.w16(p + 428, 1); return 0; };
+  const zones = {
+    GetDynamicTimeZoneInformation: ['p', zone], EnumDynamicTimeZoneInformation: ['up', (x, i, p) => (i ? 259 : zone(x, p))],   // ERROR_NO_MORE_ITEMS
+    GetTimeZoneInformationForYear: ['upp', (x, year, from, p) => { x.write(p, new Uint8Array(172)); putW(x, p + 4, 32, 'UTC'); putW(x, p + 88, 32, 'UTC'); return 1; }],
+    GetDynamicTimeZoneInformationEffectiveYears: ['ppp', () => 2],                                                          // ERROR_FILE_NOT_FOUND
+  };
   return {
+    'api-ms-win-core-timezone-l1-1-0.dll': zones,
     'kernel32.dll': {
+      GetDynamicTimeZoneInformation: zones.GetDynamicTimeZoneInformation,
       FreeLibraryAndExitThread: ['pu', (x, h, code) => A(kernel32, 'ExitThread')(x, code)],
       // The time zone is UTC (SystemTimeToTzSpecificLocalTime).
       TzSpecificLocalTimeToSystemTime: ['ppp', (x, tz, local, utc) => { x.write(utc, x.bytes(local, 16)); return 1; }],
@@ -42,6 +53,28 @@ export function unityPlayerApis({ st, kernel32, advapi32, setError }) {
         const n = x.r32(pn); x.w32(pn, 24); if (n < 24) { setError(x, 122); return 0; }
         x.write(p, new Uint8Array(24)); x.w32(p, 1); return 1;
       }],
+      // Its longer form: a core (RelationProcessorCore 0), its package (3) and the group of one processor (4), or all
+      // (FFFFh). Relationship, Size, then PROCESSOR_RELATIONSHIP with a GROUP_AFFINITY, or GROUP_RELATIONSHIP.
+      GetLogicalProcessorInformationEx: ['upp', (x, rel, p, pn) => {
+        const kinds = [0, 3, 4].filter((k) => rel === 0xffff || k === rel), size = (k) => (k === 4 ? 76 : 44);
+        if (!kinds.length) { setError(x, 87); return 0; }
+        const need = kinds.reduce((n, k) => n + size(k), 0), n = x.r32(pn);
+        x.w32(pn, need); if (n < need) { setError(x, 122); return 0; }
+        x.write(p, new Uint8Array(need));
+        for (const k of kinds) {
+          x.w32(p, k); x.w32(p + 4, size(k));
+          if (k === 4) { x.w16(p + 8, 1); x.w16(p + 10, 1); x.w16(p + 32, 0x101); x.w32(p + 72, 1); } else { x.w16(p + 30, 1); x.w32(p + 32, 1); }
+          p += size(k);
+        }
+        return 1;
+      }],
+      CreateSemaphoreExW: ['piipuu', (x, sa, initial, max, name) => A(kernel32, 'CreateSemaphoreW')(x, sa, initial, max, name)],
+      GetErrorMode: ['', () => 0],
+      // The visitor's language by its name ("fr-FR"): how many characters, the 0 counted.
+      GetUserDefaultLocaleName: ['pi', (x, p, n) => {
+        const name = localeName(st.lang); if (n <= name.length) { setError(x, 122); return 0; }
+        putW(x, p, n, name); return name.length + 1;
+      }],
       ReadConsoleInputW: ['ppup', (x, h, buf, n, pr) => { if (pr) x.w32(pr, 0); return 1; }],
     },
     'user32.dll': {
@@ -72,7 +105,8 @@ export function unityPlayerApis({ st, kernel32, advapi32, setError }) {
       HidP_SetUsageValue: ['iuuuuppu', () => 0xc0110001], HidP_SetUsages: ['iuuppppu', () => 0xc0110001],
       HidD_GetManufacturerString: ['ppu', () => 0], HidD_GetSerialNumberString: ['ppu', () => 0], HidD_GetAttributes: ['pp', () => 0],
     },
-    'crypt32.dll': { CertOpenStore: refuse('pupup', 2), CertEnumCertificatesInStore: ['pp', () => 0] },
+    'crypt32.dll': { CertOpenStore: refuse('pupup', 2), CertEnumCertificatesInStore: ['pp', () => 0],
+      CertAddEncodedCertificateToStore: refuse('pupuup', 2), CertGetCertificateChain: refuse('ppppppuu', 2), CertFreeCertificateChain: ['p', () => 0], CertVerifyCertificateChainPolicy: refuse('pppp', 2) },
     'dwmapi.dll': { DwmGetWindowAttribute: ['pupu', () => E_NOTIMPL] },
     'mscoree.dll': { _CorDllMain: ['pup', () => 1] },                           // a managed DLL's entry: Mono's to run
   };

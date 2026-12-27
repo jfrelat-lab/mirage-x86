@@ -275,10 +275,10 @@ export function ucrtApis({ st, send }) {
   // stdin, stdout, stderr: three FILEs one after the other, msvcrt's _iob (&_iob[1] is stdout).
   const stdFile = (x, i) => (st.crtStd ||= (() => { const z = FL(x).size, base = st.iobAt || malloc(x, 3 * z); return [0, 1, 2].map((k) => fileBlock(x, { cons: k }, base + z * k)); })())[i];
   const open = (x, name, mode) => {
-    const f0 = st.diskFile(name), rel = st.relPath(name), plus = mode.includes('+');
+    const f0 = st.diskFile(name), plus = mode.includes('+');
     let f = f0;
     if (mode[0] === 'r') { if (!f) return null; }
-    else if (mode[0] === 'w' || !f) { if (mode[0] !== 'w' && mode[0] !== 'a') return null; f = { bytes: new Uint8Array(0), size: 0 }; st.disk.set(rel, f); }
+    else if (mode[0] === 'w' || !f) { if (mode[0] !== 'w' && mode[0] !== 'a') return null; f = { bytes: new Uint8Array(0), size: 0 }; st.putFile(name, f); }
     if (mode[0] === 'w' && f0) { f0.size = 0; f = f0; }
     st.files.push({ f, pos: mode[0] === 'a' ? f.size : 0, append: mode[0] === 'a', write: mode[0] !== 'r' || plus, read: mode[0] === 'r' || plus });
     return 0x4000 + st.files.length - 1;
@@ -556,7 +556,7 @@ export function ucrtApis({ st, send }) {
       const f = st.diskFile(x.str(a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0], to = st.relPath(x.str(b));
       if (!k) { x.w32(errnoP(x), 2); return -1; }
       if (st.disk.has(to) && to !== k) { x.w32(errnoP(x), 17); return -1; }
-      st.disk.delete(k); st.disk.set(to, f); return 0;
+      st.disk.delete(k); st.putFile(x.str(b), f); return 0;
     }, cd],
     // No shell to run a command in: _popen fails (ENOENT), as it does when cmd.exe cannot be found.
     _popen: ['pp', (x) => { x.w32(errnoP(x), 2); return 0; }, cd], _pclose: ['p', () => -1, cd],
@@ -860,7 +860,7 @@ export function ucrtApis({ st, send }) {
     _wremove: ['p', (x, p) => { const f = st.diskFile(wstr(x, p)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; return k ? (st.disk.delete(k), 0) : -1; }, cd],
     _wunlink: ['p', (x, p) => classic._wremove[1](x, p), cd],
     _wchmod: ['pi', () => 0, cd],
-    _wrename: ['pp', (x, a, b) => { const f = st.diskFile(wstr(x, a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; if (!k) return -1; st.disk.delete(k); st.disk.set(st.relPath(wstr(x, b)), f); return 0; }, cd],
+    _wrename: ['pp', (x, a, b) => { const f = st.diskFile(wstr(x, a)), k = f && [...st.disk].find(([, v]) => v === f)?.[0]; if (!k) return -1; st.disk.delete(k); st.putFile(wstr(x, b), f); return 0; }, cd],
     _get_osfhandle: ['i', (x, fd) => (fd < 3 ? [0xfffffff6, 0xfffffff5, 0xfffffff4][fd] : fdH(fd) ?? 0xffffffff), cd],
     _isatty: ['i', () => 0, cd],
     fgetpos: ['pp', (x, F, pos) => { const v = stdio.ftell[1](x, F); if (v < 0) return -1; x.w32(pos, v); x.w32(pos + 4, 0); return 0; }, cd],

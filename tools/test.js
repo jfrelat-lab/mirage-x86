@@ -7329,6 +7329,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     c('IASetVertexBuffers')(ctx, 0, 1, le(vb), le(12), le(24)); c('IASetIndexBuffer')(ctx, ib, 57, 2); c('VSSetShader')(ctx, hv, 0, 0); c('PSSetShader')(ctx, hp, 0, 0);
     c('VSSetConstantBuffers')(ctx, 0, 1, le(cb)); c('PSSetShaderResources')(ctx, 0, 1, le(srv)); c('ClearRenderTargetView')(ctx, rtv, fl(0, 0.5, 0, 1)); c('DrawIndexed')(ctx, 3, 1, 2);
     c('IASetVertexBuffers')(ctx, 0, 1, le(vb), le(0), le(4)); c('DrawIndexed')(ctx, 3, 0, 1);      // a stride of 0: one vertex for all
+    // Buffers mapped at each draw: the first gives the indices and the vertices it reads, the second what it reads of the rest (bytes the same as before are not sent).
+    const sent = (f) => { const n = of('bufferSubData').length; f(); return of('bufferSubData').slice(n).map((v) => [v[2], v[5]].join('+')).join(); }, dv = buf(120, 2, 1), di = buf(12, 2, 2);
+    c('IASetVertexBuffers')(ctx, 0, 1, le(dv), le(12), le(0)); c('IASetIndexBuffer')(ctx, di, 57, 0); c('DrawIndexed')(ctx, 3, 0, 0);
+    c('Map')(ctx, dv, 0, 4, 0, m); x.write(x.r32(m), new Uint8Array(120).fill(9)); c('Unmap')(ctx, dv, 0); c('Map')(ctx, di, 0, 4, 0, m); x.write(x.r32(m), new Uint8Array(new Uint16Array([1, 2, 3, 6, 7, 6]).buffer)); c('Unmap')(ctx, di, 0);
+    r.push([sent(() => c('DrawIndexed')(ctx, 3, 0, 0)), sent(() => c('DrawIndexed')(ctx, 3, 0, 0)), sent(() => c('DrawIndexed')(ctx, 3, 3, 1)), sent(() => c('Draw')(ctx, 1, 0))].join('/'));
     const G2 = x.backend.webgl2(); r.push(of('vertexAttribDivisor').map((v) => v[2]).join());
     r.push(of('clearBufferfv')[0][3].join(), of('vertexAttribPointer')[0].slice(1).map((v) => (v === G2.FLOAT ? 'f' : v)).join(), of('bufferData').some((v) => v[2] && v[2][31] === 7), of('drawElements').map((v) => [v[2], v[3] === G2.UNSIGNED_SHORT, v[4]].join()).join());
     r.push(fn('dxgi.dll', 'IDXGISwapChain::Present')(sc, 0, 0), of('blitFramebuffer')[0].slice(1, 9).join(), x.backend.frames);
@@ -7337,7 +7342,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.stack.slice(0, 300); }
   eq('win32: Direct3D 11 at level 10_0 on WebGL2 -- device, texture, constants, an indexed draw, a present, a read back', got,
-    '0 a000 51,34,17,68 0,2147483647 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4,3,true,2 0 0,0,320,200,0,200,320,0 1 1 0 1');
+    '0 a000 51,34,17,68 12+36,0+7//84+24,8+3/0+12 0,2147483647,0,0,0 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4,3,true,2,3,true,0,3,true,0,3,true,0,3,true,6 0 0,0,320,200,0,200,320,0 1 1 0 1');
   // MIRAGE_W32MEM / an image's machine.mem: the RAM at least that.
   try { const { win32Memory } = await import('../src/win32/index.js'), exe = new Uint8Array(64);
     got = [win32Memory(exe) >> 20, win32Memory(exe, 300) >> 20, win32Memory(exe, 4096) >> 20].join(' ');
@@ -7372,14 +7377,25 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [fb(0, 1), fb(4, 1), fb(5, 2), fb(0, 4), fb(0, 0), fb(319, 0)].map((v) => v.toString(16)).join(' ');   // (319, 0): not the row above's end
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: BitBlt of an 8-bit DIB section at its size, clipped, bottom-up', got, '1c1c1c 202020 0 40404 0 0');
+  // What Unity 2019.4 asks of Windows 7: a semaphore by its longer call, the processor's core, package and group, the
+  // user's language by name, the caller's registers; .NET its time zones, by the API set's name.
+  try { const { fn, x } = await w32('', { lang: 0x40c }), k = (n) => fn('kernel32.dll', n), tz = (n) => fn('api-ms-win-core-timezone-l1-1-0.dll', n), p = x.win.heapAlloc(800), n = x.win.heapAlloc(4);
+    const w = (at) => { let s = ''; for (let c; (c = x.r16(at)); at += 2) s += String.fromCharCode(c); return s; };
+    const h = k('CreateSemaphoreExW')(0, 1, 5, 0, 0, 0x1f0003), r = [k('ReleaseSemaphore')(h, 5, n), k('ReleaseSemaphore')(h, 4, n), x.r32(n)];
+    x.w32(n, 0); r.push(k('GetLogicalProcessorInformationEx')(0xffff, 0, n), k('GetLastError')(), x.r32(n), k('GetLogicalProcessorInformationEx')(0xffff, p, n), [0, 32, 44, 88, 92, 160].map((o) => x.r32(p + o)).join());
+    r.push(k('GetUserDefaultLocaleName')(p, 5), k('GetUserDefaultLocaleName')(p, 85), w(p)); k('RtlCaptureContext')(p); r.push(x.r32(p + 0xc4) - (x.cpu.reg[4] >>> 0));
+    r.push(tz('GetDynamicTimeZoneInformation')(p), w(p + 4), w(p + 172), tz('EnumDynamicTimeZoneInformation')(1, p), tz('GetTimeZoneInformationForYear')(2026, 0, p), w(p + 88));
+    got = r.join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: Windows 7 calls of Unity 2019.4 and .NET -- CreateSemaphoreExW, the processors, the language, a context, time zones', got, '0 1 1 0 122 164 1 0,1,3,4,76,1 0 6 fr-FR 8 0 UTC UTC 259 1 UTC');
   // Winsock on a network with nobody on it: it starts (Quake II stops otherwise, even to play alone),
   // a socket is made, nothing arrives (WSAEWOULDBLOCK), the machine's name is 127.0.0.1.
   try { const { fn, str, x } = await w32(), w = (n) => fn('wsock32.dll', n), wd = x.win.heapAlloc(400), buf = x.win.heapAlloc(64);
     const start = w('WSAStartup')(0x101, wd), sock = w('socket')(2, 2, 17), rx = w('recvfrom')(sock, buf, 64, 0, 0, 0), err = w('WSAGetLastError')();
     const he = w('gethostbyname')(str('mirage')), ip = [...x.bytes(x.r32(x.r32(he + 12)), 4)].join('.');
-    got = [start, x.r16(wd).toString(16), sock > 0, rx, err, ip, w('htons')(0x1234).toString(16), w('inet_addr')(str('1.2.3.4')).toString(16)].join(' ');
+    got = [start, x.r16(wd).toString(16), (w('WSAStartup')(0x202, wd), x.r16(wd).toString(16)), (w('WSAStartup')(3, wd), x.r16(wd).toString(16)), sock > 0, rx, err, ip, w('htons')(0x1234).toString(16), w('inet_addr')(str('1.2.3.4')).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: wsock32 on an empty network: WSAStartup 1.1, a socket, recvfrom WSAEWOULDBLOCK, 127.0.0.1, htons, inet_addr', got, '0 101 true -1 10035 127.0.0.1 3412 4030201');
+  eq('win32: wsock32 on an empty network: WSAStartup 1.1, a socket, recvfrom WSAEWOULDBLOCK, 127.0.0.1, htons, inet_addr; 2.2 asked for is 2.2, 3.0 too', got, '0 101 202 202 true -1 10035 127.0.0.1 3412 4030201');
   // A DLL of the program's own, from its disk (Quake II's ref_soft.dll, gamex86.dll), made here: linked
   // for 10000000h, mapped at 50000000h with its HIGHLOW relocation applied, its DllMain entered by
   // LoadLibraryA (DLL_PROCESS_ATTACH, returning into user32's stub), its export found by GetProcAddress.
@@ -8510,14 +8526,14 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   eq('win32: WriteFile to the console reaches stdout and stderr', got, '1:hi 2:err 3');
   // C: has directories (Abuse's art/, lisp/): a file by its path, ".." resolved, by its base name alone
   // as before; a directory's attributes; FindFirstFileA in one directory.
-  try { const { fn, str, x } = await w32('', { files: { 'art/a.spe': Uint8Array.of(1, 2, 3), 'lisp/b.lsp': Uint8Array.of(9), 'top.txt': Uint8Array.of(7) } }), k = (n) => fn('kernel32.dll', n);
+  try { const { fn, str, x } = await w32('', { files: { 'art/a.spe': Uint8Array.of(1, 2, 3), 'Lisp/B.lsp': Uint8Array.of(9), 'top.txt': Uint8Array.of(7) } }), k = (n) => fn('kernel32.dll', n);
     const open = (p) => ((k('CreateFileA')(str(p), 0x80000000, 1, 0, 3, 0x80, 0) >>> 0) !== 0xffffffff ? 1 : 0), fd = x.win.heapAlloc(320);
     const attrs = ['C:\\art', 'C:\\sfx', 'C:\\art\\a.spe'].map((p) => k('GetFileAttributesA')(str(p)) >>> 0);
     k('CreateDirectoryA')(str('C:\\empty'), 0);
     const list = (pat) => { const h = k('FindFirstFileA')(str(pat), fd), out = []; if (h !== -1) do out.push(x.str(fd + 44)); while (k('FindNextFileA')(h, fd)); return out.join(','); };
-    got = [open('C:\\art\\a.spe'), open('art/../art/a.spe'), open('a.spe'), ...attrs, list('C:\\lisp\\*'), list('C:\\lisp\\*.lsp'), list('C:\\empty\\*.*'), list('C:\\*.*')].join(' ');
+    got = [open('C:\\art\\a.spe'), open('art/../art/a.spe'), open('a.spe'), ...attrs, list('C:\\lisp\\*'), list('C:\\lisp\\*.lsp'), list('C:\\empty\\*.*'), (k('CreateFileA')(str('c:\\Made.TXT'), 0x40000000, 0, 0, 2, 0x80, 0), k('CreateFileA')(str('C:\\made.txt'), 0x40000000, 0, 0, 2, 0x80, 0), list('C:\\*.*'))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: C: has directories -- a file by its path, a directory\'s attributes, FindFirstFileA in one', got, '1 1 1 16 4294967295 32 .,..,b.lsp b.lsp .,.. top.txt,art,lisp,empty');
+  eq('win32: C: has directories -- a file by its path, a directory\'s attributes, FindFirstFileA in one', got, '1 1 1 16 4294967295 32 .,..,B.lsp B.lsp .,.. top.txt,Made.TXT,art,Lisp,empty');
   // The program's environment (entry.env: SDL's hints), by any case; a message-only window (HWND_MESSAGE:
   // SDL 2's helper, made first) is never the main one; GetUpdateRect says what is due a WM_PAINT --
   // SDL validates its window only then, and a WM_PAINT never validated came back forever.

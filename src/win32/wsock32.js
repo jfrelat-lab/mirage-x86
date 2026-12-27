@@ -57,9 +57,9 @@ export const wsock32 = {
   WSASetBlockingHook: ['p', () => 0, { ordinal: 109 }], WSAUnhookBlockingHook: ['', () => 0, { ordinal: 110 }],
   WSAGetLastError: ['', () => wsaErr, { ordinal: 111 }], WSASetLastError: ['i', (x, e) => { wsaErr = e; return 0; }, { ordinal: 112 }],
   WSACancelBlockingCall: ['', () => 0, { ordinal: 113 }], WSAIsBlocking: ['', () => 0, { ordinal: 114 }],
-  // WSADATA: wVersion 1.1, wHighVersion 1.1, the description, "Running", 32 sockets, 512-byte datagrams.
+  // WSADATA: wVersion the version asked for (its major number in the low byte) up to 2.2, wHighVersion 2.2, the description, "Running", 32 sockets, 512-byte datagrams.
   WSAStartup: ['up', (x, ver, p) => {
-    if (p) { x.write(p, new Uint8Array(400)); x.w16(p, 0x101); x.w16(p + 2, 0x101); x.write(p + 4, new TextEncoder().encode('MIRAGE Winsock 1.1\0')); x.write(p + 261, new TextEncoder().encode('Running\0')); x.w16(p + 390, 32); x.w16(p + 392, 512); }
+    if (p) { x.write(p, new Uint8Array(400)); x.w16(p, (ver & 255) > 2 || ((ver & 255) === 2 && (ver >> 8 & 255) > 2) ? 0x202 : ver & 0xffff); x.w16(p + 2, 0x202); x.write(p + 4, new TextEncoder().encode('MIRAGE Winsock 2.2\0')); x.write(p + 261, new TextEncoder().encode('Running\0')); x.w16(p + 390, 32); x.w16(p + 392, 512); }
     return 0;
   }, { ordinal: 115 }],
   WSACleanup: ['', () => 0, { ordinal: 116 }],
