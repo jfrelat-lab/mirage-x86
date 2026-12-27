@@ -1,0 +1,185 @@
+// gles1.js — OpenGL ES 1.1 (and the OES extensions games of the time use) over PRISM's OpenGL: ES's own names, its 16.16
+// fixed-point forms, its compressed textures (paletted, ETC1), glDrawTex*, sizes a point, and a driver's answers.
+// Held against Mesa's OpenGL ES by tools/test-gles1.mjs.
+
+const EXTENSIONS = ['GL_OES_blend_equation_separate', 'GL_OES_blend_func_separate', 'GL_OES_blend_subtract', 'GL_OES_byte_coordinates', 'GL_OES_compressed_ETC1_RGB8_texture', 'GL_OES_compressed_paletted_texture', 'GL_OES_draw_texture', 'GL_OES_element_index_uint',
+  'GL_OES_fixed_point', 'GL_OES_framebuffer_object', 'GL_OES_point_size_array', 'GL_OES_point_sprite', 'GL_OES_rgb8_rgba8', 'GL_OES_single_precision', 'GL_OES_stencil_wrap', 'GL_OES_texture_mirrored_repeat', 'GL_OES_texture_npot', 'GL_EXT_texture_format_BGRA8888'];
+// What OpenGL ES 1.1 can be asked that PRISM's gl.js does not answer.
+const LIMITS = { 0x0d31: [8], 0x0d32: [6], 0x84e2: [4], 0x86a2: [11], 0x86a3: [0x8b90, 0x8b91, 0x8b92, 0x8b93, 0x8b94, 0x8b95, 0x8b96, 0x8b97, 0x8b98, 0x8b99, 0x8d64], 0x8b9a: [0x1401], 0x8b9b: [0x1908], 0x80a9: [0], 0x80a8: [0] };
+// Values a fixed-point function takes as they are: names, not numbers.
+const NAMES = new Set([0x0b65, 0x0b52, 0x2200, 0x8571, 0x8572, 0x8862, 0x8580, 0x8581, 0x8582, 0x8588, 0x8589, 0x858a, 0x8590, 0x8591, 0x8592, 0x8598, 0x8599, 0x859a, 0x2800, 0x2801, 0x2802, 0x2803, 0x8191]);
+/** How many numbers a parameter has. */
+const COUNT = { 0x1200: 4, 0x1201: 4, 0x1202: 4, 0x1203: 4, 0x1204: 3, 0x1600: 4, 0x1602: 4, 0x0b53: 4, 0x0b66: 4, 0x2201: 4, 0x8b9d: 4, 0x8129: 3 };
+/** What glGetFixedv's parameter has. */
+const HAS = (p) => (p >= 0x0ba6 && p <= 0x0ba8 ? 16 : p === 0x0b00 || p === 0x0c22 || p === 0x0ba2 || p === 0x0c10 ? 4 : p === 0x0b02 ? 3 : p === 0x0b70 || p === 0x846d || p === 0x846e ? 2 : 1);
+
+/** A paletted texture's bytes (GL_OES_compressed_paletted_texture) as RGBA, its `levels` sizes one after the other. */
+export function paletted(format, bytes, width, height, levels) {
+  const k = format - 0x8b90, wide = k >= 5, n = wide ? 256 : 16, size = [3, 4, 2, 2, 2][k % 5], v = new DataView(bytes.buffer, bytes.byteOffset), pal = [];
+  const up = (x, bits) => Math.round((x * 255) / ((1 << bits) - 1));
+  for (let i = 0; i < n; i++) {
+    const w = size === 2 ? v.getUint16(2 * i, true) : 0, b = bytes.subarray(size * i, size * i + size);
+    pal.push([[b[0], b[1], b[2], 255], [...b], [up(w >> 11, 5), up((w >> 5) & 63, 6), up(w & 31, 5), 255], [up(w >> 12, 4), up((w >> 8) & 15, 4), up((w >> 4) & 15, 4), up(w & 15, 4)], [up(w >> 11, 5), up((w >> 6) & 31, 5), up((w >> 1) & 31, 5), w & 1 ? 255 : 0]][k % 5]);
+  }
+  const out = []; let at = n * size;
+  for (let l = 0; l < levels; l++) {
+    const w = Math.max(1, width >> l), h = Math.max(1, height >> l), px = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) px.set(pal[wide ? bytes[at + i] : (bytes[at + (i >> 1)] >> (i & 1 ? 0 : 4)) & 15], 4 * i);
+    at += wide ? w * h : (w * h + 1) >> 1; out.push({ w, h, px });
+  }
+  return out;
+}
+/** What the same texture takes in bytes. */
+const palettedSize = (format, w, h, levels) => { const k = format - 0x8b90, wide = k >= 5; let n = (wide ? 256 : 16) * [3, 4, 2, 2, 2][k % 5]; for (let l = 0; l < levels; l++) { const t = Math.max(1, w >> l) * Math.max(1, h >> l); n += wide ? t : (t + 1) >> 1; } return n; };
+
+/** 16-bit texels (565, 4444, 5551) as RGBA bytes, rows `align` bytes apart at least. */
+export function packed(type, b, w, h, align) {
+  const px = new Uint8Array(w * h * 4), row = Math.ceil((2 * w) / align) * align, up = (x, bits) => Math.round((x * 255) / ((1 << bits) - 1));
+  for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
+    const v = b[y * row + 2 * x] | (b[y * row + 2 * x + 1] << 8);
+    px.set(type === 0x8363 ? [up(v >> 11, 5), up((v >> 5) & 63, 6), up(v & 31, 5), 255] : type === 0x8033 ? [(v >> 12) * 17, ((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17] : [up(v >> 11, 5), up((v >> 6) & 31, 5), up((v >> 1) & 31, 5), v & 1 ? 255 : 0], o);
+  }
+  return px;
+}
+
+const ETC = [[2, 8], [5, 17], [9, 29], [13, 42], [18, 60], [24, 80], [33, 106], [47, 183]];
+/** ETC1's blocks (GL_ETC1_RGB8_OES) as RGBA. */
+export function etc1(b, w, h) {
+  const px = new Uint8Array(w * h * 4).fill(255), clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+  for (let by = 0, at = 0; by < h; by += 4) for (let bx = 0; bx < w; bx += 4, at += 8) {
+    const diff = b[at + 3] & 2, flip = b[at + 3] & 1, base = [[], []];
+    for (let c = 0; c < 3; c++) {
+      const v = b[at + c];
+      if (diff) { const a = v >> 3, d = ((v & 7) << 29) >> 29, e = (a + d) & 31; base[0].push((a << 3) | (a >> 2)); base[1].push((e << 3) | (e >> 2)); } else { base[0].push((v >> 4) * 17); base[1].push((v & 15) * 17); }
+    }
+    const table = [ETC[b[at + 3] >> 5], ETC[(b[at + 3] >> 2) & 7]], hi = (b[at + 4] << 8) | b[at + 5], lo = (b[at + 6] << 8) | b[at + 7];
+    for (let i = 0; i < 16; i++) {                             // the texels go down the columns
+      const x = i >> 2, y = i & 3; if (bx + x >= w || by + y >= h) continue;
+      const half = (flip ? y : x) >> 1, m = table[half][(lo >> i) & 1] * ((hi >> i) & 1 ? -1 : 1), o = ((by + y) * w + bx + x) * 4;
+      for (let c = 0; c < 3; c++) px[o + c] = clamp(base[half][c] + m);
+    }
+  }
+  return px;
+}
+
+/** ES 1.1's entries ({ name: [signature, fn] }) over OpenGL's (`gl`, the same shape), on PRISM's guest interface (pointers are its addresses). */
+export function gles1(gl, guest) {
+  const es = { ...gl }, X = 1 / 65536, S = { at: 0, size: 0 };
+  const call = (name, ...a) => { const f = gl[name]; if (!f) throw new Error(`mirage-android: OpenGL has no ${name}`); return f[1](...a); };
+  const room = (n) => { if (n > S.size) { if (S.at) guest.free(S.at); S.at = guest.malloc(n); S.size = n; } return S.at; };
+  const floats = (v) => { const p = room(64); v.forEach((f, i) => guest.setf32(p + 4 * i, f)); return p; };
+  const fixed = (p, n) => Array.from({ length: n }, (_, i) => (guest.get32(p + 4 * i) | 0) * X);
+  const ask = (name, ...a) => { const p = room(64); call(name, ...a, p); return p; };
+  const int = (what) => guest.get32(ask('glGetIntegerv', what)) | 0;
+
+  // ---- floats where OpenGL has doubles, and OpenGL's functions under ES's names ----
+  for (const [name, as, sig] of [['glFrustumf', 'glFrustum', 'ffffff'], ['glOrthof', 'glOrtho', 'ffffff'], ['glClearDepthf', 'glClearDepth', 'f'], ['glDepthRangef', 'glDepthRange', 'ff']]) es[name] = [sig, (...a) => call(as, ...a)];
+  for (const n of ['GenFramebuffers', 'DeleteFramebuffers', 'BindFramebuffer', 'IsFramebuffer', 'CheckFramebufferStatus', 'FramebufferTexture2D', 'FramebufferRenderbuffer', 'GenRenderbuffers', 'DeleteRenderbuffers', 'BindRenderbuffer', 'IsRenderbuffer', 'RenderbufferStorage', 'GetRenderbufferParameteriv', 'GetFramebufferAttachmentParameteriv', 'GenerateMipmap', 'BlendEquation', 'BlendFuncSeparate', 'BlendEquationSeparate']) { const f = gl[`gl${n}`] || gl[`gl${n}EXT`]; if (f) es[`gl${n}OES`] = f; }
+  const planes = (plane, v) => { const p = room(64); v.forEach((d, i) => guest.setf64(p + 8 * i, d)); return call('glClipPlane', plane, p); };
+  es.glClipPlanef = ['up', (plane, p) => planes(plane, [0, 1, 2, 3].map((i) => guest.getf32(p + 4 * i)))]; es.glClipPlanex = ['up', (plane, p) => planes(plane, fixed(p, 4))];
+
+  // ---- fixed point: 'x' a number to convert, anything else as it is ----
+  const NUMBERS = { AlphaFunc: 'ux', ClearColor: 'xxxx', ClearDepth: 'x', Color4: 'xxxx', DepthRange: 'xx', Frustum: 'xxxxxx', Ortho: 'xxxxxx', LineWidth: 'x', MultiTexCoord4: 'uxxxx', Normal3: 'xxx', PointSize: 'x', PolygonOffset: 'xx', Rotate: 'xxxx', Scale: 'xxx', Translate: 'xxx', SampleCoverage: 'xu' };
+  for (const [n, sig] of Object.entries(NUMBERS)) {
+    const to = ['', 'f'].map((e) => `gl${n}${e}`).find((k) => gl[k] || (es[k] && k.endsWith('f'))); if (!to) continue;
+    es[`gl${n}x`] = [sig.replace(/x/g, 'i'), (...a) => (gl[to] || es[to])[1](...a.map((v, i) => (sig[i] === 'x' ? v * X : v)))];
+  }
+  const value = (p, v) => (NAMES.has(p) ? v : v * X);
+  for (const [n, sig] of [['Fog', 'ui'], ['LightModel', 'ui'], ['Light', 'uui'], ['Material', 'uui'], ['TexEnv', 'uui'], ['TexParameter', 'uui'], ['PointParameter', 'ui']]) {
+    const f = gl[`gl${n}f`] ? `gl${n}f` : `gl${n}fARB`, fv = gl[`gl${n}fv`] ? `gl${n}fv` : `gl${n}fvARB`, last = sig.length - 1;
+    es[`gl${n}f`] ||= gl[f]; es[`gl${n}fv`] ||= gl[fv];
+    es[`gl${n}x`] = [sig, (...a) => call(f, ...a.slice(0, last), value(a[last - 1], a[last]))];
+    es[`gl${n}xv`] = [sig.replace('i', 'p'), (...a) => { const p = a[last - 1]; return call(fv, ...a.slice(0, last), floats(fixed(a[last], COUNT[p] || 1).map((v) => (NAMES.has(p) ? v * 65536 : v)))); }];
+  }
+  for (const n of ['LoadMatrix', 'MultMatrix']) es[`gl${n}x`] = ['p', (p) => call(`gl${n}f`, floats(fixed(p, 16)))];
+  const put = (to, from, n, names = false) => { for (let i = 0; i < n; i++) guest.set32(to + 4 * i, Math.round(guest.getf32(from + 4 * i) * (names ? 1 : 65536))); };
+  es.glGetFixedv = ['up', (p, to) => put(to, ask('glGetFloatv', p), HAS(p))];
+  for (const n of ['GetLight', 'GetMaterial', 'GetTexEnv', 'GetTexParameter']) es[`gl${n}xv`] = ['uup', (t, p, to) => put(to, ask(`gl${n}fv`, t, p), COUNT[p] || 1, NAMES.has(p))];
+  // The arrays of fixed-point numbers, made floats at each draw: { kind: [size, stride, address] } of those now set so.
+  const arrays = new Map(), pointer = { glVertexPointer: 0x8074, glNormalPointer: 0x8075, glColorPointer: 0x8076, glTexCoordPointer: 0x8078 };
+  const key = (cap) => (cap === 0x8078 ? cap + 0x10000 * int(0x84e1) : cap);                 // coordinates: one array a unit
+  for (const [n, cap] of Object.entries(pointer)) {
+    if (!gl[n]) continue; const normal = n === 'glNormalPointer';
+    es[n] = [gl[n][0], (...a) => {
+      const [size, type, stride, p] = normal ? [3, ...a] : a, k = key(cap);
+      if (type !== 0x140c) { arrays.delete(k); return call(n, ...a); }
+      if (int(0x8894)) throw new Error('mirage-android: fixed-point numbers in a buffer object');
+      arrays.set(k, { n, normal, size, stride: stride || 4 * size, p, unit: k >> 16, room: 0, at: 0 }); return call(n, ...(normal ? [] : [size]), 0x1406, 0, p);
+    }];
+  }
+  const converted = (first, count) => {
+    const unit = arrays.size ? int(0x84e1) : 0;
+    for (const a of arrays.values()) {
+      const n = 4 * a.size, need = n * (first + count); if (need > a.room) { if (a.at) guest.free(a.at); a.at = guest.malloc(need); a.room = need; }
+      const from = guest.copyIn(a.p, a.stride * (first + count - 1) + n), v = new DataView(from.buffer, from.byteOffset), out = new Float32Array(a.size * (first + count));
+      for (let i = first; i < first + count; i++) for (let c = 0; c < a.size; c++) out[i * a.size + c] = v.getInt32(i * a.stride + 4 * c, true) * X;
+      guest.copyOut(a.at, new Uint8Array(out.buffer)); if (a.unit) call('glClientActiveTexture', a.unit); call(a.n, ...(a.normal ? [] : [a.size]), 0x1406, 0, a.at); if (a.unit) call('glClientActiveTexture', unit);
+    }
+  };
+  // GL_POINT_SIZE_ARRAY_OES: a size a point, so a draw a point.
+  const sizes = { on: false, type: 0, stride: 4, p: 0 };
+  const client = (n, on) => [gl[n][0], (cap) => { if (cap === 0x8b9c) { sizes.on = on; return undefined; } return call(n, cap); }];
+  es.glEnableClientState = client('glEnableClientState', true); es.glDisableClientState = client('glDisableClientState', false);
+  es.glPointSizePointerOES = ['uip', (type, stride, p) => { Object.assign(sizes, { type, stride: stride || 4, p }); }];
+  const dots = (each, count) => { const f = ask('glGetFloatv', 0x0b11), was = guest.getf32(f); for (let i = 0; i < count; i++) { const v = each(i), at = sizes.p + sizes.stride * v; call('glPointSize', sizes.type === 0x140c ? (guest.get32(at) | 0) * X : guest.getf32(at)); call('glDrawArrays', 0, v, 1); } return call('glPointSize', was); };
+  es.glDrawArrays = [gl.glDrawArrays[0], (mode, first, count) => { if (arrays.size && count > 0) converted(first, count); return mode === 0 && sizes.on ? dots((i) => first + i, count) : call('glDrawArrays', mode, first, count); }];
+  es.glDrawElements = [gl.glDrawElements[0], (mode, count, type, p) => {
+    if (arrays.size || (mode === 0 && sizes.on)) {
+      if (int(0x8895)) throw new Error('mirage-android: fixed-point numbers or sizes a point drawn by a buffer of indices');
+      const w = type === 0x1401 ? 1 : type === 0x1403 ? 2 : 4, b = guest.copyIn(p, count * w), v = new DataView(b.buffer, b.byteOffset), at = (i) => (w === 1 ? b[i] : w === 2 ? v.getUint16(2 * i, true) : v.getUint32(4 * i, true));
+      let max = -1; for (let i = 0; i < count; i++) max = Math.max(max, at(i));
+      if (arrays.size && max >= 0) converted(0, max + 1);
+      if (mode === 0 && sizes.on) return dots(at, count);
+    }
+    return call('glDrawElements', mode, count, type, p);
+  }];
+
+  // ---- textures: BGRA storage, the compressed formats, the rectangle glDrawTex* takes from one ----
+  const crop = new Map(), bound = () => int(0x8069);
+  const short = (type) => type === 0x8363 || type === 0x8033 || type === 0x8034;
+  const texels = (type, w, h, p) => { if (!p) return 0; const align = int(0x0cf5), px = packed(type, guest.copyIn(p, Math.ceil((2 * w) / align) * align * h), w, h, align), q = room(px.length); guest.copyOut(q, px); return q; };
+  es.glTexImage2D = [gl.glTexImage2D[0], (t, l, inner, w, h, border, format, type, p) => (short(type)
+    ? call('glTexImage2D', t, l, format, w, h, border, 0x1908, 0x1401, texels(type, w, h, p)) : call('glTexImage2D', t, l, inner === 0x80e1 ? 0x1908 : inner, w, h, border, format, type, p))];
+  es.glTexSubImage2D = [gl.glTexSubImage2D[0], (t, l, tx, ty, w, h, format, type, p) => (short(type)
+    ? call('glTexSubImage2D', t, l, tx, ty, w, h, 0x1908, 0x1401, texels(type, w, h, p)) : call('glTexSubImage2D', t, l, tx, ty, w, h, format, type, p))];
+  es.glCompressedTexImage2D = ['uiuiiiip', (target, level, format, w, h, border, size, p) => {
+    const pal = format >= 0x8b90 && format <= 0x8b99;
+    if (!pal && format !== 0x8d64) return call('glCompressedTexImage2D', target, level, format, w, h, border, size, p);
+    const all = pal ? paletted(format, guest.copyIn(p, palettedSize(format, w, h, 1 - level)), w, h, 1 - level) : [{ w, h, px: etc1(guest.copyIn(p, size), w, h) }];
+    all.forEach((m, i) => { const q = room(m.px.length); guest.copyOut(q, m.px); call('glTexImage2D', target, pal ? i : level, 0x1908, m.w, m.h, 0, 0x1908, 0x1401, q); });
+    return undefined;
+  }];
+  for (const [n, read] of [['glTexParameteriv', (p) => [0, 4, 8, 12].map((i) => guest.get32(p + i) | 0)], ['glTexParameterfv', (p) => [0, 4, 8, 12].map((i) => guest.getf32(p + i))], ['glTexParameterxv', (p) => fixed(p, 4)]]) { const f = es[n]; es[n] = ['uup', (t, p, v) => { if (p === 0x8b9d) { crop.set(bound(), read(v)); return undefined; } return f[1](t, p, v); }]; }
+  const drawTex = (sx, sy, z, w, h) => {
+    const p = ask('glGetIntegerv', 0x0ba2), [, , vw, vh] = [0, 4, 8, 12].map((i) => guest.get32(p + i) | 0), mode = int(0x0ba0), active = int(0x84e0), units = [];
+    const depth = z <= 0 ? 0 : z >= 1 ? 1 : z, vp = [0, 4].map((i) => guest.get32(ask('glGetIntegerv', 0x0ba2) + i) | 0);
+    for (let u = 0; u < 4; u++) {
+      call('glActiveTexture', 0x84c0 + u); if (!call('glIsEnabled', 0x0de1)) continue;
+      const q = room(64); call('glGetTexLevelParameteriv', 0x0de1, 0, 0x1000, q); call('glGetTexLevelParameteriv', 0x0de1, 0, 0x1001, q + 4);
+      const tw = guest.get32(q), th = guest.get32(q + 4), [cx, cy, cw, ch] = crop.get(bound()) || [0, 0, 0, 0]; units.push([u, cx / tw, cy / th, (cx + cw) / tw, (cy + ch) / th]);
+      call('glMatrixMode', 0x1702); call('glPushMatrix'); call('glLoadIdentity');
+    }
+    const lit = call('glIsEnabled', 0x0b50); if (lit) call('glDisable', 0x0b50);
+    for (const m of [0x1701, 0x1700]) { call('glMatrixMode', m); call('glPushMatrix'); call('glLoadIdentity'); }
+    call('glBegin', 5);
+    for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { for (const [u, s0, t0, s1, t1] of units) call('glMultiTexCoord2f', 0x84c0 + u, i ? s1 : s0, j ? t1 : t0); call('glVertex3f', (2 * (sx + i * w - vp[0])) / vw - 1, (2 * (sy + j * h - vp[1])) / vh - 1, 2 * depth - 1); }
+    call('glEnd');
+    for (const m of [0x1701, 0x1700]) { call('glMatrixMode', m); call('glPopMatrix'); }
+    for (const [u] of units) { call('glActiveTexture', 0x84c0 + u); call('glMatrixMode', 0x1702); call('glPopMatrix'); }
+    if (lit) call('glEnable', 0x0b50); call('glActiveTexture', active); call('glMatrixMode', mode);
+  };
+  for (const [e, sig, k] of [['i', 'iiiii', 1], ['s', 'iiiii', 1], ['f', 'fffff', 1], ['x', 'iiiii', X]]) {
+    es[`glDrawTex${e}OES`] = [sig, (...a) => drawTex(...a.map((v) => v * k))];
+    es[`glDrawTex${e}vOES`] = ['p', (p) => drawTex(...[0, 1, 2, 3, 4].map((i) => (e === 'f' ? guest.getf32(p + 4 * i) : e === 's' ? (guest.get16(p + 2 * i) << 16) >> 16 : guest.get32(p + 4 * i) | 0) * k))];
+  }
+
+  // ---- what it says it is, and the state PRISM's gl.js keeps without an answer for it ----
+  const now = { 0x8ca6: [0], 0x8ca7: [0], 0x0c23: [1, 1, 1, 1] };
+  const keep = (n, p, of) => { const f = es[n]; if (f) es[n] = [f[0], (...a) => { now[p] = of(a); return f[1](...a); }]; };
+  keep('glBindFramebufferOES', 0x8ca6, (a) => [a[1]]); keep('glBindRenderbufferOES', 0x8ca7, (a) => [a[1]]); keep('glColorMask', 0x0c23, (a) => a.map((v) => (v & 255 ? 1 : 0)));
+  const words = { 0x1f00: 'MIRAGE', 0x1f01: 'PRISM', 0x1f02: 'OpenGL ES-CM 1.1', 0x1f03: EXTENSIONS.join(' ') };
+  es.glGetString = ['u', (n) => (words[n] ? guest.string(words[n]) : 0)];
+  const limit = (n, set, size = 4) => { const f = gl[n]; if (f) es[n] = [f[0], (p, to) => { const v = LIMITS[p] || now[p]; if (!v) return f[1](p, to); v.forEach((d, i) => set(to + size * i, d)); return undefined; }]; };
+  limit('glGetIntegerv', guest.set32); limit('glGetFloatv', guest.setf32); limit('glGetBooleanv', (p, v) => guest.set8(p, v ? 1 : 0), 1);
+  return es;
+}

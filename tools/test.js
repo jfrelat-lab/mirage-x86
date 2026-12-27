@@ -12379,6 +12379,10 @@ await (async () => {
   const { testBionic } = await import('./test-bionic.mjs'), libc = testBionic();
   eq('Android: the libc answers as bionic does', `${libc.calls > 5000} ${libc.wrong.slice(0, 3).map((w) => `${w.call}: ${w.got}, not ${w.want}`).join('; ')}`, 'true ');
 
+  // OpenGL ES 1.1 against Mesa's, scene by scene: tools/test-gles1.mjs shows them.
+  const { testGles1 } = await import('./test-gles1.mjs'), es = await testGles1();
+  eq('Android: OpenGL ES 1.1 draws as Mesa does', `${es.scenes >= 28} ${es.wrong.join(' | ')}`, 'true ');
+
   // Sounds: two mixed, a loop goes round, a volume out of 128, a music asked for again goes on.
   const { gameSounds } = await import('../src/android/sound.js');
   let now = 0, drain = null; const files = { '/s/a': 1, '/m/b': 2 };

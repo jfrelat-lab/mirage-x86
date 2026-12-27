@@ -153,6 +153,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (!so) throw new Error(`${(img.entry || {}).run}: not in the image`);
     hle = await prismLibraries(lx, mc.mem, ['gl']);
     lx.epoch = Math.floor(Date.now() / 1000);
+    hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
     droid = android.loadAndroid(lx, mc, so, { app, host, gl: hle.libs[0].fns, backend: hle.backend, size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput });
     if (app.sound) droid.state.sound = (await import('./android/sound.js')).gameSounds({ lx, read: host.read, exists: (p) => !!host.lstat(p), file: app.sound });
   } else if (m.hle) {

@@ -5,17 +5,12 @@
 import { loadSo } from './elf.js';
 import { bionic, appDisk } from './bionic.js';
 import { jni } from './jni.js';
+import { gles1 } from './gles1.js';
 import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { pagedGuest } from '../hle/guest.js';
 
 const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b;
-
-/** OpenGL ES 1's own functions over OpenGL 1's: those that take floats where OpenGL's take doubles. */
-function esEntries(gl) {
-  const via = (name, sig, as = name) => { const f = gl[as]; return f && [sig, (x, ...a) => f[1](x, ...a)]; };
-  return { ...gl, glFrustumf: via('glFrustumf', 'ffffff', 'glFrustum'), glOrthof: via('glOrthof', 'ffffff', 'glOrtho'), glClearDepthf: via('glClearDepthf', 'f', 'glClearDepth'), glDepthRangef: via('glDepthRangef', 'ff', 'glDepthRange') };
-}
 
 /**
  * Start `so` (the library's bytes) as `app` (src/android/apps) wants it. `gl`: libGL's entries ({ name: [sig, fn] });
@@ -35,19 +30,19 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = [854, 4
     lx.wrBytes(p, Uint8Array.of(0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3)); return p;
   };
   const disk = appDisk(host, app.assets, app.data);
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log }), es = esEntries(gl), made = new Map();
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest), made = new Map();
   const resolve = (name) => {
     if (c.data[name]) return c.data[name]();
     if (made.has(name)) return made.get(name);
     const f = c.fns[name] || es[name];
-    const p = f ? stub(name, f[0], f[1]) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
+    const p = f ? stub(name, f[0], c.fns[name] ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
     made.set(name, p); return p;
   };
   const lib = loadSo(lx, so, BASE, resolve);
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set() };
   const game = app.start({ state, lx, disk, backend, log,
     /** A function the library exports, called with no argument; `then` answers what follows. */
-    call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then) });
+    call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
   const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
