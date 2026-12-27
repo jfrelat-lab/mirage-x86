@@ -7,24 +7,32 @@
 const TABLE = {
   4: ['GetVersion', ''], 6: ['FindClass', 'p'], 15: ['ExceptionOccurred', ''], 16: ['ExceptionDescribe', ''], 17: ['ExceptionClear', ''], 21: ['NewGlobalRef', 'p'], 22: ['DeleteGlobalRef', 'p'],
   23: ['DeleteLocalRef', 'p'], 25: ['NewLocalRef', 'p'], 31: ['GetObjectClass', 'p'], 33: ['GetMethodID', 'ppp'], 113: ['GetStaticMethodID', 'ppp'], 94: ['GetFieldID', 'ppp'], 144: ['GetStaticFieldID', 'ppp'],
-  164: ['GetStringUTFLength', 'p'], 167: ['NewStringUTF', 'p'], 168: ['GetStringUTFLength', 'p'], 169: ['GetStringUTFChars', 'pp'], 170: ['ReleaseStringUTFChars', 'pp'],
-  215: ['RegisterNatives', 'ppp'], 219: ['GetJavaVM', 'p'], 228: ['ExceptionCheck', ''],
+  164: ['GetStringLength', 'p'], 167: ['NewStringUTF', 'p'], 168: ['GetStringUTFLength', 'p'], 169: ['GetStringUTFChars', 'pp'], 170: ['ReleaseStringUTFChars', 'pp'],
+  215: ['RegisterNatives', 'ppp'], 217: ['MonitorEnter', 'p'], 218: ['MonitorExit', 'p'],
+  10: ['GetSuperclass', 'p'], 19: ['PushLocalFrame', 'i'], 20: ['PopLocalFrame', 'p'], 24: ['IsSameObject', 'pp'], 26: ['EnsureLocalCapacity', 'i'], 32: ['IsInstanceOf', 'pp'], 171: ['GetArrayLength', 'p'], 172: ['NewObjectArray', 'ipp'], 173: ['GetObjectArrayElement', 'pi'], 174: ['SetObjectArrayElement', 'pip'],
+  222: ['GetPrimitiveArrayCritical', 'pp'], 223: ['ReleasePrimitiveArrayCritical', 'ppi'], 226: ['NewWeakGlobalRef', 'p'], 227: ['DeleteWeakGlobalRef', 'p'], 229: ['NewDirectByteBuffer', 'pii'], 230: ['GetDirectBufferAddress', 'p'], 231: ['GetDirectBufferCapacity', 'p'], 219: ['GetJavaVM', 'p'], 228: ['ExceptionCheck', ''],
 };
 const KINDS = ['Object', 'Boolean', 'Byte', 'Char', 'Short', 'Int', 'Long', 'Float', 'Double'];
+/** A primitive array's bytes. */
+const raw = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
 
 /**
  * `java`: the application's methods by name, `fields` its fields; or `vm`: a Java that runs (dalvik.js), with
  * vm.invoke({ cls, name, sig, self }, args, done), vm.get(cls, name, self), vm.set(cls, name, self, value), vm.create(cls, sig, args), vm.classOf(object).
  */
 export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
-  const objects = [null], natives = new Map(); let env = 0, vm = 0;
-  const ref = (o) => (o === null || o === undefined ? 0 : objects.push(o) - 1), of = (r) => objects[r] ?? null;
-  const method = (x, c, n, s) => ref({ method: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' });
+  // Local references go when the native method that Java called returns; classes, methods, fields and global ones stay.
+  const objects = [null], kept = [null], free = [], classes = new Map(), members = new Map(), natives = new Map(), GLOBAL = 0x40000000; let env = 0, vm = 0, depth = 0;
+  const ref = (o) => (o === null || o === undefined ? 0 : objects.push(o) - 1), of = (r) => (r & GLOBAL ? kept[r - GLOBAL] : objects[r]) ?? null;
+  const keep = (o) => { if (o === null) return 0; const i = free.length ? free.pop() : kept.length; kept[i] = o; return (GLOBAL + i) >>> 0; }, drop = (r) => { if (r & GLOBAL && !kept[r - GLOBAL].forever) { kept[r - GLOBAL] = null; free.push(r - GLOBAL); } return 0; };
+  const once = (map, key, make) => { if (!map.has(key)) map.set(key, keep({ ...make(), forever: true })); return map.get(key); }, classRef = (n) => once(classes, n, () => ({ class: n }));
+  const enter = () => { depth++; }, leave = () => { if (!--depth) objects.length = 1; };
+  const method = (x, c, n, s) => once(members, `${of(c)?.class} ${x.str(n)}${x.str(s)}`, () => ({ method: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' }));
   /** The arguments of `sig` at the va_list `ap`; `slot` 8: an array of jvalue. */
   const args = (x, sig, ap, slot) => (sig.slice(1, sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || []).map((t) => {
     const at = ap, wide = t === 'J' || t === 'D' || (t === 'F' && !slot);
     ap += slot || (wide ? 8 : 4);
-    return t === 'D' || (t === 'F' && !slot) ? x.f64(at) : t === 'F' ? x.f32(at) : t[0] === 'L' || t[0] === '[' ? of(x.r32(at)) : t === 'Z' ? !!x.r8(at) : x.r32(at) | 0;
+    return t === 'D' || (t === 'F' && !slot) ? x.f64(at) : t === 'F' ? x.f32(at) : t[0] === 'L' || t[0] === '[' ? of(x.r32(at)) : t === 'Z' ? (x.r8(at) ? 1 : 0) : t === 'J' && running ? BigInt.asIntN(64, (BigInt(x.r32(at + 4) >>> 0) << 32n) | BigInt(x.r32(at) >>> 0)) : t === 'B' ? (x.r8(at) << 24) >> 24 : t === 'S' ? (x.r32(at) << 16) >> 16 : t === 'C' ? x.r32(at) & 65535 : x.r32(at) | 0;
   });
   const call = (x, m, ap, slot, self = null) => {
     const { method: name, sig, cls } = of(m);
@@ -40,14 +48,18 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
   };
   const field = (f, self = null) => { const { field: n, cls } = of(f); if (running) return running.get(cls, n, self); if (!(n in fields)) throw new Error(`mirage-android: the application's field ${n} is not made here`); return fields[n]; };
   const does = {
-    GetVersion: () => 0x10006, FindClass: (x, n) => ref({ class: x.str(n) }), NewGlobalRef: (x, r) => r, NewLocalRef: (x, r) => r, GetObjectClass: (x, r) => ref({ class: of(r)?.class ?? (running ? running.classOf(of(r)) : '') }),
+    GetVersion: () => 0x10006, FindClass: (x, n) => classRef(x.str(n)), NewGlobalRef: (x, r) => (of(r)?.forever ? r : keep(of(r))), NewWeakGlobalRef: (x, r) => does.NewGlobalRef(x, r), DeleteWeakGlobalRef: (x, r) => drop(r), NewLocalRef: (x, r) => r, GetObjectClass: (x, r) => classRef(of(r)?.class ?? (running ? running.classOf(of(r)) : '')),
+    MonitorEnter: () => 0, MonitorExit: () => 0, PushLocalFrame: () => 0, PopLocalFrame: (x, r) => r, EnsureLocalCapacity: () => 0, IsSameObject: (x, a, b) => (of(a) === of(b) ? 1 : 0), IsInstanceOf: (x, o, c) => (of(o) === null || running.isA(of(o), of(c).class) ? 1 : 0), GetSuperclass: (x, c) => { const s = running.superOf(of(c).class); return s ? classRef(s) : 0; },
+    GetArrayLength: (x, a) => of(a).length, NewObjectArray: (x, n, c, first) => ref(running.array(`[${of(c).class[0] === '[' ? of(c).class : `L${of(c).class};`}`, n).fill(of(first))), GetObjectArrayElement: (x, a, i) => ref(of(a)[i]), SetObjectArrayElement: (x, a, i, o) => { of(a)[i] = of(o); return 0; },
+    GetPrimitiveArrayCritical: (x, a, copied) => { const b = raw(of(a)), p = guest.malloc(b.length || 4); guest.copyOut(p, b); if (copied) x.w8(copied, 1); return p; }, ReleasePrimitiveArrayCritical: (x, a, p, mode) => { const b = raw(of(a)); if (mode !== 2) b.set(guest.copyIn(p, b.length)); if (mode !== 1) guest.free(p); return 0; },
+    NewDirectByteBuffer: (x, p, n) => ref(running.buffer(p, Number(n))), GetDirectBufferAddress: (x, b) => { const o = of(b); return o && o.ptr ? o.ptr : 0; }, GetDirectBufferCapacity: (x, b) => { const n = of(b).cap; return { eax: n, edx: 0 }; },
     GetMethodID: (x, c, n, s) => method(x, c, n, s), GetStaticMethodID: (x, c, n, s) => method(x, c, n, s),
-    GetFieldID: (x, c, n, s) => ref({ field: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' }), GetStaticFieldID: (x, c, n, s) => does.GetFieldID(x, c, n, s),
-    NewStringUTF: (x, p) => ref(x.str(p)), GetStringUTFLength: (x, r) => String(of(r)).length,
+    GetFieldID: (x, c, n, s) => once(members, `${of(c)?.class}.${x.str(n)} ${x.str(s)}`, () => ({ field: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' })), GetStaticFieldID: (x, c, n, s) => does.GetFieldID(x, c, n, s),
+    NewStringUTF: (x, p) => ref(x.str(p)), GetStringUTFLength: (x, r) => new TextEncoder().encode(String(of(r))).length, GetStringLength: (x, r) => String(of(r)).length,
     GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(String(of(r))); },
     RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) natives.set(x.str(x.r32(list + 12 * i)), { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }); return 0; },
     GetJavaVM: (x, pp) => { x.w32(pp, vm); return 0; },
-    ExceptionOccurred: () => 0, ExceptionDescribe: () => 0, ExceptionClear: () => 0, ExceptionCheck: () => 0, DeleteGlobalRef: () => 0, DeleteLocalRef: () => 0, ReleaseStringUTFChars: () => 0,
+    ExceptionOccurred: () => 0, ExceptionDescribe: () => 0, ExceptionClear: () => 0, ExceptionCheck: () => 0, DeleteGlobalRef: (x, r) => drop(r), DeleteLocalRef: () => 0, ReleaseStringUTFChars: () => 0,
   };
   const table = (n, entry) => { const t = guest.malloc(4 * n), p = guest.malloc(4); for (let i = 0; i < n; i++) guest.set32(t + 4 * i, entry(i)); guest.set32(p, t); return p; };
   const calls = new Map();                                    // place -> { sig, fn }: Call<kind>Method and CallStatic<kind>Method, their V and A forms
@@ -64,6 +76,15 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
     calls.set(get + i, ['ppp', (x, e, o, f) => answer(`()${t}`, field(f, on(o)))]);
     calls.set(set + i, [`ppp${{ L: 'p', F: 'f', D: 'd', J: 'pi' }[t] || 'i'}`, (x, e, o, f, v, hi) => { const { field: n, cls } = of(f); if (!running) throw new Error(`mirage-android: the application's field ${n} is not made here`); running.set(cls, n, on(o), t === 'L' ? of(v) : t === 'J' ? (BigInt(hi) << 32n) | BigInt(v) : t === 'Z' ? v & 1 : t === 'B' ? (v << 24) >> 24 : t === 'S' ? (v << 16) >> 16 : t === 'C' ? v & 65535 : v); return 0; }]);
   } });
+  // Arrays of numbers: New<kind>Array, Get and Release<kind>ArrayElements, Get and Set<kind>ArrayRegion.
+  KINDS.slice(1).forEach((k, i) => {
+    const t = 'ZBCSIJFD'[i], part = (a, at, n) => raw(of(a)).subarray(at * of(a).BYTES_PER_ELEMENT, (at + n) * of(a).BYTES_PER_ELEMENT);
+    calls.set(175 + i, ['pi', (x, e, n) => ref(running.array(`[${t}`, n))]); calls.set(183 + i, ['ppp', (x, e, a, copied) => does.GetPrimitiveArrayCritical(x, a, copied)]); calls.set(191 + i, ['pppi', (x, e, a, p, mode) => does.ReleasePrimitiveArrayCritical(x, a, p, mode)]);
+    calls.set(199 + i, ['ppiip', (x, e, a, at, n, p) => { guest.copyOut(p, part(a, at, n)); return 0; }]); calls.set(207 + i, ['ppiip', (x, e, a, at, n, p) => { part(a, at, n).set(guest.copyIn(p, n * of(a).BYTES_PER_ELEMENT)); return 0; }]);
+  });
+  // NewObject and its V and A forms.
+  const born = (x, c, m, ap, slot) => running.create(of(c).class, of(m).sig, args(x, of(m).sig, ap, slot), (o) => ref(o));
+  calls.set(28, ['ppp', (x, e, c, m) => born(x, c, m, (x.cpu.reg[4] >>> 0) + 16, 0)]); calls.set(29, ['pppp', (x, e, c, m, ap) => born(x, c, m, ap, 0)]); calls.set(30, ['pppp', (x, e, c, m, a) => born(x, c, m, a, 8)]);
   env = table(233, (i) => {
     if (calls.has(i)) return stub(`JNI ${i}`, ...calls.get(i));
     const t = TABLE[i];
@@ -71,5 +92,5 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
     return stub(`JNI ${i}`, '', () => { throw new Error(`mirage-android: JNI function ${t ? t[0] : `number ${i}`} is called and not made yet`); });
   });
   vm = table(8, (i) => stub(`JavaVM ${i}`, 'pp', (x, v, pp) => { if (i === 6 || i === 4 || i === 7) x.w32(pp, env); return 0; }));   // GetEnv, AttachCurrentThread
-  return { env, vm, natives, ref, of };
+  return { env, vm, natives, ref, of, enter, leave };
 }

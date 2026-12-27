@@ -3,6 +3,10 @@
 What changed in MIRAGE, as [OASIS](https://oasis-images.pages.dev) runs it, newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-28
+
+- Android games written in Java with OpenGL ES 2 begin to run: a pinball plays whole, its nine tables included, in local tests.
+
 ## 2026-12-27
 
 - MIRAGE's showcase is now [OASIS](https://oasis-images.pages.dev): every game, demo and intro it showed is an image there, and its old address leads to it.

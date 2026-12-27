@@ -12406,6 +12406,8 @@ await (async () => {
   const table = box('table', {}, { stretch: [1] }, box('row', { w: -1 }, {}, sized(30, 10), sized(50, 20, { gravity: 0x10 })), box('row', { w: -1 }, {}, sized(80, 10), sized(20, 10))); lay(table, 1, 300, 1, 200);
   const rules = box('relative', {}, {}, sized(60, 20, { rules: { below: 7, alignParentRight: true } }, { id: 1 }), sized(100, 40, { rules: { centerHorizontal: true }, m: [0, 5, 0, 6] }, { id: 7 }), sized(9, 9, { rules: { centerInParent: true } }, { id: 2 })); lay(rules, 1, 300, 1, 200);
   eq('Android: views laid out as Android does', [told(lack), told(table), table.children.map(told).join(' / '), told(rules)].join(' | '), '0,0,480,38 0,38,480,816 | 0,0,300,20 0,20,300,10 | 0,0,80,10 80,0,220,20 / 0,0,80,10 80,0,220,10 | 240,51,60,20 100,5,100,40 145,95,9,9');
+  const shaped = box('linear', {}, { vertical: true }, sized(40, 20, { w: -1 }, { shape: true })); lay(shaped, 1, 300, 1, 900); eq('Android: a picture that keeps its shape', told(shaped), '0,0,300,150');
+  const { dalvik: dvm } = await import('../src/android/dalvik.js'); eq('Android: a method that waits says so', (() => { try { const vm = dvm(); vm.define('Ljava/lang/Object;'); vm.define('La/B;', { methods: { 'go()V': function* () { yield 0; } } }); return 'taken'; } catch (e) { return e.message; } })(), 'mirage-android: La/B;go()V is a generator and does not say "wait"');
   // An application of ours (tools/android/app/Demo.java), touched: its views, the one that draws itself, a surface its thread draws on, a dialog, another activity's answer.
   const { demo } = await import('./android/app/demo.mjs'), screens = await demo();
   eq('Android: an application\'s screens', screens.map((l) => l.replace(/@\d+,\d+/g, '').replace('MORE ASK GO ', '')).join(' | '), 'start: 0 clicks needle none 480x100 field 4 | more: 1 clicks needle none 480x100 field 4 | dial: 1 clicks needle down 200,30 480x100 field 4 | ask: 1 clicks needle down 200,30 480x100 field 4 Sure? NO YES | yes: 100 clicks needle down 200,30 480x100 field 4 | go: OTHER 100 | back: answer 7 -1 back100 needle down 200,30 480x100 field 6');
@@ -12425,6 +12427,51 @@ await (async () => {
   const va = mix.voice(Uint8Array.of(1), 'a'), vb = mix.voice(Uint8Array.of(2), 'b'); drain(); va.left = va.right = 0.5; va.ended = () => { ended++; }; vb.looping = true; va.start(); vb.start(); await new Promise((r) => setTimeout(r, 0));
   const first = take(10), second = take(1); va.looping = true; va.start(); vb.pause(); const third = take(8); va.pause();
   eq('Android: the sounds mixed', [first, second, third, take(4), ended, vb.at].join(' '), '16383,8191 4095,4095 8191,8191 0,0 1 11');
+
+  // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
+  // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
+  const { lists } = await import('./android/app/demo.mjs'), listed = await lists();
+  eq('Android: a grid, a list and OpenGL ES 2', listed.map((l) => l.replace(/10737\d+/g, 'P')).join('\n'), `start: one@24,47 two@264,47 three@24,119 row 0@0,166
+two: one@24,47 two@264,47 three@24,119 not two@264,119 row 0@0,166 row 1@0,195 row 2@0,224
+glViewport(0, 0, 480, 510)
+glCreateProgram()
+glCreateShader(35633)
+glShaderSource(2, "attribute vec4 at; void main() { gl_Position = at; }")
+glCompileShader(2)
+glAttachShader(1, 2)
+glCreateShader(35632)
+glShaderSource(3, " uniform  vec4 ink; void main() { gl_FragColor = ink; }")
+glCompileShader(3)
+glAttachShader(1, 3)
+glLinkProgram(1)
+glGenBuffers(1, P)
+glBindBuffer(34962, 0)
+glBufferData(34962, 24, [0,1,-1,-1,1,-1], 35044)
+glViewport(0, 0, 480, 510)
+glUseProgram(1)
+glGetAttribLocation(1, P)
+glEnableVertexAttribArray(0)
+glVertexAttribPointer(0, 2, 5126, 0, 0, 0)
+glGetUniformLocation(1, "ink")
+glUniform4fv(4, 1, [1,0.5,0,1])
+glDrawArrays(4, 0, 3)`);
+
+  // JNI's arrays of numbers (lent, changed, given back or not), references kept and let go, a direct buffer's address.
+  const heap = new Uint8Array(4096); let top_ = 16; const lib = {}, fguest = { malloc: (n) => { const p = top_; top_ += (n + 7) & ~7; return p; }, free() {}, set32: (p, v) => new DataView(heap.buffer).setInt32(p, v, true), copyOut: (p, b) => heap.set(b, p), copyIn: (p, n) => heap.slice(p, p + n) };
+  const je = jni({ guest: fguest, stub: (n, sig, fn) => { lib[n] = fn; return 0; }, vm: { classOf: () => '[I', array: (d, n) => Object.assign(new Int32Array(n), { desc: d }) } }), jc = (n, ...a) => lib[`JNI ${n}`]({ w8: (p, v) => { heap[p] = v; } }, 0, ...a);
+  je.enter(); const ints = Int32Array.of(7, 8, 9), ra = je.ref(ints), pa = jc(187, ra, 0), said_ = [jc('GetArrayLength', ra), new Int32Array(heap.buffer, pa, 3).join()]; new Int32Array(heap.buffer, pa, 3)[1] = 80; jc(195, ra, pa, 2); said_.push(ints.join()); jc(195, ra, pa, 0); said_.push(ints.join());
+  fguest.set32(8, 5); jc(211, ra, 2, 1, 8); jc(203, ra, 1, 2, 24); said_.push(ints.join(), new Int32Array(heap.buffer, 24, 2).join(), jc(179, 4) !== 0 ? je.of(jc(179, 4)).length : 0);
+  const held_ = jc('NewGlobalRef', ra); je.leave(); said_.push(je.of(ra), je.of(held_) === ints); jc('DeleteGlobalRef', held_); said_.push(je.of(held_), jc('GetDirectBufferAddress', je.ref({ ptr: 640 })));
+  eq('Android: JNI\'s arrays, references and buffers', said_.join(' '), '3 7,8,9 7,8,9 7,80,9 7,80,5 80,5 4  true  640');
+
+  // What OpenGL ES is told of pixels, by a view whose lower left corner is not the screen's; its own framebuffer has none.
+  const { gles1 } = await import('../src/android/gles1.js'), told_ = [], fake = (n, sig) => [n, [sig, (...a) => { told_.push(`${n} ${a}`); }]];
+  const part = gles1(new Proxy(Object.fromEntries([fake('glViewport', 'iiii'), fake('glCopyTexImage2D', 'uuiiiiii'), fake('glBindFramebuffer', 'uu')]), { get: (o, k) => o[k] || ['', () => 0] }), {}, () => [5, 70]);
+  part.glViewport[1](0, 1, 20, 30); part.glCopyTexImage2D[1](1, 0, 2, 3, 4, 8, 8, 0); part.glBindFramebuffer[1](9, 1); part.glViewport[1](0, 1, 20, 30);
+  eq('Android: OpenGL ES in a part of the screen', told_.join(' | '), 'glViewport 5,71,20,30 | glCopyTexImage2D 1,0,2,8,74,8,8,0 | glBindFramebuffer 9,1 | glViewport 0,1,20,30');
+
+  // A sound played beside itself, faster, and one more time.
+  const twice = mix.again(va); Object.assign(twice, { rate: 2, looping: 1 }); let over_ = 0; twice.ended = () => { over_++; }; drain(); twice.start(); const runs = [take(2), take(1), take(3)]; eq('Android: a short sound, twice as fast and twice', `${runs.join(' ')} ${over_} ${twice.at}`, '16383,16383 16383,16383 16383,0 1 0');
 })();
 
 console.log(`\nmirage recompiler: ${pass} passed, ${fail} failed`);

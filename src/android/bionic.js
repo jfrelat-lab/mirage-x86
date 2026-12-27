@@ -169,9 +169,12 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     ...math,
     ldexp: ['di', (x, a, n) => ({ st0: scale(a, n) })], abs: ['i', (x, v) => Math.abs(v) | 0], labs: ['i', (x, v) => Math.abs(v) | 0],
     frexp: ['dp', (x, v, p) => { let e = 0, a = Math.abs(v); if (a && Number.isFinite(a)) { e = Math.floor(Math.log2(a)) + 1; let m = v / 2 ** e; while (Math.abs(m) >= 1) { m /= 2; e++; } while (Math.abs(m) < 0.5) { m *= 2; e--; } v = m; } x.w32(p, e); return { st0: v }; }],
+    sincos: ['dpp', (x, v, s, c) => { guest.setf64(s, Math.sin(v)); guest.setf64(c, Math.cos(v)); }], sincosf: ['fpp', (x, v, s, c) => { guest.setf32(s, Math.sin(v)); guest.setf32(c, Math.cos(v)); }],
     modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? v - i || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
     // ---- memory ----
     malloc: ['u', (x, n) => malloc(n)], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
+    // C++'s new and delete, and what a call of a method no class made reaches.
+    _Znwj: ['u', (x, n) => malloc(n || 1)], _Znaj: ['u', (x, n) => malloc(n || 1)], _ZdlPv: ['p', (x, p) => { free(p); return 0; }], _ZdaPv: ['p', (x, p) => { free(p); return 0; }], __cxa_pure_virtual: ['', () => { throw new Error('mirage-android: a pure virtual function was called'); }],
     memcpy: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }], memmove: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }],
     memset: ['piu', (x, d, c, n) => { guest.fill(d, n, c & 255); return d; }],
     memcmp: ['ppu', (x, a, b, n) => { const p = x.bytes(a, n), q = x.bytes(b, n); for (let i = 0; i < n; i++) if (p[i] !== q[i]) return p[i] - q[i]; return 0; }],

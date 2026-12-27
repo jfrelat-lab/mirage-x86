@@ -63,7 +63,7 @@ export function etc1(b, w, h) {
 }
 
 /** ES 1.1's entries ({ name: [signature, fn] }) over OpenGL's (`gl`, the same shape), on PRISM's guest interface (pointers are its addresses). */
-export function gles1(gl, guest) {
+export function gles1(gl, guest, at = () => [0, 0]) {
   const es = { ...gl }, X = 1 / 65536, S = { at: 0, size: 0 };
   const call = (name, ...a) => { const f = gl[name]; if (!f) throw new Error(`mirage-android: OpenGL has no ${name}`); return f[1](...a); };
   const room = (n) => { if (n > S.size) { if (S.at) guest.free(S.at); S.at = guest.malloc(n); S.size = n; } return S.at; };
@@ -152,7 +152,7 @@ export function gles1(gl, guest) {
   for (const [n, read] of [['glTexParameteriv', (p) => [0, 4, 8, 12].map((i) => guest.get32(p + i) | 0)], ['glTexParameterfv', (p) => [0, 4, 8, 12].map((i) => guest.getf32(p + i))], ['glTexParameterxv', (p) => fixed(p, 4)]]) { const f = es[n]; es[n] = ['uup', (t, p, v) => { if (p === 0x8b9d) { crop.set(bound(), read(v)); return undefined; } return f[1](t, p, v); }]; }
   const drawTex = (sx, sy, z, w, h) => {
     const p = ask('glGetIntegerv', 0x0ba2), [, , vw, vh] = [0, 4, 8, 12].map((i) => guest.get32(p + i) | 0), mode = int(0x0ba0), active = int(0x84e0), units = [];
-    const depth = z <= 0 ? 0 : z >= 1 ? 1 : z, vp = [0, 4].map((i) => guest.get32(ask('glGetIntegerv', 0x0ba2) + i) | 0);
+    const depth = z <= 0 ? 0 : z >= 1 ? 1 : z, from = at(), vp = [0, 4].map((i, k) => (guest.get32(ask('glGetIntegerv', 0x0ba2) + i) | 0) - from[k]);
     for (let u = 0; u < 4; u++) {
       call('glActiveTexture', 0x84c0 + u); if (!call('glIsEnabled', 0x0de1)) continue;
       const q = room(64); call('glGetTexLevelParameteriv', 0x0de1, 0, 0x1000, q); call('glGetTexLevelParameteriv', 0x0de1, 0, 0x1001, q + 4);
@@ -179,7 +179,11 @@ export function gles1(gl, guest) {
   keep('glBindFramebufferOES', 0x8ca6, (a) => [a[1]]); keep('glBindRenderbufferOES', 0x8ca7, (a) => [a[1]]); keep('glColorMask', 0x0c23, (a) => a.map((v) => (v & 255 ? 1 : 0)));
   const words = { 0x1f00: 'MIRAGE', 0x1f01: 'PRISM', 0x1f02: 'OpenGL ES-CM 1.1', 0x1f03: EXTENSIONS.join(' ') };
   es.glGetString = ['u', (n) => (words[n] ? guest.string(words[n]) : 0)];
-  const limit = (n, set, size = 4) => { const f = gl[n]; if (f) es[n] = [f[0], (p, to) => { const v = LIMITS[p] || now[p]; if (!v) return f[1](p, to); v.forEach((d, i) => set(to + size * i, d)); return undefined; }]; };
+  const limit = (n, set, size = 4) => { const f = es[n]; if (f) es[n] = [f[0], (p, to) => { const v = LIMITS[p] || now[p]; if (!v) return f[1](p, to); v.forEach((d, i) => set(to + size * i, d)); return undefined; }]; };
+  // A view smaller than the screen is a part of the one canvas, `at()` its lower left corner: what is told of pixels there moves with it, but for a framebuffer of the program's own.
+  let own = 0; for (const n of ['glBindFramebuffer', 'glBindFramebufferOES']) { const f = es[n]; if (f) es[n] = [f[0], (...a) => { own = a[1]; return f[1](...a); }]; }
+  const off = () => (own ? [0, 0] : at()); for (const n of ['glViewport', 'glScissor', 'glReadPixels', 'glCopyTexImage2D', 'glCopyTexSubImage2D']) { const f = es[n], i = { glCopyTexImage2D: 3, glCopyTexSubImage2D: 4 }[n] || 0; if (f) es[n] = [f[0], (...a) => { const [x, y] = off(); a[i] += x; a[i + 1] += y; return f[1](...a); }]; }
+  for (const [n, get, set] of [['glGetIntegerv', guest.get32, guest.set32], ['glGetFloatv', guest.getf32, guest.setf32]]) { const f = es[n]; if (f) es[n] = [f[0], (p, to) => { const r = f[1](p, to); if (p === 0x0ba2 || p === 0x0c10) off().forEach((d, i) => set(to + 4 * i, (n === 'glGetFloatv' ? get(to + 4 * i) : get(to + 4 * i) | 0) - d)); return r; }]; }
   limit('glGetIntegerv', guest.set32); limit('glGetFloatv', guest.setf32); limit('glGetBooleanv', (p, v) => guest.set8(p, v ? 1 : 0), 1);
   return es;
 }

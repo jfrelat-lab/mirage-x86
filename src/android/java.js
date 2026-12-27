@@ -25,14 +25,14 @@ export function javaApp(host) {
     /** Which way the phone is held: as the first activity asks, else upright. */
     portrait: ![0, 6, 8, 11].includes(held),
     name: pkg, assets: '/\0', data,
-    start({ state, lx, disk, backend, log, call }) {
+    start({ state, lx, disk, backend, log, call, guest, es }) {
       const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, on = null;   // `on`: the thread that runs
       const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0, of = null, what = null, on = null) => { tasks.push({ fn, at, of, what, on }); };
       /** Take back what was posted for `of` (a Runnable, a Handler and its message). */
       const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); };
       const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
       const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk: 23 });
-      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, post, unpost, res, activities, log, exit, thread: () => on });
+      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, post, unpost, res, activities, log, exit, thread: () => on, guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
       droid.launch(`L${launcher.replace(/\./g, '/')};`);
       /** Nothing of Java's leaves here but the end of the application, by its exit or by what nothing caught. */

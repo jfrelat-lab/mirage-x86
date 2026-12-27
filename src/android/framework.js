@@ -6,6 +6,10 @@ import { views } from './views.js';
 import { util, INTERFACES } from './util.js';
 import { lang } from './lang.js';
 import { graphics } from './canvas.js';
+import { nio } from './nio.js';
+import { unsafe } from './unsafe.js';
+import { glJava, GL_INTERFACES } from './gljava.js';
+import { LIST_INTERFACES } from './lists.js';
 import { T } from './resources.js';
 import { pngSize } from './drawable.js';
 
@@ -16,7 +20,7 @@ const KEYCODES = { 0x01: 4, 0x3b: 82, 0x1c: 66, 0x39: 62, 0x0e: 67, 0xe048: 19, 
  * `post(fn, at)`: a task of the application's (its answer may be a generator), at the second `at`; `disk` its files,
  * `host` the APK's. Returns what the loop drives: launch(), touch(), key(), sense(), renderer(), back to index.js.
  */
-export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () => {}, res = null, activities = {}, log = () => {}, exit, thread = () => null }) {
+export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () => {}, res = null, activities = {}, log = () => {}, exit, thread = () => null, guest = null, es = {} }) {
   const { define, create, id, raise, find } = vm, data = `/data/data/${pkg}`, sound = mixer({ lx });
   const strings = (list) => { const a = [...list]; a.desc = '[Ljava/lang/String;'; return a; };
   const none = () => {}, zero = () => 0, one = () => 1, nil = () => null, self = function () { return this; };
@@ -35,7 +39,7 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   define('Ljava/lang/Object;', { methods: { '<init>()V': none, 'equals(Ljava/lang/Object;)Z': function (o) { return this === o; }, 'hashCode()I': function () { return hashOf(this); }, 'getClass()Ljava/lang/Class;': function () { return vm.classObject(vm.classOf(this).desc); },
     'toString()Ljava/lang/String;': function () { return `${vm.classOf(this).name}@${vm.call(this, 'hashCode', '()I').toString(16)}`; } } });
   const iface = (...names) => names.forEach((n) => { define(L(n)).access = 0x200; });
-  iface('java.lang.Runnable', 'java.lang.CharSequence', 'java.lang.Comparable', 'java.lang.Cloneable', 'java.io.Serializable', ...INTERFACES); define('Ljava/lang/Number;');
+  iface('java.lang.Runnable', 'java.lang.CharSequence', 'java.lang.Comparable', 'java.lang.Cloneable', 'java.io.Serializable', ...INTERFACES); define('Ljava/lang/Number;', { methods: { '<init>()V': none } });
   define('Ljava/lang/Class;', { methods: { 'getName()Ljava/lang/String;': function () { return this.of.name; }, 'getSimpleName()Ljava/lang/String;': function () { return this.of.name.split(/[.$]/).pop(); } } });
   const S = 'Ljava/lang/String;', sm = {}; const str = (k, f) => { sm[k] = f; };
   str(`equals(Ljava/lang/Object;)Z`, function (o) { return this === o; }); str('hashCode()I', function () { let h = 0; for (let i = 0; i < this.length; i++) h = (Math.imul(31, h) + this.charCodeAt(i)) | 0; return h; });
@@ -82,7 +86,8 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
       ...(n === 'Integer' && { [`static parseInt(${S})I`]: (s) => { if (!/^[+-]?\d+$/.test(s ?? '')) throw raise('Ljava/lang/NumberFormatException;', `For input string: "${s}"`); return Number(s) | 0; } }) } });
   }
   const cube = (el, [n, ...more]) => { const a = vm.array('['.repeat(more.length + 1) + el, n); if (more.length) for (let i = 0; i < n; i++) a[i] = cube(el, more); return a; };
-  define('Ljava/lang/reflect/Array;', { methods: { 'static newInstance(Ljava/lang/Class;I)Ljava/lang/Object;': (c, n) => cube(c.of.desc, [n]), 'static newInstance(Ljava/lang/Class;[I)Ljava/lang/Object;': (c, dims) => cube(c.of.desc, [...dims]) } });
+  define('Ljava/lang/reflect/Array;', { methods: { 'static newInstance(Ljava/lang/Class;I)Ljava/lang/Object;': (c, n) => cube(c.of.desc, [n]), 'static newInstance(Ljava/lang/Class;[I)Ljava/lang/Object;': (c, dims) => cube(c.of.desc, [...dims]), 'static getLength(Ljava/lang/Object;)I': (a) => a.length, 'static get(Ljava/lang/Object;I)Ljava/lang/Object;': (a, i) => boxed(a.desc[1], place(a, i)), 'static set(Ljava/lang/Object;ILjava/lang/Object;)V': (a, i, v) => { place(a, i); a[i] = a.desc.length === 2 ? v.value : v; } } });
+  const place = (a, i) => { if (i < 0 || i >= a.length) throw raise('Ljava/lang/ArrayIndexOutOfBoundsException;', `length=${a.length}; index=${i}`); return a[i]; };
   const mm = { 'random()D': Math.random, 'round(F)I': (v) => { const r = Math.floor(v + 0.5); return r !== r ? 0 : Math.max(-2147483648, Math.min(2147483647, r)); }, 'round(D)J': (v) => BigInt(Math.floor(v + 0.5) || 0), 'abs(I)I': (v) => (v < 0 ? -v | 0 : v), 'abs(J)J': (v) => (v < 0n ? BigInt.asIntN(64, -v) : v), 'abs(F)F': Math.abs, 'abs(D)D': Math.abs, 'toRadians(D)D': (v) => (v / 180) * Math.PI, 'toDegrees(D)D': (v) => (v * 180) / Math.PI };
   for (const n of ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'exp', 'log', 'sqrt', 'floor', 'ceil']) mm[`${n}(D)D`] = Math[n]; for (const n of ['pow', 'atan2']) mm[`${n}(DD)D`] = Math[n];
   for (const n of ['min', 'max']) { for (const t of 'IFD') mm[`${n}(${t}${t})${t}`] = Math[n]; mm[`${n}(JJ)J`] = n === 'min' ? (a, b) => (a < b ? a : b) : (a, b) => (a > b ? a : b); }
@@ -97,7 +102,8 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   define('Ljava/lang/Thread;', { implements: ['Ljava/lang/Runnable;'], fields: { run: null, called: 'Thread', alive: false }, methods: { '<init>()V': none, '<init>(Ljava/lang/Runnable;)V': function (r) { this.run = r; }, 'start()V': function () { this.alive = true; post(function* () { try { yield* call(this, 'run', '()V'); } finally { this.alive = false; } }.bind(this), 0, null, null, this); }, 'wait run()V': function* () { if (this.run) yield* call(this.run, 'run', '()V'); }, 'static wait sleep(J)V': function* (ms) { yield { wait: Number(ms) / 1000 }; }, 'setPriority(I)V': none, 'interrupt()V': none } });
 
   // ---- java.util ----
-  const { listOf, enumOf, items, boxed } = util(vm, { call, text, post, iface, thread });
+  const { listOf, enumOf, items, boxed } = util(vm, { call, text, post, iface, thread }), fixed = (d, all) => vm.callStatic(find('Ljava/util/Collections;'), d, all);
+  vm.constants('Ljava/util/Collections;', { EMPTY_LIST: fixed('emptyList', '()Ljava/util/List;'), EMPTY_SET: fixed('emptySet', '()Ljava/util/Set;'), EMPTY_MAP: fixed('emptyMap', '()Ljava/util/Map;') });
 
   // ---- java.io ----
   const F = 'Ljava/io/File;', join = (a, b) => (b[0] === '/' ? a + b : `${a}/${b}`).replace(/\/+/g, '/').replace(/(.)\/$/, '$1');
@@ -114,17 +120,17 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   define('Ljava/io/FileInputStream;', { extends: 'Ljava/io/InputStream;', fields: { bytes: null, at: 0 }, methods: { ...reads, [`<init>(${S})V`]: openIn, [`<init>(${F})V`]: function (f) { openIn.call(this, f.path); } } });
   const openOut = function (p) { this.path = disk.norm(p); const up = disk.stat(this.path.slice(0, this.path.lastIndexOf('/')) || '/'); if (!up || !up.dir) throw missing(`${p}: open failed: ENOENT (No such file or directory)`); disk.write(this.path, new Uint8Array(0)); };
   const add = function (part) { this.parts.push(part); }, flush = function () { if (!this.parts.length) return; const was = disk.read(this.path) || new Uint8Array(0); let n = was.length; for (const p of this.parts) n += p.length; const all = new Uint8Array(n); all.set(was); n = was.length; for (const p of this.parts) { all.set(p, n); n += p.length; } this.parts = []; disk.write(this.path, all); };
-  define('Ljava/io/OutputStream;', { methods: { '<init>()V': none, 'write([BII)V': function* (b, i, n) { for (let k = i; k < i + n; k++) yield* call(this, 'write', '(I)V', b[k] & 255); }, 'flush()V': none, 'close()V': none } });
+  define('Ljava/io/OutputStream;', { methods: { '<init>()V': none, 'write([BII)V': function (b, i, n) { for (let k = i; k < i + n; k++) vm.atOnce(this, 'write', '(I)V', b[k] & 255); }, 'flush()V': none, 'close()V': none } });
   define('Ljava/io/FileOutputStream;', { extends: 'Ljava/io/OutputStream;', fields: { path: null, parts: () => [] }, methods: { [`<init>(${S})V`]: openOut, [`<init>(${F})V`]: function (f) { openOut.call(this, f.path); }, 'write(I)V': function (b) { add.call(this, Uint8Array.of(b)); }, 'write([B)V': function (b) { add.call(this, new Uint8Array(b.slice().buffer)); }, 'write([BII)V': function (b, at, n) { add.call(this, new Uint8Array(b.slice(at, at + n).buffer)); }, 'flush()V': flush, 'close()V': flush } });
 
-  vm.now = () => lx.mono(); lang(vm, { text, float, double, thread, strings, pkg, ask: Object.assign((o, n, sig, ...a) => vm.call(o, n, sig, ...a), { items }) });
+  vm.now = () => lx.mono(); lang(vm, { text, float, double, thread, strings, pkg, ask: Object.assign((o, n, sig, ...a) => vm.call(o, n, sig, ...a), { items, enumOf }) });
 
   // ---- android.content, android.app ----
   const LI = 'Landroid/view/LayoutInflater;', DLG = 'Landroid/app/Dialog;', MENU = 'Landroid/view/Menu;', ITEM = 'Landroid/view/MenuItem;', refOf = (n) => ({ type: T.REFERENCE, data: n });
   const WM = 'Landroid/view/WindowManager;', DP = 'Landroid/view/Display;', DM = 'Landroid/util/DisplayMetrics;', CR = 'Landroid/content/ContentResolver;';
   const C = 'Landroid/content/Context;', I = 'Landroid/content/Intent;', A = 'Landroid/app/Activity;', B = 'Landroid/os/Bundle;', R = 'Landroid/content/res/Resources;', AM = 'Landroid/content/res/AssetManager;', V = 'Landroid/view/View;', PREFS = 'Landroid/content/SharedPreferences;', ED = 'Landroid/content/SharedPreferences$Editor;', LP = 'Landroid/view/ViewGroup$LayoutParams;', W = 'Landroid/view/Window;';
-  iface('android.content.SharedPreferences', 'android.content.SharedPreferences$Editor', 'android.view.View$OnClickListener', 'android.view.View$OnTouchListener', 'android.view.View$OnKeyListener', 'android.hardware.SensorEventListener', 'android.media.MediaPlayer$OnCompletionListener', 'android.opengl.GLSurfaceView$Renderer', 'android.view.SurfaceHolder$Callback', 'javax.microedition.khronos.opengles.GL10', 'javax.microedition.khronos.opengles.GL');
-  define('Ljavax/microedition/khronos/egl/EGLConfig;'); define('Lmirage/GL;', { implements: ['Ljavax/microedition/khronos/opengles/GL10;'] }); define(B, { fields: { map: () => new Map() } });
+  iface('android.content.SharedPreferences', 'android.content.SharedPreferences$Editor', 'android.view.View$OnClickListener', 'android.view.View$OnTouchListener', 'android.view.View$OnKeyListener', 'android.hardware.SensorEventListener', 'android.media.MediaPlayer$OnCompletionListener', 'android.opengl.GLSurfaceView$Renderer', 'android.view.SurfaceHolder$Callback', ...GL_INTERFACES, ...LIST_INTERFACES);
+  define('Ljavax/microedition/khronos/egl/EGLConfig;'); unsafe(vm); const buffers = nio(vm, { guest }); if (guest) glJava(vm, { es, guest, state }); else define('Lmirage/GL;', { implements: ['Ljavax/microedition/khronos/opengles/GL10;'] }); define(B, { fields: { map: () => new Map() } });
   const one_ = new Map(), only = (d) => { if (!one_.has(d)) one_.set(d, create(find(d))); return one_.get(d); };
   const prefs = new Map(), prefsOf = (name) => { if (!prefs.has(name)) { const p = create(find('Lmirage/Prefs;')); prefs.set(name, p); } return prefs.get(name); };
   const kinds = [['Int', 'I'], ['Long', 'J'], ['Float', 'F'], ['Boolean', 'Z'], ['String', S]], getters = {}, setters = {};
@@ -159,7 +165,7 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
     'onKeyDown(ILandroid/view/KeyEvent;)Z': function (k) { if (k === 4) post(() => call(this, 'onBackPressed', '()V')); return k === 4; }, 'onKeyUp(ILandroid/view/KeyEvent;)Z': zero, 'onTouchEvent(Landroid/view/MotionEvent;)Z': zero } });
   function* enter(c, intent = null, from = null) {
     starting--; const top = stack.at(-1); if (top) yield* call(top, 'onPause', '()V');
-    const a = create(c, '()V'); a.intent = intent; a.from = from; ui.dialogs.length = 0; stack.push(a); ui.again(); yield* call(a, 'onCreate', `(${B})V`, null); yield* call(a, 'onStart', '()V'); yield* call(a, 'onResume', '()V'); focus(true);
+    const a = yield* vm.born(c, '()V'); a.intent = intent; a.from = from; ui.dialogs.length = 0; stack.push(a); ui.again(); yield* call(a, 'onCreate', `(${B})V`, null); yield* call(a, 'onStart', '()V'); yield* call(a, 'onResume', '()V'); focus(true);
     if (top) yield* call(top, 'onStop', '()V');
   }
   const start = (i, by = null, code = 0) => { if (!i.target) { log(`mirage-android: ${i.action} ${i.uri ? i.uri.s : ''}: nothing here opens it\n`); return; } starting++; post(() => enter(i.target, i, by && [by, code])); };
@@ -182,7 +188,7 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   const about = (a) => activities[vm.classOf(a).name] || {}, focus = (on) => { const a = stack.at(-1); if (a) post(() => call(a, 'onWindowFocusChanged', '(Z)V', on ? 1 : 0)); };
   /** A light theme or a dark one: by the system theme it comes from, or its name. */
   const lookOf = (a) => { for (let t = about(a).theme >>> 0, i = 0; t && i < 20; i++) { if (t >>> 24 === 1) { const n = t & 0xffff; return (n >= 0x0c && n <= 0x0e) || (n >= 0x6e && n <= 0x72) || (n >= 0x12b && n <= 0x12f) || (n >= 0x237 && n <= 0x241) ? 'light' : 'dark'; } const e = res && res.find(t); if (/Light/.test((res && res.name(t)) || '')) return 'light'; t = e ? e.parent >>> 0 : 0; } return 'dark'; };
-  const ui = views(vm, { canvasOf, surface, enumOf, state, res, host, post, unpost, call, lx, only, ev, box: (v) => box(!!v), stack, text, prefsOf, told, focus, lookOf, labelOf: (a) => { const l = about(a).label; return typeof l === 'string' ? l : l ? ui.string(l) : pkg; } });
+  const ui = views(vm, { items, listOf, canvasOf, surface, enumOf, state, res, host, post, unpost, call, lx, only, ev, box: (v) => box(!!v), stack, text, prefsOf, told, focus, lookOf, labelOf: (a) => { const l = about(a).label; return typeof l === 'string' ? l : l ? ui.string(l) : pkg; } });
   iface('android.view.Menu', 'android.view.MenuItem', 'android.view.SubMenu');
   const MI = 'Lmirage/MenuItem;', item = (m, id, title) => { const i = ev(MI, { id, title }); m.items.push(i); return i; }, chain = (f) => function (...a) { f.call(this, ...a); return this; };
   define(MI, { implements: [ITEM], fields: { id: 0, title: '', on: true, shown: true, checked: false }, methods: { 'getItemId()I': function () { return this.id; }, 'getTitle()Ljava/lang/CharSequence;': function () { return this.title; }, [`setIcon(I)${ITEM}`]: self, [`setTitle(I)${ITEM}`]: chain(function (n) { this.title = ui.string(n); }), [`setTitle(Ljava/lang/CharSequence;)${ITEM}`]: chain(function (t) { this.title = text(t); }), [`setEnabled(Z)${ITEM}`]: chain(function (v) { this.on = !!v; }), [`setVisible(Z)${ITEM}`]: chain(function (v) { this.shown = !!v; }), [`setCheckable(Z)${ITEM}`]: self, [`setChecked(Z)${ITEM}`]: chain(function (v) { this.checked = !!v; }), 'isChecked()Z': function () { return this.checked; }, 'setShowAsAction(I)V': none } });
@@ -211,7 +217,7 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   // The GLSurfaceView: its renderer is called at each frame, or at one asked for.
   const G = { renderer: null, always: true, asked: false, ready: false, paused: false, view: null }, RENDER = 'Landroid/opengl/GLSurfaceView$Renderer;', ask = () => { G.asked = true; };
   const ctor = {}; for (const s of [C, `${C}Landroid/util/AttributeSet;`]) ctor[`<init>(${s})V`] = find(V).proto[id('<init>', `(${s})V`)]; define('Landroid/view/SurfaceView;', { extends: V, fields: { holder: null, surface: true }, methods: { ...ctor, 'getHolder()Landroid/view/SurfaceHolder;': function () { return surface.holder(this); }, 'setZOrderOnTop(Z)V': none, 'setZOrderMediaOverlay(Z)V': none, 'setSecure(Z)V': none } });
-  define('Landroid/opengl/GLSurfaceView;', { extends: 'Landroid/view/SurfaceView;', fields: { gl: true, surface: false }, methods: { ...ctor, [`setRenderer(${RENDER})V`]: function (r) { Object.assign(G, { renderer: r, view: this, asked: true }); }, 'setRenderMode(I)V': (n) => { G.always = n === 1; }, 'requestRender()V': ask, 'setPreserveEGLContextOnPause(Z)V': none, 'setEGLContextClientVersion(I)V': (n) => { if (n > 1) throw new Error(`mirage-android: OpenGL ES ${n} is not made yet`); }, 'setEGLConfigChooser(IIIIII)V': none, 'setEGLConfigChooser(Z)V': none, 'onPause()V': () => { G.paused = true; }, 'onResume()V': () => { G.paused = false; ask(); }, 'queueEvent(Ljava/lang/Runnable;)V': (r) => { post(() => call(r, 'run', '()V')); } } });
+  define('Landroid/opengl/GLSurfaceView;', { extends: 'Landroid/view/SurfaceView;', fields: { gl: true, surface: false }, methods: { ...ctor, [`setRenderer(${RENDER})V`]: function (r) { Object.assign(G, { renderer: r, view: this, asked: true }); }, 'setRenderMode(I)V': (n) => { G.always = n === 1; }, 'requestRender()V': ask, 'setPreserveEGLContextOnPause(Z)V': none, 'setEGLContextClientVersion(I)V': (n) => { state.es = n; }, 'setEGLConfigChooser(IIIIII)V': none, 'setEGLConfigChooser(Z)V': none, 'onPause()V': () => { G.paused = true; }, 'onResume()V': () => { G.paused = false; ask(); }, 'queueEvent(Ljava/lang/Runnable;)V': (r) => { post(() => call(r, 'run', '()V')); } } });
 
   // ---- android.hardware, android.media, android.net ----
   const SENSOR = 'Landroid/hardware/Sensor;', LISTENER = 'Landroid/hardware/SensorEventListener;', listeners = new Set();
@@ -220,7 +226,18 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   define('Landroid/net/Uri;', { fields: { s: '' }, methods: { [`static parse(${S})Landroid/net/Uri;`]: (s) => ev('Landroid/net/Uri;', { s }), [`static fromFile(${F})Landroid/net/Uri;`]: (f) => ev('Landroid/net/Uri;', { s: `file://${disk.norm(f.path)}` }), [`toString()${S}`]: function () { return this.s; } } });
   define('Landroid/provider/Settings$System;'); vm.constants('Landroid/provider/Settings$System;', Object.fromEntries([['DEFAULT_RINGTONE_URI', 'ringtone'], ['DEFAULT_NOTIFICATION_URI', 'notification_sound'], ['DEFAULT_ALARM_ALERT_URI', 'alarm_alert']].map(([n, k]) => [n, ev('Landroid/net/Uri;', { s: `content://settings/system/${k}` })])));
   const MP = 'Landroid/media/MediaPlayer;', DONE = 'Landroid/media/MediaPlayer$OnCompletionListener;';
-  define(MP, { fields: { voice: null }, methods: { '<init>()V': none, [`static create(${C}Landroid/net/Uri;)${MP}`]: (c, u) => { const p = u.s.replace(/^file:\/\//, ''), b = disk.read(p); return b ? ev(MP, { voice: sound.voice(b, p) }) : null; }, 'start()V': function () { this.voice.start(); }, 'pause()V': function () { this.voice.pause(); }, 'stop()V': function () { this.voice.pause(); this.voice.at = 0; }, 'release()V': function () { this.voice.pause(); this.voice.ended = null; }, 'isPlaying()Z': function () { return this.voice.playing(); }, 'setLooping(Z)V': function (v) { this.voice.looping = !!v; }, 'setVolume(FF)V': function (l, r) { this.voice.left = l; this.voice.right = r; }, 'seekTo(I)V': function (ms) { this.voice.at = Math.round(ms * 44.1); },
+  // A sound of the application's own files: res/raw by its number, assets by their names.
+  const FDS = 'Ljava/io/FileDescriptor;', AFD = 'Landroid/content/res/AssetFileDescriptor;', READY = 'Landroid/media/MediaPlayer$OnPreparedListener;', OVER = 'Landroid/media/MediaPlayer$OnErrorListener;', SP = 'Landroid/media/SoundPool;', LOADED = 'Landroid/media/SoundPool$OnLoadCompleteListener;';
+  const clip = (p) => { const b = host.read(p); if (!b) throw missing(p); return sound.voice(b, p); }, raw = (n) => clip('/' + ui.is.ref({ type: T.REFERENCE, data: n }).text);
+  iface('android.media.MediaPlayer$OnPreparedListener', 'android.media.MediaPlayer$OnErrorListener', 'android.media.SoundPool$OnLoadCompleteListener'); define(FDS, { fields: { voice: null } });
+  define(AFD, { fields: { path: '', n: 0 }, methods: { [`getFileDescriptor()${FDS}`]: function () { return ev(FDS, { voice: () => clip(this.path) }); }, 'getStartOffset()J': () => 0n, 'getLength()J': function () { return BigInt(this.n); }, 'getDeclaredLength()J': function () { return BigInt(this.n); }, 'close()V': none } });
+  vm.also(AM, { [`openFd(${S})${AFD}`]: (p) => { const path = join('/assets', p), b = host.read(path); if (!b) throw missing(p); return ev(AFD, { path, n: b.length }); } });
+  // SoundPool: short sounds, several at once, the oldest stopped for a new one when `most` play.
+  const said = (pool, id, v) => { if (pool.told) post(() => call(pool.told, 'onLoadComplete', `(${SP}II)V`, pool, id, v ? 0 : 1)); return id; }, load = (pool, v) => { pool.clips.push(v); return said(pool, pool.clips.length, v); }, of = (f) => function (n, ...a) { const v = this.on.get(n); if (v) f(v, ...a); };
+  const quiet = (p) => { for (const v of p.on.values()) v.pause(); };
+  define(SP, { fields: { clips: () => [], on: () => new Map(), next: 1, most: 1, told: null }, methods: { '<init>(III)V': function (n) { this.most = n; }, [`load(${AFD}I)I`]: function (d) { return load(this, clip(d.path)); }, [`load(${C}II)I`]: function (c, n) { return load(this, raw(n)); }, [`load(${S}I)I`]: function (p) { return load(this, sound.voice(disk.read(p), p)); }, 'play(IFFIIF)I': function (n, l, r, priority, loops, rate) { const c = this.clips[n - 1]; if (!c) return 0; for (const [k, v] of this.on) if (!v.playing()) this.on.delete(k); while (this.on.size >= this.most) { const [k, v] = this.on.entries().next().value; v.pause(); this.on.delete(k); } const v = sound.again(c); Object.assign(v, { left: l, right: r, rate, looping: loops < 0 ? true : loops }); v.start(); this.on.set(this.next, v); return this.next++; }, 'stop(I)V': of((v) => { v.pause(); v.at = 0; }), 'pause(I)V': of((v) => v.pause()), 'resume(I)V': of((v) => v.start()), 'setVolume(IFF)V': of((v, l, r) => { v.left = l; v.right = r; }), 'setRate(IF)V': of((v, r) => { v.rate = r; }), 'setLoop(II)V': of((v, n) => { v.looping = n < 0 ? true : n; }), 'autoPause()V': function () { this.held = [...this.on.values()].filter((v) => v.playing()); quiet(this); }, 'autoResume()V': function () { for (const v of this.held || []) v.start(); }, 'unload(I)Z': function (n) { this.clips[n - 1] = null; return 1; }, 'release()V': function () { quiet(this); }, [`setOnLoadCompleteListener(${LOADED})V`]: function (l) { this.told = l; } } });
+  define(MP, { fields: { voice: null, ready: null }, methods: { [`setOnErrorListener(${OVER})V`]: none, '<init>()V': none, [`static create(${C}Landroid/net/Uri;)${MP}`]: (c, u) => { const p = u.s.replace(/^file:\/\//, ''), b = disk.read(p); return b ? ev(MP, { voice: sound.voice(b, p) }) : null; }, 'start()V': function () { this.voice.start(); }, 'pause()V': function () { this.voice.pause(); }, 'stop()V': function () { this.voice.pause(); this.voice.at = 0; }, 'release()V': function () { this.voice.pause(); this.voice.ended = null; }, 'isPlaying()Z': function () { return this.voice.playing(); }, 'setLooping(Z)V': function (v) { this.voice.looping = !!v; }, 'setVolume(FF)V': function (l, r) { this.voice.left = l; this.voice.right = r; }, 'seekTo(I)V': function (ms) { this.voice.at = Math.round(ms * 44.1); },
+    [`static create(${C}I)${MP}`]: (c, n) => ev(MP, { voice: raw(n) }), [`setDataSource(${FDS}JJ)V`]: function (d, at, n) { this.voice = d.voice(); }, [`setDataSource(${FDS})V`]: function (d) { this.voice = d.voice(); }, [`setDataSource(${S})V`]: function (p) { const b = disk.read(p); if (!b) throw missing(p); this.voice = sound.voice(b, p); }, 'prepare()V': none, 'prepareAsync()V': function () { if (this.ready) post(() => call(this.ready, 'onPrepared', `(${MP})V`, this)); }, [`setOnPreparedListener(${READY})V`]: function (l) { this.ready = l; }, 'setAudioStreamType(I)V': none, 'reset()V': function () { if (this.voice) this.voice.pause(); this.voice = null; }, 'getCurrentPosition()I': function () { return this.voice.at / 44.1 | 0; }, 'isLooping()Z': function () { return this.voice.looping; },
     [`setOnCompletionListener(${DONE})V`]: function (l) { this.voice.ended = l && (() => post(() => call(l, 'onCompletion', `(${MP})V`, this))); } } });
 
   // ---- the phone: held at fifty degrees, the arrows tilt it, or the page's level (bar.js) ----
@@ -234,7 +251,7 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
   /** The rotation of the phone from its gravity and its north, and its angles: SensorManager's own arithmetic. */
   vm.also('Landroid/hardware/SensorManager;', { 'static getRotationMatrix([F[F[F[F)Z': (R9, I9, [ax, ay, az], [ex, ey, ez]) => { let hx = ey * az - ez * ay, hy = ez * ax - ex * az, hz = ex * ay - ey * ax; const n = Math.hypot(hx, hy, hz); if (n < 0.1) return 0; hx /= n; hy /= n; hz /= n; const k = 1 / Math.hypot(ax, ay, az), x = ax * k, y = ay * k, z = az * k, m = [hx, hy, hz, y * hz - z * hy, z * hx - x * hz, x * hy - y * hx, x, y, z]; if (R9) R9.set(R9.length === 9 ? m : [m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0, 0, 0, 0, 1]); return 1; }, 'static getOrientation([F[F)[F': (r, v) => { const [a, b, c, d, e] = r.length === 9 ? [r[1], r[4], r[7], r[6], r[8]] : [r[1], r[5], r[9], r[8], r[10]]; v[0] = Math.atan2(a, b); v[1] = Math.asin(-c); v[2] = Math.atan2(-d, e); return v; } });
   return {
-    data, stack, G, listeners, tilt,
+    data, stack, G, listeners, tilt, buffers,
     launch(cls) { starting++; post(() => enter(find(cls))); },
     touch(kind, x, y) {
       // A finger never comes down twice at the same place, as a mouse does: a game may look for that change.
@@ -257,7 +274,10 @@ export function framework(vm, { lx, state, disk, host, pkg, post, unpost = () =>
     ui, wants: () => G.renderer && !G.paused && (G.always || G.asked),
     *frame() {
       const gl = only('Lmirage/GL;'), GL10 = 'Ljavax/microedition/khronos/opengles/GL10;'; G.asked = false;
-      if (!G.ready) { G.ready = true; yield* call(G.renderer, 'onSurfaceCreated', `(${GL10}Ljavax/microedition/khronos/egl/EGLConfig;)V`, gl, only('Ljavax/microedition/khronos/egl/EGLConfig;')); yield* call(G.renderer, 'onSurfaceChanged', `(${GL10}II)V`, gl, state.width, state.height); }
+      // Its view's place on the screen: OpenGL counts from the lower left corner.
+      const v = G.view, w = v && v.mw || state.width, h = v && v.mh || state.height; let l = 0, t = 0; for (let u = v && v.mw ? v : null; u; u = u.parent) { l += u.l; t += u.t - (u !== v && u.kind === 'scroll' ? u.scroll : 0); } state.place = [l, state.height - t - h];
+      if (!G.ready) { G.ready = true; G.size = null; es.glViewport?.[1](0, 0, w, h); yield* call(G.renderer, 'onSurfaceCreated', `(${GL10}Ljavax/microedition/khronos/egl/EGLConfig;)V`, gl, only('Ljavax/microedition/khronos/egl/EGLConfig;')); }
+      if (!G.size || G.size[0] !== w || G.size[1] !== h) { G.size = [w, h]; yield* call(G.renderer, 'onSurfaceChanged', `(${GL10}II)V`, gl, w, h); }
       yield* call(G.renderer, 'onDrawFrame', `(${GL10})V`, gl);
     },
   };

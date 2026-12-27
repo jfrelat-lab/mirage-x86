@@ -25,6 +25,8 @@ const KINDS = {
     const c = v.want ? v.want(wm === FREE ? Infinity : Math.max(0, ws - v.pad[0] - v.pad[2])) : null, [lw, lh] = v.least || [0, 0];
     if (!c) { v.mw = wm === FREE ? lw : ws; v.mh = hm === FREE ? lh : hs; return; }
     v.mw = fit(v.fixW ?? Math.max(lw, c[0] + v.pad[0] + v.pad[2]), wm, ws); v.mh = fit(v.fixH ?? Math.max(lh, c[1] + v.pad[1] + v.pad[3]), hm, hs);
+    // A picture that keeps its shape: the side left free follows the other.
+    if (v.shape && c[0] && c[1]) { const px = v.pad[0] + v.pad[2], py = v.pad[1] + v.pad[3]; if (hm !== EXACT) v.mh = fit(Math.round(((v.mw - px) * c[1]) / c[0]) + py, hm, hs); if (wm !== EXACT) v.mw = fit(Math.round(((v.mh - py) * c[0]) / c[1]) + px, wm, ws); }
   },
   frame(v, wm, ws, hm, hs) {
     let w = 0, h = 0; const px = v.pad[0] + v.pad[2], py = v.pad[1] + v.pad[3], kids = seen(v), scroll = v.kind === 'scroll';

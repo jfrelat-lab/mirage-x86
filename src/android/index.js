@@ -30,7 +30,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
     lx.wrBytes(p, Uint8Array.of(0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3)); return p;
   };
   const disk = appDisk(host, app.assets, app.data);
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest), made = new Map();
+  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place), made = new Map();
   const resolve = (name) => {
     if (c.data[name]) return c.data[name]();
     if (made.has(name)) return made.get(name);
@@ -39,8 +40,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
     made.set(name, p); return p;
   };
   const lib = so ? loadSo(lx, so, BASE, resolve) : { init: [], exports: new Map() };
-  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
-  const game = app.start({ state, lx, disk, backend, log,
+  const game = app.start({ state, lx, disk, backend, log, guest, es,
     /** A function the library exports, called with no argument; `then` answers what follows. */
     call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
   const f64 = (v) => [...new Uint32Array(new Float64Array([v]).buffer)], f32 = (v) => [new Uint32Array(new Float32Array([v]).buffer)[0]];
@@ -49,15 +49,17 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, vm: vm && {
     invoke: ({ cls, name, sig, self }, args, done) => game.run(self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args), done),
     get: (cls, name, self) => { const [o, p] = at_(cls, name, self); return o[p]; }, set: (cls, name, self, v) => { const [o, p] = at_(cls, name, self); o[p] = v; },
-    classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''),
+    classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''), superOf: (n) => { const s = named(n).super; return s && s.desc.slice(1, -1); }, isA: (o, n) => vm.instance(o, named(n)), array: vm.array, buffer: (p, n) => game.droid.buffers.at(p, n),
+    create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args), () => done(o)); },
   } });
   // A native method Java calls: registered by the library, or exported by its name.
   if (game.uses) game.uses(({ cls, method: m, self, args }, then) => {
-    const n = env.natives.get(m.name), short = `Java_${cls.name.replace(/_/g, '_1').replace(/\./g, '_')}_${m.name.replace(/_/g, '_1')}`, fn = n ? n.fn : lib.exports.get(short);
+    const n = env.natives.get(m.name), short = `Java_${cls.name.replace(/_/g, '_1').replace(/\./g, '_')}_${m.name.replace(/_/g, '_1')}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${m.args.join('').replace(/[_;[/]/g, (c) => ({ _: '_1', ';': '_2', '[': '_3', '/': '_' })[c])}`);
     if (!fn) throw new Error(`mirage-android: the library has no ${cls.name}.${m.name}${m.sig}`);
     const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });
     const t = m.ret, kind = t === 'F' || t === 'D' ? 'f64' : t === 'J' ? 'i64' : t === 'V' ? 'void' : 'i32';
-    return guest.callThen(fn, [env.env, env.ref(self || { class: cls.desc.slice(1, -1) }), ...words], kind, (r) => then(t === 'V' ? undefined : t === 'J' ? BigInt(r) : t === 'F' ? Math.fround(r) : t === 'D' ? r : t === 'Z' ? r & 255 : t === 'B' ? (r << 24) >> 24 : t === 'S' ? (r << 16) >> 16 : t === 'C' ? r & 65535 : t === 'I' ? r | 0 : env.of(r)));
+    env.enter();
+    return guest.callThen(fn, [env.env, env.ref(self || { class: cls.desc.slice(1, -1) }), ...words], kind, (r) => { const v = t === 'V' ? undefined : t === 'J' ? BigInt(r) : t === 'F' ? Math.fround(r) : t === 'D' ? r : t === 'Z' ? r & 255 : t === 'B' ? (r << 24) >> 24 : t === 'S' ? (r << 16) >> 16 : t === 'C' ? r & 65535 : t === 'I' ? r | 0 : env.of(r); env.leave(); return then(v); });
   });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.

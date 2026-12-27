@@ -1,5 +1,5 @@
 // sound.js — the sounds of an Android game in the page: files decoded by the browser (Ogg, MP3: decodeAudioData) and
-// mixed as a sound card's samples. A voice is what a MediaPlayer plays.
+// mixed as a sound card's samples. A voice is what a MediaPlayer or a SoundPool plays; `looping`: always (true), or so many times more.
 const RATE = 44100;
 
 /** `decode(bytes)`: [left, right] at 44100 Hz. Returns { voice(bytes, key) }: the same key, a file's path, is decoded once. */
@@ -12,19 +12,22 @@ export function mixer({ lx, decode = browserDecode }) {
       const c = pcm.get(v.key); if (!c) { if (c === null) { playing.delete(v); v.ended?.(); } continue; }   // not decoded yet: it starts when it is
       const [l, r] = c; let ended = false;
       for (let i = 0; i < n; i++) {
-        if (v.at >= l.length) { if (!v.looping) { ended = true; break; } v.at = 0; }
-        sum[2 * i] += l[v.at] * v.left; sum[2 * i + 1] += r[v.at++] * v.right;
+        if (v.at >= l.length) { if (!v.looping) { ended = true; break; } if (v.looping !== true) v.looping--; v.at = 0; }
+        const k = v.at | 0; sum[2 * i] += l[k] * v.left; sum[2 * i + 1] += r[k] * v.right; v.at += v.rate;
       }
       if (ended) { playing.delete(v); v.at = 0; v.ended?.(); }
     }
     for (let i = 0; i < sum.length; i++) out[i] = Math.max(-32768, Math.min(32767, sum[i] * 32767));
     return { rate: RATE, samples: out };
   };
+  const one = (key) => { const v = { key, at: 0, left: 1, right: 1, rate: 1, looping: false, ended: null, start: () => playing.add(v), pause: () => playing.delete(v), playing: () => playing.has(v) }; return v; };
   return {
+    /** The same sound, played beside the first. */
+    again(v) { return one(v.key); },
     voice(bytes, key) {
       if (!on) { on = true; lx.setSoundSource(drain, 'android'); }
       if (!pcm.has(key)) { pcm.set(key, undefined); decode(bytes).then((c) => pcm.set(key, c), (e) => { pcm.set(key, null); console.warn(`mirage-android: ${key}: ${e.message}`); }); }
-      const v = { key, at: 0, left: 1, right: 1, looping: false, ended: null, start: () => playing.add(v), pause: () => playing.delete(v), playing: () => playing.has(v) }; return v;
+      return one(key);
     },
   };
 }

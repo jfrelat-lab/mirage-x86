@@ -1,13 +1,16 @@
 // Demo.java — an Android application made for MIRAGE's tests: views laid out in code, a view that draws itself, a surface
-// a thread draws on, a Handler's messages, a dialog, a setting kept, another activity and its answer.
+// a thread draws on, a Handler's messages, a dialog, a setting kept, another activity and its answer; and, started on
+// its own (Lists), a grid and a list of rows from their adapters, with OpenGL ES 2 from buffers beside them.
 package test;
 
 import android.app.*;
 import android.content.*;
 import android.graphics.*;
+import android.opengl.*;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
+import java.nio.*;
 
 public class Demo extends Activity implements View.OnClickListener {
     TextView count; int clicks; Button more, ask, go; Dial dial; Field field;
@@ -58,5 +61,33 @@ public class Demo extends Activity implements View.OnClickListener {
 
     public static class Other extends Activity {
         protected void onCreate(Bundle b) { super.onCreate(b); Button x = new Button(this); final int n = getIntent().getIntExtra("from", -1); x.setText("other " + n); x.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { setResult(RESULT_OK, new Intent().putExtra("said", "back" + n)); finish(); } }); setContentView(x); }
+    }
+
+    public static class Lists extends Activity implements AdapterView.OnItemClickListener {
+        ArrayAdapter<String> names; int picked = -1;
+        final BaseAdapter rows = new BaseAdapter() {
+            public int getCount() { return picked + 2; }
+            public Object getItem(int i) { return i; }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, android.view.ViewGroup up) { TextView t = new TextView(Lists.this); t.setText("row " + i); return t; }
+        };
+        protected void onCreate(Bundle b) {
+            super.onCreate(b); LinearLayout all = new LinearLayout(this); all.setOrientation(LinearLayout.VERTICAL);
+            GridView grid = new GridView(this); grid.setNumColumns(2); names = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new java.util.ArrayList<String>(java.util.Arrays.asList("one", "two", "three"))); grid.setAdapter(names); grid.setOnItemClickListener(this);
+            ListView list = new ListView(this); list.setAdapter(rows); GLSurfaceView gl = new GLSurfaceView(this); gl.setEGLContextClientVersion(2); gl.setRenderer(new Triangle());
+            all.addView(grid, new LinearLayout.LayoutParams(-1, -2)); all.addView(list, new LinearLayout.LayoutParams(-1, 200)); all.addView(gl, new LinearLayout.LayoutParams(-1, 0, 1)); setContentView(all);
+        }
+        public void onItemClick(AdapterView<?> v, View row, int i, long id) { if (i > 99) new android.app.Later(this).go(); picked = i; names.add("not " + names.getItem(i)); rows.notifyDataSetChanged(); }
+    }
+
+    static class Triangle implements GLSurfaceView.Renderer {
+        int program;
+        int shader(int kind, String s) { int n = GLES20.glCreateShader(kind); GLES20.glShaderSource(n, s); GLES20.glCompileShader(n); return n; }
+        public void onSurfaceCreated(javax.microedition.khronos.opengles.GL10 g, javax.microedition.khronos.egl.EGLConfig c) {
+            program = GLES20.glCreateProgram(); GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, "attribute vec4 at; void main() { gl_Position = at; }")); GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, "precision mediump float; uniform lowp vec4 ink; void main() { gl_FragColor = ink; }")); GLES20.glLinkProgram(program);
+            FloatBuffer f = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder()).asFloatBuffer(); f.put(new float[] { 0, 1, -1, -1, 1, -1 }).position(0); int[] id = new int[1]; GLES20.glGenBuffers(1, id, 0); GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, id[0]); GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 24, f, GLES20.GL_STATIC_DRAW);
+        }
+        public void onSurfaceChanged(javax.microedition.khronos.opengles.GL10 g, int w, int h) { GLES20.glViewport(0, 0, w, h); }
+        public void onDrawFrame(javax.microedition.khronos.opengles.GL10 g) { GLES20.glUseProgram(program); int at = GLES20.glGetAttribLocation(program, "at"); GLES20.glEnableVertexAttribArray(at); GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, 0); GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "ink"), 1, new float[] { 9, 1, .5f, 0, 1 }, 1); GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3); }
     }
 }

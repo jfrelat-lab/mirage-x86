@@ -14,11 +14,26 @@ export function manifest(root) {
   let o = 0; for (const p of [u32(0x0008_0003, size), ...body]) { out.set(p, o); o += p.length; } return out;
 }
 
-export async function demo() {
-  const activity = (name, ...kids) => ['activity', { name, label: name.slice(1) }, ...kids], files = { '/classes.dex': new Uint8Array(readFileSync(new URL('demo.dex', import.meta.url))), '/AndroidManifest.xml': manifest(['manifest', { package: 'test' }, ['application', { label: 'Demo' }, activity('.Demo', ['intent-filter', {}, ['action', { name: 'android.intent.action.MAIN' }], ['category', { name: 'android.intent.category.LAUNCHER' }]]), activity('.Demo$Other')]]) };
-  const it = launch({ lstat: (p) => (files[p] ? { type: 'file', size: files[p].length } : null), list: () => [], read: (p) => files[p] || null }), lines = [];
+/** The files of the application, whose first screen is `first`'s. */
+const application = (first) => {
+  const start = ['intent-filter', {}, ['action', { name: 'android.intent.action.MAIN' }], ['category', { name: 'android.intent.category.LAUNCHER' }]], activity = (name) => ['activity', { name, label: name.slice(1) }, ...(name === first ? [start] : [])];
+  const files = { '/classes.dex': new Uint8Array(readFileSync(new URL('demo.dex', import.meta.url))), '/AndroidManifest.xml': manifest(['manifest', { package: 'test' }, ['application', { label: 'Demo' }, ...['.Demo', '.Demo$Other', '.Demo$Lists'].map(activity)]]) };
+  const it = launch({ lstat: (p) => (files[p] ? { type: 'file', size: files[p].length } : null), list: () => [], read: (p) => files[p] || null }), lines = [], drawn = [], { gl } = it.backend; const floats = (p, n) => [...new Float32Array(it.lx.rdBytes(p, 4 * n).slice().buffer)];
+  it.backend.gl = (name, a) => { a = [...a]; drawn.push([name, name === 'glBufferData' ? a.with(2, floats(a[2], a[1] / 4)) : name === 'glUniform4fv' ? a.with(2, floats(a[2], 4)) : a]); return gl(name, a); };
   const where = (t) => it.sheet().said.find(([s]) => s === t)?.slice(1) || [0, 0];
   const seen = (what) => { lines.push(`${what}: ${it.sheet().said.map(([t, x, y]) => `${t}@${x},${y}`).join(' ')}`); }, tap = (what, x, y) => { it.run.input.touch('down', x, y); it.until(it.lx.mono() + 0.1); it.run.input.touch('up', x, y); it.until(it.lx.mono() + 0.3); seen(what); };
-  it.until(1); seen('start'); tap('more', 80, 30); tap('dial', 200, 130); tap('ask', 240, 30); tap('yes', ...where('YES')); tap('go', 400, 30); tap('back', 100, 100);
+  it.until(1); seen('start'); return { drawn, lines, where, tap };
+};
+
+export async function demo() {
+  const { lines, where, tap } = application('.Demo');
+  tap('more', 80, 30); tap('dial', 200, 130); tap('ask', 240, 30); tap('yes', ...where('YES')); tap('go', 400, 30); tap('back', 100, 100);
+  return lines;
+}
+
+/** The grid and the list, a cell touched, then OpenGL's calls of the first frame and its shaders. */
+export async function lists() {
+  const { drawn, lines, where, tap } = application('.Demo$Lists'); tap('two', ...where('two'));
+  const n = drawn.findIndex(([c]) => c === 'glDrawArrays'); lines.push(...drawn.slice(0, n + 1).map(([c, a]) => `${c}(${[...a].map((v) => JSON.stringify(v)).join(', ')})`));
   return lines;
 }
