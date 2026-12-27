@@ -10518,7 +10518,7 @@ await (async () => { let got;
     'one/mine//note//alpine /2/mine/  /data,/home/app,/root i386/alpine,i386/alpine,linux/tuxracer-2001 true'); })();
 // A pc image's boot file checked against the manifest's integrity as published, then gunzipped if .gz.
 await (async () => { let got;
-  try { const { bootFile, gunzip } = await import('../src/oasis-layers.js'); const zlib = await import('zlib'), cr = await import('crypto');
+  try { const { bootFile, gunzip, buildTree } = await import('../src/oasis-layers.js'); const zlib = await import('zlib'), cr = await import('crypto');
     const k = new Uint8Array([1, 2, 3, 4]), gz = new Uint8Array(zlib.gzipSync(k)), sri = (b) => 'sha256-' + cr.createHash('sha256').update(b).digest('base64');
     // a stored ZIP of one file, disk.img (local header, central directory, end record)
     const zipOf = (() => { const name = Buffer.from('disk.img'), crc = zlib.crc32(k), b = [];
@@ -10530,9 +10530,11 @@ await (async () => { let got;
     const read = async (u) => (u.endsWith('.gz') ? gz : k), err = (p) => p.then(() => 'ok', (e) => /not what the manifest says/.test(e.message) ? 'refused' : e.message);
     got = [(await bootFile('k', sri(k), read)).join(','), (await bootFile('k.gz', sri(gz), read)).join(','), (await bootFile('k', undefined, read)).length,
       await err(bootFile('k', sri(gz), read)), await err(bootFile('k.gz', sri(k), read)), typeof gunzip,
-      (await bootFile('a.zip', undefined, async () => zipOf, 'DISK.IMG')).join(','), await bootFile('a.zip', undefined, async () => zipOf, 'none.img').catch((e) => e.message)].join(' | ');
+      (await bootFile('a.zip', undefined, async () => zipOf, 'DISK.IMG')).join(','), await bootFile('a.zip', undefined, async () => zipOf, 'none.img').catch((e) => e.message),
+      // a whole ZIP laid as a layer (an Android package): checked too
+      await err(buildTree({ layers: [{ zip: 'a.zip', integrity: sri(zipOf) }] }, { fetchBytes: async () => zipOf })), await err(buildTree({ layers: [{ zip: 'a.zip', integrity: sri(k) }] }, { fetchBytes: async () => zipOf }))].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('oasis: a pc image\'s boot file checked against its integrity, as published; a disk inside a ZIP', got, '1,2,3,4 | 1,2,3,4 | 4 | refused | refused | function | 1,2,3,4 | oasis: none.img is not in a.zip'); })();
+  eq('oasis: a pc image\'s boot file checked against its integrity, as published; a disk inside a ZIP; a ZIP layer checked', got, '1,2,3,4 | 1,2,3,4 | 4 | refused | refused | function | 1,2,3,4 | oasis: none.img is not in a.zip | ok | refused'); })();
 // An image's entry.keys: typed once the program first asks the BIOS for a key and finds none (INT 16h
 // AH=00h, as a boot sector's BASIC reads its lines), not before; a keysFile read from the build, lines ending in Enter.
 await (async () => { let got;

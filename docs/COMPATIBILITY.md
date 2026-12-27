@@ -56,6 +56,10 @@ needs beyond the defaults (16 MiB, the `386` profile, no PCI).
 | | Tiny Core Linux CorePure64 17.1, x86-64 (*official media*, its ISO) | 🟢 Plays | ISOLINUX, Linux 6.18 to `tc@box:~$`, the same screen as QEMU; `uname -m` says x86_64 | 256 MiB, `x86-64` | 2026-12-06 |
 | | Alpine Linux 3.25 virt, x86-64 (*official media*, its ISO) | 🟢 Plays | ISOLINUX, Linux 7.3 and OpenRC to `localhost login:` on the screen and COM1, as on QEMU; with ACPI (the CD is on the PCI IDE) | 512 MiB, `x86-64`, ACPI | 2026-12-08 |
 | | OpenBSD 8.0 amd64 (*official media*, `cd80.iso`) | 🟠 Starts | its kernel (with its Meltdown page tables) to the installer's first question, as on QEMU | 256 MiB, `x86-64` | 2026-12-08 |
+|  | FreeBSD 15.2 amd64 (*official media*) | 🟠 Starts | its installer | `x86-64` | 2026-12-18 |
+|  | NetBSD 11.1 amd64 (*official media*) | 🟠 Starts | its installer | `x86-64` | 2026-12-18 |
+|  | Haiku R1/beta6 x86-64 (*official media*) | 🟠 Starts | its welcome window (the 32-bit one, below, stops earlier) | `x86-64` | 2026-12-18 |
+|  | CachyOS, x86-64 (*official media*) | 🟠 Starts | its kernel and systemd's first units; its generators run out of the guest's time | `x86-64` | 2026-12-19 |
 | | XCOM (a small graphical OS, `xcom144.img`) | 🟠 Starts | boots through its FreeDOS and HDPMI32 to a 640×480 screen that draws as noise, as on 2026-10-20; the desktop was seen in 2026-09 | — | 2026-11-05 |
 | <img src="compat/os-beos.png" width="160" alt=""> | BeOS 5 | 🟢 Plays | the desktop, Tracker and Deskbar (Enter at the partition menu) | 128 MiB, `586`, PCI | 2026-11-05 |
 | <img src="compat/os-reactos.png" width="160" alt=""> | ReactOS 0.4.15 | 🟠 Starts | its desktop wallpaper, the pointer and user-mode code running at 900 guest s, no taskbar yet; without ACPI it stopped in its kernel ("did NOT find RSDT") | 256 MiB, `pentiumpro`, ACPI | 2026-12-06 |
@@ -213,8 +217,8 @@ MIRAGE's own test demos (`demos/`), all golden:
 
 ### Games
 
-| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Title | API | Status | Notes |
-|---|---|---|---|---|
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Title | API | Status | Notes | Run |
+|---|---|---|---|---|---|
 | <img src="compat/card-win32-winquake-1997.png" width="160" alt=""> | WinQuake 1.00 (id Software, 1997) | DirectDraw, GDI, DirectSound, Winsock | 🟢 Plays | the shareware episode, full screen or in a window, with its sound; plays alone (no network) | 2026-11-13 |
 | <img src="compat/card-win32-glquake-1997.png" width="160" alt=""> | GLQuake 0.95 (id Software, 1997) | OpenGL 1.1, DirectSound | 🟢 Plays | the shareware episode in OpenGL, full screen or in a window | 2026-11-09 |
 | <img src="compat/card-win32-quake2-1998.png" width="160" alt=""> | Quake II demo 3.14 (id Software, 1998) | DirectDraw, DirectSound, Winsock, its own DLLs | 🟢 Plays | the demo, its menus and a new game, full screen; the mouse in play | 2026-11-10 |
@@ -231,11 +235,21 @@ MIRAGE's own test demos (`demos/`), all golden:
 | <img src="compat/win32-undertale-title.png" width="160" alt=""> <img src="compat/win32-undertale-ruins.png" width="160" alt=""> | Undertale demo (Toby Fox, 2013), GameMaker 8 | Direct3D 8, DirectMusic, OpenAL, Delphi | 🟢 Plays | the intro, the title and the Ruins walked through, with music and sound | 2026-11-15 |
 | <img src="compat/win32-deltarune-intro.png" width="160" alt=""> | Deltarune Chapter 1 (Toby Fox, 2018), GameMaker Studio 2 | Direct3D 11, DXGI, VC++ 2015 runtime, SSE2 | 🟡 Renders | its intro in its window, ~15 fps; no sound yet | 2026-11-15 |
 | <img src="compat/win32-halflife-uplink.png" width="160" alt=""> | Half-Life: Uplink demo (Valve, 1999) | DirectDraw, its own DLLs | 🟡 Renders, not offered | its first level and HUD drawn; no OASIS image: the demo's licence forbids redistribution | 2026-11-11 |
+| <img src="compat/win32-craft.png" width="160" alt=""> | Craft (Michael Fogleman, 2013-2021; `craft`), its author's Windows build | OpenGL with GLSL, GLFW, SQLite, threads | 🟢 Plays | its world, walked and built in | 2026-12-23 |
+| | Mines and Simon Tatham's other puzzles (`mines:prism`), compiled by PRISM | GDI | 🟢 Plays | a game at the mouse, its shapes as Windows 2000 draws them | 2026-12-12 |
+| | Chocolate Doom, 64-bit Windows build (tested locally) | SDL 2, x86-64 | 🟢 Plays | on `cpu64`, with its music | 2026-12-04 |
+| | Fungus Cave (Unity 2019.1; tested locally) | Direct3D 11 | 🟢 Plays | its text screens at 36 fps, its map at 8 | 2026-12-26 |
+| | Cave (Unity 2019.2; tested locally) | Direct3D 11 | 🟢 Plays | its lit scene, 14 to 18 fps | 2026-12-26 |
+| | Life in Shadows (Unity 3.1, 2011; tested locally) | Direct3D 9 | 🟢 Plays | 45 to 60 fps | 2026-12-25 |
+| | Zineth (Unity 3.5, 2012; tested locally) | Direct3D 9 | 🟢 Plays | its opening at 59 fps, its 3D world at 13 to 23 | 2026-12-25 |
+| | Prosperity Wars (Unity 5.6, 2017; tested locally) | Direct3D 9 | 🟢 Renders | its map, menus and tutorial at some 40 fps, after a minute and a half of map making; no sound yet | 2026-12-26 |
+| | The Legend of Z (Unity 5.4, 2016), Unitystation 0.1.3 (Unity 5.6, 2017; tested locally) | Direct3D 9 | 🟠 Starts | their opening screens | 2026-12-26 |
+| | Daggerfall Unity (Unity 2019.4), with the 1996 game's files (tested locally) | Direct3D 11 | 🟠 Starts | its opening film, then its main menu at 35 to 41 fps; a new game not played yet | 2026-12-27 |
 
 ### Applications
 
-| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Title | API | Status | Notes |
-|---|---|---|---|---|
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Title | API | Status | Notes | Run |
+|---|---|---|---|---|---|
 | — | Java 2 Runtime, Standard Edition 1.4.2 (Sun, 2003) | HotSpot Client VM, AWT and Swing (GDI), msvcrt | 🟢 Runs | `java -version` and Sun's Java2Demo: its Java 2D demos and Swing's controls in a window; slow (~42 M instructions/s) | 2026-11-19 |
 | — | Unreal Tournament, Game of the Year Edition (Epic, 1999; archive.org's ut-goty, which Epic allows) | Unreal Engine 1 (UNICODE), SoftDrv (GDI), WinDrv, Window.dll's dialogs | 🟡 Starts | its intro flybys and menu, in software, Glide (~6 fps) and Direct3D 7 (~25 fps); a map not played yet | 2026-11-22 |
 | — | NESticle x.xx for Windows 95 (Bloodlust Software, 1997) | DirectDraw 2 (320x240, 8 bits), DirectSound, GDI | 🟢 Plays | plays two freeware NES homebrew games full screen at 60 fps; its own menus not checked | 2026-11-18 |
@@ -272,6 +286,7 @@ not what it draws.
 | <img src="compat/win32-masagin-2008.png" width="160" alt=""> | Masagin (farbrausch & Neuro, Breakpoint 2008) | Direct3D 9 | 🟢 Renders | its drawings, 0 to 14 frames a second in Chrome; about 90 s of loading | 2026-12-23 |
 | <img src="compat/win32-kings-2004.png" width="160" alt=""> | Kings of the Playground (64K, Equinox, 2004) | OpenGL | 🟢 Renders | its scenes, 59 frames a second in Chrome | 2026-12-24 |
 | <img src="compat/win32-sota2004-2004.png" width="160" alt=""> | State of the Art 2004 invitation (64K, Equinox) | OpenGL | 🟢 Renders | its scenes, 35 to 54 frames a second in Chrome | 2026-12-24 |
+| <img src="compat/win32-bunker-2026.png" width="160" alt=""> | Bunker Era (64K, Smcculloch, 2026), a 64-bit program | OpenGL, GLSL | 🟢 Renders | on `cpu64` | 2026-12-20 |
 | <img src="compat/win32-genesis-2003.png" width="160" alt=""> | Project Genesis (64K, Conspiracy, Breakpoint 2003) | OpenGL | 🟢 Renders | its scenes, 6 to 32 frames a second in Chrome | 2026-12-24 |
 | | Variform (Kewlers, 2002) | OpenGL | 🔴 Fails | asks PRISM's `gl.js` for something it does not have yet | 2026-12-23 |
 | | 1995 (Kewlers & mfx, 2006) | OpenGL, Cg | 🔴 Fails | wants four texture units, and there are three | 2026-12-23 |
@@ -293,7 +308,7 @@ not what it draws.
 i386 Linux binaries with no Linux kernel: their system calls answered in JavaScript, X11 and OpenGL
 drawn by PRISM's libraries, SVGAlib on the emulated VGA. Each is an OASIS image
 (`oasis/images/linux/`) that fetches its programs from where their authors or Debian published them;
-all captured in Chrome on 2026-11-05.
+all captured in Chrome.
 
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Image | Status | Notes | Run |
 |---|---|---|---|---|
@@ -314,6 +329,18 @@ all captured in Chrome on 2026-11-05.
 | <img src="compat/linux-warzone.png" width="160" alt=""> | Warzone 2100 2.3.4 (2010; `warzone-2010`, Debian squeeze's) | 🟢 Plays | the first campaign's opening: units sent, a building put up, the game saved; ~35 fps in Chrome, with its music; the campaign's films are not in the package | 2026-12-25 |
 | <img src="compat/linux-supertux.png" width="160" alt=""> | SuperTux 0.1.3 (2005; `supertux-2005`, Debian squeeze's) | 🟢 Plays | the menus, the map and the first level, 34 to 58 fps in Chrome, with its music; in its OpenGL and software modes | 2026-12-24 |
 | <img src="compat/linux-supertuxkart.png" width="160" alt=""> | SuperTuxKart 0.6.2 (2009; `supertuxkart-2010`, Debian squeeze's) | 🟢 Plays | the menus and a race, ~50 fps in Chrome; no sound yet | 2026-11-23 |
+| <img src="compat/linux-frozen-bubble.png" width="160" alt=""> | Frozen Bubble 2 (`frozen-bubble`, Debian's) | 🟢 Plays | Debian's own Perl and SDL game, its pictures and texts | 2026-12-23 |
+| <img src="compat/linux-neverball.png" width="160" alt=""> | Neverball 1.6.0 (2014; `neverball`, Debian 8's; `neverball:prism`) | 🟢 Plays | twice: Debian's binary on an SDL 2 in JavaScript, and compiled by PRISM | 2026-12-15 |
+| <img src="compat/linux-freeciv.png" width="160" alt=""> | Freeciv 2.6.11 (`freeciv:prism`) | 🟢 Plays | its server and its SDL 2 client compiled by PRISM, talking over the loopback | 2026-12-10 |
+| | Games compiled by PRISM from their sources: DOOM, Quake, Quake II, Abuse, Tux Racer, SuperTuxKart, Craft | 🟢 Plays | as processes of the same Linux | 2026-12-15 |
+| | X11 DOOM and Quake II in OpenGL with no X server (`doom-x11-hle`, `quake2-glx-1998`) | 🟢 Plays | Xlib and GLX in JavaScript, picture for picture as XFree86 shows them | 2026-12-05 |
+| | Moon-Buggy (`moon-buggy`; `pc/moon-buggy` on a real kernel) | 🟢 Plays | Debian's package, in the text console | 2026-12-21 |
+| | Unitroids (Unity 4.0 for Linux; tested locally) | 🟢 Plays | from its menu to its game over, 25 to 60 fps, with its music | 2026-12-26 |
+| <img src="compat/linux-blender-2009.png" width="160" alt=""> | Blender 2.49b (2009; `blender-2009`, Debian squeeze's) | 🟢 Plays | its interface with no X server; the default scene rendered | 2026-12-06 |
+| <img src="compat/linux-htop.png" width="160" alt=""> | htop (`htop`, Debian's) | 🟢 Plays | MIRAGE's own processes, live | 2026-12-23 |
+| <img src="compat/linux-php-8.6.png" width="160" alt=""> | PHP 8.6 (`php-8.6`, Docker Hub's; `php:prism`) | 🟢 Plays | scripts, and its web server shown in the page; 21 Composer packages as in Docker | 2026-12-14 |
+| | Docker Hub's official images (`docker-alpine`, `docker-busybox`, `docker-node-10-alpine`, `docker-python-3.12-alpine`) | 🟢 Plays | their shells and interpreters, i386 | 2026-12-04 |
+| | 64-bit programs on `cpu64`: Node.js 22 (`docker-node-22-alpine`), Go, .NET 10, Java with Tomcat, Ruby on Rails 8 | 🟢 Plays | Docker's amd64 images, unmodified; all but Node.js tested locally | 2026-12-17 |
 | <img src="compat/card-linux-quake2-1998.png" width="160" alt=""> | Quake II 3.20 (`quake2-1998`, SVGAlib) | 🟢 Plays | id's libc5 build with the 1998 demo's data: `ref_soft.so` and `gamei386.so` through `dlopen`, 320x240 in mode X; its demo, its menu | 2026-11-10 |
 | <img src="compat/linux-oasis-node.png" width="160" alt=""> | node in HLE (`oasis-node`, on BusyBox) | 🟢 Plays | MIRAGE's own Node.js, in JavaScript: scripts, `-e`, `-p`, pipes; the same output as Node 26 | 2026-11-26 |
 | <img src="compat/linux-oasis-typescript-6.0.png" width="160" alt=""> | TypeScript 6.0's `tsc` (`oasis-typescript-6.0`, on `oasis/node`) | 🟢 Plays | `tsc` on MIRAGE's node: files, projects, errors, `--watch`; the same output as on Node 26 | 2026-11-26 |
@@ -325,6 +352,16 @@ all captured in Chrome on 2026-11-05.
 | <img src="compat/linux-mesa-1997.png" width="160" alt=""> | Mesa's gears (1997), xscreensaver's GL hacks (1998) | 🟢 Renders | | 2026-11-05 |
 | <img src="compat/linux-yellowrose-2003.png" width="160" alt=""> | Yellow Rose of Texas (2003) | 🟢 Renders | OpenGL 1.x in immediate mode | 2026-11-05 |
 | <img src="compat/linux-metatunnel-2009.png" width="160" alt=""> | Clod, Laminator, Make it 4K, Metatunnel, Retrospection, To the Road of Ribbon (2005–2010) | 🟢 Renders | the scene's Linux GLSL intros | 2026-11-05 |
+
+## Android games
+
+An application's own package (APK) with no Android (`src/android`): its x86 library runs on MIRAGE-LINUX, its
+Java is made JavaScript, and Android's classes, C library and OpenGL ES are JavaScript too. A game with no
+x86 library does not run.
+
+| | Image | Status | Notes | Run |
+|---|---|---|---|---|
+| <img src="compat/linux-tuxrider.png" width="160" alt=""> | Tux Rider 1.5.0 (`tuxrider`, F-Droid's build) | 🟢 Plays | from its menu to the finish at 60 fps in Chrome, with its music and sounds; the arrows tilt the phone, F1 changes the view; nothing kept between visits | 2026-12-27 |
 
 ## The CPU
 

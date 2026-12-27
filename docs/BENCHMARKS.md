@@ -9,7 +9,7 @@ What each one *can do* is in [COMPARISON.md](COMPARISON.md).
 ahead of v86 and js-dos. MIRAGE is ahead of js-dos and RetroTick on every benchmark they finished. On
 Windows, in a browser, MIRAGE runs Quake II's timedemo at two and a half times Boxedwine's web build's speed,
 at a fifth of Boxedwine native's. Its
-JavaScript runs at 450–460 M x86 instructions a second on Linux code, 150 M on the Sieve.
+JavaScript runs at 450–600 M x86 instructions a second on Linux code, 180 M on the Sieve.
 
 ## The rules
 
@@ -23,7 +23,8 @@ JavaScript runs at 450–460 M x86 instructions a second on Linux code, 150 M on
 - **Ranking**: within one benchmark and one guest system only. *Relative to the first* is the score
   over the best score (for a time, the best time over this one). A range is the spread of repeated
   runs; it is ranked by its best.
-- **Dates**: 2026-11-03, MIRAGE's DOS rows 2026-11-04, its Linux rows 2026-11-05; DOSBox-X native 2026-10-13, PCjs 2026-10-12.
+- **Dates**: 2026-11-03, MIRAGE's DOS rows 2026-11-04, its Linux rows 2026-11-05; DOSBox-X native 2026-10-13, PCjs 2026-10-12;
+  MIRAGE's headless DOS rows again on 2026-12-27.
 
 ## DOS
 
@@ -33,7 +34,7 @@ JavaScript runs at 450–460 M x86 instructions a second on Linux code, 150 M on
 |---|---|---|---|---|
 | 🥇 1 | v86 | Node, MS-DOS 6.22 | 1,190,000 | `████████████████████` 100 % |
 | 🥈 2 | DOSBox-X | native, dynamic core | 1,111,000 | `███████████████████░` 93 % |
-| 🥉 3 | **MIRAGE** | headless (Node) | 465,000–467,000 | `████████░░░░░░░░░░░░` 39 % |
+| 🥉 3 | **MIRAGE** | headless (Node) | 456,000–468,000 | `████████░░░░░░░░░░░░` 39 % |
 | 4 | **MIRAGE** | Chrome, the DOS player | 323,000 | `█████░░░░░░░░░░░░░░░` 27 % |
 | 5 | js-dos | Chrome | 161,000 | `███░░░░░░░░░░░░░░░░░` 14 % |
 | — | RetroTick | Node | did not finish | |
@@ -46,7 +47,7 @@ validated by CoreMark's own checks.
 | Rank | Emulator | Where it ran | Iterations a second | Relative to the first |
 |---|---|---|---|---|
 | 🥇 1 | v86 | Node, MS-DOS 6.22 | 2,554 | `████████████████████` 100 % |
-| 🥈 2 | **MIRAGE** | headless (Node) | 606–609 | `█████░░░░░░░░░░░░░░░` 24 % |
+| 🥈 2 | **MIRAGE** | headless (Node) | 718–732 | `██████░░░░░░░░░░░░░░` 29 % |
 | 🥉 3 | **MIRAGE** | Chrome, the DOS player | 459–463 | `████░░░░░░░░░░░░░░░░` 18 % |
 | 4 | js-dos | Chrome | 240 | `██░░░░░░░░░░░░░░░░░░` 9 % |
 | — | DOSBox-X | native | not measured | |
@@ -59,13 +60,13 @@ real mode — the same instructions on every emulator. Lower is better.
 
 | Rank | Emulator | Where it ran | Time | Relative to the first |
 |---|---|---|---|---|
-| 🥇 1 | **MIRAGE** | headless (Node) | 4.84–4.87 s | `████████████████████` 100 % |
-| 🥈 2 | DOSBox-X | native, dynamic core | 6.2 s | `████████████████░░░░` 78 % |
-| 🥉 3 | **MIRAGE** | Chrome, the DOS player | 6.6–6.8 s | `███████████████░░░░░` 73 % |
-| 4 | v86 | Node, MS-DOS 6.22 | 7.1 s | `██████████████░░░░░░` 68 % |
-| 5 | js-dos | Chrome | 8.1 s | `████████████░░░░░░░░` 60 % |
-| 6 | RetroTick | Node | 39.5 s | `██░░░░░░░░░░░░░░░░░░` 12 % |
-| 7 | PCjs | Chrome, DeskPro 386 at its top speed | 64.3 s | `██░░░░░░░░░░░░░░░░░░` 8 % |
+| 🥇 1 | **MIRAGE** | headless (Node) | 4.10–4.12 s | `████████████████████` 100 % |
+| 🥈 2 | DOSBox-X | native, dynamic core | 6.2 s | `█████████████░░░░░░░` 66 % |
+| 🥉 3 | **MIRAGE** | Chrome, the DOS player | 6.6–6.8 s | `████████████░░░░░░░░` 62 % |
+| 4 | v86 | Node, MS-DOS 6.22 | 7.1 s | `████████████░░░░░░░░` 58 % |
+| 5 | js-dos | Chrome | 8.1 s | `██████████░░░░░░░░░░` 51 % |
+| 6 | RetroTick | Node | 39.5 s | `██░░░░░░░░░░░░░░░░░░` 10 % |
+| 7 | PCjs | Chrome, DeskPro 386 at its top speed | 64.3 s | `█░░░░░░░░░░░░░░░░░░░` 6 % |
 
 DOSBox-X at `cycles=max` keeps part of each millisecond for itself and its display, as the DOS
 player does; headless MIRAGE does not.
@@ -84,6 +85,9 @@ count that runs over ten seconds).
 | 🥉 3 | **MIRAGE** | headless (Node) | 895,000–900,000 | `██░░░░░░░░░░░░░░░░░░` 12 % |
 
 ### CoreMark 1.0
+
+MIRAGE's Linux rows are of 2026-11-05. The same CoreMark (a glibc build), run by that version and by the one
+of 2026-12-27 one after the other, is 29 % faster now: 1,435 iterations a second against 1,115.
 
 | Rank | Emulator | Where it ran | Iterations a second | Relative to the first |
 |---|---|---|---|---|

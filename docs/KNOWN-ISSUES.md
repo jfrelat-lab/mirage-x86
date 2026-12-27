@@ -9,12 +9,12 @@ is only suspected. What is planned about them is in [ROADMAP.md](ROADMAP.md); wh
 | Missing | Consequence |
 |---|---|
 | Sound | No Gravis Ultrasound. ADPCM and recording play silence. General MIDI plays through MIRAGE's own small synthesizer, not a Roland or Microsoft sound set: the notes are the program's, the timbres are approximations. |
-| A network card | Systems run without a network; QNX's demo disk stops asking for one. |
+| A network card | Booted systems have no network. Linux programs do, without one: TCP and DNS from the command line (`--net`), the loopback and npm's registry in a page. |
 | ACPI by default; sleep states | ACPI is an option (`acpi`, src/acpi.js): off, ReactOS (installed for an ACPI machine) stops in its kernel with "did NOT find RSDT". On, the APICs and their MADT come with it on a P6 profile (`apic: false` leaves them out), no S1-S4 (a guest can only switch the machine off), and the reset register stops the machine instead of restarting it. Windows 2000/XP's ACPI HAL is untested: the Windows images at hand were installed with the standard HAL. |
 | A floppy *controller* | The BIOS serves drive A:, but a system that drives the controller itself cannot read a floppy. |
 | IDE bus-master DMA | The registers exist and move no data; disks and the CD-ROM are PIO only. |
-| SSE3 and later, FXSAVE, 64-bit mode | The profiles stop at a Pentium 4: MMX, SSE and SSE2 (`pentiummmx`, `pentium3`, `pentium4`). |
-| An 80-bit x87 | Floating point is IEEE double. Programs that depend on extended precision differ. |
+| SSE4 and later on the 32-bit core | Its profiles stop at a Pentium 4 (`pentium4`: MMX, SSE and SSE2); SSE3 and SSSE3 run there but are not announced. The 64-bit core goes to SSE4.2. |
+| An 80-bit x87 by default | Floating point is IEEE double; `x87: exact` in an image computes in 80 bits, slower. Programs that depend on extended precision differ without it. |
 | USB, more than one processor; the APICs without ACPI | The APICs (src/apic.js) come with ACPI only, not yet on the x86-64 PC (its long-mode engine has no path to them), reached through paging only (every OS that uses them maps them first), with no TSC-deadline timer; the P6's performance counters keep what is written and do not count. |
 
 ## Systems that do not boot
@@ -68,7 +68,8 @@ Per-title status is in [COMPATIBILITY.md](COMPATIBILITY.md). The failures with a
 
 | Missing | Consequence |
 |---|---|
-| DirectInput; DirectDraw 2 and later | Programs that need them stop. DirectSound and DirectDraw 1 (DirectX 1-3's interfaces: 8-, 16- and 32-bit modes, flips, copies, palettes, colour keys) are there; DirectDraw's later interfaces (IDirectDraw2, 4, 7) and drawing on a surface with GDI (GetDC) are not. |
+| Direct3D 5 and 6; game controllers | DirectDraw 1 to 7 and Direct3D 7, 8, 9 and 11 are there, each as far as the programs met need; Direct3D 5 and 6 are not, and DirectInput finds a keyboard and a mouse, no controller. |
+| Direct3D 11 | At feature level 10_0: no copies between compressed textures, no multisampling; geometry, hull, domain and compute shaders have nothing to run on in WebGL 2. |
 | Direct3D 9 intros not yet seen again | PRISM's `d3d9.js` now has vertex declarations, stencil, `Reset`, cube and volume textures. Headless, Wishful Twisting goes past its `Reset` and presents (1,253 frames in 180 guest seconds), and Darwinism presents with no call missing; neither picture has been checked in the page since 2026-11-06. |
 | D3DX beyond HLSL | Shader assembly, `ID3DXFont`, effects and sprites are not done. Matrix stacks, boxes, meshes, skins, N-patches, normals, adjacency, `D3DXFillTexture`, texture shaders (`D3DXFillTextureTX`) and text meshes (`D3DXCreateText`) are. |
 | Windows fonts | MIRAGE ships none. An image lists the ones it selects (`machine.fonts`); the page reads the visitor's own (Chrome's Local Font Access, after asking) or else uses DejaVu Sans, whose shapes and widths differ. Glyphs are not hinted. A text mesh in a font the page does not provide stops the program (luxo4k asks for Times). |
@@ -76,6 +77,16 @@ Per-title status is in [COMPATIBILITY.md](COMPATIBILITY.md). The failures with a
 | gdi32's ordinals | Crinkler's /RANGE imports by ordinal; MIRAGE's gdi32 does not number its exports as Windows XP's (no intro met needs it yet). opengl32's and d3dx9's are numbered as Microsoft's. |
 | Win16 | No NE loader yet. |
 | Windows files | MIRAGE ships none of Windows' own data: Polystreptikum's synthesizer plays the instruments of XP's `drivers\gm.dls`, reads zeros and divides by zero. |
+
+## Android games
+
+| Missing | Consequence |
+|---|---|
+| An ARM processor | A game runs only if its package holds an x86 library; most of today's hold ARM ones alone. |
+| Android's own views | Only a game's OpenGL surface shows: no splash screen, buttons, dialogs or text fields of Android's. |
+| OpenGL ES 2, OpenSL ES, sockets, threads made by the library | A library that needs them stops, the function named. |
+| Kept files, several fingers | Scores and settings are forgotten when the page closes; one touch at a time. |
+| Mirrored textures, some blend equations, `glGetError` | Drawn or answered otherwise than Mesa does (three scenes of `tools/test-gles1.mjs`). |
 
 ## WebAssembly programs (WASI)
 

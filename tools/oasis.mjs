@@ -221,6 +221,7 @@ async function pullLayer(l) {
   else if (l.zip && l.unzip) {           // a whole ZIP under `into`, in a Linux tree (CPython's WASI build in /usr/local)
     const { unzip } = await import(join(ROOT, 'src', 'zip.js'));
     const zb = isUrl(l.zip) ? await fetchBytes(l.zip) : readFileSync(local(l.zip));
+    if (l.integrity) await (await import(join(ROOT, 'src', 'oasis-layers.js'))).checkIntegrity(zb, l, l.zip);
     const relOf = (path) => path.split('/').slice(l.strip || 0).join('/');   // `strip` and `skip`, as src/oasis-layers.js
     const want = l.skip && l.skip.length ? (path) => !l.skip.some((s) => (s.endsWith('/') ? (relOf(path) + '/').startsWith(s) : relOf(path) === s)) : null;
     for (const f of await unzip(new Uint8Array(zb), { dirs: true, want })) {

@@ -35,11 +35,12 @@ Each line is one capability, so that it can be checked on its own.
 | **WebAssembly (WASI) programs as processes of the same Linux as x86 binaries**: one kernel, one file tree, pipes and signals between them (`yes \| head`, BusyBox's x86 shell running CPython's WASI build) | ❌ (Docker's Wasm runtimes run a module as its own container ❔) | ❌ | ❌ | ❌ | ⭐ ✅ `src/wasi.js`, checked against wasmtime and Node's WASI (`tools/wasi/check.mjs`) |
 | **Node.js programs on the browser's own engine, as processes of that Linux**: Node's API made of its system calls, beside x86 binaries in the same pipes | ❌ | ❌ | ❌ | ❌ | ⭐ ✅ `src/node`, the same output as Node 26 on `tools/node`'s scripts (WebContainers run Node's API in a page too, with no x86 world beside it ❔) |
 | **Linux binaries of 1994–1996**: a.out, libc 4, SVGAlib — no current kernel loads them | ❌ (a.out removed in Linux 5.18) | ❌ | ➖ | 🟡 under an old booted kernel ❔ | ⭐ ✅ id's Linux DOOM (`linuxsdoom`), unmodified, SVGAlib driving the emulated VGA |
-| **Windows programs without Windows, in a browser**: kernel32, user32, gdi32, winmm, DirectSound, OpenGL and Direct3D 9 answered in JavaScript, no Microsoft DLL | ❌ | ❌ | ❌ | ❌ | ✅ MIRAGE-WIN32, the scene's intros (RetroTick does it too for GUI programs and OpenGL screen savers, without Direct3D) |
+| **Windows programs without Windows, in a browser**: kernel32, user32, gdi32, winmm, DirectSound, OpenGL and Direct3D 8, 9 and 11 answered in JavaScript, no Microsoft DLL | ❌ | ❌ | ❌ | ❌ | ✅ MIRAGE-WIN32: the scene's intros, games, Unity games in local tests (RetroTick does it too for GUI programs and OpenGL screen savers, without Direct3D) |
 | **Direct3D 9 in a browser**: HLSL and shader-model bytecode translated to WebGL 2 | ❌ | ❌ | ❌ | ❌ | ⭐ ✅ Elevated, Ergon and the 4K intros of 2008–2012 ([3D graphics](#3d-graphics)) |
 | **OpenGL with GLSL shaders from a guest program, in a browser** | ❌ | ❌ | ❌ | ❌ | ⭐ ✅ Linux and Windows intros' GLSL 1.10/1.20, vertex and fragment (RetroTick: OpenGL 1.x without shaders) |
+| **An Android game with no Android, in a browser**: its Java, from its DEX, made JavaScript, its x86 library on Linux's system calls, OpenGL ES on WebGL 2 | ❌ | ❌ (Google's emulator, QEMU's descendant, runs a whole Android, natively) | ❌ | ❌ | ⭐ ✅ Tux Rider; the libc, OpenGL ES 1.1 and the Java checked against Android's, Mesa's and a Java machine's ([COMPATIBILITY.md](COMPATIBILITY.md#android-games)) |
 | **AVX2 in a browser** | ❌ | ❌ | ❌ | ❌ | 🟡 the VEX operations the Linux 256-byte intros of 2021–2023 use, on YMM registers (JSLinux has all of AVX/AVX2/AVX-512, under its own kernel) |
-| **Period software fetched from where its authors published it**, with its terms shown before it runs | 🟡 images from a registry | ❌ | ❌ | 🟡 images hosted by the project | ⭐ ✅ OASIS: 34 recipes, each layer's origin and licence in a dialog |
+| **Period software fetched from where its authors published it**, with its terms shown before it runs | 🟡 images from a registry | ❌ | ❌ | 🟡 images hosted by the project | ⭐ ✅ OASIS: 123 recipes, each layer's origin and licence in a dialog |
 | **DOS, Linux user space and bare-metal boot in one engine**, the world chosen by the file's signature | ❌ | 🟡 two programs (system, user) | ❌ | ❌ | ⭐ ✅ `tools/run.mjs` |
 | **Translated code as readable JavaScript** (`MIRAGE_KEEP_SRC=1`) | ➖ | ❌ | ❌ | ❌ (WebAssembly) | ⭐ ✅ |
 | **No WebAssembly in the emulator, no build step, no dependency** | ➖ | ➖ | ➖ | ❌ | ⭐ ✅ |
@@ -57,7 +58,7 @@ Each line is one capability, so that it can be checked on its own.
 | To install | Docker Desktop or Engine, a daemon, a VM on macOS and Windows | a package | a package | nothing (a web page) | nothing (a web page), or Node |
 | Isolation | namespaces on the host's kernel | full emulation | full emulation | full emulation, browser sandbox | full emulation, browser sandbox; no system call reaches the host |
 | Screen and sound | ❌ (headless) | ✅ | ✅ | ✅ | ✅ |
-| Networking | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Networking | ✅ | ✅ | ✅ | ✅ | 🟡 Linux programs: TCP and DNS from the command line (`--net`), the loopback and npm's registry in a page; no network card |
 
 ## What it can run
 
@@ -66,14 +67,16 @@ Each line is one capability, so that it can be checked on its own.
 | Boot a PC from a floppy, hard-disk or CD image | ➖ | ✅ | ✅ | ✅ | ✅ `boot.html` |
 | DOS programs | ❌ | 🟡 under a booted DOS | ✅ | 🟡 under a booted DOS | ✅ |
 | DOS extenders (DOS/4GW, CWSDPMI, DJGPP) | ❌ | 🟡 under a booted DOS | ✅ | 🟡 under a booted DOS | ✅ |
-| Linux programs, current (static and dynamic ELF) | ✅ | ✅ `qemu-user` | ❌ | ❌ | ✅ Debian 12 i386 binaries (ls, bash, perl, sort…) as Docker prints them |
+| Linux programs, current (static and dynamic ELF) | ✅ | ✅ `qemu-user` | ❌ | ❌ | ✅ i386 and x86-64: Debian 12's as Docker prints them, Docker Hub's images (Node 22, Python, Ruby, .NET, Java) |
+| Android games | ❌ | 🟡 under a booted Android ❔ | ❌ | ❌ | 🟡 one so far, with an x86 library |
+| macOS command-line programs (x86-64) | ❌ | ❌ | ❌ | ❌ | 🟡 C programs, from the command line only |
 | Win16 programs | ❌ | 🟡 under a booted Windows | 🟡 under a booted Windows | 🟡 under a booted Windows | 🟡 under a booted Windows 3.0 |
-| Win32 programs | 🟡 Windows containers, on a Windows host | 🟡 under a booted Windows | 🟡 under a booted Windows 9x | 🟡 under a booted Windows | 🟡 under a booted Windows 9x; ✅ without Windows for the scene's OpenGL and Direct3D 9 intros (MIRAGE-WIN32) |
+| Win32 programs | 🟡 Windows containers, on a Windows host | 🟡 under a booted Windows | 🟡 under a booted Windows 9x | 🟡 under a booted Windows | 🟡 under a booted Windows 9x; ✅ without Windows for the scene's OpenGL and Direct3D 8 and 9 intros and some thirty games and applications (MIRAGE-WIN32), 64-bit ones among them |
 | Windows 3.x | ❌ | ✅ | ✅ | ✅ | ✅ 3.0 in its real, standard and 386 enhanced modes, and 3.1, to Program Manager |
 | Windows 95, 98, ME | ❌ | ✅ | ✅ | ✅ | ✅ the desktop |
 | Windows NT, 2000, XP | ❌ | ✅ | 🟡 ❔ | ✅ ❔ | 🟡 NT 3.51 reaches Program Manager, 2000 its desktop; XP not tried |
-| Linux kernels | ➖ | ✅ any | 🟡 old ones ❔ | ✅ | 🟡 2.2 and 2.4 to a shell |
-| 64-bit | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Linux kernels | ➖ | ✅ any | 🟡 old ones ❔ | ✅ | 🟡 2.2, 2.4, 4.16 and 6.x to a shell; not every distribution's |
+| 64-bit systems and programs | ✅ | ✅ | ❌ | ❌ | 🟡 Linux, Windows and macOS programs; Alpine, Tiny Core, FreeBSD, NetBSD, OpenBSD and Haiku from their own CDs |
 
 ## Processor
 
@@ -82,9 +85,9 @@ Each line is one capability, so that it can be checked on its own.
 | 8086 to Pentium Pro instruction sets | ➖ (the host's CPU) | ✅ | ✅ (to Pentium Pro / II ❔) | ✅ | ✅ profiles `386`, `586`, `pentium`, `pentiummmx`, `686`, `pentiumpro`, `pentium3`, `pentium4` |
 | Real mode, 16/32-bit protected mode, virtual-8086 | ➖ | ✅ | ✅ | ✅ | ✅ |
 | Paging, write protection, 4 MiB pages, hardware task switching | ➖ | ✅ | ✅ | ✅ | ✅ |
-| x87 FPU with 80-bit precision | ➖ | ✅ (softfloat) | 🟡 host-dependent ❔ | ✅ ❔ | 🟡 64-bit doubles: musl's `printf("%f")` rounds its last digit differently; gcc's `pr39228` fails |
+| x87 FPU with 80-bit precision | ➖ | ✅ (softfloat) | 🟡 host-dependent ❔ | ✅ ❔ | 🟡 an option (`x87: exact`, slower); doubles by default: musl's `printf("%f")` rounds its last digit differently, gcc's `pr39228` fails |
 | MMX | ➖ | ✅ | ✅ ❔ | ✅ ❔ | ✅ `pentiummmx` and up, against Docker i386 |
-| SSE, SSE2 | ➖ | ✅ (and later) | 🟡 ❔ | ✅ ❔ | ✅ `pentium3` (SSE) and `pentium4` (SSE2), against Docker i386; a few SSE4.1 operations |
+| SSE to SSSE3, SSE4 | ➖ | ✅ (and later) | 🟡 ❔ | ✅ ❔ | ✅ `pentium3` (SSE) and `pentium4` (SSE2), against Docker i386; SSE3 and SSSE3 for programs that use them; SSE4.1 and SSE4.2 on the 64-bit core |
 | AVX, AVX2, BMI2 | ➖ (the host's CPU) | ✅ AVX/AVX2 in TCG ❔ | ❌ | ❌ | 🟡 eight VEX operations on XMM and YMM (VMOVDQU/A, VPMOVZXBD, VPSRAVD, VPADDUSB, VMOVD, VPSHUFD, VPBROADCASTB, VBROADCASTSS) and BMI2's SARX: what The Orz's Linux intros use, not the whole extension |
 | PAE, APIC, SMP | ➖ | ✅ | ❌ | 🟡 APIC ❔ | 🟡 APIC (with ACPI); no PAE, no SMP |
 
@@ -120,7 +123,9 @@ software renderer (MIRAGE runs Mesa under XFree86 3.3); these rows are about the
 | **Direct3D 9 shader bytecode** (vs_1_1–vs_3_0, ps_2_0–ps_3_0, from fxc or `D3DXAssembleShader`) | ➖ | 🟡 as above ❔ | 🟡 as above ❔ | 🟡 as above ❔ | ✅ translated to GLSL ES 3.00 |
 | **Direct3D 9 fixed function** | ➖ | 🟡 as above ❔ | 🟡 as above ❔ | 🟡 as above ❔ | 🟡 pretransformed vertices, transform and lighting, texture stages; no fog or point size yet |
 | **D3DX helpers** (meshes, text, math) | ➖ | ➖ | ➖ | ➖ | 🟡 what the intros call: the math library, meshes (`D3DXCreateMeshFVF`, polygons, N-patch tessellation, normals), TrueType text meshes, texture fills |
-| Direct3D 5–8, DirectDraw | ➖ | 🟡 under a booted Windows ❔ | 🟡 under Windows 9x ❔ | 🟡 under a booted Windows ❔ | 🟡 DirectDraw (Quake II's software renderer, 8-bit modes and palettes) and Direct3D 7 on the Direct3D 9 device model (Unreal Tournament's D3DDrv); Direct3D 5, 6 and 8 not made |
+| Direct3D 5–8, DirectDraw | ➖ | 🟡 under a booted Windows ❔ | 🟡 under Windows 9x ❔ | 🟡 under a booted Windows ❔ | 🟡 DirectDraw (Quake II's software renderer, 8-bit modes and palettes) and Direct3D 7 on the Direct3D 9 device model (Unreal Tournament's D3DDrv), Direct3D 8 (Undertale's demo, farbrausch's intros); Direct3D 5 and 6 not made |
+| **Direct3D 11** (feature level 10_0, shader model 4) | ➖ | 🟡 under a booted Windows, software ❔ | ❌ | 🟡 under a booted Windows, software ❔ | 🟡 on WebGL 2: Unity 2019 games in local tests; no compressed copies or multisampling |
+| **OpenGL ES 1.1** | ➖ | 🟡 under a booted Android ❔ | ❌ | ❌ | ✅ for Android games, held to Mesa's |
 | 3dfx Voodoo / Glide | ➖ | ❌ | ✅ Voodoo 1 ❔ | ❌ | 🟡 Glide 2 in JavaScript on WebGL 2: Linux's libglide2x with fxMesa (GLQuake, Quake II's ref_gl) and Windows' glide2x.dll (Unreal Tournament); no Voodoo registers |
 
 The OpenGL and Direct3D code is shared with PRISM, the sibling project that compiles the same
@@ -139,11 +144,11 @@ except the speed, measured ([BENCHMARKS.md](BENCHMARKS.md#windows)).
 |---|---|---|---|
 | **Where Windows comes from** | Wine 3.1 to 11.0, its own DLLs, on TinyCore Linux 15 | the same, a stripped Wine 6.0 or 11.0 file system | the API answered in JavaScript (kernel32, user32, gdi32, DirectX, the C runtimes...); no Wine, no Microsoft DLL |
 | **CPU** | a JIT to x86-64 or ARM64 ("50% faster" in 26R1) | its "normal" core, an interpreter of decoded blocks: no JIT in WebAssembly ("still slow, need to implement a JIT") | x86 recompiled to JavaScript, compiled by the browser's engine |
-| **3D** | OpenGL, Direct3D and Vulkan | none: "OpenGL and Direct3D are not supported in the Web/Emscripten build"; DirectDraw | Direct3D 9 (HLSL and shader bytecode), Direct3D 7 and 11 (feature level 9_3) on its device model, OpenGL with GLSL, Glide 2, DirectDraw: all on WebGL 2 |
+| **3D** | OpenGL, Direct3D and Vulkan | none: "OpenGL and Direct3D are not supported in the Web/Emscripten build"; DirectDraw | Direct3D 9 (HLSL and shader bytecode), Direct3D 7, 8 and 11 (feature level 10_0) on its device model, OpenGL with GLSL, Glide 2, DirectDraw: all on WebGL 2 |
 | **SDL games** | through Wine, as any program | through Wine, without 3D | the program's SDL2.dll in x86, or SDL2.dll made in JavaScript (`machine.hle: ["sdl2"]`: Abuse, OpenTyrian), its frames pixel for pixel the x86 one's |
 | **Sound** | Wine's OSS driver on an emulated /dev/dsp | the same, "improved for Web builds, still not perfect"; the multi-threaded build "stutters with sound" | waveOut, DirectSound, DirectMusic, MIDI and SDL's audio answered in JavaScript, mixed with the machine's card |
 | **Windows 3.x programs** | ✅ Wine's | ✅ Wine's | ❌ planned (the NE loader, ROADMAP) |
-| **Breadth** | Wine's: installers, older .NET ("newer versions of .NET don't work"), "games after the year 2010 have limited success" | Wine's, minus 3D | what MIRAGE-WIN32 makes: the scene's intros, 15 games and 5 applications listed in [COMPATIBILITY.md](COMPATIBILITY.md); an API not made stops the program, named |
+| **Breadth** | Wine's: installers, older .NET ("newer versions of .NET don't work"), "games after the year 2010 have limited success" | Wine's, minus 3D | what MIRAGE-WIN32 makes: the scene's intros, some 25 games and 5 applications listed in [COMPATIBILITY.md](COMPATIBILITY.md); an API not made stops the program, named |
 | **What a visitor downloads first** | a 151 MB Wine file system (Wine 11.0) | 2.3 MB of WebAssembly and a 37 MB (Wine 6.0) or 49 MB (Wine 11.0) file system | MIRAGE's JavaScript (2.7 MB of source for the machine and its Win32 API, PRISM's modules besides), then the program's own files |
 | **Cross-origin isolation** | ➖ | the faster, multi-threaded build needs COOP/COEP; the other does not | the site is served isolated (SharedArrayBuffer: MIRAGE's node runs in a worker) |
 | **Other worlds** | ➖ | ➖ | DOS, Linux user space, the bare PC, OASIS images |
@@ -175,9 +180,9 @@ RetroTick.
 ## Where this is going
 
 [ROADMAP](ROADMAP.md) **OASIS** turns MIRAGE into a container runner for the period PC: images (a
-world — DOS, Linux user space, Win16, a bootable PC — a machine profile, an entry point, file layers
-fetched on demand) run with `oasis run <image>` in a terminal, a native window or the browser, with
-a commit that saves the whole machine so that a URL resumes a program where it was.
+world — DOS, Linux user space, Windows, Android, a bootable PC — a machine profile, an entry point, file
+layers fetched on demand) run with `oasis run <image>` in a terminal, a native window or the browser. Next:
+a kept moment shared by a URL, Windows 3.x programs, more Android games.
 
-What MIRAGE does not do (yet): 64-bit, NT-family Windows, networking, USB, more than one processor, an 80-bit x87,
-and speed close to native-code emulators.
+What MIRAGE does not do (yet): Windows XP and later, a network card, USB, more than one processor, and speed
+close to native-code emulators.

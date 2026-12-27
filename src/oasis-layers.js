@@ -382,7 +382,8 @@ export async function buildTree(img, io) {
       const relOf = (path) => path.split('/').slice(l.strip || 0).join('/');
       const want = l.skip && l.skip.length ? (path) => !l.skip.some((s) => (s.endsWith('/') ? (relOf(path) + '/').startsWith(s) : relOf(path) === s)) : null;
       // Its files inflated when the program first reads them (unzip's `lazy`).
-      for (const f of await unzip(await get(l.zip), { dirs: true, want, lazy: true })) {
+      const b = await get(l.zip); await checkIntegrity(b, l, l.zip);
+      for (const f of await unzip(b, { dirs: true, want, lazy: true })) {
         const rel = relOf(f.path); if (!rel) continue;
         const p = norm((l.into ? l.into.replace(/\/$/, '') + '/' : '') + rel);
         if (f.dir) tree.mkdir(p); else if (f.load) tree.lazyFile(p, f.size, f.load, f.mode); else tree.file(p, f.bytes, f.mode);

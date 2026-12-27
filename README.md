@@ -11,8 +11,8 @@ runs at once, with no operating system to boot.**
 The emulator has no WebAssembly in it (it runs WebAssembly programs, though: below), no build step, no dependencies beyond its sibling [PRISM](https://github.com/jfrelat-lab/prism)
 (a submodule, for OpenGL and Direct3D 9). It runs in a browser and in Node.
 
-**Try it: [mirage-x86.pages.dev](https://mirage-x86.pages.dev)** — Windows 4K intros, Linux programs of
-1997, DOS games and demos, boot sectors and a FreeDOS disk, each a click away.
+**Try it: [mirage-x86.pages.dev](https://mirage-x86.pages.dev)** — Windows 4K intros, Linux programs from
+1994 on, DOS games and demos, an Android game, boot sectors and a FreeDOS disk, each a click away.
 
 <p align="center"><a href="https://mirage-x86.pages.dev/machines.html?m=win32&run=win32%2Felevated-2009"><picture><source srcset="assets/elevated.webp" type="image/webp"><img src="assets/elevated.gif" width="640" alt="Elevated, RGBA and TBC's 4K intro of 2009, running in MIRAGE: its Win32 and Direct3D 9 calls answered in JavaScript, drawn through WebGL2"></picture></a><br><sub><b>Elevated</b> (RGBA &amp; TBC, 4K, 2009): the Windows executable, unmodified, running in MIRAGE in a browser tab (<a href="assets/elevated.mp4">with its music, MP4</a>)</sub></p>
 
@@ -33,9 +33,10 @@ The emulator has no WebAssembly in it (it runs WebAssembly programs, though: bel
 
 <sub>Every picture is a frame MIRAGE drew. Screenshots of Microsoft products used with permission from Microsoft.</sub>
 
-- **Windows with no Windows**: id Software's WinQuake, GLQuake and the Quake II demo (software and OpenGL), and Elevated, Ergon and thirteen more 4K and 1K intros, their Win32, GDI, OpenGL and Direct3D 9 in JavaScript.
-- **Linux with no kernel**: Debian 12's bash, id's DOOM and Quake, XFree86 3.3; gcc 2.7.2 builds DOOM inside it.
-- **64-bit too**: x86-64 Linux programs (musl and glibc, Docker's amd64 images), Windows x64 programs (OpenTyrian, Chocolate Doom) and macOS command-line programs (Mach-O, libSystem in JavaScript) on a second CPU core, `cpu64`; the bare PC hands over to it at the long-mode jump (memtest86+, Tiny Core 64).
+- **Windows with no Windows**: id Software's WinQuake, GLQuake and the Quake II demo (software and OpenGL), and Elevated and some thirty more of the scene's intros and demos, their Win32, GDI, OpenGL and Direct3D 8, 9 and 11 in JavaScript; games made with Unity start in local tests.
+- **Linux with no kernel**: Debian 12's bash, id's DOOM and Quake, GIMP, OpenTTD, The Battle for Wesnoth, XFree86 3.3; gcc 2.7.2 builds DOOM inside it.
+- **Android with no Android**: Tux Rider from its own package, its Java made JavaScript, its x86 library on the same Linux.
+- **64-bit too**: x86-64 Linux programs (musl and glibc, Docker's amd64 images), Windows x64 programs (OpenTyrian, Chocolate Doom) and macOS command-line programs (Mach-O, libSystem in JavaScript) on a second CPU core, `cpu64`: Node.js 22, .NET, Go and Java run there; the bare PC hands over to it at the long-mode jump (memtest86+, Tiny Core 64, Alpine, the BSDs' installers, Haiku).
 - **WebAssembly and JavaScript programs as Linux processes**: a WASI module, or a Node.js script on MIRAGE's own `node`, runs beside the x86 binaries, on the same kernel, files and pipes; CPython's own WASI build gives a Python prompt in the page.
 - **Checked, not assumed**: gcc's 1,586 torture tests print what Docker prints (all but one); 44 programs pinned pixel for pixel.
 - **450 million x86 instructions a second** on Dhrystone, as JavaScript.
@@ -54,19 +55,20 @@ MIDI, enough to boot Windows 95 and 98 from their own disks).
 
 | | Reaches |
 |---|---|
-| Windows programs (MIRAGE-WIN32) | WinQuake and GLQuake (1997), Quake II (1998); 15 of the scene's 4K and 1K intros, 2007–2017, OpenGL and Direct3D 9 |
-| Linux programs (MIRAGE-LINUX) | Debian 12, XFree86 3.3 and its clients, DOOM and Quake, Mesa, Blender 2.49 (Xlib, GLX and OpenGL in JavaScript, no X server), the scene's Linux intros; WebAssembly programs built for WASI (CPython 3.15); Node.js scripts on an HLE `node` |
+| Windows programs (MIRAGE-WIN32) | WinQuake and GLQuake (1997), Quake II (1998), Jazz Jackrabbit 2, Abuse, OpenTyrian, Craft; some thirty of the scene's 1K to 64K intros and demos, 2000–2017, OpenGL and Direct3D 8 and 9 |
+| Linux programs (MIRAGE-LINUX) | Debian 12, XFree86 3.3 and its clients, DOOM and Quake, GIMP 1.2, OpenTTD, The Battle for Wesnoth, Warzone 2100, OpenArena, SuperTux, Mesa, Blender 2.49 (Xlib, GLX and OpenGL in JavaScript, no X server), the scene's Linux intros; WebAssembly programs built for WASI (CPython 3.15); Node.js scripts on an HLE `node` |
 | 64-bit programs (`cpu64`) | x86-64 Linux programs and Docker's amd64 images; Windows x64 programs (MIRAGE-WIN64); macOS command-line programs |
+| Android games | Tux Rider (x86 library, OpenGL ES 1.1) |
 | DOS | games and demos in real mode, with EMS/XMS and DOS extenders |
 | Operating systems (bare PC) | Windows 3.0 to ME, NT 3.51 and 2000 to the desktop, BeOS 5, Linux 2.2 and 2.4, QNX, KolibriOS, OpenBSD, NetBSD, FreeDOS; ReactOS with ACPI on (`?acpi=1`); memtest86+ and Tiny Core 64 on the x86-64 profile |
 
-Not yet: Windows XP and later, Haiku, networking, a 64-bit OS beyond a shell. Per-title status is in
+Not yet: Windows XP and later, a network card for booted systems, a 64-bit desktop. Per-title status is in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), what fails and why in [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
 ## How fast
 
 Linux programs run at 450–460 M x86 instructions a second on Dhrystone; Windows 98 reaches its desktop
-in about 36 s. On 16-bit real-mode code MIRAGE leads: BYTE's Sieve runs in 4.9 s headless and 6.7 s in
+in about 36 s. On 16-bit real-mode code MIRAGE leads: BYTE's Sieve runs in 4.1 s headless and 6.7 s in
 the page, against 6.2 s for native DOSBox-X. The WebAssembly emulators are faster on 32-bit code — v86
 by 2.5 to 4 times on DOS, v86 and CheerpX by 6 to 9 times on Linux — and MIRAGE is ahead of js-dos and
 RetroTick. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) has every

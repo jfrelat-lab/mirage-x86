@@ -50,6 +50,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'files.freeciv.org/stable/', 'zlib.net/fossils/', 'www.libsdl.org/projects/SDL_ttf/release/',
   // FreeType from Savannah's own main mirror: download.savannah.gnu.org redirects, and times out.
   'download-mirror.savannah.gnu.org/releases/freetype/', 'www.ferzkopp.net/Software/SDL2_gfx/', 'www.chiark.greenend.org.uk/~sgtatham/puzzles/',
+  // Tux Rider (GPL), the Android package F-Droid builds from its source (linux/tuxrider).
+  'f-droid.org/repo/com.drodin.tuxrider_',
   // Jump 'n Bump (Brainchild Design, 1998), which its authors let anyone put on a site; theirs no longer answers.
   'classicdosgames.com/files/games/brainchild/'];
 
