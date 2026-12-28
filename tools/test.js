@@ -6859,6 +6859,8 @@ await (async () => { let got;
 // WinQuake (id Software, 1997) on MIRAGE-WIN32: what it needed, each answered as Windows answers it.
 // The context comes from tools/win32/tinyhdr.asm's image (the test above); the functions are called
 // as the program's stubs call them.
+// Each case is a function of its own (see the top of this file): as blocks of this one, the 159 machines
+// w32 made stayed alive in its registers till its end, 17 MB each.
 await (async () => { const w32 = async (args = '', opts = {}) => {
     const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
     const exe = Uint8Array.from((
@@ -6878,69 +6880,69 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   let got;
   // VirtualAlloc's regions are not the heap's: the C runtime's 4 MiB reserve and the game's 16 MiB from
   // HeapAlloc both began at 10000000h, and Quake's zone was overwritten ("Z_CheckHeap").
-  try { const { fn, x } = await w32(), va = fn('kernel32.dll', 'VirtualAlloc')(0, 0x400000, 0x2000, 4), heap = x.r32(x.win.peb + 0x18);
+  await (async () => { try { const { fn, x } = await w32(), va = fn('kernel32.dll', 'VirtualAlloc')(0, 0x400000, 0x2000, 4), heap = x.r32(x.win.peb + 0x18);
     const big = fn('kernel32.dll', 'HeapAlloc')(heap, 0, 0x1000000);
     got = String(va + 0x400000 <= big || big + 0x1000000 <= va);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: VirtualAlloc\'s region and a 16 MiB HeapAlloc do not overlap', got, 'true');
+  eq('win32: VirtualAlloc\'s region and a 16 MiB HeapAlloc do not overlap', got, 'true'); })();
   // SQLite's files (Craft's world): an OVERLAPPED says where to read and write, the end of the file is ERROR_HANDLE_EOF
   // (38), and a file that is not there ERROR_FILE_NOT_FOUND (2): with anything else it gives up on its database.
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), buf = x.win.heapAlloc(16), n = x.win.heapAlloc(4), ov = x.win.heapAlloc(20);
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), buf = x.win.heapAlloc(16), n = x.win.heapAlloc(4), ov = x.win.heapAlloc(20);
     const h = k('CreateFileA')(str('C:\\w.db'), 0xc0000000, 3, 0, 2, 0x80, 0), to = (o) => { for (let i = 0; i < 20; i += 4) x.w32(ov + i, 0); x.w32(ov + 8, o); return ov; };
     x.write(buf, Uint8Array.of(1, 2, 3, 4)); k('WriteFile')(h, buf, 4, n, to(0)); x.write(buf, Uint8Array.of(5, 6)); k('WriteFile')(h, buf, 2, n, to(1));
     const r = k('ReadFile')(h, buf, 3, n, to(1)), read = [r, x.r32(n), ...x.bytes(buf, 3)].join(','), end = [k('ReadFile')(h, buf, 3, n, to(4)), k('GetLastError')()].join(',');
     got = [read, end, k('GetFileAttributesA')(str('C:\\none')) >>> 0, k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: ReadFile and WriteFile at an OVERLAPPED\'s offset, a missing file\'s error', got, '1,3,5,6,4 0,38 4294967295 2');
+  eq('win32: ReadFile and WriteFile at an OVERLAPPED\'s offset, a missing file\'s error', got, '1,3,5,6,4 0,38 4294967295 2'); })();
   // MinGW's runtime keeps its threads' state behind an atom; GLFW 3 asks for the W joystick call or does not start; Craft
   // draws with GL 2.0's vertex attributes and GL 1.5's buffers.
-  try { const { fn, x, apis, str } = await w32(), k = (n) => fn('kernel32.dll', n), miss = k('FindAtomA')(str('st')), a = k('AddAtomA')(str('st')), out = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, x, apis, str } = await w32(), k = (n) => fn('kernel32.dll', n), miss = k('FindAtomA')(str('st')), a = k('AddAtomA')(str('st')), out = x.win.heapAlloc(8);
     k('GetAtomNameA')(a, out, 8); const has = (dll, n) => typeof apis.find((d) => d.dll === dll).fns[n]?.[1] === 'function';
     got = [miss, k('FindAtomA')(str('st')) === a, x.str(out), has('winmm.dll', 'joyGetDevCapsW'), ['glVertexAttribPointer', 'glGetAttribLocation', 'glDetachShader', 'glGenBuffers', 'glBufferData', 'glLogicOp'].every((n) => has('opengl32.dll', n))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: atoms, GLFW\'s joystick call, GL 2.0\'s vertex attributes', got, '0 true st true true');
+  eq('win32: atoms, GLFW\'s joystick call, GL 2.0\'s vertex attributes', got, '0 true st true true'); })();
   // A region released is handed out again, its bytes zero: StarCraft's twelve thousand 64 KiB regions,
   // never reused, climbed onto storm.dll's code at 50000000h.
-  try { const { fn, x } = await w32(), va = (...a) => fn('kernel32.dll', 'VirtualAlloc')(...a), vf = (...a) => fn('kernel32.dll', 'VirtualFree')(...a);
+  await (async () => { try { const { fn, x } = await w32(), va = (...a) => fn('kernel32.dll', 'VirtualAlloc')(...a), vf = (...a) => fn('kernel32.dll', 'VirtualFree')(...a);
     const a = va(0, 0x10000, 0x3000, 4); x.w32(a + 0x100, 0x12345678); vf(a, 0, 0x8000);
     const b = va(0, 0x8000, 0x3000, 4), c = va(0, 0x10000, 0x3000, 4); x.w32(c, 7); vf(c, 0x1000, 0x4000);
     got = [b === a, x.r32(b + 0x100), c - a, x.r32(c)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: VirtualFree gives a region back for VirtualAlloc, cleared; MEM_DECOMMIT clears its pages', got, 'true 0 65536 0');
+  eq('win32: VirtualFree gives a region back for VirtualAlloc, cleared; MEM_DECOMMIT clears its pages', got, 'true 0 65536 0'); })();
   // The pointer is locked for a game that aims (it hides the cursor and keeps putting it back), not for
   // StarCraft, which hides and clips it but draws its own where the visitor points.
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16);
     [0, 0, 640, 480].forEach((v, i) => x.w32(r + 4 * i, v)); u('ShowCursor')(0); u('ClipCursor')(r);
     const before = apis.input.captures();
     for (let i = 0; i < 8; i++) u('SetCursorPos')(320, 240);
     got = before + ' ' + apis.input.captures();
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the pointer is captured for a program that recentres the cursor, not one that only clips it', got, 'false true');
+  eq('win32: the pointer is captured for a program that recentres the cursor, not one that only clips it', got, 'false true'); })();
   // Timers (Delphi's TTimer, GameMaker 8): WaitMessage returns when one is due, as for a message queued;
   // PeekMessage(PM_NOREMOVE) leaves its WM_TIMER there, PM_REMOVE takes it and sets the timer again.
-  try { const { fn, x, mc } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, mc } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
     u('SetTimer')(0, 1, 50, 0); mc.cpu.cycles += 1e7;
     const r = [u('WaitMessage')(), u('PeekMessageA')(m, 0, 0, 0, 0), u('PeekMessageA')(m, 0, 0, 0, 1), x.r32(m + 4).toString(16), u('PeekMessageA')(m, 0, 0, 0, 1)];
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a timer due wakes WaitMessage; PM_NOREMOVE leaves its WM_TIMER, PM_REMOVE takes it', got, '1 1 1 113 0');
+  eq('win32: a timer due wakes WaitMessage; PM_NOREMOVE leaves its WM_TIMER, PM_REMOVE takes it', got, '1 1 1 113 0'); })();
   // Delphi's AllocateHWnd: each an invisible tool window of no size, never the main one -- taken for it,
   // each was the last one made anew, under one handle, and the timers on them stopped one another.
-  try { const { fn } = await w32(), u = (n) => fn('user32.dll', n);
+  await (async () => { try { const { fn } = await w32(), u = (n) => fn('user32.dll', n);
     const a = u('CreateWindowExA')(0x80, 0, 0, 0x80000000, 0, 0, 0, 0), b = u('CreateWindowExA')(0x80, 0, 0, 0x80000000, 0, 0, 0, 0);
     got = String(a !== b && a !== 0 && b !== 0);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: invisible tool windows of no size are windows of their own, not the main one', got, 'true');
+  eq('win32: invisible tool windows of no size are windows of their own, not the main one', got, 'true'); })();
   // VirtualQuery's allocation base of an address in an image is the image's: Delphi finds a class's module
   // so, and its forms in that module's resources ("Resource TRunnerForm not found").
-  try { const { fn, x } = await w32(), mbi = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x } = await w32(), mbi = x.win.heapAlloc(28);
     fn('kernel32.dll', 'VirtualQuery')(x.win.base + 0x1010, mbi, 28);
     got = [x.r32(mbi) === x.win.base + 0x1000, x.r32(mbi + 4) === x.win.base, x.r32(mbi + 24).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: VirtualQuery gives an image\'s address its image as the allocation base', got, 'true true 1000000');
+  eq('win32: VirtualQuery gives an image\'s address its image as the allocation base', got, 'true true 1000000'); })();
   // A made DLL's version block has its language and strings: Jazz Jackrabbit 2 reads the Translation of
   // each DirectX DLL it loads, without checking it got one, and faulted on the pointer never written.
-  try { const { fn, x, str } = await w32(), v = (n) => fn('version.dll', n), out = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, x, str } = await w32(), v = (n) => fn('version.dll', n), out = x.win.heapAlloc(8);
     const n = v('GetFileVersionInfoSizeA')(str('ddraw.dll'), 0), blk = x.win.heapAlloc(n); v('GetFileVersionInfoA')(str('ddraw.dll'), 0, n, blk);
     const r = [v('VerQueryValueA')(blk, str('\\VarFileInfo\\Translation'), out, out + 4), x.r32(x.r32(out)).toString(16)];
     r.push(v('VerQueryValueA')(blk, str('\\StringFileInfo\\040904B0\\FileVersion'), out, out + 4), x.str(x.r32(out)));
@@ -6948,28 +6950,28 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     x.w32(out, 0x1234); r.push(v('VerQueryValueA')(blk, str('\\VarFileInfo\\Nothing'), out, out + 4), x.r32(out));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a made DLL\'s version block -- its translation, its strings, its fixed info; nothing found, NULL', got, '1 4b00409 1 5.3.2600.5512 1 feef04bd 52 0 0');
+  eq('win32: a made DLL\'s version block -- its translation, its strings, its fixed info; nothing found, NULL', got, '1 4b00409 1 5.3.2600.5512 1 feef04bd 52 0 0'); })();
   // The Unicode twins: the same block by a UTF-16 name; a text value where the block has it, in UTF-16.
-  try { const { fn, x } = await w32(), v = (n) => fn('version.dll', n), out = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, x } = await w32(), v = (n) => fn('version.dll', n), out = x.win.heapAlloc(8);
     const w = (s) => { const p = x.win.heapAlloc(2 * s.length + 2); for (let i = 0; i <= s.length; i++) x.w16(p + 2 * i, i < s.length ? s.charCodeAt(i) : 0); return p; };
     const n = v('GetFileVersionInfoSizeW')(w('ddraw.dll'), 0), blk = x.win.heapAlloc(n); v('GetFileVersionInfoW')(w('ddraw.dll'), 0, n, blk);
     const r = [n > 0, v('VerQueryValueW')(blk, w('\\StringFileInfo\\040904B0\\FileVersion'), out, out + 4)];
     r.push(Array.from({ length: x.r32(out + 4) - 1 }, (_, i) => String.fromCharCode(x.r16(x.r32(out) + 2 * i))).join(''));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: GetFileVersionInfoW and VerQueryValueW by Unicode names, a text value in UTF-16', got, 'true 1 5.3.2600.5512');
+  eq('win32: GetFileVersionInfoW and VerQueryValueW by Unicode names, a text value in UTF-16', got, 'true 1 5.3.2600.5512'); })();
   // FindNextFileA's end is ERROR_NO_MORE_FILES; a pattern with no file, ERROR_FILE_NOT_FOUND: OpenAL's router
   // loops over system32's drivers until the first, and looped for ever (the Undertale demo).
-  try { const { fn, x, str } = await w32('', { files: { 'a.txt': new Uint8Array(3) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320);
+  await (async () => { try { const { fn, x, str } = await w32('', { files: { 'a.txt': new Uint8Array(3) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320);
     const h = k('FindFirstFileA')(str('C:\\*.txt'), fd), r = [h > 0, k('FindNextFileA')(h, fd), k('GetLastError')()];
     r.push(k('FindFirstFileA')(str('C:\\*.none'), fd) | 0, k('GetLastError')());
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: FindNextFileA ends with ERROR_NO_MORE_FILES; no match is ERROR_FILE_NOT_FOUND', got, 'true 0 18 -1 2');
+  eq('win32: FindNextFileA ends with ERROR_NO_MORE_FILES; no match is ERROR_FILE_NOT_FOUND', got, 'true 0 18 -1 2'); })();
   // Direct3D 8 over the Direct3D 9 device model: D3DPRESENT_PARAMETERS8 (a windowed device of no size takes
   // its window's), the sampler states still texture stage states, SetIndices' base vertex index,
   // D3DSURFACE_DESC8's size in bytes.
-  try { const { fn, x } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
+  await (async () => { try { const { fn, x } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
     const d = (n) => fn('d3d8.dll', n), u = (n) => fn('user32.dll', n), pp = x.win.heapAlloc(64), out = x.win.heapAlloc(64);
     u('CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 320, 200); x.write(pp, new Uint8Array(64)); x.w32(pp + 8, 22); x.w32(pp + 28, 1);
     const d3d = d('Direct3DCreate8')(220); d('IDirect3D8::CreateDevice')(d3d, 0, 1, 0, 0x40, pp, out); const dev = x.r32(out);
@@ -6979,14 +6981,14 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const L = rec.device.last, c = L.createDevice[0];
     got = [c.width, c.height, c.windowed, L.setSamplerState.join(','), L.setTextureStageState.join(','), L.drawIndexedPrimitive.join(','), x.r32(pp + 32 + 16), x.r32(pp + 32 + 24)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Direct3D 8 -- its present parameters, sampler states, base vertex index, surface size', got, '320 200 true 0,5,2 0,1,4 4,7,0,4,0,2 512 16');
+  eq('win32: Direct3D 8 -- its present parameters, sampler states, base vertex index, surface size', got, '320 200 true 0,5,2 0,1,4 4,7,0,4,0,2 512 16'); })();
   // Direct3D 7 from IDirectDraw7 (src/win32/d3d7.js), on the Direct3D 9 device model: a 3D render target with a
   // 16-bit z-buffer attached; a 4x2 A1R5G5B5 texture of two mipmap levels, written by Lock and sent as A8R8G8B8 at
   // SetTexture (opaque red, transparent green); the filters as sampler states with Direct3D 9's values; the fog
   // kept back; DrawPrimitive's vertex count as primitives; WORLD as D3DTS_WORLD; the target copied onto the
   // primary presents. Unreal Tournament's D3DDrv does all of this, after refusing a card that cannot render in a
   // window (DDCAPS2_CANRENDERWINDOWED); and DDDEVICEIDENTIFIER2 is 1068 bytes, nothing written past it.
-  try { const { fn, x } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
+  await (async () => { try { const { fn, x } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
     const d = (n) => fn('ddraw.dll', n), out = x.win.heapAlloc(16), writes = [];
     const guid = (h) => { const p = x.win.heapAlloc(16), b = h.replace(/-/g, '').match(/../g).map((v) => parseInt(v, 16));
       x.write(p, Uint8Array.from([...b.slice(0, 4).reverse(), ...b.slice(4, 6).reverse(), ...b.slice(6, 8).reverse(), ...b.slice(8)])); return p; };
@@ -7020,11 +7022,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       sampler.join(' '), L.setTextureStageState.join(','), L.setRenderState.join(','), dp[0], dp[1], dp[3], L.setTransform[0], rec.device.presents].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Direct3D 7 -- target, z-buffer, a 1555 mipmapped texture as 8888, samplers, fog kept back, draws, present', got,
-    'true/0/85 64 32 80 2x1 2 0,0,255,255,0,255,0,0 16 0,5,3 0,7,2 0,1,3 0,1,4 7,1 4 2 32 256 1');
+    'true/0/85 64 32 80 2x1 2 0,0,255,255,0,255,0,0 16 0,5,3 0,7,2 0,1,3 0,1,4 7,1 4 2 32 256 1'); })();
   // A windowed Direct3D 7 device draws into the window of the primary's clipper -- held by the surface once the
   // program released it -- and the page puts the picture in that window's client area, not the main window's
   // (Unreal Tournament's main window, to MIRAGE, is its hidden start-up dialog; its viewport is another).
-  try { const { fn, x, apis, str } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
+  await (async () => { try { const { fn, x, apis, str } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
     const d = (n) => fn('ddraw.dll', n), u = (n) => fn('user32.dll', n), out = x.win.heapAlloc(16);
     const wc = x.win.heapAlloc(40); x.write(wc, new Uint8Array(40)); x.w32(wc + 36, str('Viewport')); u('RegisterClassA')(wc);
     const guid = (h) => { const p = x.win.heapAlloc(16), b = h.replace(/-/g, '').match(/../g).map((v) => parseInt(v, 16));
@@ -7043,18 +7045,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const r = apis.wm.clientRect();
     got = r ? [r.w, r.h].join('x') : 'none';
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a windowed Direct3D 7 device draws into its clipper\'s window', got, '320x240');
+  eq('win32: a windowed Direct3D 7 device draws into its clipper\'s window', got, '320x240'); })();
   // The heap's second segment is cut around a program whose image is in it: Unreal Tournament's is at 10900000h,
   // and its Direct3D 7 textures, allocated there, wrote over the program's data.
-  try { const { x } = await w32('', { imageBase: 0x10900000 });
+  await (async () => { try { const { x } = await w32('', { imageBase: 0x10900000 });
     let inside = 0, last = 0; while (last < 0x10a00000) { last = x.win.heapAlloc(0x70000); if (last + 0x70000 > 0x10900000 && last < 0x10901000) inside++; }
     got = String(inside);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the heap goes around a program\'s image at 10900000h', got, '0');
+  eq('win32: the heap goes around a program\'s image at 10900000h', got, '0'); })();
   // The device's own back buffer lives as long as the device: GameMaker 8 releases the render target it got
   // and set back, and the model's back buffer was deleted. And in a dialog application's desktop (Delphi:
   // a main window of no size, its forms on the desktop) the picture goes in the device's window.
-  try { const { fn, x, apis, str } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
+  await (async () => { try { const { fn, x, apis, str } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
     const d = (n) => fn('d3d8.dll', n), u = (n) => fn('user32.dll', n), pp = x.win.heapAlloc(64), out = x.win.heapAlloc(8);
     u('CreateWindowExA')(0, str('TApplication'), 0, 0x84ca0000, 0, 0, 0, 0); u('CreateWindowExA')(0, str('TRunnerForm'), 0, 0x96000000, 100, 50, 640, 480); const form = parseInt(apis.windows().find((w) => w.cls === 'trunnerform').hwnd, 16);
     x.write(pp, new Uint8Array(64)); x.w32(pp, 640); x.w32(pp + 4, 480); x.w32(pp + 8, 22); x.w32(pp + 24, form); x.w32(pp + 28, 1);
@@ -7063,10 +7065,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const r = apis.wm.clientRect();
     got = [rec.calls.get('release') || 0, r && [r.x, r.y, r.w, r.h].join(',')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Direct3D\'s back buffer outlives a Release; on a Delphi desktop the picture is in its window', got, '0 100,50,640,480');
+  eq('win32: Direct3D\'s back buffer outlives a Release; on a Delphi desktop the picture is in its window', got, '0 100,50,640,480'); })();
   // A viewport beyond the render target is refused (D3DERR_INVALIDCALL, as Wine's d3d8 and d3d9): GameMaker 8
   // sets its 640x480 port while drawing into a 320x240 surface, and the room was drawn twice its size.
-  try { const { fn, x } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
+  await (async () => { try { const { fn, x } = await w32(), { recordD3D9 } = await import('../src/win32/d3d9.js'), rec = recordD3D9(); x.backend.d3d9 = () => rec;
     const d = (n) => fn('d3d8.dll', n), pp = x.win.heapAlloc(64), out = x.win.heapAlloc(8), vp = x.win.heapAlloc(24);
     x.write(pp, new Uint8Array(64)); x.w32(pp, 640); x.w32(pp + 4, 480); x.w32(pp + 8, 22); x.w32(pp + 28, 1);
     const d3d = d('Direct3DCreate8')(220); d('IDirect3D8::CreateDevice')(d3d, 0, 1, 0, 0x40, pp, out); const dev = x.r32(out);
@@ -7076,18 +7078,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const a = set(640, 480), b = set(320, 240);
     got = [a, b, rec.device.last.setViewport[0].width].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a viewport larger than the render target is refused, a fitting one set', got, '8876086c 0 320');
+  eq('win32: a viewport larger than the render target is refused, a fitting one set', got, '8876086c 0 320'); })();
   // A message posted to a thread is that thread's: OpenAL's mixer is told so a waveOut buffer is done, and
   // another thread's GetMessage took it.
-  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
     u('PostThreadMessageA')(999, 0x402, 0, 0); u('PostThreadMessageA')(x.lx.pid, 0x401, 0, 0);
     const r = [u('PeekMessageA')(m, 0, 0, 0, 1), x.r32(m + 4).toString(16), u('PeekMessageA')(m, 0, 0, 0, 1)];
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a thread takes the messages posted to it, not another thread\'s', got, '1 401 0');
+  eq('win32: a thread takes the messages posted to it, not another thread\'s', got, '1 401 0'); })();
   // SDL 2's relative mouse mode (Chocolate Doom): the mouse registered for raw input and clipped, the page's
   // moves and buttons reach it as WM_INPUT, read by GetRawInputData; removed, none.
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), rid = x.win.heapAlloc(12), d = x.win.heapAlloc(40), pcb = x.win.heapAlloc(4), clip = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), rid = x.win.heapAlloc(12), d = x.win.heapAlloc(40), pcb = x.win.heapAlloc(4), clip = x.win.heapAlloc(16);
     x.write(rid, new Uint8Array(12)); x.w16(rid, 1); x.w16(rid + 2, 2); u('RegisterRawInputDevices')(rid, 1, 12);
     x.write(clip, new Uint8Array(16)); x.w32(clip + 8, 2); x.w32(clip + 12, 2); u('ClipCursor')(clip);
     const r = [apis.input.captures()];
@@ -7097,10 +7099,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     x.w32(rid + 4, 1); u('RegisterRawInputDevices')(rid, 1, 12); apis.input.mouseMove(1, 1); r.push(take(), apis.input.captures());
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: raw mouse input -- WM_INPUT and GetRawInputData for the moves and buttons, captured while clipped', got, 'true 40 40 0 0 5 -3 40 40 0 1 0 0 0 false');
+  eq('win32: raw mouse input -- WM_INPUT and GetRawInputData for the moves and buttons, captured while clipped', got, 'true 40 40 0 0 5 -3 40 40 0 1 0 0 0 false'); })();
   // Chocolate Doom's OPL music on Windows NT: the ioperm driver installed as a service, its device opened, the
   // AdLib's ports given to the process (eight at a time: 38Ah too, its OPL3 check) -- IN and OUT reach src/opl.js.
-  try { const { fn, x, mc } = await w32(), a = (n) => fn('advapi32.dll', n), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { fn, x, mc } = await w32(), a = (n) => fn('advapi32.dll', n), k = (n) => fn('kernel32.dll', n);
     const ws = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); for (let i = 0; i <= t.length; i++) x.w16(p + 2 * i, i < t.length ? t.charCodeAt(i) : 0); return p; };
     const scm = a('OpenSCManagerW')(0, 0, 0xf003f), other = a('CreateServiceW')(scm, ws('beep'), 0, 0, 1, 2, 1, ws('C:\\beep.sys'), 0, 0, 0, 0, 0);
     const svc = a('CreateServiceW')(scm, ws('ioperm'), ws('ioperm support'), 0xf01ff, 1, 2, 1, ws('C:\\ioperm.sys'), 0, 0, 0, 0, 0);
@@ -7112,10 +7114,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const r = k('DeviceIoControl')(h, 0x222800, io, 12, 0, 0, ret, 0);
     got = [other, before, started.join(','), was, r, denied()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the ioperm driver -- its service started, its device opening the AdLib\'s ports to IN and OUT', got, '0 -1 1,0,1056 1111 1 0001');
+  eq('win32: the ioperm driver -- its service started, its device opening the AdLib\'s ports to IN and OUT', got, '0 -1 1,0,1056 1111 1 0001'); })();
   // DirectMusic, as GameMaker 8 plays a sound: the loader and the performance made by CoCreateInstance, a
   // wave in memory loaded as a segment (DMUS_OBJ_MEMORY), played as a segment of its own, heard.
-  try { const { fn, x, mc } = await w32(), co = fn('ole32.dll', 'CoCreateInstance'), dm = (n) => fn('dmusic.dll', n);
+  await (async () => { try { const { fn, x, mc } = await w32(), co = fn('ole32.dll', 'CoCreateInstance'), dm = (n) => fn('dmusic.dll', n);
     const guid = (g) => { const p = x.win.heapAlloc(16), h = g.replace(/-/g, ''), b = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]; b.forEach((k, i) => x.w8(p + i, parseInt(h.substr(2 * k, 2), 16))); return p; };
     const out = x.win.heapAlloc(16), n = 2205, wav = new Uint8Array(44 + n * 2), v = new DataView(wav.buffer);
     wav.set(new TextEncoder().encode('RIFF'), 0); v.setUint32(4, 36 + n * 2, true); wav.set(new TextEncoder().encode('WAVEfmt '), 8); v.setUint32(16, 16, true);
@@ -7131,18 +7133,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(samples.length > 0 && samples.every((s2) => s2 === 8000));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DirectMusic plays a wave loaded from memory as a segment', got, '0 0 0 0 0 true');
+  eq('win32: DirectMusic plays a wave loaded from memory as a segment', got, '0 0 0 0 0 true'); })();
   // Two sound sources at once (waveOut's music, DirectMusic's sounds) are mixed, each at its own rate.
-  try { const { lx, mc } = await w32();
+  await (async () => { try { const { lx, mc } = await w32();
     lx.setSoundSource(() => ({ rate: 44100, samples: [1000, 1000, 1000, 1000] }));
     lx.setSoundSource(() => ({ rate: 22050, samples: [500, 500] }), 'dmusic');
     got = mc.dsp.drain().samples.join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: two sound sources are mixed at 44.1 kHz', got, '1500,1500,1500,1500');
+  eq('win32: two sound sources are mixed at 44.1 kHz', got, '1500,1500,1500,1500'); })();
   // DirectSound's buffers are heard together (PRISM's mixer), each at its volume, pan and frequency, from the moment
   // it plays to the one it stops: a looping 16-bit stereo one at 8000, an 8-bit mono one at 16384, 20 dB down, then
   // on the right only; the first stopped half-way. A one-shot buffer ends; a buffer made without a control refuses it.
-  try { const { fn, lx, mc, x } = await w32(), ds = (n) => fn('dsound.dll', n), b8 = (n) => ds(`IDirectSoundBuffer8::${n}`), out = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, lx, mc, x } = await w32(), ds = (n) => fn('dsound.dll', n), b8 = (n) => ds(`IDirectSoundBuffer8::${n}`), out = x.win.heapAlloc(8);
     ds('DirectSoundCreate8')(0, out, 0); const dev = x.r32(out);
     const buf = (flags, ch, bits, rate, bytes) => { const f = x.win.heapAlloc(18), d = x.win.heapAlloc(40);
       x.w16(f, 1); x.w16(f + 2, ch); x.w32(f + 4, rate); x.w32(f + 8, rate * ch * bits / 8); x.w16(f + 12, ch * bits / 8); x.w16(f + 14, bits); x.w16(f + 16, 0);
@@ -7160,36 +7162,36 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push((b8('SetVolume')(c, -5) >>> 0).toString(16), (b8('SetVolume')(b, 5) >>> 0).toString(16), (buf(0x10, 2, 16, 22050, new Uint8Array(64)) >>> 0).toString(16));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 120); }
-  eq('win32: DirectSound mixes its buffers, with their volume, pan and frequency', got, '0 8000/8000 9638/9638 0/1638 true 1 0 8878001e 80070057 80070057');
+  eq('win32: DirectSound mixes its buffers, with their volume, pan and frequency', got, '0 8000/8000 9638/9638 0/1638 true 1 0 8878001e 80070057 80070057'); })();
   // A wait on an event nobody sets ends with WAIT_TIMEOUT once its time is up: GameMaker 8 paces its frames so,
   // and froze when the machine ran slower than its frame. Before then the wait goes on (the call made again).
-  try { const { fn, lx, mc } = await w32(), k = (n) => fn('kernel32.dll', n), ev = k('CreateEventA')(0, 0, 0, 0);
+  await (async () => { try { const { fn, lx, mc } = await w32(), k = (n) => fn('kernel32.dll', n), ev = k('CreateEventA')(0, 0, 0, 0);
     const a = k('WaitForSingleObject')(ev, 50) === lx.BLOCK; mc.cpu.cycles += 1e7;
     got = [a, k('WaitForSingleObject')(ev, 50).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: WaitForSingleObject on an unset event times out when its time is up', got, 'true 102');
+  eq('win32: WaitForSingleObject on an unset event times out when its time is up', got, 'true 102'); })();
   // A waitable timer is signalled when its due time (relative, in 100 ns) has passed, and an auto-reset one
   // waits again for its next period: GameMaker Studio 2's runner (Deltarune) makes one.
-  try { const { fn, lx, mc, x } = await w32(), k = (n) => fn('kernel32.dll', n), due = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, lx, mc, x } = await w32(), k = (n) => fn('kernel32.dll', n), due = x.win.heapAlloc(8);
     const t = k('CreateWaitableTimerW')(0, 0, 0); x.w32(due, -500000 >>> 0); x.w32(due + 4, 0xffffffff);   // 50 ms from now
     const r = [k('SetWaitableTimer')(t, due, 100, 0, 0, 0), k('WaitForSingleObject')(t, 0).toString(16)];
     mc.cpu.cycles += 6e6; r.push(k('WaitForSingleObject')(t, 0), k('WaitForSingleObject')(t, 0).toString(16));
     mc.cpu.cycles += 1e7; r.push(k('WaitForSingleObject')(t, 0), k('WaitForSingleObject')(t, 20) === lx.BLOCK);
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a waitable timer signals at its due time, then at each period', got, '1 102 0 102 0 true');
+  eq('win32: a waitable timer signals at its due time, then at each period', got, '1 102 0 102 0 true'); })();
   // Files by their Unicode names: FindFirstFileW's WIN32_FIND_DATAW (the name widened at 44), and
   // GetFileAttributesExW's size; a name not there is INVALID_FILE_ATTRIBUTES' failure.
-  try { const { fn, x } = await w32('', { files: { 'data.win': new Uint8Array(1234) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(600), ad = x.win.heapAlloc(36);
+  await (async () => { try { const { fn, x } = await w32('', { files: { 'data.win': new Uint8Array(1234) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(600), ad = x.win.heapAlloc(36);
     const w = (s) => { const p = x.win.heapAlloc(2 * s.length + 2); for (let i = 0; i <= s.length; i++) x.w16(p + 2 * i, i < s.length ? s.charCodeAt(i) : 0); return p; };
     const h = k('FindFirstFileW')(w('C:\\*.win'), fd), name = Array.from({ length: 8 }, (_, i) => String.fromCharCode(x.r16(fd + 44 + 2 * i))).join('');
     const r = [h > 0, name, x.r32(fd + 32), k('GetFileAttributesExW')(w('C:\\data.win'), 0, ad), x.r32(ad).toString(16), x.r32(ad + 32), k('GetFileAttributesExW')(w('C:\\none.win'), 0, ad)];
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: FindFirstFileW and GetFileAttributesExW name and size a file by its Unicode name', got, 'true data.win 1234 1 20 1234 0');
+  eq('win32: FindFirstFileW and GetFileAttributesExW name and size a file by its Unicode name', got, 'true data.win 1234 1 20 1234 0'); })();
   // A machine with no network and no compositor: wininet opens a session and resolves no name
   // (ERROR_INTERNET_NAME_NOT_RESOLVED), dwmapi says composition is off, getaddrinfo finds no host.
-  try { const { fn, x, str } = await w32(), p = x.win.heapAlloc(8), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { fn, x, str } = await w32(), p = x.win.heapAlloc(8), k = (n) => fn('kernel32.dll', n);
     const r = [fn('wininet.dll', 'InternetGetConnectedState')(p, 0), x.r32(p).toString(16)];
     const s = fn('wininet.dll', 'InternetOpenA')(str('GameMaker'), 0, 0, 0, 0);
     r.push(s !== 0, fn('wininet.dll', 'InternetConnectA')(s, str('example.com'), 80, 0, 0, 3, 0, 0), k('GetLastError')());
@@ -7197,24 +7199,24 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(fn('ws2_32.dll', 'getaddrinfo')(str('example.com'), 0, 0, p), fn('gdiplus.dll', 'GdiplusStartup')(p, 0, 0));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: wininet offline, no compositor, no host found, GDI+ started', got, '0 20 true 0 12007 0 0 80263001 11001 0');
+  eq('win32: wininet offline, no compositor, no host found, GDI+ started', got, '0 20 true 0 12007 0 0 80263001 11001 0'); })();
   // Heap blocks of 64 KiB and more, freed, are handed out again first fit, split, and joined with their
   // free neighbours: GameMaker Studio 2 loads through hundreds of MiB of such buffers whose sizes never
   // repeat, which filled the heap.
-  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), heap = x.r32(x.win.peb + 0x18);
+  await (async () => { try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), heap = x.r32(x.win.peb + 0x18);
     const a = k('HeapAlloc')(heap, 0, 0x30000), b = k('HeapAlloc')(heap, 0, 0x30000); k('HeapAlloc')(heap, 0, 16);
     k('HeapFree')(heap, 0, a); k('HeapFree')(heap, 0, b);
     const c = k('HeapAlloc')(heap, 0, 0x40000), e2 = k('HeapAlloc')(heap, 0, 0x18000);
     got = [c === a, k('HeapSize')(heap, 0, c).toString(16), e2 === c + 0x40008, k('HeapSize')(heap, 0, e2).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: freed heap blocks of 64 KiB and up are joined, reused first fit and split', got, 'true 40000 true 20000');
+  eq('win32: freed heap blocks of 64 KiB and up are joined, reused first fit and split', got, 'true 40000 true 20000'); })();
   // Direct3D 11 at feature level 9_3 on the Direct3D 9 device model, as GameMaker Studio 2 (Deltarune) asks
   // for it: the factory from the device (IDXGIDevice -> adapter -> factory), a swap chain of its window's
   // size, its buffer as the render target. A shader runs as its Aon9 chunk's vs_2_0 / ps_2_0 tokens; the
   // input layout is TEXCOORDn by the register the vertex shader's ISGN gives each semantic; a draw copies
   // the constant buffer into the c registers its mapping names (an int variable, RDEF says, as a float)
   // and sets c0, the half-pixel fix, for the viewport.
-  try { const { fn, x, str } = await w32(), d = (n) => fn('d3d11.dll', n), g = (n) => fn('dxgi.dll', n), u = (n) => fn('user32.dll', n);
+  await (async () => { try { const { fn, x, str } = await w32(), d = (n) => fn('d3d11.dll', n), g = (n) => fn('dxgi.dll', n), u = (n) => fn('user32.dll', n);
     const calls = [], dev9 = new Proxy({}, { get: (t, k) => (...a) => { calls.push([k, ...a]); return /^(create|get)/.test(k) ? calls.length : 0; } });
     x.backend.d3d9 = () => ({ createDevice: (p) => { calls.push(['createDevice', p.width, p.height]); return dev9; } });
     const mem = (n) => { const p = x.win.heapAlloc(n); x.write(p, new Uint8Array(n)); return p; }, put = (b) => { const p = mem(b.length); x.write(p, b); return p; };
@@ -7276,11 +7278,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Direct3D 11 at level 9_3 -- swap chain, Aon9 shaders, input layout, constants, a draw, a present', got,
-    '0 9300 0 0 0 320x200 fffe0200,ffff 0:2:5:0,12:1:5:1 2=1,2,3,4,1,0,0,0 0=-0.0031,0.005,0,0 true 4,0,1 1 640x480 102 0001 01');
+    '0 9300 0 0 0 320x200 fffe0200,ffff 0:2:5:0,12:1:5:1 2=1,2,3,4,1,0,0,0 0=-0.0031,0.005,0,0 true 4,0,1 1 640x480 102 0001 01'); })();
   // A 2D texture's level goes to the model whole, in its D3D9 format (R8G8B8A8 as A8B8G8R8), with its initial
   // data at creation; a box written into it goes as that rectangle alone, its own rows (PRISM's textureWrite
   // with a rect: GameMaker writes its 2048x2048 pages a glyph at a time).
-  try { const { fn, x } = await w32(), d = (n) => fn('d3d11.dll', n), writes = [];
+  await (async () => { try { const { fn, x } = await w32(), d = (n) => fn('d3d11.dll', n), writes = [];
     const dev9 = new Proxy({}, { get: (t, k) => (...a) => { if (k === 'textureWrite') writes.push([a[2], Array.from(a[3]), a[4]]); if (k === 'createTexture') writes.push(['create', ...a]); return /^(create|get)/.test(k) ? 1 : 0; } });
     x.backend.d3d9 = () => ({ createDevice: () => dev9 });
     const out = x.win.heapAlloc(16), td = x.win.heapAlloc(44), init = x.win.heapAlloc(12), px = x.win.heapAlloc(32), box = x.win.heapAlloc(24);
@@ -7293,7 +7295,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const rect = writes[2][0] ? [writes[2][0].left, writes[2][0].top, writes[2][0].right, writes[2][0].bottom].join(',') : 'whole';
     got = [writes[0].slice(1, 6).join(','), writes.length, writes[1][1].length, writes[1][1].slice(16, 24).join(','), rect, writes[2][1].join(','), writes[2][2]].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a Direct3D 11 texture is written to the model whole at creation, a box as its rectangle', got, '4,2,1,0,32 3 32 16,17,18,19,20,21,22,23 1,1,2,2 221,204,187,170 4');
+  eq('win32: a Direct3D 11 texture is written to the model whole at creation, a box as its rectangle', got, '4,2,1,0,32 3 32 16,17,18,19,20,21,22,23 1,1,2,2 221,204,187,170 4'); })();
   // Direct3D 11 at level 10_0, for a program that accepts no level 9 card (Unity since 2017.3): Shader Model 4 as GLSL ES
   // 3.00 (sm4.js) on WebGL2 (d3d11gl.js). `sm4`: a shader's chunk from its instructions; op(type, mask or swizzle, index...).
   const sm4 = (kind, ...ins) => { const w = ins.flatMap(([id, ctl, ...rest]) => [(id | ctl | (rest.length + 1) << 24) >>> 0, ...rest]); return new Uint8Array(new Uint32Array([(kind << 16 | 0x40) >>> 0, w.length + 2, ...w]).buffer); };
@@ -7302,17 +7304,17 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     [56, 0, ...dst(0, 15, 0), ...srcOp(1, ALL, 0), ...srcOp(8, ALL, 0, 1)], [54, 0, ...dst(2, 15, 0), ...srcOp(0, ALL, 0)], [54, 0, ...dst(2, 3, 1), ...srcOp(1, 0x44, 0)], [54, 0, ...dst(2, 4, 2), ...srcOp(1, 0, 1)], [62, 0]);
   const PS4 = sm4(0, [88, 3 << 11, 0x107000, 0, 0x5555], [90, 0, 0x106000, 0], [98, 2 << 11, ...dst(1, 3, 1)], [98, 1 << 11, ...dst(1, 4, 2)], [101, 0, ...dst(2, 15, 0)], [104, 0, 1],
     [69, 0, ...dst(0, 15, 0), ...srcOp(1, 0x04, 1), ...srcOp(7, 0xc6, 0), 0x106000, 0], [39, 0, ...dst(0, 1, 0), ...srcOp(1, 0xaa, 2), 0x4001, 5], [54, 1 << 13, ...dst(2, 15, 0), ...srcOp(0, ALL, 0)], [62, 0]);
-  try { const { decodeSM4, reflectSM4, glslOfSM4 } = await import('../src/win32/sm4.js');
+  await (async () => { try { const { decodeSM4, reflectSM4, glslOfSM4 } = await import('../src/win32/sm4.js');
     const v = decodeSM4(VS4), p = decodeSM4(PS4), rv = reflectSM4(v), rp = reflectSM4(p);
     const a = glslOfSM4(v, rv, { flat: new Set([2]) }).glsl, b = glslOfSM4(p, rp, { from: rv.outputs }).glsl, has = (s, ...l) => l.map((k) => (s.includes(k) ? 1 : 0)).join('');
     got = [v.type + p.type, [...rv.cbs].join(), [...rp.pairs.keys()].join(),
       has(a, 'r0 = floatBitsToUint((uintBitsToFloat(v0) * uintBitsToFloat(Vc0[1])));', 'o1.xy = v0.xy;', 'v1.x = uint(gl_VertexID);', 'flat out uvec4 l2;', 'gl_Position.y = -gl_Position.y;'),
       has(b, 'flat in uvec4 l2;', 'r0 = floatBitsToUint(texture(Pt0_0, v1.xy).zyxw);', 'r0.x = (', 'o0 = floatBitsToUint(clamp(uintBitsToFloat(r0), 0.0, 1.0));')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Shader Model 4 as GLSL ES 3.00 -- its registers bits, a vertex number, flat inputs, a swizzled sample', got, 'vsps 0,2 0_0 11111 1111');
+  eq('win32: Shader Model 4 as GLSL ES 3.00 -- its registers bits, a vertex number, flat inputs, a swizzled sample', got, 'vsps 0,2 0_0 11111 1111'); })();
   // The whole way: a device for levels 11_0 and 10_0 alone, a texture in Direct3D's byte order, a constant buffer mapped,
   // an indexed draw from a base vertex, the picture shown; a texture read back; what is released leaves WebGL.
-  try { const { fn, x, str } = await w32(), d = (n) => fn('d3d11.dll', n), D = (n) => d('ID3D11Device::' + n), c = (n) => d('ID3D11DeviceContext::' + n);
+  await (async () => { try { const { fn, x, str } = await w32(), d = (n) => fn('d3d11.dll', n), D = (n) => d('ID3D11Device::' + n), c = (n) => d('ID3D11DeviceContext::' + n);
     const put = (b) => { const p = x.win.heapAlloc(b.length); x.write(p, b); return p; }, le = (...w) => put(new Uint8Array(new Uint32Array(w).buffer)), fl = (...w) => put(new Uint8Array(new Float32Array(w).buffer));
     const dxbc = (chunks) => { const parts = Object.entries(chunks).map(([t, b]) => [...new TextEncoder().encode(t), ...new Uint8Array(new Uint32Array([b.length]).buffer), ...b]); let off = 32 + 4 * parts.length; const at = parts.map((p) => { const o = off; off += p.length; return o; });
       return Uint8Array.from([...new TextEncoder().encode('DXBC'), ...new Uint8Array(16), ...new Uint8Array(new Uint32Array([1, off, parts.length, ...at]).buffer), ...parts.flat()]); };
@@ -7347,17 +7349,17 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.stack.slice(0, 300); }
   eq('win32: Direct3D 11 at level 10_0 on WebGL2 -- device, texture, constants, an indexed draw, a present, a read back', got,
-    '0 a000 51,34,17,68 12+36,0+7//84+24,8+3/0+12 0,2147483647,0,0,0 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4,3,true,2,3,true,0,3,true,0,3,true,0,3,true,6 0 0,0,320,200,0,200,320,0 1 1 0 1');
+    '0 a000 51,34,17,68 12+36,0+7//84+24,8+3/0+12 0,2147483647,0,0,0 0,0.5,0,1 0,3,f,false,12,48 true 3,true,4,3,true,2,3,true,0,3,true,0,3,true,0,3,true,6 0 0,0,320,200,0,200,320,0 1 1 0 1'); })();
   // MIRAGE_W32MEM / an image's machine.mem: the RAM at least that.
-  try { const { win32Memory } = await import('../src/win32/index.js'), exe = new Uint8Array(64);
+  await (async () => { try { const { win32Memory } = await import('../src/win32/index.js'), exe = new Uint8Array(64);
     got = [win32Memory(exe) >> 20, win32Memory(exe, 300) >> 20, win32Memory(exe, 4096) >> 20].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a machine of at least the RAM asked, a power of two up to 1 GiB', got, '64 512 1024');
+  eq('win32: a machine of at least the RAM asked, a power of two up to 1 GiB', got, '64 512 1024'); })();
   // The command line: the program's path quoted, then its arguments (WinQuake's -dibonly).
-  try { const { fn, x } = await w32('-dibonly -nosound'); got = x.str(fn('kernel32.dll', 'GetCommandLineA')(), 64); } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: GetCommandLineA gives the arguments after the quoted path', got, '"C:\\intro.exe" -dibonly -nosound');
+  await (async () => { try { const { fn, x } = await w32('-dibonly -nosound'); got = x.str(fn('kernel32.dll', 'GetCommandLineA')(), 64); } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: GetCommandLineA gives the arguments after the quoted path', got, '"C:\\intro.exe" -dibonly -nosound'); })();
   // An 8-bit DIB section, its colour table set, stretched into the window: on the card's framebuffer.
-  try { const { mc, fn, x } = await w32(), g = (n) => fn('gdi32.dll', n);
+  await (async () => { try { const { mc, fn, x } = await w32(), g = (n) => fn('gdi32.dll', n);
     fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200);   // no frame: a 320x200 client area
     const bmi = x.win.heapAlloc(40 + 1024); x.write(bmi, new Uint8Array(1064)); x.w32(bmi, 40); x.w32(bmi + 4, 160); x.w32(bmi + 8, -100); x.w16(bmi + 12, 1); x.w16(bmi + 14, 8);
     const pp = x.win.heapAlloc(4), dc = g('CreateCompatibleDC')(0), hbm = g('CreateDIBSection')(dc, bmi, 0, pp, 0, 0);
@@ -7368,10 +7370,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const fb = (X, Y) => new Uint32Array(mc.mem.u8.buffer, mc.mem.u8.byteOffset + mc.vbeFbBase + (Y * 320 + X) * 4, 1)[0];
     got = [hbm ? 'dib' : 'none', mc.vbe && `${mc.vbe.width}x${mc.vbe.height}`, fb(40, 20).toString(16), fb(41, 21).toString(16), fb(42, 20)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: an 8-bit DIB section, its colour table set, stretched to the window reaches the framebuffer', got, 'dib 320x200 123456 123456 0');
+  eq('win32: an 8-bit DIB section, its colour table set, stretched to the window reaches the framebuffer', got, 'dib 320x200 123456 123456 0'); })();
   // ... and BitBlt at its own size (Quake II's frame): a bottom-up section, from an offset, past the screen's
   // left edge -- what is copied and what is left, its rows the right way up.
-  try { const { mc, fn, x } = await w32(), g = (n) => fn('gdi32.dll', n);
+  await (async () => { try { const { mc, fn, x } = await w32(), g = (n) => fn('gdi32.dll', n);
     fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200);
     const bmi = x.win.heapAlloc(40 + 1024); x.write(bmi, new Uint8Array(1064)); x.w32(bmi, 40); x.w32(bmi + 4, 8); x.w32(bmi + 8, 4); x.w16(bmi + 12, 1); x.w16(bmi + 14, 8);
     const pp = x.win.heapAlloc(4), dc = g('CreateCompatibleDC')(0); g('SelectObject')(dc, g('CreateDIBSection')(dc, bmi, 0, pp, 0, 0));
@@ -7381,10 +7383,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const fb = (X, Y) => new Uint32Array(mc.mem.u8.buffer, mc.mem.u8.byteOffset + mc.vbeFbBase + (Y * 320 + X) * 4, 1)[0];
     got = [fb(0, 1), fb(4, 1), fb(5, 2), fb(0, 4), fb(0, 0), fb(319, 0)].map((v) => v.toString(16)).join(' ');   // (319, 0): not the row above's end
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: BitBlt of an 8-bit DIB section at its size, clipped, bottom-up', got, '1c1c1c 202020 0 40404 0 0');
+  eq('win32: BitBlt of an 8-bit DIB section at its size, clipped, bottom-up', got, '1c1c1c 202020 0 40404 0 0'); })();
   // What Unity 2019.4 asks of Windows 7: a semaphore by its longer call, the processor's core, package and group, the
   // user's language by name, the caller's registers; .NET its time zones, by the API set's name.
-  try { const { fn, x } = await w32('', { lang: 0x40c }), k = (n) => fn('kernel32.dll', n), tz = (n) => fn('api-ms-win-core-timezone-l1-1-0.dll', n), p = x.win.heapAlloc(800), n = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x } = await w32('', { lang: 0x40c }), k = (n) => fn('kernel32.dll', n), tz = (n) => fn('api-ms-win-core-timezone-l1-1-0.dll', n), p = x.win.heapAlloc(800), n = x.win.heapAlloc(4);
     const w = (at) => { let s = ''; for (let c; (c = x.r16(at)); at += 2) s += String.fromCharCode(c); return s; };
     const h = k('CreateSemaphoreExW')(0, 1, 5, 0, 0, 0x1f0003), r = [k('ReleaseSemaphore')(h, 5, n), k('ReleaseSemaphore')(h, 4, n), x.r32(n)];
     x.w32(n, 0); r.push(k('GetLogicalProcessorInformationEx')(0xffff, 0, n), k('GetLastError')(), x.r32(n), k('GetLogicalProcessorInformationEx')(0xffff, p, n), [0, 32, 44, 88, 92, 160].map((o) => x.r32(p + o)).join());
@@ -7392,19 +7394,19 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(tz('GetDynamicTimeZoneInformation')(p), w(p + 4), w(p + 172), tz('EnumDynamicTimeZoneInformation')(1, p), tz('GetTimeZoneInformationForYear')(2026, 0, p), w(p + 88));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Windows 7 calls of Unity 2019.4 and .NET -- CreateSemaphoreExW, the processors, the language, a context, time zones', got, '0 1 1 0 122 164 1 0,1,3,4,76,1 0 6 fr-FR 8 0 UTC UTC 259 1 UTC');
+  eq('win32: Windows 7 calls of Unity 2019.4 and .NET -- CreateSemaphoreExW, the processors, the language, a context, time zones', got, '0 1 1 0 122 164 1 0,1,3,4,76,1 0 6 fr-FR 8 0 UTC UTC 259 1 UTC'); })();
   // Winsock on a network with nobody on it: it starts (Quake II stops otherwise, even to play alone),
   // a socket is made, nothing arrives (WSAEWOULDBLOCK), the machine's name is 127.0.0.1.
-  try { const { fn, str, x } = await w32(), w = (n) => fn('wsock32.dll', n), wd = x.win.heapAlloc(400), buf = x.win.heapAlloc(64);
+  await (async () => { try { const { fn, str, x } = await w32(), w = (n) => fn('wsock32.dll', n), wd = x.win.heapAlloc(400), buf = x.win.heapAlloc(64);
     const start = w('WSAStartup')(0x101, wd), sock = w('socket')(2, 2, 17), rx = w('recvfrom')(sock, buf, 64, 0, 0, 0), err = w('WSAGetLastError')();
     const he = w('gethostbyname')(str('mirage')), ip = [...x.bytes(x.r32(x.r32(he + 12)), 4)].join('.');
     got = [start, x.r16(wd).toString(16), (w('WSAStartup')(0x202, wd), x.r16(wd).toString(16)), (w('WSAStartup')(3, wd), x.r16(wd).toString(16)), sock > 0, rx, err, ip, w('htons')(0x1234).toString(16), w('inet_addr')(str('1.2.3.4')).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: wsock32 on an empty network: WSAStartup 1.1, a socket, recvfrom WSAEWOULDBLOCK, 127.0.0.1, htons, inet_addr; 2.2 asked for is 2.2, 3.0 too', got, '0 101 202 202 true -1 10035 127.0.0.1 3412 4030201');
+  eq('win32: wsock32 on an empty network: WSAStartup 1.1, a socket, recvfrom WSAEWOULDBLOCK, 127.0.0.1, htons, inet_addr; 2.2 asked for is 2.2, 3.0 too', got, '0 101 202 202 true -1 10035 127.0.0.1 3412 4030201'); })();
   // A DLL of the program's own, from its disk (Quake II's ref_soft.dll, gamex86.dll), made here: linked
   // for 10000000h, mapped at 50000000h with its HIGHLOW relocation applied, its DllMain entered by
   // LoadLibraryA (DLL_PROCESS_ATTACH, returning into user32's stub), its export found by GetProcAddress.
-  try {
+  await (async () => { try {
     const d = new Uint8Array(0x2000), dv = new DataView(d.buffer), put = (o, t) => d.set(new TextEncoder().encode(t + '\0'), o);
     d[0] = 0x4d; d[1] = 0x5a; dv.setUint32(0x3c, 0x40, true); dv.setUint32(0x40, 0x4550, true);
     dv.setUint16(0x44, 0x14c, true); dv.setUint16(0x46, 1, true); dv.setUint16(0x54, 0xe0, true); dv.setUint16(0x56, 0x2102, true);
@@ -7436,10 +7438,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const fnAt = k('GetProcAddress')(x, base, gn);
     got = [base.toString(16), entered, args.join(','), (fnAt - base).toString(16), (x.r32(base + 0x1011) - base).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a DLL from the program\'s disk: relocated to 50000000h, DllMain entered (hinst, 1, 0), its export found', got, '50000000 true 50000000,1,0 1010 1100');
+  eq('win32: a DLL from the program\'s disk: relocated to 50000000h, DllMain entered (hinst, 1, 0), its export found', got, '50000000 true 50000000,1,0 1010 1100'); })();
   // A key: WM_KEYDOWN with the scancode in lParam's bits 16-23 (WinQuake's MapKey), then
   // DispatchMessageA enters the window's procedure with its four arguments, returning into the stub.
-  try { const { mc, fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n);
+  await (async () => { try { const { mc, fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n);
     const wc = x.win.heapAlloc(40); x.write(wc, new Uint8Array(40)); x.w32(wc + 4, 0x401234); x.w32(wc + 36, str('WinQuake'));
     u('RegisterClassA')(wc); u('CreateWindowExA')(0, str('winquake'), 0, 0, 0, 0, 320, 200);
     apis.input.key(true, 0x1e);
@@ -7449,17 +7451,17 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const sp = mc.cpu.reg[4] >>> 0;
     got = [had, x.r32(m + 4).toString(16), x.r32(m + 8).toString(16), ((lp >> 16) & 255).toString(16), mc.cpu.eip.toString(16), x.r32(sp) === ret, x.r32(sp + 8).toString(16), sp0 - sp].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a key posts WM_KEYDOWN (scancode in lParam); DispatchMessageA enters the window procedure', got, '1 100 41 1e 401234 true 100 20');
+  eq('win32: a key posts WM_KEYDOWN (scancode in lParam); DispatchMessageA enters the window procedure', got, '1 100 41 1e 401234 true 100 20'); })();
   // The C runtime's start-up: XP's version, code page 1252's conversions, the C locale's comparisons.
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n);
     const vi = x.win.heapAlloc(148); x.w32(vi, 148); k('GetVersionExA')(vi);
     const wbuf = x.win.heapAlloc(16), n = k('MultiByteToWideChar')(1252, 0, str('Qu'), -1, wbuf, 8);
     got = [x.r32(vi + 4), x.r32(vi + 8), x.r32(vi + 12), n, x.r16(wbuf + 2).toString(16), k('CompareStringA')(0, 1, str('ID1'), -1, str('id1'), -1), k('GetACP')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: GetVersionExA (XP), MultiByteToWideChar, CompareStringA ignoring case, GetACP', got, '5 1 2600 3 75 2 1252');
+  eq('win32: GetVersionExA (XP), MultiByteToWideChar, CompareStringA ignoring case, GetACP', got, '5 1 2600 3 75 2 1252'); })();
   // The window's size follows SetWindowPos and its style: WinQuake's vid_mode 2 resizes a framed window
   // to 808x627 (800x600 inside, its frame one that can be sized), its full-screen modes make it a popup with no frame.
-  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16);
     const client = () => { u('GetClientRect')(0x10010, r); return `${x.r32(r + 8)}x${x.r32(r + 12)}`; };
     u('CreateWindowExA')(0, 0, 0, 0xcf0000, 0, 0, 328, 267); const a = client();
     u('SetWindowPos')(0x10010, 0, 0, 0, 808, 627, 0x184); const b = client();
@@ -7467,11 +7469,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     u('SetWindowLongA')(0x10010, -16, 0x80000000); u('SetWindowPos')(0x10010, 0, 0, 0, 640, 480, 0x104);
     got = [a, b, c, client()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the client area follows SetWindowPos (not with SWP_NOSIZE) and the style SetWindowLongA sets', got, '320x240 800x600 800x600 640x480');
+  eq('win32: the client area follows SetWindowPos (not with SWP_NOSIZE) and the style SetWindowLongA sets', got, '320x240 800x600 800x600 640x480'); })();
   // Sent messages: CreateWindowExA enters the window procedure with WM_NCCREATE, WM_CREATE (its
   // CREATESTRUCT from its own arguments), WM_SIZE and WM_MOVE, each returning into user32's stub,
   // and after the last returns to its caller with the window's handle, its 48 bytes of arguments taken.
-  try { const { mc, fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n), c = mc.cpu;
+  await (async () => { try { const { mc, fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n), c = mc.cpu;
     const wc = x.win.heapAlloc(40); x.write(wc, new Uint8Array(40)); x.w32(wc + 4, 0x401234); x.w32(wc + 36, str('Q'));
     u('RegisterClassA')(wc);
     const sp0 = ((c.reg[4] >>> 0) - 0x100) & ~3, args = [0, str('q'), 0, 0xcf0000, 0, 0, 328, 267, 0, 0, 0x400000, 0x5150];
@@ -7486,11 +7488,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     }
     got = [seen.join(','), c.eip.toString(16), eax.toString(16), (c.reg[4] >>> 0) - sp0].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: CreateWindowExA sends WM_NCCREATE, WM_CREATE (CREATESTRUCT), WM_SIZE, WM_MOVE, then returns the window', got, '81,1/5150,5/240,3 401000 10010 52');
+  eq('win32: CreateWindowExA sends WM_NCCREATE, WM_CREATE (CREATESTRUCT), WM_SIZE, WM_MOVE, then returns the window', got, '81,1/5150,5/240,3 401000 10010 52'); })();
   // The window manager (src/win32/wm.js): a captioned window is drawn framed on a 1024x768 desktop --
   // the classic blue, its caption's gradient, its client area at its place on the screen -- and an
   // 8-bit section stretched into it lands there; a popup is the screen alone (the intros, unchanged).
-  try { const { mc, fn, x } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n);
+  await (async () => { try { const { mc, fn, x } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n);
     u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 100, 50, 328, 267); u('ShowWindow')(0x10010, 1);
     const bmi = x.win.heapAlloc(1064); x.write(bmi, new Uint8Array(1064)); x.w32(bmi, 40); x.w32(bmi + 4, 320); x.w32(bmi + 8, -240); x.w16(bmi + 12, 1); x.w16(bmi + 14, 8);
     const pp = x.win.heapAlloc(4), dc = g('CreateCompatibleDC')(0), hbm = g('CreateDIBSection')(dc, bmi, 0, pp, 0, 0); g('SelectObject')(dc, hbm);
@@ -7499,11 +7501,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const fb = (X, Y) => new Uint32Array(mc.mem.u8.buffer, mc.mem.u8.byteOffset + mc.vbeFbBase + (Y * 1024 + X) * 4, 1)[0].toString(16);
     got = [`${mc.vbe.width}x${mc.vbe.height}`, fb(0, 0), fb(104, 56), fb(104, 73), fb(423, 312), fb(424, 73)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32 wm: a captioned window on the 1024x768 desktop, its caption, its client area at (104, 73)', got, '1024x768 3a6ea5 a246a 123456 123456 d4d0c8');
+  eq('win32 wm: a captioned window on the 1024x768 desktop, its caption, its client area at (104, 73)', got, '1024x768 3a6ea5 a246a 123456 123456 d4d0c8'); })();
   // Dragging the caption moves it; the move reaches the program as WM_MOVE at its next PeekMessage,
   // before it can look (WinQuake puts its window back where it remembers it otherwise). The close
   // button posts WM_CLOSE; a mode only tested (CDS_TEST) changes nothing.
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), i = apis.input, r = x.win.heapAlloc(16), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), i = apis.input, r = x.win.heapAlloc(16), m = x.win.heapAlloc(28);
     u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 328, 267); u('ShowWindow')(0x10010, 1); u('ValidateRect')(0x10010, 0);
     const rect = () => { u('GetWindowRect')(0x10010, r); return [x.r32(r), x.r32(r + 4)].join(','); };
     i.mouseAt(98, 10); i.mouseButton(0, true); i.mouseAt(398, 210); i.mouseButton(0, false);
@@ -7515,28 +7517,28 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     u('ChangeDisplaySettingsA')(dm, 6);
     got = [before, after, closes.join('/'), apis.wm.clientRect() ? 'framed' : 'full'].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32 wm: a caption drag moves the window at the next PeekMessage; the close button posts WM_CLOSE; CDS_TEST changes nothing', got, '0,0 300,200 10 framed');
+  eq('win32 wm: a caption drag moves the window at the next PeekMessage; the close button posts WM_CLOSE; CDS_TEST changes nothing', got, '0,0 300,200 10 framed'); })();
   // GLQuake (1997): opengl32's entry points it imports beyond the intros', read from the stack as their
   // C signatures say (PRISM's gl.js does the work), comctl32's InitCommonControls by ordinal 17.
-  try { const { apis } = await w32(), ogl = apis.find((d) => d.dll === 'opengl32.dll').fns, cc = apis.find((d) => d.dll === 'comctl32.dll').fns;
+  await (async () => { try { const { apis } = await w32(), ogl = apis.find((d) => d.dll === 'opengl32.dll').fns, cc = apis.find((d) => d.dll === 'comctl32.dll').fns;
     got = [...['glAlphaFunc', 'glTexEnvf', 'glDepthRange', 'glTexSubImage2D', 'glReadPixels'].map((n) => ogl[n][0]), cc.InitCommonControls[2].ordinal, typeof ogl.wglGetCurrentDC[1]].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: GLQuake\'s GL entry points and signatures, InitCommonControls (ordinal 17)', got, 'uf uuf dd uiiiiiuup iiiiuup 17 function');
+  eq('win32: GLQuake\'s GL entry points and signatures, InitCommonControls (ordinal 17)', got, 'uf uuf dd uiiiiiuup iiiiuup 17 function'); })();
   // Quake II's OpenGL: a new video mode re-creates the window and the context, and the GL surface takes
   // the new size at wglMakeCurrent (it kept 640x480 while the game drew 800x600); wglSwapBuffers is
   // opengl32's own name for SwapBuffers; glDeleteTextures and glScissor read from the stack.
-  try { const { fn, x, apis } = await w32(), sizes = [];
+  await (async () => { try { const { fn, x, apis } = await w32(), sizes = [];
     x.backend.setVideoMode = (w, h) => sizes.push(`${w}x${h}`);
     const u = (n) => fn('user32.dll', n), o = (n) => fn('opengl32.dll', n), ogl = apis.find((d) => d.dll === 'opengl32.dll').fns;
     u('CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 640, 480); o('wglCreateContext')(0x1001); o('wglMakeCurrent')(0x1001, 0x10000); o('wglMakeCurrent')(0x1001, 0x10000);
     u('CreateWindowExA')(0, 0, 0, 0x80000000, 0, 0, 800, 600); o('wglMakeCurrent')(0x1001, 0x10000);
     got = [sizes.join(','), typeof ogl.wglSwapBuffers[1], ogl.glDeleteTextures[0], ogl.glScissor[0]].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the GL surface follows a new video mode at wglMakeCurrent; wglSwapBuffers; glDeleteTextures, glScissor', got, '640x480,800x600 function ip iiii');
+  eq('win32: the GL surface follows a new video mode at wglMakeCurrent; wglSwapBuffers; glDeleteTextures, glScissor', got, '640x480,800x600 function ip iiii'); })();
   // Half-Life's launcher (1999, MFC): its settings in a registry in memory -- a key made then opened by
   // another spelling, a value written and read back (asked its size first), one missing, the subkeys listed
   // (Software's first is Microsoft, made with the registry: DirectX's key).
-  try { const { fn, x, str } = await w32(), a = (n) => fn('advapi32.dll', n), out = x.win.heapAlloc(64), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), a = (n) => fn('advapi32.dll', n), out = x.win.heapAlloc(64), r = [];
     r.push(a('RegCreateKeyExA')(0x80000002, str('Software\\Valve\\Half-Life'), 0, 0, 0, 0x20006, 0, out, out + 4), x.r32(out + 4));
     const hk = x.r32(out); r.push(a('RegSetValueExA')(hk, str('Name'), 0, 1, str('Gordon'), 7)); a('RegCloseKey')(hk);
     r.push(a('RegOpenKeyExA')(0x80000002, str('SOFTWARE\\valve\\half-life'), 0, 1, out));
@@ -7546,69 +7548,69 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     a('RegOpenKeyExA')(0x80000002, str('Software'), 0, 1, out); x.w32(out + 8, 32); r.push(a('RegEnumKeyExA')(x.r32(out), 1, out + 16, out + 8, 0, 0, 0, 0), x.str(out + 16), a('RegEnumKeyExA')(x.r32(out), 2, out + 16, out + 8, 0, 0, 0, 0));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a registry in memory -- keys made and opened, values set and read, subkeys listed', got, '0 1 0 0 0 7 0 Gordon 2 0 2 2 0 valve 259');
+  eq('win32: a registry in memory -- keys made and opened, values set and read, subkeys listed', got, '0 1 0 0 0 7 0 Gordon 2 0 2 2 0 valve 259'); })();
   // The last error is kept: Storm.dll (StarCraft) sets ERROR_IO_PENDING and reads it back while its
   // loading thread reads a file -- 0 back, and the load had failed. A file not found leaves 2.
-  try { const { fn, str } = await w32(), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { fn, str } = await w32(), k = (n) => fn('kernel32.dll', n);
     k('SetLastError')(0x3e5); const a = k('GetLastError')();
     const h = k('CreateFileA')(str('C:\\nowhere.dat'), 0x80000000, 1, 0, 3, 0, 0);
     got = [a, h | 0, k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: SetLastError and GetLastError keep the last error; a file not found sets 2', got, '997 -1 2');
+  eq('win32: SetLastError and GetLastError keep the last error; a file not found sets 2', got, '997 -1 2'); })();
   // VirtualAlloc at an address: MEM_RESERVE where a region lies already is refused (ERROR_INVALID_ADDRESS), free space is
   // given and no later region laid over it; MEM_COMMIT inside a region is that address. Mono's next code block lay over a
   // DLL's view, and its metadata became machine code.
-  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), va = k('VirtualAlloc');
+  await (async () => { try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), va = k('VirtualAlloc');
     const a = va(0, 0x101200, 0x3000, 4); x.w32(a + 0x10000, 0x1234); k('SetLastError')(0);
     const over = va(a + 0x10000, 0x10000, 0x3000, 0x40), err = k('GetLastError')(), inside = va(a + 0x10000, 0x1000, 0x1000, 4) === a + 0x10000;
     const next = a + 0x130000, own = va(next, 0x10000, 0x3000, 4) === next, big = va(0, 0x200000, 0x3000, 4);
     got = [over, err, inside, own, big + 0x200000 <= next || big >= next + 0x10000, x.r32(a + 0x10000).toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: VirtualAlloc reserves no address space already held', got, '0 487 true true true 1234');
+  eq('win32: VirtualAlloc reserves no address space already held', got, '0 487 true true true 1234'); })();
   // VirtualAlloc's space has an end: a program holding more than 508 MiB is refused memory (ERROR_NOT_ENOUGH_MEMORY), or goes on
   // above 2 GiB if it takes such addresses. Daggerfall Unity's textures were written over UnityPlayer.dll's code, at 50000000h.
-  try { got = []; for (const large of [false, true]) { const { fn, x } = await w32('', { large }), k = (n) => fn('kernel32.dll', n), at = [];
+  await (async () => { try { got = []; for (const large of [false, true]) { const { fn, x } = await w32('', { large }), k = (n) => fn('kernel32.dll', n), at = [];
     for (let i = 0; i < 10; i++) at.push(k('VirtualAlloc')(0, 0x3f00000, 0x3000, 4) >>> 0);
     got.push([at.slice(0, 7).every((a) => a >= 0x30000000 && a + 0x3f00000 <= 0x4f000000), at.slice(7).map((a) => a.toString(16)), large ? '' : k('GetLastError')(), k('VirtualAlloc')(0, 0x10000, 0x3000, 4) >>> 0 < 0x4f000000].join(' ')); }
     got = got.join('; ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: VirtualAlloc stays out of the DLLs, above 2 GiB or refused', got, 'true 0,0,0 8 true; true b0000000,b3f00000,b7e00000  true');
+  eq('win32: VirtualAlloc stays out of the DLLs, above 2 GiB or refused', got, 'true 0,0,0 8 true; true b0000000,b3f00000,b7e00000  true'); })();
   // The inflater of the lazy ZIP files: every kind of block, where the stream ends, and a stream cut short refused.
-  try { const { inflateAt } = await import('../src/wise.js'), z = await import('zlib'), src = Uint8Array.from({ length: 90000 }, (_, i) => i % 7 ? (i * i >> 5) & 0xff : 65), out = [];
+  await (async () => { try { const { inflateAt } = await import('../src/wise.js'), z = await import('zlib'), src = Uint8Array.from({ length: 90000 }, (_, i) => i % 7 ? (i * i >> 5) & 0xff : 65), out = [];
     for (const o of [{ level: 0 }, { level: 9 }, { level: 6, strategy: z.constants.Z_FIXED }, { level: 6, strategy: z.constants.Z_HUFFMAN_ONLY }]) {
       const d = z.deflateRawSync(src, o), pad = Buffer.concat([Buffer.alloc(3, 0xff), d, Buffer.alloc(9, 0xaa)]), r = inflateAt(pad, 3, src.length, src.length);
       out.push(Buffer.compare(Buffer.from(r.bytes), Buffer.from(src)) === 0 && r.end === 3 + d.length && inflateAt(d.subarray(0, d.length - 5), 0, src.length, src.length) === null);
     }
     got = out.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('inflate: stored, fixed and dynamic blocks, the end of the stream, one cut short', got, 'true true true true');
+  eq('inflate: stored, fixed and dynamic blocks, the end of the stream, one cut short', got, 'true true true true'); })();
   // A file given as { size, load } is read when the program reads it, once; opened, sized and listed without.
-  try { let n = 0; const { fn, x, str } = await w32('', { files: { 'Big.dat': { size: 4, load: () => { n++; return Uint8Array.of(1, 2, 3, 4); } } } }), k = (f) => fn('kernel32.dll', f), buf = x.win.heapAlloc(16), got1 = [];
+  await (async () => { try { let n = 0; const { fn, x, str } = await w32('', { files: { 'Big.dat': { size: 4, load: () => { n++; return Uint8Array.of(1, 2, 3, 4); } } } }), k = (f) => fn('kernel32.dll', f), buf = x.win.heapAlloc(16), got1 = [];
     const h = k('CreateFileA')(str('C:\\big.dat'), 0x80000000, 1, 0, 3, 0x80, 0); got1.push(k('GetFileSize')(h, 0), n);
     k('ReadFile')(h, buf, 2, buf + 8, 0); k('ReadFile')(h, buf + 2, 2, buf + 8, 0); got1.push(...x.bytes(buf, 4), n);
     const w = k('CreateFileA')(str('C:\\big.dat'), 0x40000000, 1, 0, 3, 0x80, 0); k('WriteFile')(w, buf + 3, 1, buf + 8, 0); k('SetFilePointer')(h, 0, 0, 0); k('ReadFile')(h, buf, 4, buf + 8, 0);
     got = [...got1, ...x.bytes(buf, 4), n].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a file\'s bytes are asked for when it is first read', got, '4 0 1 2 3 4 1 4 2 3 4 1');
+  eq('win32: a file\'s bytes are asked for when it is first read', got, '4 0 1 2 3 4 1 4 2 3 4 1'); })();
   // The names GetUserName and GetComputerName give are in the environment too, and in its block: without USERNAME Mono's
   // Environment.UserName reads address 0.
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), out = x.win.heapAlloc(64), get = (n) => { k('GetEnvironmentVariableA')(str(n), out, 64); return x.str(out); };
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), out = x.win.heapAlloc(64), get = (n) => { k('GetEnvironmentVariableA')(str(n), out, 64); return x.str(out); };
     let p = k('GetEnvironmentStrings')(); const all = []; for (let s; (s = x.str(p)); p += s.length + 1) all.push(s);
     got = [get('USERNAME'), get('COMPUTERNAME'), all.join('|')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the user\'s and the computer\'s names in the environment', got, 'mirage MIRAGE PATH=C:\\WINDOWS\\system32|USERNAME=mirage|COMPUTERNAME=MIRAGE');
+  eq('win32: the user\'s and the computer\'s names in the environment', got, 'mirage MIRAGE PATH=C:\\WINDOWS\\system32|USERNAME=mirage|COMPUTERNAME=MIRAGE'); })();
   // EBP starts on a frame of two zeros (12FFF0h on XP), a thread's as well: a walk of the frames ends there.
-  try { const { mc, lx, x } = await w32(), b = mc.cpu.reg[5] >>> 0, tid = x.win.createThread(0x401000, 0), t = lx.procs.find((q) => q.pid === tid), c = t.reg[5] >>> 0;
+  await (async () => { try { const { mc, lx, x } = await w32(), b = mc.cpu.reg[5] >>> 0, tid = x.win.createThread(0x401000, 0), t = lx.procs.find((q) => q.pid === tid), c = t.reg[5] >>> 0;
     got = [b.toString(16), x.r32(b), x.r32(b + 4), c > t.reg[4], x.r32(c), x.r32(c + 4)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the first frame of a process and of a thread, two zeros', got, '12fff0 0 0 true 0 0');
+  eq('win32: the first frame of a process and of a thread, two zeros', got, '12fff0 0 0 true 0 0'); })();
   // The PEB's process parameters: normalized, so that a C runtime's thread start reads no packaged-app data.
-  try { const { x } = await w32(), p = x.r32(x.win.peb + 0x10); got = [p > 0x10000, x.r32(p + 8)].join(' '); } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the PEB points to the process parameters', got, 'true 1');
+  await (async () => { try { const { x } = await w32(), p = x.r32(x.win.peb + 0x10); got = [p > 0x10000, x.r32(p + 8)].join(' '); } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the PEB points to the process parameters', got, 'true 1'); })();
   // What a Unity 2019 player's start asks: a variable the environment has not leaves ERROR_ENVVAR_NOT_FOUND (Mono took any
   // other error for a variable set and empty), a module named without its .dll is found, a live thread is opened by its id
   // (another id: ERROR_INVALID_PARAMETER), inet_pton reads an address, a file's standard information has its size.
-  try { const { fn, str, x, lx } = await w32(), k = (n) => fn('kernel32.dll', n), p = x.win.heapAlloc(64);
+  await (async () => { try { const { fn, str, x, lx } = await w32(), k = (n) => fn('kernel32.dll', n), p = x.win.heapAlloc(64);
     x.win.modules.set('here.dll', { base: 0x12340000 });
     k('SetLastError')(0); const none = k('GetEnvironmentVariableA')(str('MIRAGE_NONE'), p, 64), err = k('GetLastError')();
     const mod = k('GetModuleHandleA')(str('HERE')).toString(16), noDll = k('GetModuleHandleA')(str('here.'));
@@ -7618,32 +7620,32 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const info = [k('GetFileInformationByHandleEx')(h, 1, p, 24), x.r32(p + 8), x.r32(p + 16)];
     got = [none, err, mod, noDll, th, noTh, thErr, ...ip, ...info].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: what a Unity 2019 player asks as it starts', got, '0 203 12340000 0 true 0 87 1 10.0.2.15 0 1 5 1');
+  eq('win32: what a Unity 2019 player asks as it starts', got, '0 203 12340000 0 true 0 87 1 10.0.2.15 0 1 5 1'); })();
   // WaitForMultipleObjects with bWaitAll waits for all of them, and takes each auto-reset event then:
   // StarCraft waits so for its loads, and went on after the first, drawing a sprite not read yet.
-  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), hs = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), hs = x.win.heapAlloc(8);
     const e1 = k('CreateEventA')(0, 0, 0, 0), e2 = k('CreateEventA')(0, 0, 0, 0); x.w32(hs, e1); x.w32(hs + 4, e2);
     k('SetEvent')(e1); const one = k('WaitForMultipleObjects')(2, hs, 1, 0).toString(16);
     k('SetEvent')(e2); const both = k('WaitForMultipleObjects')(2, hs, 1, 0).toString(16), after = k('WaitForMultipleObjects')(2, hs, 0, 0).toString(16);
     got = [one, both, after].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: WaitForMultipleObjects with bWaitAll waits for every object', got, '102 0 102');
+  eq('win32: WaitForMultipleObjects with bWaitAll waits for every object', got, '102 0 102'); })();
   // WaitForSingleObject on an event: a second definition answering 0 had replaced the real one, so every
   // wait returned at once and the launcher's sound thread spun, starving the game's.
-  try { const { fn } = await w32(), k = (n) => fn('kernel32.dll', n), ev = k('CreateEventA')(0, 0, 0, 0), r = [k('WaitForSingleObject')(ev, 0)];
+  await (async () => { try { const { fn } = await w32(), k = (n) => fn('kernel32.dll', n), ev = k('CreateEventA')(0, 0, 0, 0), r = [k('WaitForSingleObject')(ev, 0)];
     k('SetEvent')(ev); r.push(k('WaitForSingleObject')(ev, 0), k('WaitForSingleObject')(ev, 0)); got = r.map((v) => v.toString(16)).join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: WaitForSingleObject waits for an event, auto-reset once taken', got, '102 0 102');
+  eq('win32: WaitForSingleObject waits for an event, auto-reset once taken', got, '102 0 102'); })();
   // Big heap blocks freed give their memory back, their place handed out again whatever the size asked:
   // the Undertale demo's buffers of sizes that never repeat ran a 128 MiB machine out of memory.
-  try { const { fn } = await w32(), k = (n) => fn('kernel32.dll', n), at = [];
+  await (async () => { try { const { fn } = await w32(), k = (n) => fn('kernel32.dll', n), at = [];
     for (let i = 0; i < 24; i++) { const p = k('HeapAlloc')(0x140000, 8, (8 << 20) + i * 4096); at.push(p); k('HeapFree')(0x140000, 0, p); }
     got = `${new Set(at).size} block place`;
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: big heap blocks freed give their memory back and are reused', got, '1 block place');
+  eq('win32: big heap blocks freed give their memory back and are reused', got, '1 block place'); })();
   // A program marked LARGE_ADDRESS_AWARE has its large blocks above 2 GiB once 256 MiB of them are held, as
   // 64-bit Windows lets it: Unity 5's player ran out at 256 MiB. Freed by a signed pointer, they are reused.
-  try { const { makeHeap } = await import('../src/win32/heap.js'), run = (high) => {
+  await (async () => { try { const { makeHeap } = await import('../src/win32/heap.js'), run = (high) => {
       const words = new Map(), lx = { lazy: [], release: () => {}, wrBytes: (a, b) => words.set(a, b), rdBytes: (a) => words.get(a) };
       const h = makeHeap(lx, 0x400000, 0x100000, { high }), at = [];
       try { for (let i = 0; i < 6; i++) at.push(h.heapAlloc(64 << 20)); } catch (e) { return `${at.length} blocks, full`; }
@@ -7651,38 +7653,38 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     };
     got = [run(false), run(true)].join('; ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a large-address-aware program has large blocks above 2 GiB', got, '3 blocks, full; 6 blocks, 3 high, reused');
+  eq('win32: a large-address-aware program has large blocks above 2 GiB', got, '3 blocks, full; 6 blocks, 3 high, reused'); })();
   // What Unity 5.6's player asks besides: the interface's language, Winsock 2's events (the kernel's, manual-reset;
   // no socket ever signals one), a UDP socket by WSASocketA with nothing to read, a key's name in UTF-16.
-  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), w = (n) => fn('ws2_32.dll', n), e = w('WSACreateEvent')(), p = x.win.heapAlloc(64);
+  await (async () => { try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), w = (n) => fn('ws2_32.dll', n), e = w('WSACreateEvent')(), p = x.win.heapAlloc(64);
     x.w32(p, e); const wait = () => w('WSAWaitForMultipleEvents')(1, p, 0, 0, 0).toString(16), r = [k('GetUserDefaultUILanguage')().toString(16), wait()];
     w('WSASetEvent')(e); r.push(wait(), wait()); w('WSAResetEvent')(e); r.push(wait());
     const s = w('WSASocketA')(2, 2, 17, 0, 0, 0); r.push(s > 0, w('WSARecvFrom')(s, p, 1, p, p, 0, 0, 0, 0), w('WSAGetLastError')());
     const n = fn('user32.dll', 'GetKeyNameTextW')(0x1c0000, p, 16); r.push(Array.from({ length: n + 1 }, (_, i) => x.r16(p + 2 * i)).map((c) => String.fromCharCode(c)).join('') === 'Enter\0');
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Unity 5.6: the UI language, Winsock events, a socket with nothing to read, a key name', got, '409 102 0 0 102 true -1 10035 true');
+  eq('win32: Unity 5.6: the UI language, Winsock events, a socket with nothing to read, a key name', got, '409 102 0 0 102 true -1 10035 true'); })();
   // Regions kept as rectangles: Storm (Diablo's menus) combines them and paints through GetRegionData's
   // rectangles -- with every region empty, it read rectangles from a block of no size.
-  try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), a = g('CreateRectRgn')(0, 0, 10, 10), b = g('CreateRectRgn')(5, 5, 15, 15), d = g('CreateRectRgn')(0, 0, 0, 0);
+  await (async () => { try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), a = g('CreateRectRgn')(0, 0, 10, 10), b = g('CreateRectRgn')(5, 5, 15, 15), d = g('CreateRectRgn')(0, 0, 0, 0);
     const r = [g('CombineRgn')(d, a, b, 2), g('GetRegionData')(d, 0, 0), g('CombineRgn')(d, a, b, 4), g('GetRegionData')(d, 0, 0), g('CombineRgn')(d, a, b, 1)];
     const buf = x.win.heapAlloc(64); g('GetRegionData')(d, 64, buf); r.push([0, 1, 2, 3].map((i) => x.r32(buf + 32 + 4 * i)).join(','));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: regions combined (or, difference, and) and read back as rectangles', got, '3 80 3 64 2 5,5,10,10');
+  eq('win32: regions combined (or, difference, and) and read back as rectangles', got, '3 80 3 64 2 5,5,10,10'); })();
   // DeleteFileA deletes the file at that path only: found by its name elsewhere, Diablo's setup deleted
   // itself while it cleaned up, and could not read its own archive any more.
-  try { const { fn, str } = await w32(), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { fn, str } = await w32(), k = (n) => fn('kernel32.dll', n);
     k('CloseHandle')(k('CreateFileA')(str('C:\\a\\x.dat'), 0x40000000, 0, 0, 2, 0, 0));
     const del = k('DeleteFileA')(str('C:\\b\\x.dat')), h = k('CreateFileA')(str('C:\\a\\x.dat'), 0x80000000, 1, 0, 3, 0, 0);
     got = `${del} ${h === -1 || h === 0xffffffff ? 'gone' : 'kept'}`;
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DeleteFileA deletes the file at that path only', got, '0 kept');
+  eq('win32: DeleteFileA deletes the file at that path only', got, '0 kept'); })();
   // A window's text comes back in the program's code page ("\xa9" one byte, not UTF-8's two: Diablo's
   // title screen read "A-circumflex, copyright"); a palette's nearest entry; a window waits to be painted
   // as far as the screen goes, and WM_PAINT left to DefWindowProc validates it (Diablo's message loop
   // got WM_PAINT for ever).
-  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), t = x.win.heapAlloc(8), buf = x.win.heapAlloc(16), box = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), t = x.win.heapAlloc(8), buf = x.win.heapAlloc(16), box = x.win.heapAlloc(16);
     x.write(t, Uint8Array.of(0xa9, 0x80, 0x31, 0));
     const main = u('CreateWindowExA')(0, 0, t, 0x10000000, 0, 0, 320, 200);
     u('GetWindowTextA')(main, buf, 16); const text = [0, 1, 2].map((i) => x.r8(buf + i).toString(16)).join(',');
@@ -7693,12 +7695,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     u('InvalidateRect')(main, 0, 0); const before = u('GetUpdateRgn')(main, rg, 0); u('DefWindowProcA')(main, 0x0f, 0, 0); const after = u('GetUpdateRgn')(main, rg, 0);
     got = [text, near, right, before, after].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: window text in the code page, nearest palette entry, update region on the screen, validated by DefWindowProc', got, 'a9,80,31 0,1 24 2 1');
+  eq('win32: window text in the code page, nearest palette entry, update region on the screen, validated by DefWindowProc', got, 'a9,80,31 0,1 24 2 1'); })();
   // Windows over windows (Diablo's screens, Storm's dialogs made with CreateWindowEx): a window's update
   // region leaves out what a window above it covers -- not a WS_EX_TRANSPARENT one --; the dialog manager
   // puts the focus on a dialog's first tab stop on WM_SETFOCUS; a window closed gives the focus back to
   // the control of its owner that had it.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), box = x.win.heapAlloc(16), dlg = str('sdlgdialog');
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), box = x.win.heapAlloc(16), dlg = str('sdlgdialog');
     const make = (...a) => { u('CreateWindowExA')(...a); return parseInt(apis.windows().at(-1).hwnd, 16); };   // made through the guest: its handle from the list
     u('CreateWindowExA')(0, 0, 0, 0x10000000, 0, 0, 320, 200);
     const a = make(0, dlg, 0, 0x90000000, 0, 0, 100, 100, 0), btn = make(0, str('button'), 0, 0x50010000, 10, 10, 20, 20, a);
@@ -7708,25 +7710,25 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const d = make(0, dlg, 0, 0x90000000, 0, 0, 10, 10, a); u('SetFocus')(d); u('DestroyWindow')(d); const back = u('GetFocus')() === btn;
     got = [kind, x.r32(box + 8), first, back].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: covered windows left out of an update region, a dialog\'s first tab stop focused, the focus given back', got, '2 50 true true');
+  eq('win32: covered windows left out of an update region, a dialog\'s first tab stop focused, the focus given back', got, '2 50 true true'); })();
   // A captioned main window shown is drawn framed on the desktop at once, at the desktop's size: Deltarune
   // draws only through Direct3D, never presents through GDI, and the screen kept its swap chain's 640x480
   // with the window's picture placed for 1024x768 -- too large, off to the right.
-  try { const { fn, mc, lx } = await w32(), u = (n) => fn('user32.dll', n);
+  await (async () => { try { const { fn, mc, lx } = await w32(), u = (n) => fn('user32.dll', n);
     lx.setFb(640, 480); const main = u('CreateWindowExA')(0, 0, 0, 0xca0000, 100, 100, 320, 200); u('ShowWindow')(main, 5);
     got = `${mc.vbe.width}x${mc.vbe.height}`;
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a framed main window shown puts the desktop on the screen at its size', got, '1024x768');
+  eq('win32: a framed main window shown puts the desktop on the screen at its size', got, '1024x768'); })();
   // A FAT date and time as a FILETIME (Quake III's demo installer dates the files it unpacks so): 1999-12-02
   // 10:30:20 there and back.
-  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), ft = x.win.heapAlloc(8), stm = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), ft = x.win.heapAlloc(8), stm = x.win.heapAlloc(16);
     k('DosDateTimeToFileTime')(((1999 - 1980) << 9) | (12 << 5) | 2, (10 << 11) | (30 << 5) | 10, ft); k('FileTimeToSystemTime')(ft, stm);
     got = [0, 2, 6, 8, 10, 12].map((o) => x.r16(stm + o)).join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DosDateTimeToFileTime', got, '1999,12,2,10,30,20');
+  eq('win32: DosDateTimeToFileTime', got, '1999,12,2,10,30,20'); })();
   // Quake III's demo setup (Installer VISE): its texts from an INI file of its own, its files copied, the
   // service manager closed to it.
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), a = (n) => fn('advapi32.dll', n), buf = x.win.heapAlloc(64), done = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), a = (n) => fn('advapi32.dll', n), buf = x.win.heapAlloc(64), done = x.win.heapAlloc(4);
     const ini = '; a comment\r\n[Lang]\r\nWelcome="Hi there"\r\nN = 42\r\n[Other]\r\nk=v\r\n', b = str(ini), h = k('CreateFileA')(str('C:\\setup\\l.ini'), 0x40000000, 0, 0, 2, 0, 0);
     k('WriteFile')(h, b, ini.length, done, 0); k('CloseHandle')(h); const file = str('C:\\setup\\l.ini');
     const r = [k('GetPrivateProfileStringA')(str('lang'), str('welcome'), str('?'), buf, 64, file), x.str(buf), k('GetPrivateProfileIntA')(str('Lang'), str('N'), 7, file)];
@@ -7737,11 +7739,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(a('OpenSCManagerA')(0, 0, 0xf003f), k('GetLastError')());
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: INI profiles read, listed and written, CopyFileA, no service manager', got, '8 Hi there 42 dflt Lang|Other| w 1 0 42 0 5');
+  eq('win32: INI profiles read, listed and written, CopyFileA, no service manager', got, '8 Hi there 42 dflt Lang|Other| w 1 0 42 0 5'); })();
   // A stock object outlives DeleteObject (Quake III's setup deletes DEFAULT_GUI_FONT); a pixel format that does
   // OpenGL (Quake III counts them); a window maximized to the work area, its frame beyond the screen; a main
   // window made after the last was destroyed has a handle of its own; a long text.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), tm = x.win.heapAlloc(64), pfd = x.win.heapAlloc(40), rc = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), tm = x.win.heapAlloc(64), pfd = x.win.heapAlloc(40), rc = x.win.heapAlloc(16);
     const dc = g('CreateCompatibleDC')(0), font = g('GetStockObject')(17); g('SelectObject')(dc, font);
     g('GetTextMetricsA')(dc, tm); const before = x.r32(tm); g('DeleteObject')(font); g('GetTextMetricsA')(dc, tm); const after = x.r32(tm);
     x.write(pfd, new Uint8Array(40)); const count = g('DescribePixelFormat')(dc, 1, 40, pfd), flags = x.r32(pfd + 4) & 0x25, bits = [x.r8(pfd + 9), x.r8(pfd + 23), x.r8(pfd + 24)].join('/');
@@ -7752,12 +7754,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     u('SetWindowTextA')(st, str('x'.repeat(2000))); const len = u('GetWindowTextLengthA')(st);
     got = [before === after, count, flags.toString(16), bits, b !== a, rect, len].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: stock objects kept, an OpenGL pixel format, a maximized window, a new main window, a long text', got, 'true 1 25 32/24/8 true -4,-4,1028,744 2000');
+  eq('win32: stock objects kept, an OpenGL pixel format, a maximized window, a new main window, a long text', got, 'true 1 25 32/24/8 true -4,-4,1028,744 2000'); })();
   // The Win32 samples (tools/win32/samples, MinGW-w64, against Windows 2000): MinGW's start-up asks msvcrt
   // for __p__acmdln and _iob (three FILEs one after another); a dialog that is the first window is the
   // screen's, centred in the work area above the taskbar; text TextOut'd into a window's DC reaches the
   // screen; a window made with WS_VISIBLE is due its first WM_PAINT.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), c = (n) => fn('msvcrt.dll', n), r = [];
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), c = (n) => fn('msvcrt.dll', n), r = [];
     const iob = x.win.load('msvcrt.dll').exports.get('_iob');           // &_iob[1]: the array where the import points
     r.push(x.r32(c('__p__acmdln')()) === fn('kernel32.dll', 'GetCommandLineA')(), c('__acrt_iob_func')(1) - iob);
     const tpl = x.win.heapAlloc(24); x.write(tpl, new Uint8Array(24)); x.w32(tpl, 0x80c808c0); x.w16(tpl + 14, 200); x.w16(tpl + 16, 100);
@@ -7768,21 +7770,21 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(g('GetPixel')(dc, 1, 1).toString(16)); void main;
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: MinGW\'s msvcrt (__p__acmdln, _iob), a first dialog centred in the work area, TextOut into a window, WS_VISIBLE painted', got, 'true 32 362,298 due ff');
+  eq('win32: MinGW\'s msvcrt (__p__acmdln, _iob), a first dialog centred in the work area, TextOut into a window, WS_VISIBLE painted', got, 'true 32 362,298 due ff'); })();
   // A top-level window's size is its frame's (CreateWindowEx, SetWindowPos): the samples' popups, 260x140
   // with a caption, were drawn 266x162; GetWindowRect has the frame, GetClientRect the inside.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), q = () => [0, 4, 8, 12].map((o) => x.r32(r + o) | 0).join(',');
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), q = () => [0, 4, 8, 12].map((o) => x.r32(r + o) | 0).join(',');
     u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 200); u('CreateWindowExA')(0, str('static'), 0, 0x90c80000, 300, 200, 260, 140, 0, 0);
     const pop = parseInt(apis.windows().at(-1).hwnd, 16), out = [];
     u('GetClientRect')(pop, r); out.push(q()); u('GetWindowRect')(pop, r); out.push(q());
     u('SetWindowPos')(pop, 0, 10, 20, 100, 80, 4); u('GetWindowRect')(pop, r); out.push(q()); u('GetClientRect')(pop, r); out.push(q());
     got = out.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a popup\'s size is its frame\'s -- CreateWindowEx, GetWindowRect, SetWindowPos, GetClientRect', got, '0,0,254,115 300,200,560,340 10,20,110,100 0,0,94,55');
+  eq('win32: a popup\'s size is its frame\'s -- CreateWindowEx, GetWindowRect, SetWindowPos, GetClientRect', got, '0,0,254,115 300,200,560,340 10,20,110,100 0,0,94,55'); })();
   // Warcraft III's demo installer: its destination looked into with *.* before it exists (nothing:
   // ERROR_PATH_NOT_FOUND, not the whole disk); Program Files from the registry; msvcrt's free giving the
   // block back (32 KiB a time filled the heap); _vsnprintf; type_info::raw_name (this in ECX).
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), a = (n) => fn('advapi32.dll', n), c = (n) => fn('msvcrt.dll', n), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), a = (n) => fn('advapi32.dll', n), c = (n) => fn('msvcrt.dll', n), r = [];
     const fd = x.win.heapAlloc(320); r.push(k('FindFirstFileA')(str('C:\\Program Files\\Warcraft III Demo\\*.*'), fd), k('GetLastError')());
     const hk = x.win.heapAlloc(4), buf = x.win.heapAlloc(64), cb = x.win.heapAlloc(4);
     r.push(a('RegOpenKeyExA')(0x80000002, str('SOFTWARE\\Microsoft\\Windows\\CurrentVersion'), 0, 0x20019, hk)); x.w32(cb, 64); a('RegQueryValueExA')(x.r32(hk), str('ProgramFilesDir'), 0, 0, buf, cb); r.push(x.str(buf));
@@ -7792,11 +7794,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const ti = x.win.heapAlloc(32); x.w32(ti + 8, 0x56413f2e); x.cpu.reg[1] = ti; r.push(c('?raw_name@type_info@@QBEPBDXZ')() - ti);
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Warcraft III\'s installer -- *.* in a missing folder, Program Files, free, _vsnprintf, raw_name', got, '-1 3 0 C:\\Program Files true 5 42-ok 8');
+  eq('win32: Warcraft III\'s installer -- *.* in a missing folder, Program Files, free, _vsnprintf, raw_name', got, '-1 3 0 C:\\Program Files true 5 42-ok 8'); })();
   // Kernel objects as Warcraft III uses them: a named event made twice is one (ERROR_ALREADY_EXISTS), opened
   // by name; a mutex owned again by its owner and freed when released as often; three thousand events
   // and a mutex, every handle its own (the mutex had a constant one, an event's from the 2048th on).
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), r = [];
     const e1 = k('CreateEventA')(0, 1, 0, str('Blizzard_Loader')); r.push(k('GetLastError')());
     const e2 = k('CreateEventA')(0, 1, 0, str('Blizzard_Loader')); r.push(e1 === e2, k('GetLastError')(), k('OpenEventA')(2, 0, str('Blizzard_Loader')) === e1, k('OpenEventA')(2, 0, str('none')));
     const fh = k('CreateFileA')(str('C:\\w3.tmp'), 0x40000000, 0, 0, 2, 0, 0);
@@ -7805,11 +7807,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(k('WaitForSingleObject')(m, 0), k('WaitForSingleObject')(m, 0), k('ReleaseMutex')(m), k('ReleaseMutex')(m), k('ReleaseMutex')(m));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: named events, mutexes, four thousand handles of their own', got, '0 true 183 true 0 4200 false false 0 0 1 1 0');
+  eq('win32: named events, mutexes, four thousand handles of their own', got, '0 true 183 true 0 4200 false false 0 0 1 1 0'); })();
   // Warcraft III: game.dll imports from War3Demo.exe (covered by the loader); its thread table read
   // with TlsGetValue, which clears the last error; a shortcut made through CLSID_ShellLink (IShellLinkA,
   // IPersistFile::Save writing the .lnk); the Programs folder's ID list read back as a path; CreateIoCompletionPort.
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), o = (n) => fn('ole32.dll', n), sh = (n) => fn('shell32.dll', n), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), o = (n) => fn('ole32.dll', n), sh = (n) => fn('shell32.dll', n), r = [];
     const ti = k('TlsAlloc')(); k('TlsSetValue')(ti, 0); k('SetLastError')(0x57); r.push(k('TlsGetValue')(ti), k('GetLastError')());
     const g = (t) => { const p = x.win.heapAlloc(16), h = t.replace(/-/g, ''), b = (i) => parseInt(h.slice(2 * i, 2 * i + 2), 16);
       x.write(p, Uint8Array.of(b(3), b(2), b(1), b(0), b(5), b(4), b(7), b(6), ...[8, 9, 10, 11, 12, 13, 14, 15].map(b))); return p; };
@@ -7826,11 +7828,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Warcraft III -- TlsGetValue clears the error, a ShellLink saved, the Programs folder, a completion port', got,
-    '0 0 0 0 4 0 true 0 1 C:\\WINDOWS\\Start Menu\\Programs 1 7 9 1234');
+    '0 0 0 0 4 0 true 0 1 C:\\WINDOWS\\Start Menu\\Programs 1 7 9 1234'); })();
   // Flash Player 8 (the standalone projector): a resource in several languages taken as an English
   // Windows takes it (its menu's first language is Chinese); GetFileAttributesExA; ExtTextOutW; the
   // default value RegSetValueA writes; CRYPT32 there, trusting nothing.
-  try { const { fn, x, str } = await w32(), { findResource } = await import('../src/win32/classic.js'), k = (n) => fn('kernel32.dll', n), g = (n) => fn('gdi32.dll', n), a = (n) => fn('advapi32.dll', n), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), { findResource } = await import('../src/win32/classic.js'), k = (n) => fn('kernel32.dll', n), g = (n) => fn('gdi32.dll', n), a = (n) => fn('advapi32.dll', n), r = [];
     const base = x.win.heapAlloc(0x400); x.write(base, new Uint8Array(0x400)); x.w32(base + 0x3c, 0x40); x.w32(base + 0x40 + 24 + 96 + 16, 0x100);
     const dir = (at, entries) => { x.w16(at + 14, entries.length); entries.forEach(([id, off], i) => { x.w32(at + 16 + 8 * i, id); x.w32(at + 20 + 8 * i, off >>> 0); }); };
     dir(base + 0x100, [[4, 0x80000020]]); dir(base + 0x120, [[1, 0x80000040]]); dir(base + 0x140, [[0x804, 0x80], [0x409, 0x90], [0x40c, 0xa0]]);   // MENU 1: Chinese, English, French
@@ -7850,11 +7852,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(fn('crypt32.dll', 'CertCreateCertificateContext')(1, 0, 0));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Flash Player 8 -- a resource\'s language, GetFileAttributesExA, ExtTextOutW, RegSetValueA, CRYPT32', got, '300 200 340 40c,409,411,409 1 20 9 0 1 ff00 0 yes 0');
+  eq('win32: Flash Player 8 -- a resource\'s language, GetFileAttributesExA, ExtTextOutW, RegSetValueA, CRYPT32', got, '300 200 340 40c,409,411,409 1 20 9 0 1 ff00 0 yes 0'); })();
   // comctl32's common controls (src/win32/comctl.js), as the samples (tools/win32/samples: common, listview,
   // toolbar) use them against Windows 2000: a progress bar, a trackbar, an up-down on its buddy, tabs, a
   // report list view, a toolbar, a status bar; a child sent to the bottom of its siblings.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [];
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [];
     const main = u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 400, 300);
     const make = (cls, style, X, Y, W, H, id) => { u('CreateWindowExA')(0, str(cls), 0, 0x50000000 | style, X, Y, W, H, main, id); return parseInt(apis.windows().at(-1).hwnd, 16); };
     const msg = (h, m, wp = 0, lp = 0) => u('DefWindowProcA')(h, m, wp, lp) | 0;
@@ -7887,10 +7889,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: comctl32\'s progress bar, trackbar, up-down, tabs, list view, toolbar, status bar; a child sent to the bottom', got,
-    '30 50 3 73,2,84,23 true 42 91 3 2 Advanced 2 1 2 KB 3 2 1 0 31 392 3 Line 1 273 Ready true');
+    '30 50 3 73,2,84,23 true 42 91 3 2 Advanced 2 1 2 KB 3 2 1 0 31 392 3 Line 1 273 Ready true'); })();
   // A tree view (comctl32's SysTreeView32) as AVS's editor fills it: items inserted at the root, first and
   // last, a child; walked, opened, read back, hit, selected and deleted.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [];
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [];
     const main = u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 200); u('CreateWindowExA')(0, str('SysTreeView32'), 0, 0x50000007, 0, 0, 200, 100, main, 9);
     const tv = parseInt(apis.windows().at(-1).hwnd, 16), tvm = (m, wp, lp) => u('DefWindowProcA')(tv, m, wp, lp) >>> 0;
     const ins = x.win.heapAlloc(48), ins1 = (parent, after, text) => { x.write(ins, new Uint8Array(48)); x.w32(ins, parent); x.w32(ins + 4, after); x.w32(ins + 8, 5); x.w32(ins + 24, str(text)); x.w32(ins + 44, 77); return tvm(0x1100, 0, ins); };
@@ -7905,10 +7907,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     tvm(0x110b, 9, b); r.push(next(9, 0) === b, tvm(0x1101, 0, a), tvm(0x1105, 0, 0), next(9, 0));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a tree view -- inserted first and last, walked, opened, read, hit, selected, deleted', got, '3 true true true true shut 1 true 1 Beta 77 A/4 A/10 0/1 true 1 1 0');
+  eq('win32: a tree view -- inserted first and last, walked, opened, read, hit, selected, deleted', got, '3 true true true true shut 1 true 1 Beta 77 A/4 A/10 0/1 true 1 1 0'); })();
   // A stroke thinner than a pixel between two rows' centres is drawn on the nearest row (dropout control):
   // Arial's hyphen at 8 points, the "-" of AVS's editor, was not drawn.
-  try { const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
+  await (async () => { try { const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
     const head = new Array(54).fill(0); head.splice(18, 2, ...be16(1000));
     const os2 = new Array(78).fill(0); os2.splice(74, 4, ...be16(900, 300));
     const hhea = new Array(36).fill(0); hhea.splice(34, 2, ...be16(2));
@@ -7928,7 +7930,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const rows = []; for (let Y = 0; Y < 16; Y++) { let n = 0; for (let X = 0; X < 16; X++) if (!(x.r32(bits + 4 * (Y * 16 + X)) & 0xffffff)) n++; if (n) rows.push(`${Y}:${n}`); }
     got = rows.join(' ') || 'none';
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a hyphen thinner than a pixel, between two rows, drawn on the nearest (dropout)', got, '6:5');
+  eq('win32: a hyphen thinner than a pixel, between two rows, drawn on the nearest (dropout)', got, '6:5'); })();
   // A Direct3D surface's DC as PRISM's d3d9 makes it (Wine's d3d9 test_getdc): a 16-bit DIB section in
   // BI_BITFIELDS 5-6-5 drawn and read through its own bits; GetObjectA's whole DIBSECTION (its depth, row
   // size, creation header and masks); GetObjectType of the memory DC, its bitmap and a stock brush;
@@ -7958,7 +7960,7 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
   // which the stub that answered 1 left out. A font with one glyph, 'A': a square x 100..600, y 0..700 of 1000;
   // at 10 pixels an em (ascent 9, descent 3), a 7x12 cell with 5x7 pixels set, the advance 7.
   let outlineFont;
-  try { const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
+  await (async () => { try { const be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]);
     const head = new Array(54).fill(0); head.splice(18, 2, ...be16(1000));
     const os2 = new Array(78).fill(0); os2.splice(74, 4, ...be16(900, 300));
     const hhea = new Array(36).fill(0); hhea.splice(34, 2, ...be16(2));
@@ -7977,10 +7979,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     fn('opengl32.dll', 'wglUseFontBitmapsA')(dc, 0x41, 1, 1000);
     got = calls.join(' ') || 'none';
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: wglUseFontBitmapsA makes a glBitmap list per character', got, 'list 1000 bitmap 7x12 0,3 +7,0 35 end');
+  eq('win32: wglUseFontBitmapsA makes a glBitmap list per character', got, 'list 1000 bitmap 7x12 0,3 +7,0 35 end'); })();
   // wglUseFontOutlinesA (Kings of the Playground, Frameskool): the same glyph as polygons, 0.5 em deep -- its front at
   // z = 0 facing +z and counter-clockwise, its back at -0.5, four sides; flat, the front alone; as lines, its outline.
-  try { const calls = [], P = []; let n = [0, 0, 0];
+  await (async () => { try { const calls = [], P = []; let n = [0, 0, 0];
     const gl = { glNewList: ['uu', () => {}], glEndList: ['', () => { calls.push('end'); }], glBegin: ['u', (x, m) => { P.length = 0; calls.push(`begin ${m}`); }],
       glNormal3f: ['fff', (x, ...a) => { n = a; }], glVertex3f: ['fff', (x, ...a) => { P.push([...a, ...n]); }], glTranslatef: ['fff', (x, a) => { calls.push(`+${a.toFixed(1)}`); }],
       glEnd: ['', () => { let front = 0, back = 0, sides = 0, zs = new Set();
@@ -7992,18 +7994,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const o = fn('opengl32.dll', 'wglUseFontOutlinesA'); o(dc, 0x41, 1, 1000, 0, 0.5, 1, gmf); o(dc, 0x41, 1, 1000, 0, 0, 1, 0); o(dc, 0x41, 1, 1000, 0, 0, 0, 0);
     got = calls.join(' ') + ' | ' + [0, 1, 4].map((k) => x.f32(gmf + 4 * k).toFixed(1)).join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: wglUseFontOutlinesA makes a list of polygons or lines per character', got, 'begin 4 36 v, front 0.24 back -0.24 sides 8 z -0.5/0 +0.6 end begin 4 6 v, front 0.24 back 0.00 sides 0 z 0 +0.6 end begin 2 4 v, front -0.12 back 0.00 sides 0 z 0 +0.6 end | 0.4,0.6,0.6');
+  eq('win32: wglUseFontOutlinesA makes a list of polygons or lines per character', got, 'begin 4 36 v, front 0.24 back -0.24 sides 8 z -0.5/0 +0.6 end begin 4 6 v, front 0.24 back 0.00 sides 0 z 0 +0.6 end begin 2 4 v, front -0.12 back 0.00 sides 0 z 0 +0.6 end | 0.4,0.6,0.6'); })();
   // GlobalFree and LocalFree give their blocks back (.the .product's textures, a megabyte each, filled the heap), once, and
   // only what GlobalAlloc or LocalAlloc gave; a block handed out again is cleared for GMEM_ZEROINIT.
-  try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), seen = new Set();
+  await (async () => { try { const { fn, x } = await w32(), k = (n) => fn('kernel32.dll', n), seen = new Set();
     for (let i = 0; i < 600; i++) { const p = k(i & 1 ? 'LocalAlloc' : 'GlobalAlloc')(0, 0x100000); seen.add(p); k(i & 1 ? 'LocalFree' : 'GlobalFree')(p); }
     const a = k('GlobalAlloc')(0, 64); x.w32(a, 7); k('GlobalFree')(a); k('GlobalFree')(a);
     const b = k('GlobalAlloc')(0x40, 64), c = k('GlobalAlloc')(0, 64), other = x.win.heapAlloc(64); k('LocalFree')(other);
     got = [seen.size, a === b, x.r32(b), b !== c, x.win.heapAlloc(64) !== other].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: GlobalFree and LocalFree give blocks back to the heap, once', got, '1,true,0,true,true');
+  eq('win32: GlobalFree and LocalFree give blocks back to the heap, once', got, '1,true,0,true,true'); })();
   // A file mapped at an offset, its view written back; memory with no file shared by its name (Masagin maps its package).
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), buf = x.win.heapAlloc(16), n = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), buf = x.win.heapAlloc(16), n = x.win.heapAlloc(4);
     const h = k('CreateFileA')(str('C:\\m.pak'), 0xc0000000, 3, 0, 2, 0x80, 0); x.write(buf, Uint8Array.of(1, 2, 3, 4, 5, 6)); k('WriteFile')(h, buf, 6, n, 0);
     const m = k('CreateFileMappingA')(h, 0, 4, 0, 0, 0), v = k('MapViewOfFile')(m, 2, 0, 2, 0), read = [...x.bytes(v, 4)].join('');
     x.write(v + 1, Uint8Array.of(9)); k('UnmapViewOfFile')(v); const w = k('MapViewOfFile')(m, 4, 0, 0, 6);
@@ -8011,37 +8013,37 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const s2 = k('CreateFileMappingA')(-1, 0, 4, 0, 4096, str('shared')), e = k('GetLastError')();
     got = [read, [...x.bytes(w, 6)].join(''), x.r32(k('MapViewOfFile')(s2, 2, 0, 0, 0)), e, k('MapViewOfFile')(m, 4, 0, 4, 8), k('CreateFileMappingA')(0x4fff, 0, 2, 0, 0, 0)].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a file mapped, written back; a named mapping shared', got, '3456,123956,42,183,0,0');
+  eq('win32: a file mapped, written back; a named mapping shared', got, '3456,123956,42,183,0,0'); })();
   // CreateStreamOnHGlobal: an IStream on a block, written past its end, sought and read (Chaos Theory).
-  try { const { fn, x } = await w32(), o = (n) => fn('ole32.dll', n), buf = x.win.heapAlloc(72), n = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, x } = await w32(), o = (n) => fn('ole32.dll', n), buf = x.win.heapAlloc(72), n = x.win.heapAlloc(8);
     o('CreateStreamOnHGlobal')(0, 1, n); const s = x.r32(n), vt = x.r32(s); x.write(buf, Uint8Array.of(1, 2, 3, 4));
     for (let i = 0; i < 3; i++) o('IStream::Write')(s, buf, 4, n);
     o('IStream::Seek')(s, -5, -1, 2, n); const at = x.r32(n); o('IStream::Read')(s, buf, 72, n); const k = x.r32(n), bytes = [...x.bytes(buf, k)].join('');
     o('IStream::Stat')(s, buf, 1); got = [at, k, bytes, x.r32(buf + 8), x.r32(vt + 12) === x.win.modules.get('ole32.dll').exports.get('IStream::Read'), o('IStream::Release')(s)].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: CreateStreamOnHGlobal\'s stream written, sought and read', got, '7,5,41234,12,true,0');
+  eq('win32: CreateStreamOnHGlobal\'s stream written, sought and read', got, '7,5,41234,12,true,0'); })();
   // QueueUserAPC: the call is made from the thread's next alertable wait, which then ends (BASS's streams); not from another.
-  try { const { fn, x, mc } = await w32(), k = (n) => fn('kernel32.dll', n), esp = mc.cpu.reg[4] >>> 0;
+  await (async () => { try { const { fn, x, mc } = await w32(), k = (n) => fn('kernel32.dll', n), esp = mc.cpu.reg[4] >>> 0;
     k('QueueUserAPC')(0x401234, k('GetCurrentThread')(), 77); const plain = (k('SleepEx')(0, 0), mc.cpu.eip >>> 0);
     k('SleepEx')(0, 1); got = [plain !== 0x401234, (mc.cpu.eip >>> 0).toString(16), x.r32((mc.cpu.reg[4] >>> 0) + 4), (mc.cpu.reg[4] >>> 0) < esp].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: QueueUserAPC\'s call made by an alertable sleep', got, 'true,401234,77,true');
+  eq('win32: QueueUserAPC\'s call made by an alertable sleep', got, 'true,401234,77,true'); })();
   // BASS makes its DirectSound device by CoCreateInstance; FMOD asks the ACM for its drivers through a function that must be there.
-  try { const { fn, x, apis } = await w32(), id = x.win.heapAlloc(16), unk = x.win.heapAlloc(16), pp = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x, apis } = await w32(), id = x.win.heapAlloc(16), unk = x.win.heapAlloc(16), pp = x.win.heapAlloc(4);
     x.write(id, Uint8Array.of(0x46, 0xd9, 0xd4, 0x47, 0xe8, 0x62, 0xcf, 0x11, 0x93, 0xbc, 0x44, 0x45, 0x53, 0x54, 0, 0)); x.write(unk, Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46));
     const hr = fn('ole32.dll', 'CoCreateInstance')(id, 0, 1, unk, pp), o = x.r32(pp), init = o && x.r32(x.r32(o) + 40) === x.win.modules.get('dsound.dll').exports.get('IDirectSound8::Initialize');
     got = [hr, init, fn('dsound.dll', 'IDirectSound8::Release')(o), fn('msacm32.dll', 'acmDriverEnum')(0x401000, 0, 0), typeof apis.find((d) => d.dll === 'opengl32.dll').fns.glGetTexImage[1]].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DirectSound by CoCreateInstance, no ACM driver to enumerate', got, '0,true,0,0,function');
+  eq('win32: DirectSound by CoCreateInstance, no ACM driver to enumerate', got, '0,true,0,0,function'); })();
   // A bitmap from 32-bit rows, copied at another size, the first let go of (Unity 2019's banner).
-  try { const { fn, x } = await w32(), p = x.win.heapAlloc(16), c = (k) => fn('user32.dll', 'CopyImage')(...k); [0x112233, 0x445566, 0x778899, 0xaabbcc].forEach((v, i) => x.w32(p + 4 * i, v));
+  await (async () => { try { const { fn, x } = await w32(), p = x.win.heapAlloc(16), c = (k) => fn('user32.dll', 'CopyImage')(...k); [0x112233, 0x445566, 0x778899, 0xaabbcc].forEach((v, i) => x.w32(p + 4 * i, v));
     const a = fn('gdi32.dll', 'CreateBitmap')(2, 2, 1, 32, p), same = c([a, 0, 2, 2, 4]) === a, b = c([a, 0, 4, 1, 8]), q = x.win.heapAlloc(16), n = fn('gdi32.dll', 'GetBitmapBits')(b, 16, q);
     got = [same, b !== a, n, ...[0, 1, 2, 3].map((i) => x.r32(q + 4 * i).toString(16)), fn('gdi32.dll', 'GetBitmapBits')(a, 16, q)].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: CreateBitmap from 32-bit rows, CopyImage at another size', got, 'true,true,16,112233,112233,445566,445566,0');
+  eq('win32: CreateBitmap from 32-bit rows, CopyImage at another size', got, 'true,true,16,112233,112233,445566,445566,0'); })();
   // WIC, as Unity 2019's settings window reads its banner: a file by its name, its frame, its pixels as 32bppBGRA. The PNG,
   // 2x2 in 8-bit RGB, has its first row filtered Sub, its second Paeth; Adam7's 3x3 in grey is checked by itself.
-  try {
+  await (async () => { try {
     const { deflateSync } = await import('zlib'), be = (v) => [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255], chunk = (t, d) => [...be(d.length), ...Buffer.from(t), ...d, 0, 0, 0, 0];
     const png = (w, h, type, laced, raw) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, ...chunk('IHDR', [...be(w), ...be(h), 8, type, 0, 0, laced]), ...chunk('IDAT', [...deflateSync(Uint8Array.from(raw))]), ...chunk('IEND', [])]);
     const { readPng } = await import('../src/win32/wic.js'), laced = readPng(png(3, 3, 0, 1, [0, 1, 0, 3, 0, 7, 9, 0, 2, 0, 8, 0, 4, 5, 6]));
@@ -8054,10 +8056,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(w('WICConvertBitmapSource')(bgra, frame, pp)); const out = x.r32(pp); r.push(w('WICConvertBitmapSource')(bgra, out, pp), hex(w('IWICFormatConverter::CopyPixels')(out, 0, 8, 12, pp)), w('IWICFormatConverter::CopyPixels')(out, 0, 8, 16, pp), [...x.bytes(pp, 16)].join(' '));
     got = [...r, laced.rgba.filter((v, i) => i % 4 === 0).join('')].join(',');
   } catch (e) { got = e.message.slice(0, 120); }
-  eq('win32: WIC opens a PNG by its name and gives its pixels in the format asked for', got, '0,80070002,88982f50,0,0,c,0,1,88982f8c,0,30 20 10 255 31 21 11 255 35 25 15 255 36 26 16 255,123456789');
+  eq('win32: WIC opens a PNG by its name and gives its pixels in the format asked for', got, '0,80070002,88982f50,0,0,c,0,1,88982f8c,0,30 20 10 255 31 21 11 255 35 25 15 255 36 26 16 255,123456789'); })();
   // GLU's tessellator (fr-041 debris): a square's corners back through the program's vertex callback, stdcall, as a fan;
   // two crossing edges give the combine callback, whose answer is the vertex passed on.
-  try { const { fn, x, mc, lx } = await w32(), g = (n) => fn('glu32.dll', n), abi = x.abi, calls = [];
+  await (async () => { try { const { fn, x, mc, lx } = await w32(), g = (n) => fn('glu32.dll', n), abi = x.abi, calls = [];
     g('gluNewTess')(); await lx.hostWait; lx.hostWait = null;
     const t = g('gluNewTess')(), back = fn('user32.dll', 'mirageReturn');
     for (const [w, f] of [[100100, 0x401100], [100101, 0x401200], [100102, 0x401300], [100105, 0x401400]]) g('gluTessCallback')(t, w, f);
@@ -8071,9 +8073,9 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       calls.length = 0; abi.setSp(sp0); g('gluTessEndPolygon')(t); pump(); return calls.join(' '); };
     got = [poly([[0, 0], [2, 0], [2, 2], [0, 2]]), poly([[0, 0], [2, 2], [2, 0], [0, 2]])].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: GLU\'s tessellator calls the program back', got, 'b6 v1 v2 v3 v4 e | c1,1 b4 v99 v4 v1 v2 v99 v3 e');
+  eq('win32: GLU\'s tessellator calls the program back', got, 'b6 v1 v2 v3 v4 e | c1,1 b4 v99 v4 v1 v2 v99 v3 e'); })();
   // DirectInput 8's keyboard and mouse (.the .popular .demo leaves without them): the state, the buffered events, not before Acquire.
-  try { const { fn, x, apis } = await w32(), d = (n) => fn('dinput8.dll', n), pp = x.win.heapAlloc(4), id = x.win.heapAlloc(16), buf = x.win.heapAlloc(256), n = x.win.heapAlloc(4), prop = x.win.heapAlloc(20);
+  await (async () => { try { const { fn, x, apis } = await w32(), d = (n) => fn('dinput8.dll', n), pp = x.win.heapAlloc(4), id = x.win.heapAlloc(16), buf = x.win.heapAlloc(256), n = x.win.heapAlloc(4), prop = x.win.heapAlloc(20);
     d('DirectInput8Create')(0, 0x800, 0, pp, 0); const di = x.r32(pp), open = (g) => { x.w32(id, g); d('IDirectInput8A::CreateDevice')(di, id, pp, 0); return x.r32(pp); }, D = (n) => d(`IDirectInputDevice8A::${n}`);
     const kb = open(0x6f1d2b61), ms = open(0x6f1d2b60), none = open(0x12345678), early = D('GetDeviceState')(kb, 256, buf) >>> 0;
     x.w32(prop + 16, 8); D('SetProperty')(kb, 1, prop); D('Acquire')(kb); D('Acquire')(ms); const inp = apis.input;
@@ -8083,34 +8085,34 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     D('GetDeviceState')(ms, 16, buf); const mv = [x.r32(buf) | 0, x.r32(buf + 4) | 0]; D('GetDeviceState')(ms, 16, buf);
     got = [none, early.toString(16), keys, ev, mv.join(','), x.r32(buf)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DirectInput 8\'s keyboard and mouse', got, '0 | 8007000c | c8 | 1c:128 c8:128 1c:0 | 5,-3 | 0');
+  eq('win32: DirectInput 8\'s keyboard and mouse', got, '0 | 8007000c | c8 | 1c:128 c8:128 1c:0 | 5,-3 | 0'); })();
   // A sound buffer whose format is WAVEFORMATEXTENSIBLE's PCM (Masagin waited for ever without it), not its float.
-  try { const { fn, x } = await w32(), d = (n) => fn('dsound.dll', n), pp = x.win.heapAlloc(4), desc = x.win.heapAlloc(36), f = x.win.heapAlloc(40);
+  await (async () => { try { const { fn, x } = await w32(), d = (n) => fn('dsound.dll', n), pp = x.win.heapAlloc(4), desc = x.win.heapAlloc(36), f = x.win.heapAlloc(40);
     d('DirectSoundCreate8')(0, pp, 0); const ds = x.r32(pp); x.write(desc, new Uint8Array(36)); x.w32(desc, 36); x.w32(desc + 8, 4096); x.w32(desc + 16, f);
     const made = (sub) => { x.write(f, new Uint8Array(40)); [0x0002fffe, 44100, 176400, 0x00100004, 0x00100016, 3, sub].forEach((v, i) => x.w32(f + 4 * i, v)); return d('IDirectSound8::CreateSoundBuffer')(ds, desc, pp, 0) >>> 0; };
     got = [made(1), made(3).toString(16)].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a sound buffer in WAVEFORMATEXTENSIBLE', got, '0,80070057');
+  eq('win32: a sound buffer in WAVEFORMATEXTENSIBLE', got, '0,80070057'); })();
   // The 3D listener of a primary buffer (fr-041 debris): its settings kept, one front axis after the other; not a secondary's.
-  try { const { fn, x } = await w32(), d = (n) => fn('dsound.dll', n), L = (n) => d(`IDirectSound3DListener8::${n}`), pp = x.win.heapAlloc(4), desc = x.win.heapAlloc(36), id = x.win.heapAlloc(16), q = x.win.heapAlloc(64);
+  await (async () => { try { const { fn, x } = await w32(), d = (n) => fn('dsound.dll', n), L = (n) => d(`IDirectSound3DListener8::${n}`), pp = x.win.heapAlloc(4), desc = x.win.heapAlloc(36), id = x.win.heapAlloc(16), q = x.win.heapAlloc(64);
     d('DirectSoundCreate8')(0, pp, 0); const ds = x.r32(pp); x.write(desc, new Uint8Array(36)); x.w32(desc, 36); x.w32(desc + 4, 0x11); d('IDirectSound8::CreateSoundBuffer')(ds, desc, pp, 0); const b = x.r32(pp);
     [0x279afa84, 0x11ce4981].forEach((v, i) => x.w32(id + 4 * i, v)); x.write(id + 8, Uint8Array.of(0xa5, 0x21, 0, 0x20, 0xaf, 0x0b, 0xe5, 0x60));
     const hr = d('IDirectSoundBuffer8::QueryInterface')(b, id, pp), l = x.r32(pp); L('SetPosition')(l, 1, 2, 3, 0); L('SetOrientation')(l, 4, 5, 6, 7, 8, 9, 0); L('SetRolloffFactor')(l, 10, 0);
     x.w32(q, 64); L('GetAllParameters')(l, q); const all = Array.from({ length: 15 }, (_, i) => x.r32(q + 4 + 4 * i).toString(16)).join(' '); L('GetOrientation')(l, q, q + 12);
     got = [hr, all, x.r32(q + 12)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DirectSound\'s 3D listener', got, '0 | 1 2 3 0 0 0 4 5 6 7 8 9 3f800000 a 3f800000 | 7');
+  eq('win32: DirectSound\'s 3D listener', got, '0 | 1 2 3 0 0 0 4 5 6 7 8 9 3f800000 a 3f800000 | 7'); })();
   // WGL_ARB_pixel_format (ASD's Iconoclast leaves without it): the one format, chosen for what it has and not for four samples.
-  try { const { fn, x, str } = await w32(), g = (n) => fn('opengl32.dll', n), a = x.win.heapAlloc(64), f = x.win.heapAlloc(4), n = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x, str } = await w32(), g = (n) => fn('opengl32.dll', n), a = x.win.heapAlloc(64), f = x.win.heapAlloc(4), n = x.win.heapAlloc(4);
     const pick = (...l) => { [...l, 0, 0].forEach((v, i) => x.w32(a + 4 * i, v)); x.w32(f, 0); const r = g('wglChoosePixelFormatARB')(1, a, 0, 1, f, n); return `${r}${x.r32(n)}${x.r32(f)}`; };
     x.win.load('opengl32.dll'); const plain = pick(0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2003, 0x2027, 0x2014, 24, 0x2022, 24), four = pick(0x2010, 1, 0x2041, 1, 0x2042, 4);
     [0x2014, 0x2022, 0x2042].forEach((v, i) => x.w32(a + 4 * i, v)); g('wglGetPixelFormatAttribivARB')(1, 1, 0, 3, a, a + 32);
     got = [plain, four, x.r32(a + 32), x.r32(a + 36), x.r32(a + 40), x.str(g('wglGetExtensionsStringARB')(1)).includes('WGL_ARB_pixel_format'), g('wglGetProcAddress')(str('wglChoosePixelFormatARB')) !== 0].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: WGL_ARB_pixel_format', got, '111,100,32,24,0,true,true');
+  eq('win32: WGL_ARB_pixel_format', got, '111,100,32,24,0,true,true'); })();
   // Two contexts, the second sharing the first's objects, made current on a pbuffer then on the window (Lifeforce's
   // off-screen pictures): what the GL is asked, and what wgl answers.
-  try { const { fn, x } = await w32(), g = (n) => fn('opengl32.dll', n), out = x.win.heapAlloc(4), log = [];
+  await (async () => { try { const { fn, x } = await w32(), g = (n) => fn('opengl32.dll', n), out = x.win.heapAlloc(4), log = [];
     x.backend.glContexts = { first: 'A', create: (s) => { log.push(`new:${s}`); return 'B'; }, remove: (c) => log.push(`del:${c}`), drawable: (w, h) => { log.push(`${w}x${h}`); return 'P'; },
       drop: (d) => log.push(`drop:${d}`), makeCurrent: (c, d) => log.push(`${c}>${d}`) };
     const a = g('wglCreateContext')(1), b = g('wglCreateContext')(1), shared = g('wglShareLists')(a, b), win = g('wglMakeCurrent')(1, a);
@@ -8119,21 +8121,21 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     g('wglMakeCurrent')(1, a); g('wglDeleteContext')(b); g('wglDestroyPbufferARB')(p);
     got = [shared, win, on, now, ...sizes, g('wglMakeCurrent')(1, b), g('wglDestroyPbufferARB')(p), log.join(' ')].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: several OpenGL contexts and a pbuffer', got, '1,1,1,true,256,128,0,0,0,A>null 256x128 new:A B>P A>null del:B drop:P');
+  eq('win32: several OpenGL contexts and a pbuffer', got, '1,1,1,true,256,128,0,0,0,A>null 256x128 new:A B>P A>null del:B drop:P'); })();
   // A Direct3D 9 device in full screen shows its window, a WM_PAINT due: farbrausch's candytron calls no ShowWindow.
-  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), m = x.win.heapAlloc(28), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), m = x.win.heapAlloc(28), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
     const paint = (windowed) => { const h = u('CreateWindowExA')(8, 0, 0, 0x80000000, 0, 0, 640, 480, 0, 0); x.write(pp, new Uint8Array(56)); x.w32(pp, 640); x.w32(pp + 4, 480); x.w32(pp + 8, 22); x.w32(pp + 32, windowed);
       d9('IDirect3D9::CreateDevice')(d9('Direct3DCreate9')(32), 0, 1, h, 0x40, pp, out); return `${u('PeekMessageA')(m, 0, 0x0f, 0x0f, 0)}`; };
     got = paint(1) + paint(0);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a full-screen Direct3D 9 device shows its window', got, '01');
-  try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), r = x.win.heapAlloc(16), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
+  eq('win32: a full-screen Direct3D 9 device shows its window', got, '01'); })();
+  await (async () => { try { const { fn, x } = await w32(), u = (n) => fn('user32.dll', n), d9 = (n) => fn('d3d9.dll', n), r = x.win.heapAlloc(16), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4);
     const h = u('CreateWindowExA')(8, 0, 0, 0x80000000, 0, 0, 0, 0, 0, 0); u('ShowWindow')(h, 5); x.write(pp, new Uint8Array(56)); x.w32(pp, 800); x.w32(pp + 4, 600); x.w32(pp + 8, 22);
     d9('IDirect3D9::CreateDevice')(d9('Direct3DCreate9')(32), 0, 1, h, 0x40, pp, out); u('GetClientRect')(h, r); got = [x.r32(r + 8), x.r32(r + 12)].join('x');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: ...and gives it the mode\'s size, a window made 0x0 (fr-019)', got, '800x600');
+  eq('win32: ...and gives it the mode\'s size, a window made 0x0 (fr-019)', got, '800x600'); })();
   // The program's own exports, there once it is unpacked (a UPX-packed exe): GetProcAddress reads them again on a miss.
-  try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
+  await (async () => { try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
     const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc), exe = new Uint8Array(1024), v = new DataView(exe.buffer);   // a header alone, its export directory at 1100h, zeros yet
     exe.set([0x4d, 0x5a]); v.setUint32(0x3c, 0x40, true); exe.set([0x50, 0x45, 0, 0, 0x4c, 1, 0, 0], 0x40); v.setUint16(0x54, 0xe0, true); v.setUint16(0x58, 0x10b, true);
     [[28, 0x400000], [32, 0x1000], [36, 0x200], [56, 0x2000], [60, 0x200], [92, 16], [96, 0x1100], [100, 0x60]].forEach(([o, n]) => v.setUint32(0x58 + o, n, true));
@@ -8142,9 +8144,9 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     [0, 0, 0, 0, 1, 1, 1, 0x1140, 0x1144, 0x1148].forEach((n, i) => x.w32(h + 0x1100 + 4 * i, n)); x.w32(h + 0x1140, 0x1234); x.w32(h + 0x1144, 0x1150); x.w32(h + 0x1148, 0); x.write(h + 0x1150, new TextEncoder().encode('OpAll\0'));
     got = [before, (k('GetProcAddress')(h, str('OpAll')) - h).toString(16)].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a packed program\'s own exports found once unpacked', got, '0,1234');
+  eq('win32: a packed program\'s own exports found once unpacked', got, '0,1234'); })();
   // Direct3D 9's volume textures (fr-041 debris) and cube textures: a box or a face locked, written, handed to the device.
-  try { const { fn, x } = await w32(), d = (n) => fn('d3d9.dll', n), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), box = x.win.heapAlloc(24), lk = x.win.heapAlloc(12);
+  await (async () => { try { const { fn, x } = await w32(), d = (n) => fn('d3d9.dll', n), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), box = x.win.heapAlloc(24), lk = x.win.heapAlloc(12);
     x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1); d('IDirect3D9::CreateDevice')(d('Direct3DCreate9')(32), 0, 1, 0, 0x40, pp, out); const dev = x.r32(out), rec = x.backend.d3d9().device.last;
     d('IDirect3DDevice9::CreateVolumeTexture')(dev, 4, 4, 2, 0, 0, 21, 1, out, 0); const v = x.r32(out), levels = d('IDirect3DVolumeTexture9::GetLevelCount')(v);
     [1, 2, 2, 3, 1, 2].forEach((n, i) => x.w32(box + 4 * i, n)); d('IDirect3DVolumeTexture9::LockBox')(v, 0, lk, box, 0); const row = x.r32(lk), slice = x.r32(lk + 4); x.w32(x.r32(lk + 8), 0x01020304); d('IDirect3DVolumeTexture9::UnlockBox')(v, 0);
@@ -8152,10 +8154,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     d('IDirect3DDevice9::CreateCubeTexture')(dev, 4, 1, 0, 21, 1, out, 0); const c = x.r32(out); d('IDirect3DCubeTexture9::LockRect')(c, 3, 0, lk, 0, 0); d('IDirect3DCubeTexture9::UnlockRect')(c, 3, 0);
     got = [levels, row, slice, l, bytes.length, rp, sp, at, `face ${rec.textureWrite[5]}`].join(',');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Direct3D 9\'s volume and cube textures written', got, '3,16,64,0,128,16,64,100,face 3');
+  eq('win32: Direct3D 9\'s volume and cube textures written', got, '3,16,64,0,128,16,64,100,face 3'); })();
   // A large texture unlocked leaves the program's memory (Debris' 243 filled it, over d3d9.dll), its texels kept: locked
   // again it has them and stays; UpdateTexture reads them while they are out.
-  try { const { fn, x } = await w32(), d = (n) => fn('d3d9.dll', n), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), lk = x.win.heapAlloc(8);
+  await (async () => { try { const { fn, x } = await w32(), d = (n) => fn('d3d9.dll', n), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), lk = x.win.heapAlloc(8);
     x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1); d('IDirect3D9::CreateDevice')(d('Direct3DCreate9')(32), 0, 1, 0, 0x40, pp, out); const dev = x.r32(out), rec = x.backend.d3d9().device.last;
     const make = () => { d('IDirect3DDevice9::CreateTexture')(dev, 256, 256, 1, 0, 21, 1, out, 0); return x.r32(out); };
     const lock = (q) => { d('IDirect3DTexture9::LockRect')(q, 0, lk, 0, 0); return x.r32(lk + 4); }, unlock = (q) => d('IDirect3DTexture9::UnlockRect')(q, 0);
@@ -8164,10 +8166,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const back = x.r32(lock(a) + 0x20000).toString(16); unlock(a); const stays = lock(a) === x.r32(lk + 4) && lock(b) !== lock(a);
     got = [again === at, up === 0x44, back, stays].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: an unlocked texture out of the program\'s memory, its texels back at the next lock', got, 'true true 11223344 true');
+  eq('win32: an unlocked texture out of the program\'s memory, its texels back at the next lock', got, 'true true 11223344 true'); })();
   // OleLoadPicture on a JPEG in a stream (16x16, red over blue), as Debris reads its own: its size in HIMETRIC, its pixels
   // through SelectPicture and by Render; a file that is no picture refused.
-  try { const { fn, x } = await w32(), ole = (n) => fn('ole32.dll', n), pic = (n) => fn('oleaut32.dll', n), g = (n) => fn('gdi32.dll', n), out = x.win.heapAlloc(16), iid = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x } = await w32(), ole = (n) => fn('ole32.dll', n), pic = (n) => fn('oleaut32.dll', n), g = (n) => fn('gdi32.dll', n), out = x.win.heapAlloc(16), iid = x.win.heapAlloc(16);
     const jpg = Uint8Array.from(atob('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAQABADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABUBAQEAAAAAAAAAAAAAAAAAAAcI/8QAGBEAAgMAAAAAAAAAAAAAAAAAABhlo+P/2gAMAwEAAhEDEQA/AM6CBBwWWYo2KNYaKuyP/9k='), (c) => c.charCodeAt(0));
     const load = (b) => { const q = x.win.heapAlloc(b.length); x.write(q, b); ole('CreateStreamOnHGlobal')(0, 1, out); const s = x.r32(out); ole('IStream::Write')(s, q, b.length, 0); ole('IStream::Seek')(s, 0, 0, 0, 0);
       const r = fn('olepro32.dll', 'OleLoadPicture')(s, b.length, 1, iid, out); ole('IStream::Release')(s); return [r >>> 0, x.r32(out)]; };
@@ -8177,20 +8179,20 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const to = g('CreateCompatibleDC')(0); g('SelectObject')(to, g('CreateCompatibleBitmap')(0, 8, 8)); pic('IPicture::Render')(p, to, 0, 0, 8, 8, 0, size[1], size[0], -size[1], 0);
     got = [r, ...size, ...px, at(to, 1, 1), at(to, 1, 6), pic('IPicture::Release')(p), load(new Uint8Array(40))[0].toString(16)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: OleLoadPicture decodes a JPEG, selected into a DC and rendered', got, '0 423 423 f0 f00000 f0 f00000 0 800a01e1');
+  eq('win32: OleLoadPicture decodes a JPEG, selected into a DC and rendered', got, '0 423 423 f0 f00000 f0 f00000 0 800a01e1'); })();
   // A Windows image's desktop: at least its own `machine.desktop`, side by side with the page's list (Bunker Era's
   // 1280x720 window overflowed 1024x768), and on a card that holds it (1920x1080 asked 8 MiB of 4: a black screen).
-  try { const { desktopFor, cardFor } = await import('../src/linux.js');
+  await (async () => { try { const { desktopFor, cardFor } = await import('../src/linux.js');
     got = [desktopFor('1024x768', '1280x720'), desktopFor('1024x768', undefined), desktopFor('1920x1080', '1280x720'),
       cardFor({ world: 'win32', machine: { desktop: '1920x1080' } }), cardFor({ world: 'win32', machine: { desktop: '1024x768', fb: '1920x1080' } }),
       cardFor({ world: 'linux', machine: { fb: '1920x1080' } })].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: an image\'s desktop is the least it gets, on a card that holds it', got, '1280x768 1024x768 1920x1080 16 0 16');
+  eq('win32: an image\'s desktop is the least it gets, on a card that holds it', got, '1280x768 1024x768 1920x1080 16 0 16'); })();
   // fatfs.js: an OASIS image's files as a PC's FAT16 hard disk (D: under FreeDOS, pc/freedos-jumpnbump) -- read back
   // here as DOS reads it: the MBR's partition, the BPB, a folder's entries (Windows 95's long names before their short
   // alias, the checksum tying them; an 8.3 name in lower case by NT's case bit) and a file through its FAT chain.
   // (Checked once against fsck_msdos and macOS's msdos driver, and FreeDOS 1.4 booted on MIRAGE's PC: DIR D:, a game.)
-  try { const { fatDisk } = await import('../src/fatfs.js'), t = (x) => new TextEncoder().encode(x), big = new Uint8Array(70000).map((_, i) => i * 13);
+  await (async () => { try { const { fatDisk } = await import('../src/fatfs.js'), t = (x) => new TextEncoder().encode(x), big = new Uint8Array(70000).map((_, i) => i * 13);
     const { bytes: b, geom } = fatDisk([{ path: '/GAMES/Jump Bump.exe', type: 'file', data: big }, { path: '/readme.txt', type: 'file', data: t('hi') },
       { path: '/games/x.lnk', type: 'link' }], { label: 'test' });
     const v = new DataView(b.buffer), P = v.getUint32(0x1be + 8, true) * 512, spc = b[P + 13], nf = b[P + 16], ents = v.getUint16(P + 17, true), fs = v.getUint16(P + 22, true);
@@ -8204,23 +8206,23 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       sub.map((e) => `${e.raw.trim()}=${e.long}`).join(' '), String(read.slice(0, exe.size).every((x, i) => x === big[i]) && read.length >= exe.size)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('fatfs: a FAT16 disk of files, long names and lower-case 8.3, read back as DOS reads it', got,
-    '6 | FAT16    | 16x63 | TEST:8:0 GAMES:10:0 README  TXT:20:24 | .= ..= JUMPBU~1EXE=Jump Bump.exe | true');
+    '6 | FAT16    | 16x63 | TEST:8:0 GAMES:10:0 README  TXT:20:24 | .= ..= JUMPBU~1EXE=Jump Bump.exe | true'); })();
   // A PC image's `from`: the base's system (the disk it boots, the machine) with the base's layers under its own --
   // pc/freedos-jumpnbump is pc/freedos-1.4 and a layer. Another world's `from` keeps its own machine, as before.
-  try { const { imageFrom } = await import('../src/oasis-components.js');
+  await (async () => { try { const { imageFrom } = await import('../src/oasis-components.js');
     const bases = { 'pc/base': { oasis: 1, world: 'pc', boot: { hdd: 'fd.img.gz' }, machine: { cpu: '586', mem: 64 }, layers: [{ file: 'a', to: '/A' }] },
       'linux/base': { oasis: 1, world: 'linux', machine: { cpu: '686' }, layers: [] } };
     const pc = imageFrom({ oasis: 1, name: 'pc/kid', world: 'pc', from: 'pc/base', layers: [{ file: 'b', to: '/B' }] }, (n) => bases[n]);
     const lx = imageFrom({ oasis: 1, name: 'linux/kid', world: 'linux', from: 'linux/base', layers: [] }, (n) => bases[n]);
     got = [pc.boot && pc.boot.hdd, pc.machine && pc.machine.mem, pc.layers.map((l) => l.to).join(','), String(lx.machine)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('oasis: a PC image\'s from gives the base\'s boot disk and machine', got, 'fd.img.gz 64 /A,/B undefined');
+  eq('oasis: a PC image\'s from gives the base\'s boot disk and machine', got, 'fd.img.gz 64 /A,/B undefined'); })();
   // fatInstall: an image's files on the system's own disk (a layer's "drive": "C", pc/freedos-jumpnbump on C:\JUMPBUMP),
   // beside its files: a folder made, an existing one filled until it grows by a cluster, a long name; a file already
   // there refused, not overwritten. Read back as DOS reads it. (Checked once with fsck_msdos and macOS's driver on
   // FreeDOS 1.4's disk, and FreeDOS booting it and running the game.) Then the prompt: `entry` typed once a text
   // screen ends at C:\> under the cursor.
-  try { const { fatDisk, fatInstall } = await import('../src/fatfs.js'), { entryLines, atPrompt, keysOf } = await import('../src/boot.js');
+  await (async () => { try { const { fatDisk, fatInstall } = await import('../src/fatfs.js'), { entryLines, atPrompt, keysOf } = await import('../src/boot.js');
     const t = (x) => new TextEncoder().encode(x), { bytes: b } = fatDisk([{ path: '/FDCONFIG.SYS', type: 'file', data: t('x') }, { path: '/GAMES/OLD.EXE', type: 'file', data: t('old') }]);
     const files = [{ path: '/JUMPBUMP/Read Me.txt', type: 'file', data: new Uint8Array(5000).fill(7) }];
     for (let i = 0; i < 70; i++) files.push({ path: `/GAMES/F${i}.TXT`, type: 'file', data: t('n' + i) });   // 72 entries: past the folder's 64
@@ -8241,13 +8243,13 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       `${prompt}:${atPrompt(mc)}`, keysOf('C:\\\r').map((k) => k.scan.toString(16)).join(' ')].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('fatfs: files installed beside a system\'s, its folder grown; entry typed at the prompt', got,
-    '71 | refused | 2 | 73 | 5000:true | OASIS,FDCONFIGSYS,GAMES,JUMPBUMP | "C:\\rCD \\\\JUMPBUMP\\rJUMPBUMP -fs\\r" | true:false | 2e 27 2b 1c');
+    '71 | refused | 2 | 73 | 5000:true | OASIS,FDCONFIGSYS,GAMES,JUMPBUMP | "C:\\rCD \\\\JUMPBUMP\\rJUMPBUMP -fs\\r" | true:false | 2e 27 2b 1c'); })();
   // A Linux booted on the PC (pc world, "boot": { "kernel" }): its bzImage placed by the boot protocol as a boot loader
   // does; a key typed while the 8042's interrupt had come and gone asked again, not left in the port (Linux sat on the
   // first key); a request held by a masked line or an open ISR presented once the guest unmasks or ends it; the 8042's
   // port enables (A7h, ADh) in its command byte, which Linux reads back; a Unix shell's prompt under the CRTC's cursor,
   // and Shift pressed around ':' on the scan-code path.
-  try { const { bootKernel, atPrompt, typeKeys } = await import('../src/boot.js');
+  await (async () => { try { const { bootKernel, atPrompt, typeKeys } = await import('../src/boot.js');
     const mc = new Machine({ memSize: 16 << 20, cpu: '686' }); installBIOS(mc, { ems: false });
     const img = new Uint8Array(1024 + 4096), dv = new DataView(img.buffer);
     img[0x1f1] = 1; dv.setUint32(0x202, 0x53726448, true); dv.setUint16(0x206, 0x20f, true); img[0x211] = 1; dv.setUint32(0x22c, 0x7fffffff, true);
@@ -8277,11 +8279,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [kern, zimage, `${first}:${soon}:${later}`, unmasked, ccbOff.toString(16), ccbKbd.toString(16), `${shell}:${mid}`, mc.kb.scans.map((x) => x.toString(16)).join(' '), mc.keyQueue.map((k) => k.ascii).join(',')].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('pc: a Linux kernel booted by the boot protocol; its keyboard, its PIC and its prompt', got,
-    '20f true 5a 9020:0 console=tty0 quiet ff 81 true:3000 | refused | true:false:true | true | 20 | 10 | true:false | 1e 9e 2a 27 a7 aa | 97,58');
+    '20f true 5a 9020:0 console=tty0 quiet ff 81 true:3000 | refused | true:false:true | true | 20 | 10 | true:false | 1e 9e 2a 27 a7 aa | 97,58'); })();
   // Winamp 2: its built-in skin is RLE8 bitmaps; skins shape windows with polygons; its playlist is read in
   // text mode (CR LF as LF) and names "demo.mp3 " (Win32 drops trailing spaces); its frameless windows
   // draw their own title bars through GetWindowDC.
-  try { const { fn, x, str, apis } = await w32(), { decodeDib } = await import('../src/win32/classic.js'), k = (n) => fn('kernel32.dll', n), c = (n) => fn('msvcrt.dll', n);
+  await (async () => { try { const { fn, x, str, apis } = await w32(), { decodeDib } = await import('../src/win32/classic.js'), k = (n) => fn('kernel32.dll', n), c = (n) => fn('msvcrt.dll', n);
     const u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), r = [];
     const dib = Uint8Array.from([40, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 1, 0, 8, 0, 1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0xff, 0, 0xff, 0, 0, 0, 4, 1, 0, 0, 0, 3, 0, 1, 0, 0, 0, 0, 0, 1]), at = x.win.heapAlloc(dib.length); x.write(at, dib);
@@ -8315,18 +8317,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: RLE8 bitmaps, polygon regions, text-mode reads, trailing spaces, frameless window DCs, menu item info, FreeLibrary\'s count, FindWindowExA, DrawDib', got,
-    'ff0000,ff,ff0000,ff0000,ff,ff,ff,ff 3 0,0,30,10 2 "a\\n" 0 16 1 "a\\r\\n" 3 true true 1 77 Play 4 110 true 0 true 1 332211,665544');
+    'ff0000,ff,ff0000,ff0000,ff,ff,ff,ff 3 0,0,30,10 2 "a\\n" 0 16 1 "a\\r\\n" 3 true true 1 77 Play 4 110 true 0 true 1 332211,665544'); })();
   // The stand-ins for Arial, Times New Roman and Courier New measure a line as Windows does: their win
   // metrics set to their hhea ones (Arimo's raised 2136/797 made a 17-pixel Arial line 25 pixels high).
-  try { const { windowsMetrics } = await import('../src/win32/fonts.js'), b = new Uint8Array(176), dv = new DataView(b.buffer);
+  await (async () => { try { const { windowsMetrics } = await import('../src/win32/fonts.js'), b = new Uint8Array(176), dv = new DataView(b.buffer);
     dv.setUint16(4, 2); [['hhea', 44, 36], ['OS/2', 80, 96]].forEach(([tag, off, len], i) => { for (let j = 0; j < 4; j++) b[12 + 16 * i + j] = tag.charCodeAt(j); dv.setUint32(12 + 16 * i + 8, off); dv.setUint32(12 + 16 * i + 12, len); });
     dv.setInt16(44 + 4, 1854); dv.setInt16(44 + 6, -434); dv.setUint16(80 + 74, 2136); dv.setUint16(80 + 76, 797);
     windowsMetrics(b); got = `${dv.getUint16(80 + 74)} ${dv.getUint16(80 + 76)}`;
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a metric-compatible font measures its lines by its hhea metrics', got, '1854 434');
+  eq('win32: a metric-compatible font measures its lines by its hhea metrics', got, '1854 434'); })();
   // Windows besides the main one: a child control by its id (MFC subclasses through GetDlgItem: a made-up
   // handle per id fell on the dialog's own), its parent and class; the queue filtered by window and range.
-  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
     const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 320, 200, 0, 0);
     const btn = u('CreateWindowExA')(0, 0, str('OK'), 0x50000000, 10, 20, 80, 24, main, 7);   // a class without procedure: made at once
     u('PostMessageA')(main, 0x400, 1, 2); u('PostMessageA')(btn, 0x111, 3, 4);
@@ -8335,11 +8337,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(u('PeekMessageA')(m, btn, 0, 0, 1), x.r32(m + 4).toString(16), u('PeekMessageA')(m, 0, 0x111, 0x111, 1), u('PeekMessageA')(m, 0, 0x400, 0x400, 1), x.r32(m + 4).toString(16), x.r32(m) === main);
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: child windows -- GetDlgItem by id, GetParent, their text; PeekMessage by window and range', got, 'true 0 true OK 1 111 0 1 400 true');
+  eq('win32: child windows -- GetDlgItem by id, GetParent, their text; PeekMessage by window and range', got, 'true 0 true OK 1 111 0 1 400 true'); })();
   // Menus: a bar attached to the main window takes 19 pixels of its client area, the window's own
   // rectangle kept (Minesweeper sizes its window for it); an item found by command inside its popup,
   // checked and greyed, its previous state given back; a popup by position.
-  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(16), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(16), r = [];
     const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 320, 240, 0, 0);
     u('GetClientRect')(main, rc); const h0 = x.r32(rc + 12);
     const bar = u('CreateMenu')(), pop = u('CreatePopupMenu')();
@@ -8350,11 +8352,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(u('GetSubMenu')(bar, 0) === pop, u('GetMenuItemCount')(pop), u('CheckMenuItem')(bar, 999, 8));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a menu bar takes its 19 pixels; items by command in their popups, checked and greyed', got, '19 0 8 8 0 1 true 3 -1');
+  eq('win32: a menu bar takes its 19 pixels; items by command in their popups, checked and greyed', got, '19 0 8 8 0 1 true 3 -1'); })();
   // GDI's shapes as Windows 2000 draws them (tools/win32/samples/shapes.c, whose pixels these are): a polygon is
   // filled, points on its edges in by GDI's rule, its edge drawn by the pen, NULL_PEN none; a line half-way
   // between two pixels takes the one above or to the left; a window made visible is due a WM_PAINT unasked.
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), r = [], pts = x.win.heapAlloc(64);
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), r = [], pts = x.win.heapAlloc(64);
     const main = u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 240, 0, 0); r.push(u('GetUpdateRect')(main, 0, 0));
     const dc = g('CreateCompatibleDC')(0), bm = g('CreateBitmap')(8, 8, 1, 32, 0); g('SelectObject')(dc, bm);
     g('SelectObject')(dc, g('CreateSolidBrush')(0x0000ff)); const pen = g('CreatePen')(0, 1, 0x00ff00);
@@ -8365,10 +8367,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     g('SelectObject')(dc, pen); g('MoveToEx')(dc, 0, 1, 0); g('LineTo')(dc, 6, 4); g('MoveToEx')(dc, 6, 3, 0); g('LineTo')(dc, 0, 0); r.push(show());
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: polygons filled and edged, NULL_PEN, lines, as Windows 2000 draws them', got, '1 ggggggg/grrrrg./grrgg../grg..../gg...../g...... rrrrrr./rrrrr../rrrr.../rrr..../rr...../....... ......./.rrr.../.rrr.../......./......./....... .g...../gggg.../..gggg./....ggg/......./.......');
+  eq('win32: polygons filled and edged, NULL_PEN, lines, as Windows 2000 draws them', got, '1 ggggggg/grrrrg./grrgg../grg..../gg...../g...... rrrrrr./rrrrr../rrrr.../rrr..../rr...../....... ......./.rrr.../.rrr.../......./......./....... .g...../gggg.../..gggg./....ggg/......./.......'); })();
   // Simon Tatham's Mines: the work area is the desktop above the taskbar, not the window's own size; the WM_SIZE a
   // menu bar posts carries the size at the time it is taken; DefDlgProc fills a dialog with the face's colour.
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(32), r = [];
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(32), r = [];
     const main = u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 240, 0, 0);
     u('SystemParametersInfoA')(0x30, 0, rc, 0); r.push([0, 4, 8, 12].map((o) => x.r32(rc + o)).join(','));
     const bar = u('CreateMenu')(); u('AppendMenuA')(bar, 0, 1, str('Game')); u('SetMenu')(main, bar); u('SetWindowPos')(main, 0, 0, 0, 200, 150, 6);
@@ -8377,10 +8379,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(u('DefDlgProcA')(dlg, 0x14, dc, 0), fn('gdi32.dll', 'GetPixel')(dc, 5, 5).toString(16));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the work area, the size a menu bar leaves, a dialog\'s background', got, '0,0,1024,740 5 true 1 c8d0d4');
+  eq('win32: the work area, the size a menu bar leaves, a dialog\'s background', got, '0,0,1024,740 5 true 1 c8d0d4'); })();
   // A host without x86 code (PRISM's win32-host.js): the modal loop and a dispatched message go to it, through
   // abi.modal(data) and abi.jump(proc, args), and its answers are the calls' results.
-  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = [];
+  await (async () => { try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = [];
     // The host's calls: a procedure recorded by enter() answers 1, pushed as its return stub would, then mirageReturn.
     let sent = null; x.abi.enter = (proc, args) => { sent = args; };
     const run = (name, ...a) => { const sp = x.abi.sp(); let v = u(name)(...a); while (sent) { sent = null; x.abi.setSp(x.abi.sp() - 4); x.abi.wr(x.abi.sp(), 1); v = u('mirageReturn')(); } x.abi.setSp(sp); return v; };
@@ -8391,34 +8393,34 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const eip = x.cpu.eip; r.push(run('DispatchMessageA', m), x.cpu.eip === eip);
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a host without x86 code runs the modal loop and the dispatched procedure', got, '0 true 2 1234 0,275,3,55 7 true');
+  eq('win32: a host without x86 code runs the modal loop and the dispatched procedure', got, '0 true 2 1234 0,275,3,55 7 true'); })();
   // SetROP2's R2_WHITE (16): a line drawn white whatever the pen -- Minesweeper's raised edges, black before.
-  try { const { mc, fn } = await w32(), g = (n) => fn('gdi32.dll', n);
+  await (async () => { try { const { mc, fn } = await w32(), g = (n) => fn('gdi32.dll', n);
     fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200);
     g('SetROP2')(0x1001, 16); g('MoveToEx')(0x1001, 0, 5, 0); g('LineTo')(0x1001, 10, 5);
     const fb = (X, Y) => new Uint32Array(mc.mem.u8.buffer, mc.mem.u8.byteOffset + mc.vbeFbBase + (Y * 320 + X) * 4, 1)[0];
     got = (fb(3, 5) & 0xffffff).toString(16);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: SetROP2 R2_WHITE draws a line white whatever the pen', got, 'ffffff');
+  eq('win32: SetROP2 R2_WHITE draws a line white whatever the pen', got, 'ffffff'); })();
   // A DIB with a BITMAPCOREHEADER (OS/2's 12 bytes: 16-bit sizes, RGBTRIPLE colours), as Windows' own
   // cards.dll keeps its cards -- 2 x 1, 1 bit, colour 0 blue and 1 yellow, the pixels 1 then 0.
-  try { const { x } = await w32(), { decodeDib } = await import('../src/win32/classic.js'), p = x.win.heapAlloc(32);
+  await (async () => { try { const { x } = await w32(), { decodeDib } = await import('../src/win32/classic.js'), p = x.win.heapAlloc(32);
     x.write(p, Uint8Array.of(12, 0, 0, 0, 2, 0, 1, 0, 1, 0, 1, 0, 0xff, 0, 0, 0, 0xff, 0xff, 0x80, 0, 0, 0));
     const d = decodeDib(x, p); got = d ? [d.w, d.h, ...d.px].map((v) => v.toString(16)).join(' ') : 'none';
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a DIB with a BITMAPCOREHEADER (cards.dll\'s cards)', got, '2 1 ffff00 ff');
+  eq('win32: a DIB with a BITMAPCOREHEADER (cards.dll\'s cards)', got, '2 1 ffff00 ff'); })();
   // PatBlt PATCOPY: the DC's brush -- FreeCell's cells, filled green, were left black.
-  try { const { mc, fn } = await w32(), g = (n) => fn('gdi32.dll', n);
+  await (async () => { try { const { mc, fn } = await w32(), g = (n) => fn('gdi32.dll', n);
     fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200);
     g('SelectObject')(0x1001, g('CreateSolidBrush')(0x007f00)); g('PatBlt')(0x1001, 0, 0, 10, 10, 0xf00021);
     const fb = (X, Y) => new Uint32Array(mc.mem.u8.buffer, mc.mem.u8.byteOffset + mc.vbeFbBase + (Y * 320 + X) * 4, 1)[0];
     got = (fb(5, 5) & 0xffffff).toString(16);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: PatBlt PATCOPY fills with the DC\'s brush', got, '7f00');
+  eq('win32: PatBlt PATCOPY fills with the DC\'s brush', got, '7f00'); })();
   // Typing: TranslateMessage posts WM_CHAR after a key that types one (Shift for capitals); an edit control
   // adds it, Backspace takes one off, EM_SETSEL 0, -1 then a character replaces the text (Minesweeper's
   // Custom Field: its height typed in).
-  try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [], m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, str, apis } = await w32(), u = (n) => fn('user32.dll', n), r = [], m = x.win.heapAlloc(28);
     const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 200, 100, 0, 0);
     u('CreateWindowExA')(0, str('edit'), str('ab'), 0x50010000, 10, 10, 60, 20, main, 5);
     const ed = parseInt(apis.windows().find((v) => v.cls === 'edit').hwnd, 16), def = (msg, wp, lp = 0) => u('DefWindowProcA')(ed, msg, wp, lp);
@@ -8429,12 +8431,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     apis.input.key(true, 0x2a); x.w32(m + 4, 0x100); x.w32(m + 8, 0x41); u('TranslateMessage')(m); u('PeekMessageA')(m, 0, 0, 0, 1); r.push(String.fromCharCode(x.r32(m + 8)));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: TranslateMessage\'s WM_CHAR; an edit control typed in, Backspace, EM_SETSEL', got, 'abc ab x 1 102 a A');
+  eq('win32: TranslateMessage\'s WM_CHAR; an edit control typed in, Backspace, EM_SETSEL', got, 'abc ab x 1 102 a A'); })();
   // Pinball's: the desktop's rectangle (its window centred by it, not by a 1-pixel splash); its table drawn by
   // StretchDIBits with DIB_PAL_COLORS (the colour table 16-bit indices into the DC's palette); its sounds
   // read through mmio (a RIFF WAVE's data chunk found by mmioDescend) and its files by Windows 3.x's _lopen,
   // _llseek and _lread; and its captioned window the screen's once shown over that splash.
-  try { const wav = Uint8Array.from([...new TextEncoder().encode('RIFF'), 22, 0, 0, 0, ...new TextEncoder().encode('WAVEfmt '), 2, 0, 0, 0, 9, 9, ...new TextEncoder().encode('data'), 2, 0, 0, 0, 0x77, 0x88]);
+  await (async () => { try { const wav = Uint8Array.from([...new TextEncoder().encode('RIFF'), 22, 0, 0, 0, ...new TextEncoder().encode('WAVEfmt '), 2, 0, 0, 0, 9, 9, ...new TextEncoder().encode('data'), 2, 0, 0, 0, 0x77, 0x88]);
     const { mc, fn, x, str, apis } = await w32('', { files: { 's.wav': wav, 'a.dat': Uint8Array.of(1, 2, 3, 4, 5, 6) } }), u = (n) => fn('user32.dll', n), g = (n) => fn('gdi32.dll', n), r = [];
     const rc = x.win.heapAlloc(16); u('GetWindowRect')(u('GetDesktopWindow')(), rc); r.push(x.r32(rc + 8), x.r32(rc + 12));
     const cls = (name) => { const wc = x.win.heapAlloc(40); x.write(wc, new Uint8Array(40)); x.w32(wc + 4, x.win.proc(x.win.load('user32.dll'), 'DefWindowProcA')); x.w32(wc + 36, str(name)); u('RegisterClassA')(wc); return str(name); };
@@ -8455,32 +8457,32 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const k = (n) => fn('kernel32.dll', n), h = k('_lopen')(str('a.dat'), 0); k('_llseek')(h, 2, 0); r.push(k('_lread')(h, buf, 3), [...x.bytes(buf, 3)].join(''), k('_lopen')(str('none'), 0));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Pinball\'s -- the desktop\'s rectangle, a window shown over a splash, DIB_PAL_COLORS, mmio, _lopen/_lread', got, '1024 768 true 123456 0 2 2 77 88 3 345 -1');
+  eq('win32: Pinball\'s -- the desktop\'s rectangle, a window shown over a splash, DIB_PAL_COLORS, mmio, _lopen/_lread', got, '1024 768 true 123456 0 2 2 77 88 3 345 -1'); })();
   // MCI's video: an .avi on the program's disk opened by a command string, its device id by its alias,
   // and played to its end at once -- MM_MCINOTIFY, MCI_NOTIFY_SUCCESSFUL, posted to the callback window
   // (Half-Life's launcher waits for it, and stopped on its error box when the open failed).
-  try { const { fn, x, str } = await w32('', { files: { 'intro.avi': new Uint8Array(64) } }), w = (n) => fn('winmm.dll', n), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, str } = await w32('', { files: { 'intro.avi': new Uint8Array(64) } }), w = (n) => fn('winmm.dll', n), m = x.win.heapAlloc(28);
     const main = fn('user32.dll', 'CreateWindowExA')(0, 0, 0, 0, 0, 0, 320, 200, 0, 0);
     const r = [w('mciSendStringA')(str('open intro.avi type AVIVideo alias v wait'), 0, 0, 0), w('mciGetDeviceIDA')(str('v')) > 0,
       w('mciSendStringA')(str('play v notify'), 0, 0, main), fn('user32.dll', 'PeekMessageA')(m, 0, 0, 0, 1), x.r32(m + 4).toString(16), x.r32(m + 8),
       w('mciSendStringA')(str('open none.avi alias n'), 0, 0, 0)];
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: MCI opens a video on the disk and notifies its end', got, '0 true 0 1 3b9 1 263');
+  eq('win32: MCI opens a video on the disk and notifies its end', got, '0 true 0 1 3b9 1 263'); })();
   // PRISM's GL entry points that MIRAGE's table does not name reach a program too, with the parameters gl.js declares
   // (Lifeforce's glPixelTransferi and ARB programs); a short comes from the low half of its stack slot.
-  try { const { addBuiltins } = await import('../src/hle/prism-gl.js'), { glBuiltins } = await import('../vendor/prism/src/env/gl.js'), { gl } = await import('../src/hle/gl.js');
+  await (async () => { try { const { addBuiltins } = await import('../src/hle/prism-gl.js'), { glBuiltins } = await import('../vendor/prism/src/env/gl.js'), { gl } = await import('../src/hle/gl.js');
     const fns = { ...gl().fns }, was = fns.glClear, M = { rt: new Proxy({}, { get: (o, k) => (k === 'glIsProgramARB' ? undefined : (...a) => a[0]) }) };
     const missing = !fns.glPixelTransferi; addBuiltins(fns, M, glBuiltins);
     got = [missing, fns.glPixelTransferi[0], fns.glVertexAttribPointerARB[0], fns.glIndexs[1](null, 0x12348001), fns.glClear === was, fns.glIsProgramARB].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('hle: every GL entry point PRISM declares is a program\'s', got, 'true ui uiuuip -32767 true ');
+  eq('hle: every GL entry point PRISM declares is a program\'s', got, 'true ui uiuuip -32767 true '); })();
   /*
    * AVIFile (src/win32/vfw.js) on a file of Microsoft Video 1 in 16 bits, 8 by 4, two frames: a block of two colours
    * and one of two for each quarter; then the first block left and the second one filled. Frame 0 again after frame 1,
    * the pixels as B, G, R rows from the bottom. And Visual C++ 2005's runtimes, made here when the program has none.
    */
-  try { const words = (...v) => Uint8Array.from(v.flatMap((n) => [n & 255, n >> 8]));
+  await (async () => { try { const words = (...v) => Uint8Array.from(v.flatMap((n) => [n & 255, n >> 8]));
     const ck = (id, body) => Uint8Array.from([...new TextEncoder().encode(id), ...words(body.length, 0), ...body]);
     const list = (t, ...parts) => ck('LIST', Uint8Array.from([...new TextEncoder().encode(t), ...parts.flatMap((p) => [...p])]));
     const bih = words(40, 0, 8, 0, 4, 0, 1, 16, 0x5243, 0x4d41, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -8495,10 +8497,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     for (const d of ['msvcr80.dll', 'msvcp80.dll', 'vcomp.dll', 'none80.dll']) r.push(!!x.win.load(d));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: AVIFile reads Video 1 in 16 bits, Visual C++ 2005\'s runtimes are here', got, 'true 0 0 2 8 4 ff.0.0,0.ff.0,0.0.ff,8.0.0,18.0.0 ff.0.0,0.ff.0,ff.ff.ff,ff.ff.ff,ff.ff.ff true 0 true true true false');
+  eq('win32: AVIFile reads Video 1 in 16 bits, Visual C++ 2005\'s runtimes are here', got, 'true 0 0 2 8 4 ff.0.0,0.ff.0,0.0.ff,8.0.0,18.0.0 ff.0.0,0.ff.0,ff.ff.ff,ff.ff.ff,ff.ff.ff true 0 true true true false'); })();
   // A dialog's units are its font's: 12-point Courier New's 8 by 16 where the system's at 8 points are 6 by 13 (Lifeforce's
   // dialog, in Arial 10, was cramped and its texts cut). A static control with a bitmap takes its size, but SS_CENTERIMAGE's.
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(16), r = [];
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), rc = x.win.heapAlloc(16), r = [];
     const w = (s) => [...s, '\0'].flatMap((c) => [c.charCodeAt(0) & 255, 0]), d2 = (...v) => v.flatMap((n) => [n & 255, (n >> 8) & 255]);
     const make = (size, face) => {
       const tpl = x.win.heapAlloc(256), head = [...d2(0x0040, 0x80c8, 0, 0, 2, 0, 0, 40, 80, 0, 0, 0, size), ...w(face)]; while (head.length & 3) head.push(0);
@@ -8514,16 +8516,16 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(size(7), size(8));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a dialog is sized in its own font\'s units, a static control by its bitmap', got, '8 16 40x32 30x17 40x32');
+  eq('win32: a dialog is sized in its own font\'s units, a static control by its bitmap', got, '8 16 40x32 30x17 40x32'); })();
   // A program's first window, a dialog owned by GetForegroundWindow's -- no window of its own: the screen shows it (Chaos Theory's stayed unseen).
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(32);
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(32);
     x.write(tpl, Uint8Array.from([0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0, 10, 0, 10, 0, 100, 0, 50, 0, 0, 0, 0, 0, 0, 0]));
     u('CreateDialogIndirectParamA')(0, tpl, u('GetForegroundWindow')(), 0, 0);
     got = u('GetForegroundWindow')().toString(16) === apis.windows()[0].hwnd;
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a first dialog owned by another program\'s window is the program\'s own', got, true);
+  eq('win32: a first dialog owned by another program\'s window is the program\'s own', got, true); })();
   // A deleted DIB section's memory is handed out again, once no DC holds it (Debris makes 16 MiB of one for each text, and the heap filled).
-  try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), bmi = x.win.heapAlloc(40), pp = x.win.heapAlloc(4);
+  await (async () => { try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), bmi = x.win.heapAlloc(40), pp = x.win.heapAlloc(4);
     [40, 1024, 1024, 0x200001, 0, 0, 0, 0, 0, 0].forEach((v, i) => x.w32(bmi + 4 * i, v));
     const make = () => { const h = g('CreateDIBSection')(0, bmi, 0, pp, 0, 0); return [h, x.r32(pp)]; };
     const [h1, b1] = make(); g('DeleteObject')(h1); const [h2, b2] = make();
@@ -8531,18 +8533,18 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const dc2 = g('CreateCompatibleDC')(0); g('SelectObject')(dc2, h3); g('DeleteDC')(dc2); g('DeleteObject')(h3); const [, b4] = make();
     got = [b2 === b1, b3 !== b2, b4 === b3].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a deleted DIB section gives its memory back, one in a DC does not', got, 'true true true');
+  eq('win32: a deleted DIB section gives its memory back, one in a DC does not', got, 'true true true'); })();
   // DrawTextA with DT_WORDBREAK measures (DT_CALCRECT) the lines the words fill: Half-Life's message box
   // drew its 105 characters on one line, out of its 320 pixels.
-  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), hdc = 0x1001;
+  await (async () => { try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), r = x.win.heapAlloc(16), hdc = 0x1001;
     const h = (fmt, w) => { x.w32(r, 0); x.w32(r + 4, 0); x.w32(r + 8, w); x.w32(r + 12, 100); return u('DrawTextA')(hdc, str('aaaa bbbb cccc'), -1, r, fmt); };
     const one = h(0x400, 200), three = h(0x410, 40);
     got = [three / one, x.r32(r + 8) <= 40].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DrawTextA DT_WORDBREAK wraps at the rectangle\'s width', got, '3 true');
+  eq('win32: DrawTextA DT_WORDBREAK wraps at the rectangle\'s width', got, '3 true'); })();
   // A dialog's keyboard: Enter is IDOK, Escape IDCANCEL, each a WM_COMMAND posted to it; another key is translated
   // (its WM_CHAR posted) and dispatched by IsDialogMessage itself: Simon Tatham's Mines calls nothing more for it.
-  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), q = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), q = x.win.heapAlloc(28);
     const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 320, 200, 0, 0), btn = u('CreateWindowExA')(0, 0, 0, 0x50000000, 0, 0, 8, 8, main, 1);
     const key = (vk) => { x.w32(m, btn); x.w32(m + 4, 0x100); x.w32(m + 8, vk); return u('IsDialogMessageA')(main, m); };
     const r = [key(0x0d), key(0x41), key(0x1b)];
@@ -8550,36 +8552,36 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     r.push(u('PeekMessageA')(q, 0, 0x102, 0x102, 1), String.fromCharCode(x.r32(q + 8)));
     got = r.join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: IsDialogMessageA -- Enter posts IDOK, Escape IDCANCEL, another key its character', got, '1 1 1 1 2 1 a');
+  eq('win32: IsDialogMessageA -- Enter posts IDOK, Escape IDCANCEL, another key its character', got, '1 1 1 1 2 1 a'); })();
   // Enter with the focus on no button is the dialog's default one, whatever its number (1995's Run is not IDOK).
-  try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), q = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28), q = x.win.heapAlloc(28);
     const main = u('CreateWindowExA')(0, 0, 0, 0x00cf0000, 0, 0, 320, 200, 0, 0), list = u('CreateWindowExA')(0, 0, 0, 0x50010000, 0, 0, 8, 8, main, 5);
     u('CreateWindowExA')(0, str('button'), 0, 0x50010000, 0, 0, 8, 8, main, 7); u('CreateWindowExA')(0, str('button'), 0, 0x50010001, 0, 0, 8, 8, main, 1007);
     x.w32(m, list); x.w32(m + 4, 0x100); x.w32(m + 8, 0x0d); u('IsDialogMessageA')(main, m); u('PeekMessageA')(q, 0, 0x111, 0x111, 1); got = x.r32(q + 8);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Enter in a dialog presses its default button', got, 1007);
+  eq('win32: Enter in a dialog presses its default button', got, 1007); })();
   // The console's output (GetStdHandle(STD_OUTPUT_HANDLE), WriteFile): the process's stdout -- a Visual C++
   // console program's printf.
-  try { const { fn, x, lx, str } = await w32(), k = (n) => fn('kernel32.dll', n), seen = [];
+  await (async () => { try { const { fn, x, lx, str } = await w32(), k = (n) => fn('kernel32.dll', n), seen = [];
     lx.onOutput = (fd, b) => seen.push(fd + ':' + new TextDecoder().decode(b));
     const done = x.win.heapAlloc(4); k('WriteFile')(k('GetStdHandle')(-11), str('hi'), 2, done, 0); k('WriteFile')(k('GetStdHandle')(-12), str('err'), 3, done, 0);
     got = seen.join(' ') + ' ' + x.r32(done);
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: WriteFile to the console reaches stdout and stderr', got, '1:hi 2:err 3');
+  eq('win32: WriteFile to the console reaches stdout and stderr', got, '1:hi 2:err 3'); })();
   // C: has directories (Abuse's art/, lisp/): a file by its path, ".." resolved, by its base name alone
   // as before; a directory's attributes; FindFirstFileA in one directory.
-  try { const { fn, str, x } = await w32('', { files: { 'art/a.spe': Uint8Array.of(1, 2, 3), 'Lisp/B.lsp': Uint8Array.of(9), 'top.txt': Uint8Array.of(7) } }), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { fn, str, x } = await w32('', { files: { 'art/a.spe': Uint8Array.of(1, 2, 3), 'Lisp/B.lsp': Uint8Array.of(9), 'top.txt': Uint8Array.of(7) } }), k = (n) => fn('kernel32.dll', n);
     const open = (p) => ((k('CreateFileA')(str(p), 0x80000000, 1, 0, 3, 0x80, 0) >>> 0) !== 0xffffffff ? 1 : 0), fd = x.win.heapAlloc(320);
     const attrs = ['C:\\art', 'C:\\sfx', 'C:\\art\\a.spe'].map((p) => k('GetFileAttributesA')(str(p)) >>> 0);
     k('CreateDirectoryA')(str('C:\\empty'), 0);
     const list = (pat) => { const h = k('FindFirstFileA')(str(pat), fd), out = []; if (h !== -1) do out.push(x.str(fd + 44)); while (k('FindNextFileA')(h, fd)); return out.join(','); };
     got = [open('C:\\art\\a.spe'), open('art/../art/a.spe'), open('a.spe'), ...attrs, list('C:\\lisp\\*'), list('C:\\lisp\\*.lsp'), list('C:\\empty\\*.*'), (k('CreateFileA')(str('c:\\Made.TXT'), 0x40000000, 0, 0, 2, 0x80, 0), k('CreateFileA')(str('C:\\made.txt'), 0x40000000, 0, 0, 2, 0x80, 0), list('C:\\*.*'))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: C: has directories -- a file by its path, a directory\'s attributes, FindFirstFileA in one', got, '1 1 1 16 4294967295 32 .,..,B.lsp B.lsp .,.. top.txt,Made.TXT,art,Lisp,empty');
+  eq('win32: C: has directories -- a file by its path, a directory\'s attributes, FindFirstFileA in one', got, '1 1 1 16 4294967295 32 .,..,B.lsp B.lsp .,.. top.txt,Made.TXT,art,Lisp,empty'); })();
   // The program's environment (entry.env: SDL's hints), by any case; a message-only window (HWND_MESSAGE:
   // SDL 2's helper, made first) is never the main one; GetUpdateRect says what is due a WM_PAINT --
   // SDL validates its window only then, and a WM_PAINT never validated came back forever.
-  try { const { fn, str, x } = await w32('', { env: { SDL_RENDER_DRIVER: 'software' } }), k = (n) => fn('kernel32.dll', n), u = (n) => fn('user32.dll', n);
+  await (async () => { try { const { fn, str, x } = await w32('', { env: { SDL_RENDER_DRIVER: 'software' } }), k = (n) => fn('kernel32.dll', n), u = (n) => fn('user32.dll', n);
     const buf = x.win.heapAlloc(32), n1 = k('GetEnvironmentVariableA')(str('sdl_render_driver'), buf, 32), v = x.str(buf), n2 = k('GetEnvironmentVariableA')(str('NOPE'), buf, 32);
     u('CreateWindowExA')(0, 0x1234, 0, 0, -0x80000000, -0x80000000, -0x80000000, -0x80000000, 0xfffffffd, 0, 0x400000, 0);
     const main = u('CreateWindowExA')(0, str('game'), str('t'), 0x10cf0000, 0, 0, 320, 240, 0, 0, 0x400000, 0);
@@ -8589,12 +8591,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     u('ValidateRect')(pop, 0);
     got = [n1, v, n2, active, due, ...wh, u('GetUpdateRect')(pop, r, 0)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the program\'s environment; a message-only window is not the main one; GetUpdateRect', got, '8 software 0 true 1 50 40 0');
+  eq('win32: the program\'s environment; a message-only window is not the main one; GetUpdateRect', got, '8 software 0 true 1 50 40 0'); })();
   // The Universal C Runtime (src/win32/ucrt.js): printf's conversions (flags, width, precision, %lld, %g),
   // __stdio_common_vsprintf's seven arguments -- the options are 64 bits, the va_list comes last: with
   // one too few every %s read a stray pointer ("Abuse version (null)") -- C99's snprintf length when it
   // does not fit, and scanf.
-  try { const { apis, x, str } = await w32(), { cprintf, cscanf } = await import('../src/win32/ucrt.js');
+  await (async () => { try { const { apis, x, str } = await w32(), { cprintf, cscanf } = await import('../src/win32/ucrt.js');
     const ap = x.win.heapAlloc(64), dv = new DataView(new ArrayBuffer(8)), dbl = (p, v) => { dv.setFloat64(0, v, true); x.w32(p, dv.getUint32(0, true)); x.w32(p + 4, dv.getUint32(4, true)); };
     x.w32(ap, -5); dbl(ap + 4, Math.PI); x.w32(ap + 12, 0); x.w32(ap + 16, 256); x.w32(ap + 20, str('abc')); x.w32(ap + 24, 255); dbl(ap + 28, 0.0001); dbl(ap + 36, 1e20);
     const s = cprintf(x, '%+04d|%8.3f|%lld|%-5s|%#x|%g|%g', ap);
@@ -8605,10 +8607,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const k = cscanf(x, ' 42 x3.5 abc', '%d x%f %s', ap3);
     got = [s, f[0].length, n, x.str(buf), k, x.r32(out), x.f32(out + 4), x.str(out + 8)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the UCRT\'s printf and scanf, __stdio_common_vsprintf\'s arguments', got, '-005|   3.142|1099511627776|abc  |0xff|0.0001|1e+20 7 9 12345 3 42 3.5 abc');
+  eq('win32: the UCRT\'s printf and scanf, __stdio_common_vsprintf\'s arguments', got, '-005|   3.142|1099511627776|abc  |0xff|0.0001|1e+20 7 9 12345 3 42 3.5 abc'); })();
   // A module's string table (RT_STRING): its resource directory, type, name, language, read from the
   // image in memory -- Half-Life's launcher takes every label of its menus there.
-  try { const { fn, x } = await w32(), base = x.win.heapAlloc(0x400), w = (o, v) => x.w32(base + o, v), w16 = (o, v) => x.w16(base + o, v);
+  await (async () => { try { const { fn, x } = await w32(), base = x.win.heapAlloc(0x400), w = (o, v) => x.w32(base + o, v), w16 = (o, v) => x.w16(base + o, v);
     x.write(base, new Uint8Array(0x400)); w(0x3c, 0x40); w(0x40 + 24 + 96 + 16, 0x100);
     const dir = (o, id, sub) => { w16(o + 14, 1); w(o + 16, id); w(o + 20, sub); };
     dir(0x100, 6, 0x80000018); dir(0x118, 2, 0x80000030); dir(0x130, 0x409, 0x48);   // RT_STRING, block 2 (ids 16-31), a language
@@ -8617,35 +8619,35 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const buf = x.win.heapAlloc(32), n = fn('user32.dll', 'LoadStringA')(base, 17, buf, 32), m = fn('user32.dll', 'LoadStringA')(base, 40, buf + 16, 16);
     got = [n, x.str(buf), m].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: LoadStringA reads the module\'s RT_STRING table', got, '5 Hello 0');
+  eq('win32: LoadStringA reads the module\'s RT_STRING table', got, '5 Hello 0'); })();
   // Directories a program makes are there (Irrlicht's doxygen.exe made its output directory, was told it was not
   // there, and wrote its HTML into C:\); a second make fails (ERROR_ALREADY_EXISTS, EEXIST); FindFirstFile lists it.
-  try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320);
+  await (async () => { try { const { fn, x, str } = await w32(), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320);
     const made = k('CreateDirectoryA')(str('C:\\out'), 0), attr = k('GetFileAttributesA')(str('C:\\\\out')) >>> 0;
     const again = k('CreateDirectoryA')(str('out'), 0), err = k('GetLastError')(), mk = fn('msvcrt.dll', '_mkdir')(str('out'));
     const h = k('FindFirstFileA')(str('C:\\*'), fd), name = h !== -1 ? x.str(fd + 44) : '';
     const cd = ['out', 'nowhere'].map((d) => fn('msvcrt.dll', '_chdir')(str(d)));
     got = [made, attr.toString(16), again, err, mk, name, ...cd].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a directory made is there, once; FindFirstFile finds it, _chdir enters it', got, '1 10 0 183 -1 out 0 -1');
+  eq('win32: a directory made is there, once; FindFirstFile finds it, _chdir enters it', got, '1 10 0 183 -1 out 0 -1'); })();
   // GNU sed -i (UnxUtils' 4.0.7): _open(O_RDWR|O_CREAT|O_EXCL) a temporary file, _fdopen its descriptor, write,
   // rename it over the input. _fdopen took only handles, and sed said "couldn't write 3 items".
-  try { const { fn, x, str } = await w32(), c = (n) => fn('msvcrt.dll', n);
+  await (async () => { try { const { fn, x, str } = await w32(), c = (n) => fn('msvcrt.dll', n);
     const fdn = c('_open')(str('sedtmp'), 0x502, 0x180), excl = c('_open')(str('sedtmp'), 0x502, 0x180), F = c('_fdopen')(fdn, str('w'));
     const wrote = c('fwrite')(str('hi\n'), 1, 3, F); c('fclose')(F);
     const ren = c('rename')(str('sedtmp'), str('in.txt')), G = c('fopen')(str('in.txt'), str('rb')), buf = x.win.heapAlloc(8), n = c('fread')(buf, 1, 8, G);
     got = [fdn > 2, excl, F !== 0, wrote, ren, n, JSON.stringify(x.str(buf).slice(0, n))].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: _open O_EXCL, _fdopen over a descriptor, rename', got, 'true -1 true 3 0 3 "hi\\n"');
+  eq('win32: _open O_EXCL, _fdopen over a descriptor, rename', got, 'true -1 true 3 0 3 "hi\\n"'); })();
   // msvcrt's _fpreset and character functions (GNU sed calls _fpreset first), and gdi32's EnumFontsA (IrrFontTool).
-  try { const { fn } = await w32(), c = (n) => fn('msvcrt.dll', n);
+  await (async () => { try { const { fn } = await w32(), c = (n) => fn('msvcrt.dll', n);
     got = [c('_fpreset')(), c('__isascii')(0x41), c('__isascii')(0xc8), c('__iscsym')(0x5f), c('__iscsym')(0x2d), c('__iscsymf')(0x31), c('__toascii')(0xc1), fn('gdi32.dll', 'EnumFontsA')(0, 0, 0, 0)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: _fpreset, __isascii, __iscsym, __iscsymf, __toascii; EnumFontsA', got, '0 1 0 1 0 0 65 1');
+  eq('win32: _fpreset, __isascii, __iscsym, __iscsymf, __toascii; EnumFontsA', got, '0 1 0 1 0 0 65 1'); })();
   // DirectDraw (src/win32/ddraw.js): an 8-bit display mode, a palette, a primary surface with a back
   // buffer; a pixel drawn into the back buffer reaches the screen at Flip, in the palette's colour; a
   // copy with a source colour key leaves the key's pixels alone; a palette changed shows at once.
-  try { const { mc, x, apis } = await w32(), dd = apis.find((d) => d.dll === 'ddraw.dll').fns, call = (n, ...a) => dd[n][1](x, ...a);
+  await (async () => { try { const { mc, x, apis } = await w32(), dd = apis.find((d) => d.dll === 'ddraw.dll').fns, call = (n, ...a) => dd[n][1](x, ...a);
     const pp = x.win.heapAlloc(4); call('DirectDrawCreate', 0, pp, 0); const ddo = x.r32(pp);
     call('IDirectDraw::SetCooperativeLevel', ddo, 0x10010, 0x11); call('IDirectDraw::SetDisplayMode', ddo, 320, 200, 8);
     const pe = x.win.heapAlloc(1024); x.write(pe, new Uint8Array(1024)); x.w32(pe + 4 * 5, 0x00563412);   // entry 5: red 12h, green 34h, blue 56h
@@ -8668,12 +8670,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     x.w32(pe, 0x00ffffff); call('IDirectDrawPalette::SetEntries', pal, 0, 0, 1, pe);   // entry 0 white: the screen's 0s turn white at once
     got = [...a, fb(19, 11), fb(20, 11), fb(0, 0)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DirectDraw 8-bit: Flip shows the back buffer in the palette\'s colours, a colour key, SetEntries at once', got, '320x200 320 123456 ffffff 123456 ffffff');
+  eq('win32: DirectDraw 8-bit: Flip shows the back buffer in the palette\'s colours, a colour key, SetEntries at once', got, '320x200 320 123456 ffffff 123456 ffffff'); })();
   let got2;
   // A surface's DC (Cave Story, 2004, draws its pictures and its text on its surfaces so): in a 16-bit
   // mode, SetPixel through GetDC writes the surface's 5:6:5 and GetPixel reads it back as a COLORREF;
   // a second GetDC before ReleaseDC is refused. With no mode set, the display is the desktop's.
-  try { const { x, apis, fn } = await w32(), dd = apis.find((d) => d.dll === 'ddraw.dll').fns, call = (n, ...a) => dd[n][1](x, ...a);
+  await (async () => { try { const { x, apis, fn } = await w32(), dd = apis.find((d) => d.dll === 'ddraw.dll').fns, call = (n, ...a) => dd[n][1](x, ...a);
     const pp = x.win.heapAlloc(4); call('DirectDrawCreate', 0, pp, 0); const ddo = x.r32(pp);
     const dm = x.win.heapAlloc(108); x.w32(dm, 108); call('IDirectDraw::GetDisplayMode', ddo, dm);
     const desk = [x.r32(dm + 12), x.r32(dm + 8), x.r32(dm + 84)].join('x');
@@ -8704,12 +8706,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const f1 = call('IDirectDrawSurface::Flip', prim, 0, 1), f2 = call('IDirectDrawSurface::Flip', prim, 0, 1);
     got2 = [hr, vt, mode, x.r32(vm) >> 20, b1 === b3, no.toString(16), f1, f2 === x.lx.BLOCK].join(' ');
   } catch (e) { got = got2 = e.message.slice(0, 80); }
-  eq('win32: DirectDraw surface GetDC: GDI pixels in 5:6:5 and back; the desktop\'s mode before any is set', got, '1024x768x32 8876021c ff f800 1f');
+  eq('win32: DirectDraw surface GetDC: GDI pixels in 5:6:5 and back; the desktop\'s mode before any is set', got, '1024x768x32 8876021c ff f800 1f'); })();
   eq('win32: DirectDraw 2 and surface 3 by QueryInterface; Flip waits for the vertical blank', got2, '0 true 0 8 true 80004002 0 true');
   // What the Java 2 Runtime 1.4 (HotSpot, AWT) needs of Windows, one machine for all: a TLS slot in the TEB
   // at E10h (HotSpot reads it there); setjmp and longjmp; EnumDisplayDevicesA within the structure's cb (AWT's
   // is 168 bytes, on its stack); MapWindowPoints' four arguments; GetDIBits' BI_BITFIELDS masks.
-  try { const { x, apis, fn } = await w32();
+  await (async () => { try { const { x, apis, fn } = await w32();
     const k = (n) => fn('kernel32.dll', n), m = (n) => fn('msvcrt.dll', n), c = x.cpu;
     const i = k('TlsAlloc')(); k('TlsSetValue')(i, 0x1234);
     const tls = [x.r32((c.base[4] + 0xe10 + 4 * i) >>> 0).toString(16), k('TlsGetValue')(i).toString(16)].join(',');
@@ -8728,11 +8730,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     got = [tls, jmp, ed, mwp, masks].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: TLS in the TEB, setjmp/longjmp, EnumDisplayDevicesA within cb, MapWindowPoints, BI_BITFIELDS masks', got,
-    '1234,1234 0,5,33,55,true,401234 1,MIRAGE Display Adapter,eeeeeeee 4 ff0000,ff00,ff');
+    '1234,1234 0,5,33,55,true,401234 1,MIRAGE Display Adapter,eeeeeeee 4 ff0000,ff00,ff'); })();
   // AWT's windows on the desktop: ValidateRgn validates as ValidateRect does (AWT's WM_PAINT validates so, and
   // its WM_PAINT came again and again); DirectDraw's primary surface, its toolkit's window hidden, is the
   // desktop -- what is drawn there, inside the clipper's window, shown where it is (it was a 640x480 cut).
-  try { const { fn, x, apis, str, lx } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, apis, str, lx } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
     u('CreateWindowExA')(0, str('TApplication'), 0, 0x84ca0000, 0, 0, 0, 0); u('CreateWindowExA')(0, str('TForm'), 0, 0x96000000, 100, 50, 64, 32);
     const form = parseInt(apis.windows().find((w) => w.cls === 'tform').hwnd, 16);
     for (const w of apis.windows()) u('ValidateRect')(parseInt(w.hwnd, 16), 0);
@@ -8751,11 +8753,11 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const at = (X, Y) => (shown.px[Y * shown.w + X] & 0xffffff).toString(16);
     got = [due, after, shown ? [shown.w, shown.h, at(110, 60), at(10, 10)].join(' ') : 'nothing shown'].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: ValidateRgn validates; DirectDraw\'s primary on a desktop of windows, inside its clipper\'s', got, '1 0 1024 768 123456 3a6ea5');
+  eq('win32: ValidateRgn validates; DirectDraw\'s primary on a desktop of windows, inside its clipper\'s', got, '1 0 1024 768 123456 3a6ea5'); })();
   // HotSpot keeps each thread's handle (DuplicateHandle of GetCurrentThread's pseudo-handle: the thread's own),
   // suspends a thread and reads where it is, and may move it on: SuspendThread holds it out of the queue,
   // GetThreadContext and SetThreadContext are its registers as its last switch kept them, ResumeThread lets it go.
-  try { const { fn, x, lx } = await w32(), k = (n) => fn('kernel32.dll', n), out = x.win.heapAlloc(4), ctx = x.win.heapAlloc(0x2cc);
+  await (async () => { try { const { fn, x, lx } = await w32(), k = (n) => fn('kernel32.dll', n), out = x.win.heapAlloc(4), ctx = x.win.heapAlloc(0x2cc);
     k('DuplicateHandle')(0xffffffff, 0xfffffffe, 0xffffffff, out, 0, 0, 2);
     const own = x.r32(out) === 0x2000 + lx.pid, tid = x.win.createThread(x.win.base + 0x1000, 0), h = 0x2000 + tid, q = lx.procs.find((t) => t.pid === tid);
     const s = k('SuspendThread')(h), held = lx.held.has(tid);
@@ -8764,10 +8766,10 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const r = k('ResumeThread')(h);
     got = [own, s, held, g, same, q.eip.toString(16), r, lx.held.has(tid)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a thread\'s own handle; SuspendThread holds it, its context read and set, ResumeThread', got, 'true 0 true 1 true 401234 1 false');
+  eq('win32: a thread\'s own handle; SuspendThread holds it, its context read and set, ResumeThread', got, 'true 0 true 1 true 401234 1 false'); })();
   // On a dialog application's desktop a window's close box closes it: pressed and let go on the box, WM_CLOSE to
   // that window; let go elsewhere, nothing. Java2Demo's frame (AWT's) could not be closed.
-  try { const { fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
+  await (async () => { try { const { fn, x, apis, str } = await w32(), u = (n) => fn('user32.dll', n), m = x.win.heapAlloc(28);
     u('CreateWindowExA')(0, str('TApplication'), 0, 0x84ca0000, 0, 0, 0, 0); u('CreateWindowExA')(0, str('TFrame'), 0, 0x10cf0000, 100, 50, 200, 100);
     const form = parseInt(apis.windows().find((w) => w.cls === 'tframe').hwnd, 16), click = (X, Y, X2 = X, Y2 = Y) => {
       apis.input.mouseAt(X, Y); apis.input.mouseButton(0, true); apis.input.mouseAt(X2, Y2); apis.input.mouseButton(0, false); };
@@ -8775,12 +8777,12 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     click(285, 60); const on = u('PeekMessageA')(m, 0, 0x10, 0x10, 1);
     got = [away, on, x.r32(m) === form].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a desktop window\'s close box sends it WM_CLOSE', got, '0 1 true');
+  eq('win32: a desktop window\'s close box sends it WM_CLOSE', got, '0 1 true'); })();
   // Unreal Tournament's Unicode user32: a class made from a system one (GetClassInfoExW of LISTBOX, then
   // RegisterClassExW from the same structure, its own name and procedure) makes windows that behave as list
   // boxes, named as their own; DefWindowProcW's WM_SETTEXT text made ANSI and WM_GETTEXT's widened (the
   // title read "U"); _vsnwprintf at most n characters, -1 when the text did not fit.
-  try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), m = (n) => fn('msvcrt.dll', n);
+  await (async () => { try { const { fn, x, apis } = await w32(), u = (n) => fn('user32.dll', n), m = (n) => fn('msvcrt.dll', n);
     const W = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); for (let i = 0; i < t.length; i++) x.w16(p + 2 * i, t.charCodeAt(i)); x.w16(p + 2 * t.length, 0); return p; };
     const R = (p) => { let t = ''; for (let i = 0; x.r16(p + 2 * i); i++) t += String.fromCharCode(x.r16(p + 2 * i)); return t; };
     u('CreateWindowExA')(0, 0, 0, 0x10cf0000, 0, 0, 320, 200);
@@ -8796,13 +8798,13 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const n1 = m('_vsnwprintf')(buf, 4, W('%s'), ap), cut = R(buf).slice(0, 4) + x.r16(buf + 8).toString(16), n2 = m('_vsnwprintf')(buf, 32, W('%s'), ap);
     got = [got1, lb.cls, x.str(name), x.str(t), R(back), n1, cut, n2, R(buf)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a class made from LISTBOX, DefWindowProcW\'s text, _vsnwprintf', got, '1 listbox wlistbox Unreal Unreal -1 Tour5555 10 Tournament');
+  eq('win32: a class made from LISTBOX, DefWindowProcW\'s text, _vsnwprintf', got, '1 listbox wlistbox Unreal Unreal -1 Tour5555 10 Tournament'); })();
   // glide2x.dll (src/win32/glide.js): 3dfx's Glide 2 on OpenGL. One Voodoo 2 found (num_sst 1, type 3, one TMU);
   // a 64x32 RGB 565 texture downloaded at address 0 and pointed at; a triangle whose vertices are on the screen
   // with their 1/w: each given to OpenGL as (x/oow, y/oow, d/oow, 1/oow), the texture coordinates s/w / oow
   // over 256 (64 wide) and 128 (32 high), the colour over 255. And the file Glide2X.dll opens in system32, as
   // Unreal Tournament's renderer detection opens it.
-  try { const { fn, x } = await w32(), gd = (n) => fn('glide2x.dll', n), log = [];
+  await (async () => { try { const { fn, x } = await w32(), gd = (n) => fn('glide2x.dll', n), log = [];
     const gl0 = x.backend.gl; x.backend.gl = (n, a) => { log.push([n, a]); return n === 'glGenTexture' ? 7 : gl0.call(x.backend, n, a); };
     const hw = x.win.heapAlloc(256); gd('_grSstQueryHardware@4')(hw);
     gd('_grSstWinOpen@28')(0, 7, 0, 0, 0, 2, 1);
@@ -8821,67 +8823,67 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
       v4.map((n) => +n.toFixed(3)).join(','), tc.map((n) => +n.toFixed(3)).join(','), col.map((n) => +n.toFixed(3)).join(','), h !== -1 && h !== 0xffffffff].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('win32: Glide 2 on OpenGL -- the board, a 565 texture, a vertex with its 1/w, Glide2X.dll in system32', got,
-    '1 3 1 true 6 64x32 255 0 255 200,100,1.333,2 0.25,0.25 1,0.502,0,1 true');
+    '1 3 1 true 6 64x32 255 0 255 200,100,1.333,2 0.25,0.25 1,0.502,0,1 true'); })();
   // LoadImageA(LR_LOADFROMFILE): a .bmp of the program's disk (Cave Story's .pbm pictures) as a bitmap.
-  try { const bmp = new Uint8Array(54 + 8), v = new DataView(bmp.buffer);
+  await (async () => { try { const bmp = new Uint8Array(54 + 8), v = new DataView(bmp.buffer);
     bmp.set([0x42, 0x4d]); v.setUint32(2, bmp.length, true); v.setUint32(10, 54, true); v.setUint32(14, 40, true); v.setInt32(18, 2, true); v.setInt32(22, 1, true);
     v.setUint16(26, 1, true); v.setUint16(28, 24, true); bmp.set([0x30, 0x20, 0x10, 0xff, 0xee, 0xdd], 54);   // two pixels, BGR
     const { x, fn, str } = await w32('', { files: { 'pic.pbm': bmp } }), h = fn('user32.dll', 'LoadImageA')(0, str('data\\pic.pbm'), 0, 0, 0, 0x2010);
     const bm = x.win.heapAlloc(24); fn('gdi32.dll', 'GetObjectA')(h, 24, bm);
     got = [h !== 0, x.r32(bm + 4), x.r32(bm + 8)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: LoadImageA reads a .bmp file of the program\'s disk', got, 'true 2 1');
+  eq('win32: LoadImageA reads a .bmp file of the program\'s disk', got, 'true 2 1'); })();
   // DirectInput on a machine without a controller (Cave Story does not start without the object):
   // DirectInputCreateA gives one, EnumDevices lists nothing, CreateDevice finds nothing.
-  try { const { x, apis } = await w32(), di = apis.find((d) => d.dll === 'dinput.dll').fns, call = (n, ...a) => di[n][1](x, ...a);
+  await (async () => { try { const { x, apis } = await w32(), di = apis.find((d) => d.dll === 'dinput.dll').fns, call = (n, ...a) => di[n][1](x, ...a);
     const pp = x.win.heapAlloc(4), r = call('DirectInputCreateA', 0x400000, 0x500, pp, 0), o = x.r32(pp);
     got = [r, o !== 0, call('IDirectInputA::EnumDevices', o, 4, 0x1234, 0, 1), (call('IDirectInputA::CreateDevice', o, 0, pp, 0) >>> 0).toString(16), x.r32(pp)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: dinput, no controller: an object, no devices', got, '0 true 0 80040154 0');
+  eq('win32: dinput, no controller: an object, no devices', got, '0 true 0 80040154 0'); })();
   // Unity 3's player and its Mono (Life in Shadows, 2011). VirtualQuery outside what is mapped: free up to what comes
   // next, the heap's untouched space reserved -- all of it committed, Mono's collector read every page into being.
-  try { const { fn, x } = await w32(), mbi = x.win.heapAlloc(28), q = (a) => { fn('kernel32.dll', 'VirtualQuery')(a, mbi, 28); return [x.r32(mbi + 16).toString(16), x.r32(mbi + 12) > 0x100000]; };
+  await (async () => { try { const { fn, x } = await w32(), mbi = x.win.heapAlloc(28), q = (a) => { fn('kernel32.dll', 'VirtualQuery')(a, mbi, 28); return [x.r32(mbi + 16).toString(16), x.r32(mbi + 12) > 0x100000]; };
     got = [q(0x60000000), q(0x18000000), q(mbi)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: VirtualQuery tells free, reserved and committed memory apart', got, '10000,true 2000,true 1000,false');
+  eq('win32: VirtualQuery tells free, reserved and committed memory apart', got, '10000,true 2000,true 1000,false'); })();
   // The virtual screen is the one monitor's: Unity sizes its window within it (0 by 0 without).
-  try { const { fn } = await w32('', { desk: '800x600' }), m = fn('user32.dll', 'GetSystemMetrics'); got = [76, 77, 78, 79, 80].map(m).join(' '); } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the virtual screen is the monitor\'s', got, '0 0 800 600 1');
+  await (async () => { try { const { fn } = await w32('', { desk: '800x600' }), m = fn('user32.dll', 'GetSystemMetrics'); got = [76, 77, 78, 79, 80].map(m).join(' '); } catch (e) { got = e.message.slice(0, 80); }
+  eq('win32: the virtual screen is the monitor\'s', got, '0 0 800 600 1'); })();
   // Direct3D 9's modes: the usual sizes and the desktop's, by format; past the last, D3DERR_INVALIDCALL. 8's: all formats.
-  try { const { fn, x } = await w32('', { desk: '1152x864' }), p = x.win.heapAlloc(16), d = fn('d3d9.dll', 'Direct3DCreate9')(32), c = (n, ...a) => fn('d3d9.dll', `IDirect3D9::${n}`)(d, ...a);
+  await (async () => { try { const { fn, x } = await w32('', { desk: '1152x864' }), p = x.win.heapAlloc(16), d = fn('d3d9.dll', 'Direct3DCreate9')(32), c = (n, ...a) => fn('d3d9.dll', `IDirect3D9::${n}`)(d, ...a);
     const e = fn('d3d8.dll', 'Direct3DCreate8')(220), n = c('GetAdapterModeCount', 0, 22), sizes = Array.from({ length: n }, (_, i) => { c('EnumAdapterModes', 0, 22, i, p); return `${x.r32(p)}x${x.r32(p + 4)}:${x.r32(p + 12)}`; });
     c('GetAdapterDisplayMode', 0, p);
     got = [sizes.join(' '), c('GetAdapterModeCount', 0, 0x31545844), (c('EnumAdapterModes', 0, 22, n, p) >>> 0).toString(16), `${x.r32(p)}x${x.r32(p + 4)}`, fn('d3d8.dll', 'IDirect3D8::GetAdapterModeCount')(e, 0)].join(' | ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Direct3D lists the screen\'s modes', got, '640x480:22 800x600:22 1024x768:22 1280x720:22 1152x864:22 | 0 | 8876086c | 1152x864 | 10');
+  eq('win32: Direct3D lists the screen\'s modes', got, '640x480:22 800x600:22 1024x768:22 1280x720:22 1152x864:22 | 0 | 8876086c | 1152x864 | 10'); })();
   // A compressed texture is locked by rows of blocks: DXT1's pitch is 8 bytes for 4 pixels, a rectangle starts at its block.
-  try { const { fn, x } = await w32(), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), lr = x.win.heapAlloc(8), rc = x.win.heapAlloc(16), d9 = (n, ...a) => fn('d3d9.dll', n)(...a);
+  await (async () => { try { const { fn, x } = await w32(), pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4), lr = x.win.heapAlloc(8), rc = x.win.heapAlloc(16), d9 = (n, ...a) => fn('d3d9.dll', n)(...a);
     x.write(pp, new Uint8Array(56)); x.w32(pp + 32, 1); d9('IDirect3D9::CreateDevice', d9('Direct3DCreate9', 32), 0, 1, 0, 0x40, pp, out); const dev = x.r32(out);
     got = [0x31545844, 0x35545844, 21].map((f) => { d9('IDirect3DDevice9::CreateTexture', dev, 64, 32, 1, 0, f, 1, out, 0); const t = x.r32(out);
       d9('IDirect3DTexture9::LockRect', t, 0, lr, 0, 0); const at = x.r32(lr + 4); d9('IDirect3DTexture9::UnlockRect', t, 0); [8, 4, 16, 8].forEach((v, i) => x.w32(rc + 4 * i, v)); d9('IDirect3DTexture9::LockRect', t, 0, lr, rc, 0);
       return `${x.r32(lr)}+${x.r32(lr + 4) - at}`; }).join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a block-compressed texture is locked by its blocks', got, '128+144 256+288 256+1056');
+  eq('win32: a block-compressed texture is locked by its blocks', got, '128+144 256+288 256+1056'); })();
   // DirectInput 7's object opens the keyboard (DirectInputCreateEx): Unity reads no key without it.
-  try { const { fn, x, apis } = await w32(), d = (n) => fn('dinput.dll', n), pp = x.win.heapAlloc(4), id = x.win.heapAlloc(16), buf = x.win.heapAlloc(256);
+  await (async () => { try { const { fn, x, apis } = await w32(), d = (n) => fn('dinput.dll', n), pp = x.win.heapAlloc(4), id = x.win.heapAlloc(16), buf = x.win.heapAlloc(256);
     d('DirectInputCreateEx')(0, 0x700, 0, pp, 0); const di = x.r32(pp); x.w32(id, 0x6f1d2b61);
     got = [d('IDirectInput7A::CreateDevice'), d('IDirectInput7A::CreateDeviceEx')].map((make, i) => { if (i) make(di, id, 0, pp, 0); else make(di, id, pp, 0); const kb = x.r32(pp), D = (n) => fn('dinput8.dll', `IDirectInputDevice8A::${n}`);
       D('Acquire')(kb); apis.input.key(true, 0x1e); D('GetDeviceState')(kb, 256, buf); apis.input.key(false, 0x1e); return x.r8(buf + 0x1e); }).join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: DirectInput 7\'s keyboard', got, '128 128');
+  eq('win32: DirectInput 7\'s keyboard', got, '128 128'); })();
   // What Mono asks of the system by wide names: a path's kind, a file's date for a FAT, the process's modules, a font.
-  try { const { fn, x } = await w32('', { files: { 'a.txt': Uint8Array.of(1) } }), W = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); [...t + '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))); return p; }, k = (n) => fn('kernel32.dll', n), sl = (n) => fn('shlwapi.dll', n);
+  await (async () => { try { const { fn, x } = await w32('', { files: { 'a.txt': Uint8Array.of(1) } }), W = (t) => { const p = x.win.heapAlloc(2 * t.length + 2); [...t + '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))); return p; }, k = (n) => fn('kernel32.dll', n), sl = (n) => fn('shlwapi.dll', n);
     const p = x.win.heapAlloc(100), wide = (q) => { let t = ''; for (; x.r16(q); q += 2) t += String.fromCharCode(x.r16(q)); return t; };
     const t = BigInt(Date.UTC(2011, 0, 30, 12, 34, 56) + 11644473600000) * 10000n; x.w32(p, Number(t & 0xffffffffn)); x.w32(p + 4, Number(t >> 32n)); k('FileTimeToDosDateTime')(p, p + 8, p + 10);
     const dos = [x.r16(p + 8), x.r16(p + 10)]; fn('psapi.dll', 'EnumProcessModules')(-1, p, 4, p + 8); const first = x.r32(p) === x.win.base;
     const f = fn('gdi32.dll', 'CreateFontA')(-12, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, (() => { const q = x.win.heapAlloc(8); x.write(q, new TextEncoder().encode('Arial\0')); return q; })()), n = fn('gdi32.dll', 'GetObjectW')(f, 92, p);
     got = [sl('PathFileExistsW')(W('C:\\a.txt')), sl('PathFileExistsW')(W('C:\\b.txt')), sl('PathIsDirectoryW')(W('C:\\a.txt')), dos, first, n, x.r32(p) | 0, x.r32(p + 16), wide(p + 28), fn('advapi32.dll', 'OpenThreadToken')(-2, 8, 0, p), k('GetLastError')()].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: what Mono\'s runtime asks of the system', got, `1 0 0 ${31 << 9 | 1 << 5 | 30},${12 << 11 | 34 << 5 | 28} true 92 -12 700 Arial 0 1008`);
+  eq('win32: what Mono\'s runtime asks of the system', got, `1 0 0 ${31 << 9 | 1 << 5 | 30},${12 << 11 | 34 << 5 | 28} true 92 -12 700 Arial 0 1008`); })();
   let pixo = null;
   // Unity 3.5 and 4.5 (Zineth, AngryBots). A font the program hands over by its bytes is found by its own name; its
   // characters, one letter as 65 levels of grey and as bits, MLang's font link; gone once removed.
-  try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]), words = (n, ...set) => { const b = new Array(n).fill(0); for (const [at, ...v] of set) b.splice(at, 2 * v.length, ...be16(...v)); return b; };
+  await (async () => { try { const { fn, x } = await w32(), g = (n) => fn('gdi32.dll', n), be16 = (...v) => v.flatMap((n) => [(n >> 8) & 255, n & 255]), words = (n, ...set) => { const b = new Array(n).fill(0); for (const [at, ...v] of set) b.splice(at, 2 * v.length, ...be16(...v)); return b; };
     const box = [...be16(2, 0, 0, 600, 600, 3, 7, 0), 1, 1, 1, 1, 1, 1, 1, 1, ...be16(0, 0, 600, 0, -400, 200, 0, -200), ...be16(0, 600, 0, -600, 200, 0, 200, 0)], face = [...'Pixo'].flatMap((c) => [0, c.charCodeAt(0)]);
     const tables = { head: words(54, [18, 1000]), maxp: [0, 0, 0x50, 0, ...be16(2)], hhea: words(36, [34, 2]), 'OS/2': words(78, [74, 800, 200]), hmtx: be16(700, 0, 700, 0), loca: be16(0, 0, box.length / 2), glyf: box,
       cmap: [...be16(0, 1, 3, 1, 0, 12), ...be16(4, 32, 0, 4, 4, 1, 0, 0x41, 0xffff, 0, 0x41, 0xffff, (1 - 0x41) & 0xffff, 1, 0, 0)], name: [...be16(0, 1, 18, 3, 1, 0x409, 1, face.length, 0), ...face] };
@@ -8897,41 +8899,41 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     link.push(fn('mlang.dll', 'IMLangFontLink::MapFont')(x.r32(p), dc, 1, 0x1234, p + 4), x.r32(p + 4)); const gone = [g('RemoveFontMemResourceEx')(h), g('GetFontUnicodeRanges')(dc, 0)];
     got = [n, face2, set, run, ...grey, bits, size, link, gone].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a font from memory, and its letters in grey', got, '1 5 20 1,1,65,1 48 true 48 64,64,64,64,64,64,0,0 64,64,0,0,64,64,0,0 24,252,204 6,6,6,7 0,true,0,4660 1,0');
+  eq('win32: a font from memory, and its letters in grey', got, '1 5 20 1,1,65,1 48 true 48 64,64,64,64,64,64,0,0 64,64,0,0,64,64,0,0 24,252,204 6,6,6,7 0,true,0,4660 1,0'); })();
   // The machine's fonts are files in C:\WINDOWS\Fonts, a stand-in under the name of the face it stands for (Unity 4 reads them itself).
-  try { const { fn, x, str } = await w32('', { fonts: { 'courier new': Uint8Array.from(pixo), pixo: Uint8Array.from(pixo), 'pixo:bold': Uint8Array.from(pixo) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320), b = x.win.heapAlloc(1024);
+  await (async () => { try { const { fn, x, str } = await w32('', { fonts: { 'courier new': Uint8Array.from(pixo), pixo: Uint8Array.from(pixo), 'pixo:bold': Uint8Array.from(pixo) } }), k = (n) => fn('kernel32.dll', n), fd = x.win.heapAlloc(320), b = x.win.heapAlloc(1024);
     const h = k('FindFirstFileA')(str('C:\\WINDOWS\\Fonts\\*'), fd), names = []; do names.push(x.str(fd + 44)); while (k('FindNextFileA')(h, fd));
     const { parseTrueType } = await import('../src/win32/truetype.js'), family = (n) => { const f = k('CreateFileA')(str(`C:\\WINDOWS\\Fonts\\${n}`), 0x80000000, 1, 0, 3, 0x80, 0); k('ReadFile')(f, b, 1024, fd, 0); const t = parseTrueType(x.bytes(b, x.r32(fd)).slice()); return `${t.family} ${t.glyph(0x41, 10).blackBoxX}`; };
     got = [names, family('cour.ttf'), family('pixo.ttf')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: the machine\'s fonts are files in C:\\WINDOWS\\Fonts', got, '.,..,cour.ttf,pixo.ttf,pixobd.ttf Courier New 6 Pixo 6');
+  eq('win32: the machine\'s fonts are files in C:\\WINDOWS\\Fonts', got, '.,..,cour.ttf,pixo.ttf,pixobd.ttf Courier New 6 Pixo 6'); })();
   // Direct3D 9's Reset gives the page the picture's new size (Unity's device is made on its settings dialog, then reset).
-  try { const { fn, x } = await w32(), d9 = (n) => fn('d3d9.dll', n), sizes = [], pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4); x.backend.setVideoMode = (w, h) => sizes.push(`${w}x${h}`);
+  await (async () => { try { const { fn, x } = await w32(), d9 = (n) => fn('d3d9.dll', n), sizes = [], pp = x.win.heapAlloc(56), out = x.win.heapAlloc(4); x.backend.setVideoMode = (w, h) => sizes.push(`${w}x${h}`);
     const size = (w, h) => { x.write(pp, new Uint8Array(56)); x.w32(pp, w); x.w32(pp + 4, h); x.w32(pp + 32, 1); return pp; };
     d9('IDirect3D9::CreateDevice')(d9('Direct3DCreate9')(32), 0, 1, 0, 0x40, size(314, 215), out); d9('IDirect3DDevice9::Reset')(x.r32(out), size(1024, 720)); got = [...sizes, x.backend.d3d.device.last.reset[0].width].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: Direct3D 9\'s Reset resizes the picture', got, '314x215 1024x720 1024');
+  eq('win32: Direct3D 9\'s Reset resizes the picture', got, '314x215 1024x720 1024'); })();
   // A settings dialog before the main window is shown has the desktop; the window shown by SetWindowPos gets its place back.
-  try { const { fn, x, str, apis } = await w32('', { desk: '1024x768' }), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(24), r = x.win.heapAlloc(16);
+  await (async () => { try { const { fn, x, str, apis } = await w32('', { desk: '1024x768' }), u = (n) => fn('user32.dll', n), tpl = x.win.heapAlloc(24), r = x.win.heapAlloc(16);
     const main = u('CreateWindowExA')(0, str('static'), str('Game'), 0xca0000, -0x80000000, -0x80000000, 320, 240, 0, 0); x.write(tpl, new Uint8Array(24)); x.w32(tpl, 0x80c808c0); x.w16(tpl + 14, 200); x.w16(tpl + 16, 100);
     u('CreateDialogIndirectParamA')(0, tpl, 0, 0, 0); const dlg = parseInt(apis.windows().at(-1).hwnd, 16), before = apis.wm.clientRect(); u('ShowWindow')(dlg, 5); u('ShowWindow')(dlg, 0);
     u('SetWindowPos')(0x10010, 0, 0, 0, 806, 625, 0x150); const c = apis.wm.clientRect(); u('GetClientRect')(0x10010, r); got = [before === null, c && `${c.w}x${c.h}`, `${x.r32(r + 8)}x${x.r32(r + 12)}`, u('IsWindowVisible')(0x10010)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: a game\'s window after its settings dialog', got, 'true 800x600 800x600 1');
+  eq('win32: a game\'s window after its settings dialog', got, 'true 800x600 800x600 1'); })();
   // FormatMessageA from a string of the program's: inserts by their format, from a va_list or an array.
-  try { const { fn, x, str } = await w32(), k = fn('kernel32.dll', 'FormatMessageA'), b = x.win.heapAlloc(64), a = x.win.heapAlloc(16); x.w32(a, 7); x.w32(a + 4, str('dll')); x.w32(a + 8, a);
+  await (async () => { try { const { fn, x, str } = await w32(), k = fn('kernel32.dll', 'FormatMessageA'), b = x.win.heapAlloc(64), a = x.win.heapAlloc(16); x.w32(a, 7); x.w32(a + 4, str('dll')); x.w32(a + 8, a);
     const read = (flags, s, n, args) => { const r = k(flags, str(s), 0, 0, b, n, args); return `${r}:${r ? x.str(b) : ''}`; };
     got = [read(0x2400, '%2=%1!04u!%%%n', 64, a), read(0x400, '%1!u! %2%0 more', 64, a + 8), read(0x600, '%1', 64, 0), read(0x400, 'long', 4, 0)].join('|'); k(0x500, str('made'), 0, 0, b, 0, 0); got += '|' + x.str(x.r32(b));
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: FormatMessageA from a string', got, '11:dll=0007%\r\n|5:7 dll|2:%1|0:|made');
-  try { const { fn, x } = await w32(), p = x.win.heapAlloc(520), q = x.win.heapAlloc(520), W = (t) => [...t + '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))), wide = (a) => { let t = ''; for (; x.r16(a); a += 2) t += String.fromCharCode(x.r16(a)); return t; };
+  eq('win32: FormatMessageA from a string', got, '11:dll=0007%\r\n|5:7 dll|2:%1|0:|made'); })();
+  await (async () => { try { const { fn, x } = await w32(), p = x.win.heapAlloc(520), q = x.win.heapAlloc(520), W = (t) => [...t + '\0'].forEach((c, i) => x.w16(p + 2 * i, c.charCodeAt(0))), wide = (a) => { let t = ''; for (; x.r16(a); a += 2) t += String.fromCharCode(x.r16(a)); return t; };
     got = ['C:\\a\\..\\b\\.\\c.dll', 'C:\\..', 'a\\b'].map((t) => { W(t); fn('shlwapi.dll', 'PathCanonicalizeW')(q, p); return wide(q); }).join(' '); x.w32(p, 40);
     got += ' ' + [fn('kernel32.dll', 'InterlockedExchangeAdd')(p, 2), x.r32(p), fn('kernel32.dll', 'ReadProcessMemory')(-1, p, q, 4, 0), x.r32(q)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: PathCanonicalizeW, InterlockedExchangeAdd, ReadProcessMemory', got, 'C:\\b\\c.dll C:\\ a\\b 40 42 1 42');
+  eq('win32: PathCanonicalizeW, InterlockedExchangeAdd, ReadProcessMemory', got, 'C:\\b\\c.dll C:\\ a\\b 40 42 1 42'); })();
   // shlwapi's PathRemoveFileSpecA, kernel32's GetFileSize and SystemTimeToFileTime, and VerQueryValueA's
   // root block (VS_FIXEDFILEINFO at 40, after L"VS_VERSION_INFO").
-  try { const { x, fn, str } = await w32('', { files: { 'f.dat': new Uint8Array(1234) } }), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { x, fn, str } = await w32('', { files: { 'f.dat': new Uint8Array(1234) } }), k = (n) => fn('kernel32.dll', n);
     const p1 = str('C:\\dir\\Doukutsu.exe'), p2 = str('C:\\a.exe'); fn('shlwapi.dll', 'PathRemoveFileSpecA')(p1); fn('shlwapi.dll', 'PathRemoveFileSpecA')(p2);
     const h = k('CreateFileA')(str('f.dat'), 0x80000000, 1, 0, 3, 0x80, 0), hi = x.win.heapAlloc(4), size = k('GetFileSize')(h, hi);
     const t = x.win.heapAlloc(16); x.write(t, Uint8Array.of(0xd4, 7, 12, 0, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0));   // 2004-12-01 00:00 (a Wednesday)
@@ -8940,21 +8942,21 @@ await (async () => { const w32 = async (args = '', opts = {}) => {
     const pv = x.win.heapAlloc(8), q = fn('version.dll', 'VerQueryValueA')(blk, str('\\'), pv, pv + 4);
     got = [x.str(p1), x.str(p2), size, x.r32(hi), (x.r32(ft + 4) * 4294967296 + x.r32(ft)).toString(16), q, x.r32(pv) - blk, x.r32(pv + 4)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: PathRemoveFileSpecA, GetFileSize, SystemTimeToFileTime, VerQueryValueA "\\"', got, 'C:\\dir C:\\ 1234 0 1c4d738b3544000 1 40 52');
+  eq('win32: PathRemoveFileSpecA, GetFileSize, SystemTimeToFileTime, VerQueryValueA "\\"', got, 'C:\\dir C:\\ 1234 0 1c4d738b3544000 1 40 52'); })();
   // A Japanese system (machine.codepage 932): GetACP, Shift-JIS lead bytes, MultiByteToWideChar of
   // "あい", and text measured by characters, not bytes -- two of them, a DEFAULT_CHARSET font's.
-  try { const { x, fn, str } = await w32('', { codepage: 932 }), k = (n) => fn('kernel32.dll', n);
+  await (async () => { try { const { x, fn, str } = await w32('', { codepage: 932 }), k = (n) => fn('kernel32.dll', n);
     const cp = x.win.heapAlloc(20); k('GetCPInfo')(0, cp);
     const s = x.win.heapAlloc(8); x.write(s, Uint8Array.of(0x82, 0xa0, 0x82, 0xa2, 0)); const w = x.win.heapAlloc(16), n = k('MultiByteToWideChar')(0, 0, s, 4, w, 8);
     const dc = fn('gdi32.dll', 'CreateCompatibleDC')(0), f = fn('gdi32.dll', 'CreateFontA')(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 1, str(''));
     fn('gdi32.dll', 'SelectObject')(dc, f); const sz = x.win.heapAlloc(8); fn('gdi32.dll', 'GetTextExtentPoint32A')(dc, s, 4, sz);
     got = [k('GetACP')(), x.r32(cp), [...x.bytes(cp + 6, 4)].map((b) => b.toString(16)).join('-'), n, x.r16(w).toString(16), x.r16(w + 2).toString(16), x.r32(sz)].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('win32: code page 932: GetACP, Shift-JIS lead bytes, MultiByteToWideChar, text by characters', got, '932 2 81-9f-e0-fc 2 3042 3044 20'); })();
+  eq('win32: code page 932: GetACP, Shift-JIS lead bytes, MultiByteToWideChar, text by characters', got, '932 2 81-9f-e0-fc 2 3042 3044 20'); })(); })();
 // A sleep is its thread's: two threads asleep at once each wake at their own time (src/hle/index.js) --
 // Cave Story's main loop and its multimedia timer, which shared one deadline and spun.
 await (async () => { let got;
-  try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
+  await (async () => { try { const { loadPE } = await import('../src/win32/index.js'), { win32Apis } = await import('../src/win32/api.js'), { traceBackend } = await import('../src/hle/trace.js');
     const mc = new Machine({ memSize: 64 << 20, cpu: '686' }), lx = installLinux(mc);
     const exe = new Uint8Array(1024), v = new DataView(exe.buffer); exe.set([0x4d, 0x5a]); v.setUint32(0x3c, 0x40, true);
     exe.set([0x50, 0x45, 0, 0, 0x4c, 1, 0, 0], 0x40); v.setUint16(0x54, 0xe0, true); v.setUint16(0x58, 0x10b, true);
@@ -8965,7 +8967,7 @@ await (async () => { let got;
     at(1.5); lx.wake = null; const a3 = x.sleep(0.5);
     got = [a1, b1, b2, a2, a3].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
-  eq('hle: x.sleep keeps each thread\'s deadline', got, 'true true 0 true 0'); })();
+  eq('hle: x.sleep keeps each thread\'s deadline', got, 'true true 0 true 0'); })(); })();
 
 // A PE made here, for the tests below: one section at RVA 1000h (code at 0, data from 400h, the import
 // tables from 600h, the exports from A00h), its imports [{ dll, names }], its exports { name: offset },
