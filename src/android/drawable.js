@@ -38,7 +38,7 @@ export function drawables({ is, file, picture, path }) {
         else if (c.name === 'path') parts.push({ m, p: path(is.text(q.pathData)), fill: q.fillColor && is.colour(q.fillColor, 0), stroke: q.strokeColor && is.colour(q.strokeColor, 0), line: is.num(q.strokeWidth, 0), rule: is.int(q.fillType, 0) === 1 ? 'evenodd' : 'nonzero', fa: is.num(q.fillAlpha, 1), sa: is.num(q.strokeAlpha, 1), cap: ['butt', 'round', 'square'][is.int(q.strokeLineCap, 0)], join: ['miter', 'round', 'bevel'][is.int(q.strokeLineJoin, 0)] });
       }
     })(n, []);
-    return { w: is.size(a.width, -1), h: is.size(a.height, -1), draw(g, x, y, w, h) {
+    return { vector: true, w: is.size(a.width, -1), h: is.size(a.height, -1), draw(g, x, y, w, h) {
       g.save(); g.translate(x, y); g.scale(w / vw, h / vh); const alpha = g.globalAlpha * is.num(a.alpha, 1);
       for (const p of parts) {
         g.save();
@@ -69,12 +69,12 @@ export function drawables({ is, file, picture, path }) {
     return { get w() { return pick({ enabled: true }).w; }, get h() { return pick({ enabled: true }).h; }, colourIn: (st) => pick(st).colour, each: () => all.map((i) => [i.when, i.d.colour]), draw(g, x, y, w, h, st) { pick(st).draw(g, x, y, w, h, st); } };
   };
   const inset = (n) => { const d = ofItem(n), all = is.size(n.attrs.inset, 0), i = ['insetLeft', 'insetTop', 'insetRight', 'insetBottom'].map((k) => is.size(n.attrs[k], all)); return { w: d.w, h: d.h, draw(g, x, y, w, h, st) { d.draw(g, x + i[0], y + i[1], w - i[0] - i[2], h - i[1] - i[3], st); } }; };
-  const made = (n) => (n.name === 'shape' ? shape(n) : n.name === 'vector' ? vector(n) : n.name === 'layer-list' ? layers(n) : n.name === 'selector' ? choice(n) : n.name === 'inset' ? inset(n) : n.name === 'bitmap' ? of(n.attrs.src) : n.name === 'ripple' ? ofItem(n.children.find((c) => c.name === 'item') || n) : n.name === 'color' ? colour(is.colour(n.attrs.color, 0)) : nothing);
+  const made = (n) => (n.name === 'shape' ? shape(n) : n.name === 'vector' ? vector(n) : n.name === 'animated-vector' ? of(n.attrs.drawable) : n.name === 'layer-list' ? layers(n) : n.name === 'selector' ? choice(n) : n.name === 'inset' ? inset(n) : n.name === 'bitmap' ? of(n.attrs.src) : n.name === 'ripple' ? ofItem(n.children.find((c) => c.name === 'item') || n) : n.name === 'color' ? colour(is.colour(n.attrs.color, 0)) : nothing);
   /** The drawable of an attribute's or a resource's value. */
   const of = (v) => {
     const r = is.ref(v); if (!r) return nothing; if (r.type >= 0x1c && r.type <= 0x1f) return colour(r.data);
-    if (!r.text) return nothing; if (cache.has(r.text)) return cache.get(r.text);
-    const d = r.text.endsWith('.xml') ? made(tree(file(r.text))) : picture(r.text); cache.set(r.text, d); return d;
+    if (!r.text) return nothing; const key = r.text + (is.worn ? is.worn() : ''); if (cache.has(key)) return cache.get(key);
+    const d = r.text.endsWith('.xml') ? made(tree(file(r.text))) : picture(r.text); cache.set(key, d); return d;
   };
   return of;
 }

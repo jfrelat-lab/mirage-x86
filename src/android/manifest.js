@@ -35,15 +35,16 @@ export function readAxml(bytes, typed = false) {
  * what the manifest says of each activity: { label, theme, screenOrientation... }.
  */
 export function readManifest(bytes) {
-  const all = readAxml(bytes), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}; let activity = null, main = false, launcher = null, app = {};
+  const all = readAxml(bytes), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}; let activity = null, main = false, launcher = null, app = {}, least = 1;
   const whole = (n) => (n[0] === '.' ? pkg + n : n.includes('.') ? n : `${pkg}.${n}`);
   for (const e of all) {
     if (e.name === 'activity' || e.name === 'activity-alias') activity = whole(e.attrs.targetActivity || e.attrs.name);
     if (e.name === 'application') app = e.attrs;
+    if (e.name === 'uses-sdk') least = Number(e.attrs.minSdkVersion) || 1;
     if (e.name === 'activity') activities[activity] = { theme: app.theme, label: app.label, ...e.attrs };
     if (e.name === 'intent-filter') main = false;
     if (e.name === 'action' && e.attrs.name === 'android.intent.action.MAIN') main = true;
     if (e.name === 'category' && e.attrs.name === 'android.intent.category.LAUNCHER' && main) launcher ??= activity;
   }
-  return { package: pkg, launcher, activities, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
+  return { package: pkg, least, launcher, activities, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
 }

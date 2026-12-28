@@ -1,5 +1,5 @@
 // Java's bytecode as MIRAGE runs it (src/android/dex.js, dalvik.js, framework.js) against a Java machine:
-// tools/android/dalvik/Cases.java (the language) and Library.java (its library) say a line a case, 12,000 of them; cases.txt.gz holds a Java machine's lines and
+// tools/android/dalvik/Cases.java (the language) and Library.java (its library) say a line a case, 12,000 of them, Modern.java what Java 8 brought; cases.txt.gz holds a Java machine's lines and
 // cases.dex the same programs compiled for Android by Google's D8.
 //
 //   node tools/test-dalvik.mjs [--time] [--capture=<r8.jar>]
@@ -19,12 +19,13 @@ const DIR = new URL('./android/dalvik/', import.meta.url), at = (n) => fileURLTo
 export function testDalvik() {
   const vm = dalvik({ log: console.log }), later = [];
   framework(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: { width: 2, height: 1, held: new Set(), make: () => ({}) }, disk: {}, host: {}, pkg: 'test', post: (f) => later.push(f), exit() {} });
-  vm.load(readFileSync(at('cases.dex')));
-  const want = gunzipSync(readFileSync(at('cases.txt.gz'))).toString().split('\n');
   const run = (c) => vm.drive(vm.callStatic(vm.find(c), 'run', '()Ljava/lang/String;'), (ask, go) => { if (ask.wait === undefined) throw new Error('no library here'); for (const f of later.splice(0)) for (const g = f(); !g.next().done;); return go(); }, (r) => r);
-  const got = (run('LCases;') + run('LLibrary;')).split('\n'), wrong = [];
-  for (let i = 0; i < Math.max(got.length, want.length); i++) if (got[i] !== want[i]) wrong.push(`line ${i + 1}: ${got[i]}, not ${want[i]}`);
-  return { lines: want.length - 1, wrong, got, vm };
+  let lines = 0; const wrong = [];
+  for (const [n, ...classes] of [['cases', 'LCases;', 'LLibrary;'], ['modern', 'LModern;']]) {
+    vm.load(readFileSync(at(`${n}.dex`))); const want = gunzipSync(readFileSync(at(`${n}.txt.gz`))).toString().split('\n'), got = classes.map(run).join('').split('\n'); lines += want.length - 1;
+    for (let i = 0; i < Math.max(got.length, want.length); i++) if (got[i] !== want[i]) wrong.push(`${n} ${i + 1}: ${got[i]}, not ${want[i]}`);
+  }
+  return { lines, wrong, vm };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -35,6 +36,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       run('javac', '-nowarn', '--release', '8', '-d', dir, at('Cases.java'), at('Library.java')); writeFileSync(at('cases.txt.gz'), gzipSync(run('java', '-Duser.language=en', '-Duser.country=US', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-cp', dir, 'Library'), { level: 9 }));
       run('java', '-cp', jar.slice(10), 'com.android.tools.r8.D8', '--release', '--min-api', '16', '--output', dir, ...readdirSync(dir).filter((f) => f.endsWith('.class')).map((f) => `${dir}/${f}`));
       writeFileSync(at('cases.dex'), readFileSync(`${dir}/classes.dex`));
+      // Java 8's library, for a phone that has it: D8 rewrites nothing of it.
+      const late = `${dir}/late`; mkdirSync(late); run('javac', '-nowarn', '--release', '8', '-encoding', 'UTF-8', '-d', late, at('Modern.java')); writeFileSync(at('modern.txt.gz'), gzipSync(run('java', '-Duser.language=en', '-Duser.country=US', '-Dfile.encoding=UTF-8', '-cp', late, 'Modern')));
+      run('java', '-cp', jar.slice(10), 'com.android.tools.r8.D8', '--release', '--min-api', '26', '--output', late, ...readdirSync(late).filter((f) => f.endsWith('.class')).map((f) => `${late}/${f}`)); writeFileSync(at('modern.dex'), readFileSync(`${late}/classes.dex`));
       // The application, against the shape of the classes it names.
       const app = (n) => fileURLToPath(new URL(`../app/${n}`, DIR)), src = `${dir}/stubs`, shape = `${dir}/shape`, made = `${dir}/app`; for (const d of [shape, made]) mkdirSync(d);
       const stubs = readFileSync(app('stubs.txt'), 'utf8').split('\n=== ').slice(1).map((s) => { const i = s.indexOf('\n'), f = `${src}/${s.slice(0, i)}.java`; mkdirSync(f.slice(0, f.lastIndexOf('/')), { recursive: true }); writeFileSync(f, s.slice(i + 1)); return f; });

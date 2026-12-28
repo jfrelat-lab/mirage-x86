@@ -1,6 +1,6 @@
-// apk.mjs — an Android application (an APK, unpacked) on MIRAGE-ANDROID, headless: what its screens say, and where.
+// apk.mjs — an Android application (an APK, whole or unpacked) on MIRAGE-ANDROID, headless: what its screens say, and where.
 //
-//   node tools/android/apk.mjs <the APK unpacked> [guest seconds]
+//   node tools/android/apk.mjs <the APK, or its directory> [guest seconds]
 //   MIRAGE_ANDROID_TOUCH=2:400,240|2.05:>420,240|2.1:up|3:+e04b|4:-e04b|5:=abc   touches (">" one that moves), keys (scan codes) and letters at those guest seconds
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { installBIOS } from '../../src/bios.js';
 import { installLinux } from '../../src/linux.js';
 import { gl as glTable } from '../../src/hle/gl.js';
 import { traceBackend } from '../../src/hle/trace.js';
+import { unzip } from '../../src/zip.js';
 import { loadAndroid } from '../../src/android/index.js';
 import { javaApp } from '../../src/android/java.js';
 
@@ -37,9 +38,16 @@ export function launch(host, { log = () => {}, stdio } = {}) {
 /** The files under `dir`, as the image's. */
 export const folder = (dir) => { const at = (p) => join(dir, p); return { lstat: (p) => { if (!existsSync(at(p))) return null; const s = lstatSync(at(p)); return { type: s.isDirectory() ? 'dir' : 'file', size: s.size }; }, list: (p) => readdirSync(at(p)), read: (p) => (existsSync(at(p)) ? new Uint8Array(readFileSync(at(p))) : null) }; };
 
+/** The files of an APK as they are in it: a Mac's disk takes "nP.xml" and "NP.xml", which one APK holds, for one file. */
+export async function archive(bytes) {
+  const all = new Map((await unzip(bytes)).map((f) => [`/${f.path}`, f.bytes])), dirs = new Map([['/', new Set()]]);
+  for (const p of all.keys()) { const parts = p.slice(1).split('/'); for (let i = 0, at = ''; i < parts.length; i++) { (dirs.get(at || '/') || dirs.set(at, new Set()).get(at)).add(parts[i]); at += `/${parts[i]}`; } }
+  const at = (p) => join('/', p).replace(/(.)\/$/, '$1'); return { lstat: (p) => { p = at(p); return dirs.has(p) ? { type: 'dir', size: 0 } : all.has(p) ? { type: 'file', size: all.get(p).length } : null; }, list: (p) => [...(dirs.get(at(p)) || [])], read: (p) => all.get(at(p)) || null };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [dir, secs = '2'] = process.argv.slice(2); if (!dir) { console.error('usage: apk.mjs <directory> [seconds]'); process.exit(2); }
-  const it = launch(folder(dir), { log: (s) => process.stdout.write(s) }); let was = '';
+  const [dir, secs = '2'] = process.argv.slice(2); if (!dir) { console.error('usage: apk.mjs <APK or directory> [seconds]'); process.exit(2); }
+  const it = launch(dir.endsWith('.apk') ? await archive(new Uint8Array(readFileSync(dir))) : folder(dir), { log: (s) => process.stdout.write(s) }); let was = '';
   const show = () => { const s = it.sheet() ? it.sheet().said.map(([t, x, y]) => `${JSON.stringify(t)}@${x},${y}`).join(' ') : ''; if (s !== was) console.log(`${it.lx.mono().toFixed(2)} s: ${was = s}`); };
   const steps = (process.env.MIRAGE_ANDROID_TOUCH || '').split('|').filter(Boolean).map((s) => { const i = s.indexOf(':'); return [Number(s.slice(0, i)), s.slice(i + 1)]; });
   try {

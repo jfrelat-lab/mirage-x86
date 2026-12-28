@@ -53,7 +53,8 @@ export function dalvik({ log = () => {} } = {}) {
   };
   /** Static fields of a class made here, given once its objects can be. */
   const constants = (desc, all) => { const c = find(desc); for (const [n, v] of Object.entries(all)) { c.fields.set(n, { static: true, prop: n }); c.statics[n] = v; } };
-  const arrayClass = (desc) => { const c = make(desc, find('Ljava/lang/Object;'), []); c.name = desc.replace(/\//g, '.'); c.element = desc.slice(1); c.proto[id('clone', '()Ljava/lang/Object;')] = function () { const a = this.slice(); a.desc = this.desc; return a; }; return c; };
+  const arrayClass = (desc) => { const c = make(desc, find('Ljava/lang/Object;'), []); c.name = desc.replace(/\//g, '.'); c.element = desc.slice(1); const p = id('clone', '()Ljava/lang/Object;'); c.proto[p] = twin; if (waiting.has(p)) patient(c.proto, p); return c; };
+  const twin = function () { const a = this.slice(); a.desc = this.desc; return a; };
   function find(desc) {
     const c = classes.get(desc); if (c) return c;
     if (desc[0] === '[') return arrayClass(desc);
@@ -72,8 +73,23 @@ export function dalvik({ log = () => {} } = {}) {
       const lazy = function (...a) { const f = compile(k, m); if (on[p] === lazy) on[p] = f; return f.apply(this, a); };
       on[p] = lazy;
     }
+    if (!(d.access & 0x200)) inherited(k);
     if (!k.clinit) k.state = k.super && k.super.state < 2 ? 0 : 2;
     return k;
+  }
+  /** Whether the interface `a` is `b` or extends it. */
+  const below = (a, b) => a === b || a.interfaces.some((i) => below(i, b));
+  /** What a class has of its interfaces: their methods with a body, where neither it nor a class above it has its own; the most precise interface's. */
+  function inherited(k) {
+    const given = (k.given = new Map(k.super ? k.super.given : null)), take = (I) => {
+      for (const p of Object.getOwnPropertyNames(I.proto)) {
+        if (p === 'cls' || Object.hasOwn(k.proto, p) && given.get(p) === undefined) continue;
+        const from = given.get(p); if (p in k.proto && (!from || from === I || !below(I, from))) continue;
+        given.set(p, I); k.proto[p] = function own(...a) { const r = I.proto[p].apply(this, a); if (k.proto[p] === own) k.proto[p] = I.proto[p]; return r; };
+      }
+      for (const i of I.interfaces) take(i);
+    };
+    for (const p of Object.getOwnPropertyNames(k.proto)) given.delete(p); for (const i of k.interfaces) take(i);
   }
   /** A class code names, which may be one of a later Android its author never lets this one reach: nothing of it is made, and what is called or read says so then. */
   const absent = new Map(), named = (desc) => { if (classes.has(desc) || desc[0] === '[' || dexes.has(desc)) return find(desc); let c = absent.get(desc); if (!c) { c = make(desc, find('Ljava/lang/Object;'), []); classes.delete(desc); c.made = true; c.absent = true; absent.set(desc, c); } return c; };
@@ -117,7 +133,8 @@ export function dalvik({ log = () => {} } = {}) {
   const raise = (desc, message = null) => { const e = create(find(desc)); e.message = message; e.js = new Error(message || desc); return e; };
   const classObject = (desc) => { const c = primitive(desc) || named(desc); return (c.object ??= Object.assign(create(find('Ljava/lang/Class;')), { of: c })); };
   const primitive = (d) => (d.length === 1 ? classes.get(d) || Object.assign(make(d, null, []), { name: { Z: 'boolean', B: 'byte', S: 'short', C: 'char', I: 'int', J: 'long', F: 'float', D: 'double', V: 'void' }[d] }) : null);
-  const J = {
+  const ABSTRACT = 'Ljava/lang/AbstractMethodError;';
+  const J = { twin,
     init, started, isA: instance, imul: Math.imul, fround: Math.fround,
     div: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return (a / b) | 0; }, rem: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return a % b | 0; },
     ldiv: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return BigInt.asIntN(64, a / b); }, lrem: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return a % b; },
@@ -130,8 +147,10 @@ export function dalvik({ log = () => {} } = {}) {
     cast(o, c) { if (o !== null && !instance(o, c)) throw raise('Ljava/lang/ClassCastException;', `${classOf(o).name} cannot be cast to ${c.name}`); return o; },
     vt: (o) => (typeof o === 'string' ? find('Ljava/lang/String;').proto : o.desc && !o.cls ? find(o.desc).proto : o),
     /** What a catch sees: Java's own, or JavaScript's error for a null used. */
-    thrown(e) {
+    /** `bare`: the method answers for a class that lacks one of an interface's methods (AbstractMethodError). */
+    thrown(e, bare = false) {
       if (e && e.cls) return e;
+      if (bare && e instanceof TypeError && / is not (a function|iterable)/.test(e.message)) return raise(ABSTRACT, e.message);
       if (e instanceof TypeError && /null/.test(e.message)) { const n = raise('Ljava/lang/NullPointerException;', e.message); n.js = e; return n; }
       if (e instanceof RangeError && /call stack/.test(e.message)) { const n = raise('Ljava/lang/StackOverflowError;'); n.js = e; return n; }
       throw e;
@@ -247,7 +266,7 @@ export function dalvik({ log = () => {} } = {}) {
       // A block that ends without a jump falls into the next of the switch, whose cases are in the code's own order.
     }
     const hand = tried ? [...lead].filter((q) => reach[q] && handlers[q]?.length).map((q) => { const t = a.tries.filter((x) => insns[q].pc >= x.from && insns[q].pc < x.to); return `case ${q}: ${t.map((x) => x.handlers.map((h) => `if (J.isA($e, ${cls(h.type)})) { pc = ${at.get(h.pc)}; continue L; }`).join(' ') + (x.all >= 0 ? ` pc = ${at.get(x.all)}; continue L;` : '')).join(' ')} break;`; }).join('\n') : '';
-    let text = body.join('\n'); if (!flat) text = tried ? `L: for (;;) { try { switch (pc) {\n${text}\n} } catch (e) { $e = J.thrown(e); switch (at) {\n${hand}\n} throw $e; } }` : `L: for (;;) switch (pc) {\n${text}\n}`;
+    let text = body.join('\n'); if (!flat) text = tried ? `L: for (;;) { try { switch (pc) {\n${text}\n} } catch (e) { $e = J.thrown(e${a.tries.some((t) => t.handlers.some((h) => h.type === ABSTRACT)) ? ', true' : ''}); switch (at) {\n${hand}\n} throw $e; } }` : `L: for (;;) switch (pc) {\n${text}\n}`;
     const vars = [...decl, '$r', ...(flat ? [] : ['pc = 0']), ...(tried ? ['at = 0', '$e = null'] : [])];
     const src = `'use strict'; const [${K.map((_, j) => `K${j}`).join(', ')}] = K;\nreturn function${gen ? '*' : ''} ${`${k.name}_${m.name}`.replace(/\W/g, '_')}(${params.slice(self ? 1 : 0).join(', ')}) {\n${self ? `let ${self} = this;\n` : ''}let ${vars.join(', ')};\n${text}\n}`;
     made++;
@@ -265,10 +284,12 @@ export function dalvik({ log = () => {} } = {}) {
   function invoke(i, k, u, k_, gen) {
     const o = i.op >= 0x74 ? i.op - 6 : i.op, m = i.method, p = id(m.name, m.sig), args = []; let r = 0; const self = o === 0x71 ? null : u(i.regs[r++]);
     for (const t of m.args) { args.push(narrow(t, u(i.regs[r]))); r += t === 'J' || t === 'D' ? 2 : 1; }
-    const c = named(m.cls); if (c.auto) { const t = c.auto(p, m); if (o !== 0x71 && waiting.has(p)) patient(t, p); } const list = args.join(', '), rest = [self, ...args].join(', '), key = o === 0x71 || o === 0x70 ? owner(c, m, o === 0x71) : p, y = waiting.has(key) ? 'yield* ' : '';
+    const c = named(m.cls); if (c.auto) { const t = c.auto(p, m); if (o !== 0x71 && waiting.has(p)) patient(t, p); } const list = args.join(', '), rest = [self, ...args].join(', '), key = o === 0x71 || o === 0x70 ? owner(c, m, o === 0x71) : p, y = waiting.has(key) && !c.element ? 'yield* ' : '';
     if (o === 0x71) { const s = `${k_(c.statics)}.${p}`; known(c.statics, p, m); return c.state < 2 ? `(${gen && slowly(c.desc) ? `${k_(c)}.state < 2 && (yield* J.started(${k_(c)}))` : `J.init(${k_(c)})`}, ${y}${s}(${list}))` : `${y}${s}(${list})`; }
     if (o === 0x70) { known(c.proto, p, m); return `${y}${k_(c.proto)}.${p}.call(${rest})`; }
+    if (o === 0x6f && c.access & 0x200) return `${y}${k_(c.proto)}.${p}.call(${rest})`; // Interface.super.method()
     if (o === 0x6f) { known(k.super.proto, p, m); return `${y}${k_(k.super.proto)}.${p}.call(${rest})`; }
+    if (c.element && m.name === 'clone') return `J.twin.call(${self})`; // an array's own, even where an application's class waits in its clone
     if (m.cls === 'Ljava/lang/String;' || m.cls[0] === '[') { known(c.proto, p, m); return `${y}${k_(c.proto)}.${p}.call(${rest})`; }
     if (LITERAL[m.cls]) return `${y}J.vt(${self}).${p}.call(${rest})`;
     if (!(c.access & 0x200) && (c.made || c.dex)) known(c.proto, p, m);
@@ -280,10 +301,11 @@ export function dalvik({ log = () => {} } = {}) {
   const owner = (c, m, stat) => { for (let k = c; k; k = k.super) { const key = `${k.desc} ${m.name}${m.sig}`; if (waiting.has(key) || (k.dex && k.dex.methods.some((x) => x.name === m.name && x.sig === m.sig && x.static === stat))) return key; } return ''; };
 
   /** A method made here under a name that waits elsewhere answers as those do. */
-  const patient = (table, p) => { const f = table[p]; if (Object.getPrototypeOf(f) !== GENERATOR) table[p] = function* (...a) { const r = f.apply(this, a); return asks(r) ? yield* r : r; }; };
+  const patient = (table, p) => { const f = table[p]; if (Object.getPrototypeOf(f) !== GENERATOR) { table[p] = function* (...a) { const r = f.apply(this, a); return asks(r) ? yield* r : r; }; table[p].plain = f; } };
 
   /** An application's DEX: its classes known, and which methods may leave JavaScript worked out. */
   function load(...files) {
+    const settled = new Set(), settle = (c) => { if (settled.has(c)) return; settled.add(c); if (c.super) settle(c.super); if (c.made && !(c.access & 0x200)) inherited(c); }; for (const c of [...classes.values()]) settle(c);
     const all = files.flatMap((bytes) => readDex(bytes)); for (const c of all) dexes.set(c.desc, c);
     const calls = [], called = (i) => { const o = i.op >= 0x74 ? i.op - 6 : i.op, x = i.method; return o === 0x71 || o === 0x70 ? [x, o === 0x71] : id(x.name, x.sig); };
     for (const k of all) for (const m of k.methods) {
@@ -292,7 +314,7 @@ export function dalvik({ log = () => {} } = {}) {
     }
     const direct = ([x, stat]) => { for (let d = x.cls; d;) { const key = `${d} ${x.name}${x.sig}`; if (waiting.has(key)) return true; const c = dexes.get(d); if (!c || c.methods.some((y) => y.name === x.name && y.sig === x.sig && y.static === stat)) return false; d = c.super; } return false; };
     for (let more = true; more;) { more = false; for (const [key, list] of calls) if (!waiting.has(key) && list.some((c) => (typeof c === 'string' ? waiting.has(c) : c.init ? slowly(c.init) : direct(c)))) { waiting.add(key); more = true; } }
-    for (const c of classes.values()) if (c.made) for (const p of Object.getOwnPropertyNames(c.proto)) if (waiting.has(p)) patient(c.proto, p);
+    for (const c of classes.values()) if (c.made || c.element) for (const p of Object.getOwnPropertyNames(c.proto)) if (waiting.has(p)) patient(c.proto, p);
     return all;
   }
 
@@ -305,9 +327,9 @@ export function dalvik({ log = () => {} } = {}) {
     const step = (v, error) => { const s = error ? r.throw(error) : r.next(v); return s.done ? then(s.value) : leave(s.value, step); };
     return step();
   }
-  return { define, also, constants, lent, named: (p) => names.get(p), isA: (o, d) => instance(o, find(d)), set newString(all) { Object.assign(strung, all); }, now: () => 0, hooks, find, init, started, create, born, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
+  return { define, also, constants, lent, /** Whether an object's method is not the one of the class `base`. */ owns: (o, name, sig, base) => J.vt(o)[id(name, sig)] !== find(base).proto[id(name, sig)], holds: (d) => classes.has(d), named: (p) => names.get(p), isA: (o, d) => instance(o, find(d)), set newString(all) { Object.assign(strung, all); }, now: () => 0, hooks, find, init, started, create, born, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
     /** Call a method by name on an object, or a static one of a class. */
-    call: (o, name, sig, ...a) => J.vt(o)[id(name, sig)].call(o, ...a), callStatic: (c, name, sig, ...a) => init(c).statics[id(name, sig)](...a),
+    call: (o, name, sig, ...a) => { const m = J.vt(o)[id(name, sig)]; return (m.plain || m).call(o, ...a); }, callStatic: (c, name, sig, ...a) => init(c).statics[id(name, sig)](...a),
     /** The same for what is called where nothing can wait. */
     atOnce: (o, name, sig, ...a) => { const r = J.vt(o)[id(name, sig)].call(o, ...a); if (!asks(r)) return r; const s = r.next(); if (!s.done) throw new Error(`mirage-android: ${classOf(o).name}.${name} waits where nothing can`); return s.value; },
     has: (o, name, sig) => id(name, sig) in J.vt(o), get made() { return made; }, waiting };

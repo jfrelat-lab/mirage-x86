@@ -83,9 +83,9 @@ Per-title status is in [COMPATIBILITY.md](COMPATIBILITY.md). The failures with a
 | Missing | Consequence |
 |---|---|
 | An ARM processor | A game runs only if its package holds an x86 library; most of today's hold ARM ones alone. |
-| Android's own views | Only a game's OpenGL surface shows: no splash screen, buttons, dialogs or text fields of Android's. |
-| OpenGL ES 2, OpenSL ES, sockets, threads made by the library | A library that needs them stops, the function named. |
-| Kept files, several fingers | Scores and settings are forgotten when the page closes; one touch at a time. |
+| Part of Android's Java library | A class or method not made here stops the game when it calls it, its name in the log. |
+| OpenGL ES 2 called by the library itself (from Java it works), OpenSL ES, sockets, threads made by the library | A library that needs them stops, the function named. |
+| Kept files, several fingers | Scores, settings and databases are forgotten when the page closes; one touch at a time. |
 | Mirrored textures, some blend equations, `glGetError` | Drawn or answered otherwise than Mesa does (three scenes of `tools/test-gles1.mjs`). |
 
 ## WebAssembly programs (WASI)

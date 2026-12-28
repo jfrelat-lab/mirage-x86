@@ -12412,7 +12412,7 @@ await (async () => {
 
   // Java's bytecode against a Java machine: tools/test-dalvik.mjs says which lines differ.
   const { testDalvik } = await import('./test-dalvik.mjs'), java = testDalvik();
-  eq('Android: the Java of a DEX answers as a Java machine does', `${java.lines > 12000} ${java.wrong.slice(0, 3).join(' | ')}`, 'true ');
+  eq('Android: the Java of a DEX answers as a Java machine does', `${java.lines > 14000} ${java.wrong.slice(0, 3).join(' | ')}`, 'true ');
   // Where Android puts views: weights that share a lack, a table's columns, rules that name another view.
   const { measure: lay, params: lp } = await import('../src/android/layout.js'), box = (kind, l, o = {}, ...children) => ({ kind, lp: lp(l), pad: [0, 0, 0, 0], children, ...o }), sized = (w, h, l = {}, o = {}) => box('view', l, { want: () => [w, h], ...o }), told = (v) => v.children.map((c) => [c.l, c.t, c.mw, c.mh].join()).join(' ');
   const lack = box('linear', {}, { vertical: true }, sized(100, 75, { w: -1, weight: 1 }), box('view', { w: -1, h: -1, weight: 1 })); lay(lack, 1, 480, 1, 854);
@@ -12467,6 +12467,30 @@ await (async () => {
     eq('Android: EGL\'s configurations and contexts', [choose(0x3024, 5, 0x3025, 16), choose(0x3031, 4), choose(0x3025, 32), c(egl10, 'eglCreateContext', `(${K}EGLDisplay;${K}EGLConfig;${K}EGLContext;[I)${K}EGLContext;`, null, null, null, Int32Array.of(0x3098, 2, 0x3038)).version].join(' '), '1true 0false 0false 2'); }
 
   { const { manifest: made } = await import('./android/app/demo.mjs'), { readManifest } = await import('../src/android/manifest.js'), of = (o) => JSON.stringify(readManifest(made(['manifest', { package: 'a.b', ...o }])).version); eq('Android: the version a manifest says', `${of({ versionName: '4.0.4', versionCode: 937 })} ${of({})}`, '{"name":"4.0.4","code":937} {"name":"1.0","code":1}'); }
+  // What stands around an application's classes (tools/android/platform.mjs): its window, fragments, databases, widgets, areas, pictures made in code, text laid out, dragging, insets.
+  { const { platform } = await import('./android/platform.mjs'); eq('Android: around an application', platform().join('\n'), `the window: 400 true true
+values there: 00 11 00
+a fragment: Create CreateView Start Resume Pause Stop DestroyView Destroy 1 true 0
+a database: created 1>3 1,2 2a1.5 1a1.5 2 1
+a bar that slides: 4 held 5! let go
+laid out again: 00 11 00 0,0,480,50 0,50,480,120
+two paths: 1:5,0,10,10 1:0,0,20,10 1:0,0,5,10 1:10,0,20,10 1:0,0,20,10 0
+gone on from: 5,5,15,15 20 15,10 0,1
+a region: 0 1 0 0,0,10,10
+layers: rgba(255,0,0,1.000)@0,0,20,20 rgba(0,255,0,1.000)@2,3,14,12 2
+set in: rgba(0,0,255,1.000)@4,4,12,12
+cut by its level: rgba(17,34,51,1.000)@0,0,20,20 in 0,0,10,20
+a shape: rgba(68,85,102,1.000)@fill -1
+states: 1 0
+lines: one two |three |four five 1 true
+dragged: 1 low1 low5 low2 low3 carried low4 false
+insets: inset 20 1 4
+kept clear of: 1,20,3,4
+base 64: -_-_AQ== -5,-1,-65,1
+JSON read: a 1 2.5 0 b "x\\n" c
+a parcel: 7 é 1099511627776`); }
+  // Its databases against SQLite's own answers.
+  { const { testSql } = await import('./test-sql.mjs'), { asked, wrong } = testSql(); eq('Android: databases answer as SQLite does', `${asked >= 181} ${wrong.slice(0, 3).join(' | ')}`, 'true '); }
   // Android's own classes one by one (tools/android/pieces.mjs): text with spans, HTML, a touch a group takes over, gestures, animations, a list thrown, pools of threads, themes, drawables.
   { const { pieces } = await import('./android/pieces.mjs'); eq('Android: its classes one by one', pieces().join('\n'), `spans: one two! 0-3 4-8 | > one two! 2-5 6-10 | >wo! -1--1 1-4 0
 html: "Title\\n\\nA bold & slanted word\\nand\\n\\nmore\\n\\nx\\n" h10-5 i16-23 b9-23 p34-38 ul40-41

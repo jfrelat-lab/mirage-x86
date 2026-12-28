@@ -36,7 +36,7 @@ export function readDex(bytes) {
     let r = 0n; for (let i = 0; i < n; i++) r |= BigInt(b[at++]) << BigInt(8 * i);
     if (t === 0x10 || t === 0x11) { const d = new DataView(new ArrayBuffer(8)), w = t === 0x10 ? 4 : 8; d.setBigUint64(0, r << BigInt(8 * (8 - n)), true); return w === 4 ? d.getFloat32(4, true) : d.getFloat64(0, true); }
     if (t === 0x17) return string(Number(r)); if (t === 0x18) return { type: type(Number(r)) };
-    return t === 6 ? BigInt.asIntN(8 * n, r) : t === 3 ? Number(r) : Number(BigInt.asIntN(8 * n, r));
+    return t === 6 ? BigInt.asIntN(8 * n, r) : t === 3 || t >= 0x15 ? Number(r) : Number(BigInt.asIntN(8 * n, r));
   };
 
   const note = () => ({ note: type(uleb()), values: Object.fromEntries(Array.from({ length: uleb() }, () => [string(uleb()), value()])) });
@@ -92,6 +92,8 @@ export function readDex(bytes) {
     }
     // Generics are an annotation of the compiler's own: a field's type with its parameters, in pieces.
     if (about) {
+      const its = u32(about), inner = its ? notes(its) : [], by = (n) => inner.find((a) => a.note === `Ldalvik/annotation/${n};`)?.values;
+      const ic = by('InnerClass'); if (ic) { c.inner = { name: ic.name, access: ic.accessFlags }; } const ec = by('EnclosingClass'); if (ec) c.within = ec.value.type; else if (by('EnclosingMethod')) c.within = method(by('EnclosingMethod').value).cls; c.notes = inner.filter((a) => !a.note.startsWith('Ldalvik/annotation/'));
       const n = u32(about + 4), own = new Map(); for (let i = 0; i < n; i++) own.set(field(u32(about + 16 + 8 * i)).name, u32(about + 20 + 8 * i));
       for (const f of c.fields) if (own.has(f.name)) { const all = notes(own.get(f.name)), g = all.find((a) => a.note === 'Ldalvik/annotation/Signature;'); f.notes = all.filter((a) => a !== g).map((a) => a.note); if (g) f.generic = g.values.value.join(''); }
     }
