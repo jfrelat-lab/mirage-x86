@@ -271,11 +271,11 @@ export function dalvik({ log = () => {} } = {}) {
     if (o === 0x6f) { known(k.super.proto, p, m); return `${y}${k_(k.super.proto)}.${p}.call(${rest})`; }
     if (m.cls === 'Ljava/lang/String;' || m.cls[0] === '[') { known(c.proto, p, m); return `${y}${k_(c.proto)}.${p}.call(${rest})`; }
     if (LITERAL[m.cls]) return `${y}J.vt(${self}).${p}.call(${rest})`;
-    if (c.dex === undefined && !(c.access & 0x200) && c.made) known(c.proto, p, m, true);
+    if (!(c.access & 0x200) && (c.made || c.dex)) known(c.proto, p, m);
     return `${y}${self}.${p}(${list})`;
   }
   /** Named when the application is made JavaScript, not when it calls: what is missing. */
-  const known = (table, p, m) => { if (!(p in table)) table[p] = function () { throw new Error(`mirage-android: ${m.cls.slice(1, -1).replace(/\//g, '.')}.${m.name}${m.sig} is not made here`); }; };
+  const known = (table, p, m) => { if (!(p in table) || (m.name === '<init>' && table.cls && table.cls.absent && !Object.hasOwn(table, p))) table[p] = function () { throw new Error(`mirage-android: ${m.cls.slice(1, -1).replace(/\//g, '.')}.${m.name}${m.sig} is not made here`); }; };
   /** The class a direct or static method is declared in, as `waiting` names it. */
   const owner = (c, m, stat) => { for (let k = c; k; k = k.super) { const key = `${k.desc} ${m.name}${m.sig}`; if (waiting.has(key) || (k.dex && k.dex.methods.some((x) => x.name === m.name && x.sig === m.sig && x.static === stat))) return key; } return ''; };
 

@@ -21,7 +21,7 @@ export function drawables({ is, file, picture, path }) {
     const of = (k) => n.children.find((c) => c.name === k), solid = of('solid'), stroke = of('stroke'), corners = of('corners'), size = of('size'), grad = of('gradient'), kind = is.int(n.attrs.shape, 0);
     const all = corners ? is.size(corners.attrs.radius, 0) : 0, r = ['topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius'].map((k) => (corners ? is.size(corners.attrs[k], all) : 0));
     const line = stroke ? is.size(stroke.attrs.width, 0) : 0;
-    return { w: size ? is.size(size.attrs.width, -1) : -1, h: size ? is.size(size.attrs.height, -1) : -1, draw(g, x, y, w, h) {
+    return { shape: true, w: size ? is.size(size.attrs.width, -1) : -1, h: size ? is.size(size.attrs.height, -1) : -1, draw(g, x, y, w, h) {
       g.beginPath(); const i = line / 2;
       if (kind === 1) g.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2 - i), Math.max(0, h / 2 - i), 0, 0, 2 * Math.PI); else { const most = Math.min(w, h); g.roundRect(x + i, y + i, Math.max(0, w - line), Math.max(0, h - line), r.map((v) => Math.min(v, most))); }
       if (grad) { const a = (is.num(grad.attrs.angle, 0) * Math.PI) / 180, dx = (Math.cos(a) * w) / 2, dy = (-Math.sin(a) * h) / 2, f = g.createLinearGradient(x + w / 2 - dx, y + h / 2 - dy, x + w / 2 + dx, y + h / 2 + dy); f.addColorStop(0, css(is.colour(grad.attrs.startColor, 0))); if (grad.attrs.centerColor) f.addColorStop(0.5, css(is.colour(grad.attrs.centerColor, 0))); f.addColorStop(1, css(is.colour(grad.attrs.endColor, 0))); g.fillStyle = f; g.fill(); }
@@ -53,7 +53,7 @@ export function drawables({ is, file, picture, path }) {
   const ofItem = (c) => (c.attrs.drawable ? of(c.attrs.drawable) : c.children.length ? made(c.children[0]) : c.attrs.color ? colour(is.colour(c.attrs.color, 0)) : nothing);
   const layers = (n) => {
     const all = n.children.filter((c) => c.name === 'item').map((c) => ({ d: ofItem(c), a: c.attrs, in: ['left', 'top', 'right', 'bottom'].map((k) => is.size(c.attrs[k], 0)) }));
-    return { w: Math.max(-1, ...all.map((i) => is.size(i.a.width, i.d.w))), h: Math.max(-1, ...all.map((i) => is.size(i.a.height, i.d.h))), draw(g, x, y, w, h, st) {
+    return { layers: true, w: Math.max(-1, ...all.map((i) => is.size(i.a.width, i.d.w))), h: Math.max(-1, ...all.map((i) => is.size(i.a.height, i.d.h))), draw(g, x, y, w, h, st) {
       for (const { d, a, in: i } of all) {
         let bx = x + i[0], by = y + i[1], bw = w - i[0] - i[2], bh = h - i[1] - i[3]; const gr = is.int(a.gravity, 0);
         const dw = is.size(a.width, gr ? d.w : -1), dh = is.size(a.height, gr ? d.h : -1);
@@ -66,7 +66,7 @@ export function drawables({ is, file, picture, path }) {
   const choice = (n) => {
     const all = n.children.map((c) => ({ d: ofItem(c), when: Object.entries(c.attrs).filter(([k]) => k.startsWith('state_')).map(([k, v]) => [k.slice(6), !!v.data]) }));
     const pick = (st = {}) => (all.find((i) => i.when.every(([k, on]) => !!st[k] === on)) || { d: nothing }).d;
-    return { get w() { return pick({ enabled: true }).w; }, get h() { return pick({ enabled: true }).h; }, colourIn: (st) => pick(st).colour, draw(g, x, y, w, h, st) { pick(st).draw(g, x, y, w, h, st); } };
+    return { get w() { return pick({ enabled: true }).w; }, get h() { return pick({ enabled: true }).h; }, colourIn: (st) => pick(st).colour, each: () => all.map((i) => [i.when, i.d.colour]), draw(g, x, y, w, h, st) { pick(st).draw(g, x, y, w, h, st); } };
   };
   const inset = (n) => { const d = ofItem(n), all = is.size(n.attrs.inset, 0), i = ['insetLeft', 'insetTop', 'insetRight', 'insetBottom'].map((k) => is.size(n.attrs[k], all)); return { w: d.w, h: d.h, draw(g, x, y, w, h, st) { d.draw(g, x + i[0], y + i[1], w - i[0] - i[2], h - i[1] - i[3], st); } }; };
   const made = (n) => (n.name === 'shape' ? shape(n) : n.name === 'vector' ? vector(n) : n.name === 'layer-list' ? layers(n) : n.name === 'selector' ? choice(n) : n.name === 'inset' ? inset(n) : n.name === 'bitmap' ? of(n.attrs.src) : n.name === 'ripple' ? ofItem(n.children.find((c) => c.name === 'item') || n) : n.name === 'color' ? colour(is.colour(n.attrs.color, 0)) : nothing);

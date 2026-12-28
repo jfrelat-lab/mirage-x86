@@ -12467,6 +12467,26 @@ await (async () => {
     eq('Android: EGL\'s configurations and contexts', [choose(0x3024, 5, 0x3025, 16), choose(0x3031, 4), choose(0x3025, 32), c(egl10, 'eglCreateContext', `(${K}EGLDisplay;${K}EGLConfig;${K}EGLContext;[I)${K}EGLContext;`, null, null, null, Int32Array.of(0x3098, 2, 0x3038)).version].join(' '), '1true 0false 0false 2'); }
 
   { const { manifest: made } = await import('./android/app/demo.mjs'), { readManifest } = await import('../src/android/manifest.js'), of = (o) => JSON.stringify(readManifest(made(['manifest', { package: 'a.b', ...o }])).version); eq('Android: the version a manifest says', `${of({ versionName: '4.0.4', versionCode: 937 })} ${of({})}`, '{"name":"4.0.4","code":937} {"name":"1.0","code":1}'); }
+  // Android's own classes one by one (tools/android/pieces.mjs): text with spans, HTML, a touch a group takes over, gestures, animations, a list thrown, pools of threads, themes, drawables.
+  { const { pieces } = await import('./android/pieces.mjs'); eq('Android: its classes one by one', pieces().join('\n'), `spans: one two! 0-3 4-8 | > one two! 2-5 6-10 | >wo! -1--1 1-4 0
+html: "Title\\n\\nA bold & slanted word\\nand\\n\\nmore\\n\\nx\\n" h10-5 i16-23 b9-23 p34-38 ul40-41
+drawn: plain @0,26 large@60,26  end@123,26 1
+three lines, one said: middle@210,435 854
+watched: 0-0+2 ab after 2-0+1 abc after 0-1+0 bc after bc
+a touch taken over: ask down, inner down@10,10, ask move, inner cancel@20,20, outer move@75,60, outer up@75,60
+enlarged about its middle: ask down, inner down@10,20, ask up, inner up@10,20
+gestures: tap by 0,-20 by 0,-20 by 0,-20 by 0,-20 thrown 0,1000 long
+one after the other: 50 18 30 a>0 a<117 b>117 b<333
+there and back: 60 60 0 0
+curves: 0.146/0.854 0.063/0.563 0.438/0.938 -0.078/0.141 0.859/1.078 -0.125/1.125 0.630/0.901
+thrown: 971 925 1:286 1:859 1:971 1
+a view that slides: @0,26 @50,26 @0,26
+a pool: 10,35,60 0 1 java.util.concurrent.RejectedExecutionException
+a theme: ff445566 12 -1 2
+a style of the theme's: 30 ff445566
+pictures: 30x20 rgba(0,255,0,1.000) rgba(0,0,255,1.000) true
+sparse: 3 -1=10 3=30 5=51 7 -3
+told as text: test.Named@fffffffe PointF(1.5, 2.0)`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
   const { lists } = await import('./android/app/demo.mjs'), listed = await lists();

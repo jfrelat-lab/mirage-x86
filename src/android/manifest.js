@@ -15,13 +15,14 @@ export function stringPool(b, o) {
 /** The elements in their order: [{ name, attrs: { name: value }, depth }]; a reference to a resource is its number. `typed`: a value as { type, data, text }, as resources.js has them. */
 export function readAxml(bytes, typed = false) {
   const b = bytes, v = new DataView(b.buffer, b.byteOffset, b.length), u16 = (o) => v.getUint16(o, true), u32 = (o) => v.getUint32(o, true), out = [];
-  let strings = [], depth = 0;
+  let strings = [], ids = [], depth = 0;
   for (let o = u16(2); o + 8 <= b.length;) {
     const type = u16(o), size = u32(o + 4); if (size < 8) break;
     if (type === 0x0001) strings = stringPool(b, o);
+    else if (type === 0x0180) ids = Array.from({ length: (size - 8) >> 2 }, (_, i) => u32(o + 8 + 4 * i));
     else if (type === 0x0102) {
       const attrs = {}, at = o + 16 + u16(o + 24), step = u16(o + 26), n = u16(o + 28);
-      for (let i = 0; i < n; i++) { const a = at + step * i, kind = b[a + 15], data = u32(a + 16); attrs[strings[u32(a + 4)]] = typed ? { type: kind, data, text: kind === 3 ? strings[data] : null } : kind === 3 ? strings[data] : kind === 0x12 ? data !== 0 : data; }
+      for (let i = 0; i < n; i++) { const a = at + step * i, kind = b[a + 15], data = u32(a + 16); attrs[strings[u32(a + 4)]] = typed ? { type: kind, data, text: kind === 3 ? strings[data] : null, id: ids[u32(a + 4)] || 0 } : kind === 3 ? strings[data] : kind === 0x12 ? data !== 0 : data; }
       out.push({ name: strings[u32(o + 20)], attrs, depth: depth++ });
     } else if (type === 0x0103) depth--;
     o += size;

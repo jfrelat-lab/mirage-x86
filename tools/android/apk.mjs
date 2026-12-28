@@ -1,7 +1,7 @@
 // apk.mjs — an Android application (an APK, unpacked) on MIRAGE-ANDROID, headless: what its screens say, and where.
 //
 //   node tools/android/apk.mjs <the APK unpacked> [guest seconds]
-//   MIRAGE_ANDROID_TOUCH=2:400,240|2.1:up|3:+e04b|4:-e04b|5:=abc   touches, keys (scan codes) and letters at those guest seconds
+//   MIRAGE_ANDROID_TOUCH=2:400,240|2.05:>420,240|2.1:up|3:+e04b|4:-e04b|5:=abc   touches (">" one that moves), keys (scan codes) and letters at those guest seconds
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ export function paper(width, height) {
   const by = ([a, b, c, d, e, f]) => { const [A, B, C, D, E, F] = m; m = [A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d, A * e + C * f + E, B * e + D * f + F]; };
   const at = (x, y) => [Math.round(m[0] * x + m[2] * y + m[4]), Math.round(m[1] * x + m[3] * y + m[5])];
   const g = { font: '10px x', globalAlpha: 1, save() { kept.push([m, g.font, g.globalAlpha, g.fillStyle]); }, restore() { [m, g.font, g.globalAlpha, g.fillStyle] = kept.pop(); }, translate: (x, y) => by([1, 0, 0, 1, x, y]), scale: (x, y) => by([x, 0, 0, y, 0, 0]), rotate: (r) => by([Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0]), transform: (...a) => by(a),
-    setTransform(...a) { m = a; said.length = fills.length = 0; }, measureText: (t) => { const s = parseFloat(/([\d.]+)px/.exec(g.font)[1]); return { width: t.length * s * 0.5 }; }, fillText(t, x, y) { said.push([t, ...at(x, y)]); }, fillRect(x, y, w, h) { fills.push([g.fillStyle, ...at(x, y), ...at(x + w, y + h)]); }, createLinearGradient: () => ({ addColorStop() {} }) };
+    setTransform(...a) { m = a; said.length = fills.length = 0; }, getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(4 * w * h) }), measureText: (t) => { const s = parseFloat(/([\d.]+)px/.exec(g.font)[1]); return { width: t.length * s * 0.5 }; }, fillText(t, x, y) { said.push([t, ...at(x, y)]); }, fillRect(x, y, w, h) { fills.push([g.fillStyle, ...at(x, y), ...at(x + w, y + h)]); }, createLinearGradient: () => ({ addColorStop() {} }) };
   const none = () => {}; for (const n of ['beginPath', 'rect', 'roundRect', 'ellipse', 'arc', 'moveTo', 'lineTo', 'quadraticCurveTo', 'bezierCurveTo', 'closePath', 'fill', 'stroke', 'clip', 'clearRect', 'strokeRect', 'strokeText', 'setLineDash', 'putImageData']) g[n] = none;
   g.drawImage = (c, x, y) => { if (c.said) for (const [t, X, Y] of c.said) said.push([t, ...at(x + X, y + Y)]); };
   return { width, height, said, fills, getContext: () => g };
@@ -43,7 +43,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const show = () => { const s = it.sheet() ? it.sheet().said.map(([t, x, y]) => `${JSON.stringify(t)}@${x},${y}`).join(' ') : ''; if (s !== was) console.log(`${it.lx.mono().toFixed(2)} s: ${was = s}`); };
   const steps = (process.env.MIRAGE_ANDROID_TOUCH || '').split('|').filter(Boolean).map((s) => { const i = s.indexOf(':'); return [Number(s.slice(0, i)), s.slice(i + 1)]; });
   try {
-    for (const [t, p] of steps) { it.until(t); show(); const i = it.run.input; if (p === 'up') i.touch('up', ...it.last); else if (p[0] === '=') { for (const c of p.slice(1)) i.type(c); } else if (p[0] === '+' || p[0] === '-') i.key(p[0] === '+', parseInt(p.slice(1), 16) & 0x7f, p.length > 3); else { it.last = p.split(',').map(Number); i.touch('down', ...it.last); } }
+    for (const [t, p] of steps) { it.until(t); show(); const i = it.run.input; if (p === 'up') i.touch('up', ...it.last); else if (p[0] === '=') { for (const c of p.slice(1)) i.type(c); } else if (p[0] === '+' || p[0] === '-') i.key(p[0] === '+', parseInt(p.slice(1), 16) & 0x7f, p.length > 3); else { it.last = p.replace('>', '').split(',').map(Number); i.touch(p[0] === '>' ? 'move' : 'down', ...it.last); } }
     it.until(Number(secs)); show();
   } catch (e) { show(); console.log(e.stack || e, e.cause ? `\n${e.cause.stack}` : ''); process.exitCode = 1; }
   if (it.lx.done) console.log(`exit ${it.lx.status}`);
