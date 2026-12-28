@@ -33,7 +33,9 @@ export function launch(host, { log = () => {}, stdio } = {}) {
   const mc = new Machine({ memSize: 128 << 20, cpu: '686' }); installBIOS(mc);
   const lx = installLinux(mc, {}), backend = traceBackend(); let sheet = null, error = null; mc.onError = (e) => { error = e; };
   const app = javaApp(host), libs = host.lstat('/lib/x86') ? host.list('/lib/x86') : [];
-  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl: glTable().fns, backend, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
+  // The traced backend draws nothing, but a program checks the names it is given for its buffers: count them, as textures are.
+  const gl = glTable().fns; for (const n of ['glGenBuffers', 'glGenFramebuffers', 'glGenRenderbuffers', 'glGenVertexArrays']) { let named = 1; gl[n] = ['ip', (x, k, p) => { x.backend.gl(n, [k, p]); for (let i = 0; i < k; i++) x.w32(p + 4 * i, named++); return 0; }]; }
+  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl, backend, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
   return { lx, mc, run, backend, sheet: () => sheet, until(s) { while (!lx.done && !error && lx.mono() < s) { mc.runSlice(20000); if (mc.blocked) mc.blocked = false; } if (error) throw error; } };
 }
 

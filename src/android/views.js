@@ -221,7 +221,7 @@ export function views(vm, at) {
   // ---- a layout made of its file ----
   const nameOf = (n) => (n.includes('.') ? `L${n.replace(/\./g, '/')};` : n === 'View' || n === 'SurfaceView' || n === 'TextureView' || n === 'ViewStub' ? `Landroid/view/${n};` : n === 'WebView' ? 'Landroid/webkit/WebView;' : W(n));
   const files = new Map(), opened = (n) => { if (files.has(n)) return files.get(n); const r = is.ref({ type: T.REFERENCE, data: n }); if (!r || !r.text) throw vm.raise('Landroid/content/res/Resources$NotFoundException;', `Resource ID #0x${(n >>> 0).toString(16)}`); const t = tree(host.read('/' + r.text)); files.set(n, t); return t; };
-  const made = (name, context, as) => { const v = create(find(nameOf(name)), `(${C}${AS})V`, context, as); v.context = context; return v; }, OF = `(${V}${S}${C}${AS})${V}`, OF1 = `(${S}${C}${AS})${V}`;
+  const made = (name, context, as) => { const v = create(find(nameOf(name)), `(${C}${AS})V`, context, as); if (!v.context) v.context = context; return v; }, OF = `(${V}${S}${C}${AS})${V}`, OF1 = `(${S}${C}${AS})${V}`;
   /** A view and its own, by the application's factory where the inflater `by` has one; `up` is what it will be put in. */
   const inflated = (n, context, up = null, by = null) => {
     if (n.name === 'include') { const v = inflated(opened(n.attrs.layout.data), context, up, by); if (n.attrs.layout_width) relaid(v, up, n.attrs); if (n.attrs.id) v.id = n.attrs.id.data | 0; return v; }

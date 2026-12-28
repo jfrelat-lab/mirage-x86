@@ -17,9 +17,14 @@ const DIR = new URL('./android/dalvik/', import.meta.url), at = (n) => fileURLTo
 
 /** { lines, wrong: ["case: got, not want"] }. */
 export function testDalvik() {
-  const vm = dalvik({ log: console.log }), later = [];
-  framework(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: { width: 2, height: 1, held: new Set(), make: () => ({}) }, disk: {}, host: {}, pkg: 'test', post: (f) => later.push(f), exit() {} });
-  const run = (c) => vm.drive(vm.callStatic(vm.find(c), 'run', '()Ljava/lang/String;'), (ask, go) => { if (ask.wait === undefined) throw new Error('no library here'); for (const f of later.splice(0)) for (const g = f(); !g.next().done;); return go(); }, (r) => r);
+  // The threads a case starts take turns with it: one step each whenever it waits, while a clock goes by what it waits.
+  const vm = dalvik({ log: console.log }), later = [], turns = []; let clock = 0, on = null;
+  framework(vm, { lx: { mono: () => clock, epoch: 0, setSoundSource() {} }, state: { width: 2, height: 1, held: new Set(), make: () => ({}) }, disk: {}, host: {}, pkg: 'test', post: (f, at, of, what, by = null) => later.push([f, by]), thread: () => on, exit() {} });
+  const run = (c) => vm.drive(vm.callStatic(vm.find(c), 'run', '()Ljava/lang/String;'), (ask, go) => {
+    if (ask.wait === undefined) throw new Error('no library here'); clock += ask.wait;
+    for (const [f, by] of later.splice(0)) turns.push([f(), by]); for (const t of [...turns]) { on = t[1]; const done = t[0].next().done; on = null; if (done) turns.splice(turns.indexOf(t), 1); }
+    return go();
+  }, (r) => r);
   let lines = 0; const wrong = [];
   for (const [n, ...classes] of [['cases', 'LCases;', 'LLibrary;'], ['modern', 'LModern;']]) {
     vm.load(readFileSync(at(`${n}.dex`))); const want = gunzipSync(readFileSync(at(`${n}.txt.gz`))).toString().split('\n'), got = classes.map(run).join('').split('\n'); lines += want.length - 1;

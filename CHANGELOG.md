@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-28
 
+- Larger Android games and applications start: Pixel Wheels races, Antimine shows its menus and Unciv reaches its first screen, in local tests.
 - Android games written in Java with OpenGL ES 2 begin to run: a pinball plays whole, its nine tables included, in local tests.
 - Android games made with libGDX run: AppleFlinger, Shattered Pixel Dungeon and Klooni 1010! play in local tests.
 - More Android games run, with their themes, animations and gestures: Flow It and BobBall play in local tests.

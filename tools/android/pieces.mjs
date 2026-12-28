@@ -68,6 +68,21 @@ export function pieces() {
   // ---- small tables ----
   const SI = 'Landroid/util/SparseIntArray;', sp = make(SI, '()V'); for (const [k, v] of [[5, 50], [-1, 10], [3, 30], [5, 51]]) call(sp, 'put', '(II)V', k, v); say('sparse', call(sp, 'size', R), [0, 1, 2].map((i) => `${call(sp, 'keyAt', '(I)I', i)}=${call(sp, 'valueAt', '(I)I', i)}`).join(' '), call(sp, 'get', '(II)I', 4, 7), call(sp, 'indexOfKey', '(I)I', 4));
   define('Ltest/Named;', { methods: { 'wait hashCode()I': function* () { return -2; } } }); say('told as text', ...[create(find('Ltest/Named;')), make('Landroid/graphics/PointF;', '(FF)V', 1.5, 2)].map((x) => call(x, 'toString', `()${S}`)));
+
+  // ---- what a phone does before an activity, and a theme a context of the application's makes itself ----
+  const APP = 'Landroid/app/Application;', LCB = 'Landroid/app/Application$ActivityLifecycleCallbacks;', life = [], one = (n) => function (a) { life.push(`${n} ${a.cls.name.slice(5)}`); };
+  define('Ltest/Lives;', { implements: [LCB], methods: Object.fromEntries(['Created', 'Started', 'Resumed', 'Paused', 'Stopped', 'Destroyed'].map((n) => [`onActivity${n}(Landroid/app/Activity;${n === 'Created' ? 'Landroid/os/Bundle;' : ''})V`, one(n)])) });
+  define('Ltest/App;', { extends: APP, methods: { 'onCreate()V': function () { life.push('application'); call(this, 'registerActivityLifecycleCallbacks', `(${LCB})V`, create(find('Ltest/Lives;'))); } } });
+  define('Ltest/First;', { extends: 'Landroid/app/Activity;', methods: { 'onCreate(Landroid/os/Bundle;)V': function () { life.push(`created, its application ${call(this, 'getApplication', `()${APP}`).cls.name}`); } } });
+  it.launch('Ltest/First;', 'Ltest/App;'); until(now() + 0.05); say('an application first', life.join(', '));
+  const TH = 'Landroid/content/res/Resources$Theme;', base = call(call(act, 'getResources', '()Landroid/content/res/Resources;'), 'newTheme', `()${TH}`); call(base, 'applyStyle', '(IZ)V', 0x7f020000, 1);
+  define('Ltest/Own;', { extends: 'Landroid/content/ContextWrapper;', methods: { [`getTheme()${TH}`]: () => base } }); const wrapped = make('Ltest/Own;', `(${C})V`, act), TA2 = 'Landroid/content/res/TypedArray;';
+  say('a theme it makes', ...[act, wrapped].map((c) => (call(call(c, 'obtainStyledAttributes', `([I)${TA2}`, Int32Array.of(ACC)), 'getColor', '(II)I', 0, 0) >>> 0).toString(16)));
+  // A const 0 that is a number on one way and null on the other (R8 shares it so): `g(k, o)` is 1 when it ends with an object, else 2.
+  const get = (a, b) => ({ op: 0x01, a, b }), code = [{ op: 0x12, a: 0, lit: 0 }, { op: 0x38, a: 2, to: 8 }, { op: 0x07, a: 0, b: 3 }, { op: 0x38, a: 0, to: 6 }, { op: 0x12, a: 1, lit: 1 }, { op: 0x0f, a: 1 }, { op: 0x12, a: 1, lit: 2 }, { op: 0x0f, a: 1 }, { op: 0xd8, a: 1, b: 0, lit: 5 }, { op: 0x28, to: 3 }];
+  void get; let pc = 0; for (const i of code) { i.pc = pc; pc += i.op === 0x38 ? 2 : i.op === 0xd8 ? 2 : 1; i.next = pc; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc;
+  vm.load([{ desc: 'Ltest/Mixed;', access: 1, super: 'Ljava/lang/Object;', interfaces: [], fields: [], methods: [{ cls: 'Ltest/Mixed;', name: 'g', args: ['I', O], ret: 'I', sig: `(I${O})I`, access: 9, static: true, native: false, abstract: false, direct: true, code: { regs: 4, ins: 2, insns: code, tries: [] } }] }]);
+  say('a zero two ways', ...[[0, null], [1, null], [1, act]].map(([k, o]) => stat('Ltest/Mixed;', 'g', `(I${O})I`, k, o)));
   return lines;
 }
 

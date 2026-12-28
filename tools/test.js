@@ -12535,7 +12535,10 @@ a theme: ff445566 12 -1 2
 a style of the theme's: 30 ff445566
 pictures: 30x20 rgba(0,255,0,1.000) rgba(0,0,255,1.000) true
 sparse: 3 -1=10 3=30 5=51 7 -3
-told as text: test.Named@fffffffe PointF(1.5, 2.0)`); }
+told as text: test.Named@fffffffe PointF(1.5, 2.0)
+an application first: application, created, its application test.App, Created First, Started First, Resumed First
+a theme it makes: ff445566 ff112233
+a zero two ways: 2 2 1`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
   const { lists } = await import('./android/app/demo.mjs'), listed = await lists();
@@ -12553,7 +12556,7 @@ glCompileShader(3)
 glAttachShader(1, 3)
 glLinkProgram(1)
 glGenBuffers(1, P)
-glBindBuffer(34962, 0)
+glBindBuffer(34962, 1)
 glBufferData(34962, 24, [0,1,-1,-1,1,-1], 35044)
 glViewport(0, 0, 480, 510)
 glUseProgram(1)

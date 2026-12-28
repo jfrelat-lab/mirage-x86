@@ -125,6 +125,34 @@ public class Modern {
         for (String s : new String[] { "It's one, two... three!", "a  b", "" }) { java.text.BreakIterator b = java.text.BreakIterator.getWordInstance(Locale.US); b.setText(s); StringBuilder r = new StringBuilder(); for (int i = b.first(); i != java.text.BreakIterator.DONE; i = b.next()) r.append(i).append(' '); say("words end " + s, r); }
     }
 
-    public static String run() { interfaces(); streams(); gained(); expressions(); completed(); try { itself(); } catch (Exception e) { say("itself", e); } words(); return out.toString(); }
+
+    // ---- the JDK's parts that games' libraries use: numbers and text formatted, words read, addresses, threads that wait ----
+    enum Suit { CLUBS, HEARTS }
+    static void jdk() throws Exception {
+        java.io.StreamTokenizer t = new java.io.StreamTokenizer(new java.io.StringReader("name = 'it\\'s' 12 -3.5 // gone\nnext /* not */ x\"q\\101\" ;"));
+        t.slashSlashComments(true); t.slashStarComments(true); t.eolIsSignificant(true); t.quoteChar('"'); StringBuilder r = new StringBuilder();
+        while (t.nextToken() != java.io.StreamTokenizer.TT_EOF) r.append(t.ttype == java.io.StreamTokenizer.TT_WORD ? "w:" + t.sval : t.ttype == java.io.StreamTokenizer.TT_NUMBER ? "n:" + t.nval : t.ttype == java.io.StreamTokenizer.TT_EOL ? "eol" : t.ttype == '\'' || t.ttype == '"' ? "q:" + t.sval : "c:" + (char) t.ttype).append(t.lineno()).append(' ');
+        t.pushBack(); say("words read", r + "" + t.nextToken());
+        java.text.DecimalFormat d = new java.text.DecimalFormat("#,##0.00;(#,##0.00)"); say("a pattern", d.format(-1234.5) + " " + d.format(0.125) + " " + d.toPattern() + " " + d.parse("(1,234.50)"));
+        java.text.NumberFormat n = java.text.NumberFormat.getInstance(Locale.US); n.setMaximumFractionDigits(1); say("a locale's", n.format(1234567.89) + " " + n.parse("1,234.5").getClass().getSimpleName() + n.parse("12") + " " + java.text.NumberFormat.getPercentInstance(Locale.US).format(0.256) + " " + java.text.NumberFormat.getIntegerInstance(Locale.US).format(2.5));
+        java.text.ParsePosition pp = new java.text.ParsePosition(2); Number got = n.parse("xx42yy", pp); say("parsed from", got + " " + pp.getIndex());
+        java.nio.charset.Charset u = java.nio.charset.StandardCharsets.UTF_8; java.nio.ByteBuffer b = u.newEncoder().encode(java.nio.CharBuffer.wrap("h\u00e9llo")); say("coded", b.remaining() + " " + u.newDecoder().decode(b) + " " + java.nio.charset.Charset.isSupported("UTF-8") + u.displayName() + java.nio.CharBuffer.wrap("abcdef", 1, 4).subSequence(1, 2));
+        java.net.URI i = new java.net.URI("http://me@host.org:8080/a%20b/c?x=1&y=%2F#top"); say("an address", i.getScheme() + " " + i.getUserInfo() + " " + i.getHost() + " " + i.getPort() + " " + i.getPath() + " " + i.getRawPath() + " " + i.getQuery() + " " + i.getRawQuery() + " " + i.getFragment() + " " + i.resolve("../d") + " " + java.net.URI.create("mailto:a@b.c").getSchemeSpecificPart() + i.isAbsolute() + java.net.URI.create("x/y").isAbsolute());
+        try { new java.net.URI("http://a.b/c d?e"); } catch (java.net.URISyntaxException e) { say("not an address", e.getClass().getName() + " " + e.getIndex()); }
+        java.net.InetSocketAddress at = java.net.InetSocketAddress.createUnresolved("example.org", 80); say("where to", at.getHostString() + at.getPort() + at.isUnresolved() + " " + java.net.InetAddress.getByName("127.0.0.1").getHostAddress() + " " + java.net.Proxy.NO_PROXY.type());
+        java.text.Collator c = java.text.Collator.getInstance(Locale.US); int one = Integer.signum(c.compare("a", "B")); c.setStrength(java.text.Collator.PRIMARY); say("in order", one + " " + c.compare("a", "A") + " " + Integer.signum(c.compare("b", "a")));
+        java.util.concurrent.LinkedBlockingQueue<Integer> q = new java.util.concurrent.LinkedBlockingQueue<>(Arrays.asList(1, 2, 3)); List<Integer> to = new ArrayList<>(); say("drained", q.drainTo(to, 2) + " " + to + q);
+        java.util.concurrent.ArrayBlockingQueue<String> aq = new java.util.concurrent.ArrayBlockingQueue<>(4); Thread w = new Thread(() -> { try { aq.put("x"); } catch (InterruptedException e) { } }); w.start();
+        say("taken", aq.take() + aq.poll(5, java.util.concurrent.TimeUnit.MILLISECONDS)); w.join();
+        Thread me = Thread.currentThread(); boolean[] woke = { false }; Thread p = new Thread(() -> { java.util.concurrent.locks.LockSupport.park(); woke[0] = true; }); p.start(); Thread.sleep(5); java.util.concurrent.locks.LockSupport.unpark(p); p.join(); say("woken", woke[0]);
+        java.util.concurrent.locks.ReentrantLock l = new java.util.concurrent.locks.ReentrantLock(); java.util.concurrent.locks.Condition cd = l.newCondition(); int[] done = { 0 };
+        Thread s2 = new Thread(() -> { l.lock(); try { done[0] = 1; cd.signalAll(); } finally { l.unlock(); } }); l.lock(); try { s2.start(); while (done[0] == 0) cd.await(); say("signalled", done[0] + " " + cd.await(1, java.util.concurrent.TimeUnit.MILLISECONDS)); } finally { l.unlock(); } s2.join();
+        InheritableThreadLocal<String> h = new InheritableThreadLocal<>(); h.set("mine"); String[] seen = { null }; Thread k = new Thread(() -> seen[0] = h.get()); k.start(); k.join(); say("handed on", seen[0]);
+        say("by name", Suit.valueOf("HEARTS").ordinal() + " " + Enum.valueOf(Suit.class, "CLUBS") + " " + (new LinkedHashSet<>() instanceof HashSet) + (new LinkedHashMap<>() instanceof HashMap));
+        say("kinds", Character.getType('a') + " " + Character.getType('Q') + " " + Character.getType('7') + " " + Character.getType(' ') + " " + Character.getType('\u05d0') + " " + Character.getType('!') + " " + Character.getType(0x1F600));
+        System.setProperty("mirage.k", "v"); say("properties", System.getProperty("mirage.k") + System.clearProperty("mirage.k") + System.getProperty("mirage.k") + " " + Boolean.TRUE.compareTo(false) + ((Comparable<Boolean>) Boolean.FALSE).compareTo(true));
+        StackTraceElement[] st = new Throwable().getStackTrace(); say("where from", st[0].getMethodName() + " " + st[0].getClassName() + " " + (st.length > 1 ? st[1].getMethodName() : "-"));
+    }
+    public static String run() { interfaces(); streams(); gained(); expressions(); completed(); try { itself(); } catch (Exception e) { say("itself", e); } words(); try { jdk(); } catch (Exception e) { say("jdk", e); } return out.toString(); }
     public static void main(String[] a) throws Exception { System.out.write(run().getBytes("UTF-8")); }
 }

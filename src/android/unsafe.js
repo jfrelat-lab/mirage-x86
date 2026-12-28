@@ -17,5 +17,6 @@ export function unsafe(vm) {
   define(U, { methods }); vm.constants(U, { theUnsafe: create(find(U)) });
   define('Ljava/util/concurrent/locks/LockSupport;', { methods: { [`static park(${O})V`]: () => {}, 'static unpark(Ljava/lang/Thread;)V': () => {} } });
   define('Ljava/io/ObjectStreamField;', { methods: { [`<init>(Ljava/lang/String;${CL})V`]: () => {} } });
-  define('Ljava/security/PrivilegedAction;').access = 0x200; define('Ljava/security/AccessController;', { methods: { [`static doPrivileged(Ljava/security/PrivilegedAction;)${O}`]: (a) => vm.call(a, 'run', `()${O}`) } });
+  define('Ljava/security/PrivilegedAction;').access = 0x200; // The action runs here and now; its run() may wait, as any Java method compiled as a generator.
+  define('Ljava/security/AccessController;', { methods: { [`static wait doPrivileged(Ljava/security/PrivilegedAction;)${O}`]: function* (a) { const r = vm.call(a, 'run', `()${O}`); return r && typeof r.next === 'function' && !r.cls ? yield* r : r; } } });
 }

@@ -38,7 +38,9 @@ export function themes(vm, { res, ui, stack, only, ev, strings, picture, themeId
   const flat = new Map(), styleOf = (n) => { n >>>= 0; if (flat.has(n)) return flat.get(n); const m = new Map(); flat.set(n, m); for (let i = 0, id = n; id && i < 30; i++) { const e = styleBy(res, id); if (!e || !e.bag) break; for (const [k, v] of e.bag) if (!m.has(k >>> 0)) m.set(k >>> 0, v); id = e.parent; } return m; };
   /** A theme's value for an attribute, followed while it names another; null when it has none. */
   const look = (th, n) => { for (let i = 0; i < 20; i++) { n >>>= 0; let v = null; for (let k = th.styles.length - 1; k >= 0 && !v; k--) v = styleOf(th.styles[k]).get(n) || null; if (!v && SYSTEM[n]) v = SYSTEM[n](light()); if (!v || v.type !== T.ATTRIBUTE) return v; n = v.data; } return null; };
-  const themeOf = (c) => { if (!c) return only(TH); if (c.themed) return c.themed; const base = c.base ? [...themeOf(c.base).styles] : []; const own = c.themeSet ?? themeId(c); if (own) base.push(own); return (c.themed = ev(TH, { styles: base })); };
+  // A context of the application's own that makes its theme itself (AppCompat's ContextThemeWrapper, a theme overlay's) is asked for it.
+  const asking = new Set(), ownTheme = (c) => { if (asking.has(c) || !vm.owns(c, 'getTheme', `()${TH}`, C)) return null; asking.add(c); try { return vm.atOnce(c, 'getTheme', `()${TH}`); } finally { asking.delete(c); } };
+  const themeOf = (c) => { if (!c) return only(TH); if (c.themed) return c.themed; const t = c.cls && ownTheme(c); if (t) return t; const base = c.base ? [...themeOf(c.base).styles] : []; const own = c.themeSet ?? themeId(c); if (own) base.push(own); return (c.themed = ev(TH, { styles: base })); };
   let worn = null; is.attr = (n) => look(worn || themeOf(stack.at(-1)), n);
   is.worn = () => (worn ? `|${worn.styles.join()}` : '');
   /** `f` done with the theme `th`, or a context's: what its attributes stand for. */

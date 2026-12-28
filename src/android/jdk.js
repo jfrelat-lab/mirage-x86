@@ -38,6 +38,81 @@ export function jdk(vm, { mono, listOf, now, enumOf, call, text, strings, post, 
 
   // ---- what an application carries beside its classes: the files of its package ----
   const UC = 'Ljava/net/URLConnection;', URL = 'Ljava/net/URL;', place = (c, n) => (n[0] === '/' ? n : `/${c.of.name.split('.').slice(0, -1).join('/')}/${n}`), has = (p) => { const s = host.lstat && host.lstat(p); return s && s.type !== 'dir'; }, opened = (p) => (has(p) ? stream(host.read(p)) : null);
+  // java.io.StreamTokenizer, as Java's own reads: words, numbers, quoted strings, comments, line ends.
+  const STK = 'Ljava/io/StreamTokenizer;', WS = 1, DG = 2, AL = 4, QU = 8, CM = 16, NEED = 0x7fffffff, SKIP = 0x7ffffffe;
+  const kinds = (o, a, z, f) => { for (let c = Math.max(0, a); c <= Math.min(255, z); c++) o.ct[c] = f(o.ct[c]); };
+  const nextTok = (o) => {
+    const rd = () => vm.atOnce(o.r, 'read', '()I'), ct = (c) => (c < 256 ? o.ct[c] : AL), skip = () => { let c; while ((c = rd()) !== 10 && c !== 13 && c >= 0); o.peek = c; return nextTok(o); };
+    if (o.back) { o.back = false; return o.ttype; }
+    o.sval = null; let c = o.peek; if (c < 0) c = NEED;
+    if (c === SKIP) { c = rd(); if (c < 0) return (o.ttype = -1); if (c === 10) c = NEED; }
+    if (c === NEED) { c = rd(); if (c < 0) return (o.ttype = -1); }
+    o.ttype = c; o.peek = NEED; let k = ct(c);
+    while (k & WS) {
+      if (c === 13) { o.line++; if (o.eol) { o.peek = SKIP; return (o.ttype = 10); } c = rd(); if (c === 10) c = rd(); } else { if (c === 10) { o.line++; if (o.eol) return (o.ttype = 10); } c = rd(); }
+      if (c < 0) return (o.ttype = -1); k = ct(c);
+    }
+    if (k & DG) {
+      let neg = false; if (c === 45) { c = rd(); if (c !== 46 && (c < 48 || c > 57)) { o.peek = c; return (o.ttype = 45); } neg = true; }
+      let v = 0, dec = 0, dot = 0; for (;;) { if (c === 46 && !dot) dot = 1; else if (c >= 48 && c <= 57) { v = v * 10 + (c - 48); dec += dot; } else break; c = rd(); }
+      o.peek = c; if (dec) { let d = 10; for (dec--; dec > 0; dec--) d *= 10; v /= d; } o.nval = neg ? -v : v; return (o.ttype = -2);
+    }
+    if (k & AL) { let t = ''; do { t += String.fromCharCode(c); c = rd(); k = c < 0 ? WS : ct(c); } while (k & (AL | DG)); o.peek = c; o.sval = o.lower ? t.toLowerCase() : t; return (o.ttype = -3); }
+    if (k & QU) {
+      o.ttype = c; let t = '', d = rd();
+      while (d >= 0 && d !== o.ttype && d !== 10 && d !== 13) {
+        if (d === 92) { c = rd(); const first = c; if (c >= 48 && c <= 55) { c -= 48; let c2 = rd(); if (c2 >= 48 && c2 <= 55) { c = (c << 3) + (c2 - 48); c2 = rd(); if (c2 >= 48 && c2 <= 55 && first <= 51) { c = (c << 3) + (c2 - 48); d = rd(); } else d = c2; } else d = c2; } else { c = { 97: 7, 98: 8, 102: 12, 110: 10, 114: 13, 116: 9, 118: 11 }[c] ?? c; d = rd(); } } else { c = d; d = rd(); }
+        t += String.fromCharCode(c);
+      }
+      o.peek = d === o.ttype ? NEED : d; o.sval = t; return o.ttype;
+    }
+    if (c === 47 && (o.ss || o.st)) {
+      c = rd();
+      if (c === 42 && o.st) { let prev = 0; while ((c = rd()) !== 47 || prev !== 42) { if (c === 13) { o.line++; c = rd(); if (c === 10) c = rd(); } else if (c === 10) { o.line++; c = rd(); } if (c < 0) return (o.ttype = -1); prev = c; } return nextTok(o); }
+      if (c === 47 && o.ss) return skip();
+      if (o.ct[47] & CM) return skip(); o.peek = c; return (o.ttype = 47);
+    }
+    if (k & CM) return skip();
+    return (o.ttype = c);
+  };
+  define(STK, { fields: { ttype: -4, sval: null, nval: 0 }, methods: {
+    '<init>(Ljava/io/Reader;)V': function (r) { Object.assign(this, { r, ct: new Uint8Array(256), peek: NEED, back: false, line: 1, eol: false, ss: false, st: false, lower: false }); kinds(this, 97, 122, () => AL); kinds(this, 65, 90, () => AL); kinds(this, 160, 255, () => AL); kinds(this, 0, 32, () => WS); this.ct[47] = CM; this.ct[34] = this.ct[39] = QU; for (const c of [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 46, 45]) this.ct[c] |= DG; },
+    'nextToken()I': function () { return nextTok(this); }, 'pushBack()V': function () { if (this.ttype !== -4) this.back = true; }, 'lineno()I': function () { return this.line; },
+    'resetSyntax()V': function () { this.ct.fill(0); }, 'wordChars(II)V': function (a, z) { kinds(this, a, z, (v) => v | AL); }, 'whitespaceChars(II)V': function (a, z) { kinds(this, a, z, () => WS); }, 'ordinaryChars(II)V': function (a, z) { kinds(this, a, z, () => 0); }, 'ordinaryChar(I)V': function (c) { if (c >= 0 && c < 256) this.ct[c] = 0; },
+    'commentChar(I)V': function (c) { if (c >= 0 && c < 256) this.ct[c] = CM; }, 'quoteChar(I)V': function (c) { if (c >= 0 && c < 256) this.ct[c] = QU; }, 'parseNumbers()V': function () { for (const c of [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 46, 45]) this.ct[c] |= DG; },
+    'eolIsSignificant(Z)V': function (b) { this.eol = !!b; }, 'slashStarComments(Z)V': function (b) { this.st = !!b; }, 'slashSlashComments(Z)V': function (b) { this.ss = !!b; }, 'lowerCaseMode(Z)V': function (b) { this.lower = !!b; },
+    [`toString()${S}`]: function () { const t = this.ttype === -1 ? 'EOF' : this.ttype === 10 ? 'EOL' : this.ttype === -3 ? this.sval : this.ttype === -2 ? `n=${this.nval}` : this.ttype === -4 ? 'NOTHING' : `'${String.fromCharCode(this.ttype)}'`; return `Token[${t}], line ${this.line}`; } } });
+  vm.constants(STK, { TT_EOF: -1, TT_EOL: 10, TT_NUMBER: -2, TT_WORD: -3 });
+  // Addresses and proxies of java.net: the phone is offline, so a name is never resolved and every connection is direct.
+  const SA = 'Ljava/net/SocketAddress;', ISA = 'Ljava/net/InetSocketAddress;', IA = 'Ljava/net/InetAddress;', PX = 'Ljava/net/Proxy;', PT_ = 'Ljava/net/Proxy$Type;', PS = 'Ljava/net/ProxySelector;';
+  const unknown = (n) => { throw raise('Ljava/net/UnknownHostException;', `Unable to resolve host "${n}": No address associated with hostname`); };
+  define('Ljava/net/UnknownHostException;', { extends: 'Ljava/io/IOException;' }); define('Ljava/net/ConnectException;', { extends: 'Ljava/io/IOException;' }); define('Ljava/net/SocketException;', { extends: 'Ljava/io/IOException;' });
+  define(SA, { implements: ['Ljava/io/Serializable;'] });
+  const dotted = (b) => [...b].map((x) => x & 255).join('.'), ia = (b, n = null) => ev(IA, { b, n });
+  define(IA, { fields: { b: null, n: null }, methods: { [`static getByName(${S})${IA}`]: (n) => (/^\d+\.\d+\.\d+\.\d+$/.test(n) ? ia(Int8Array.from(n.split('.').map(Number)), n) : n === 'localhost' ? ia(Int8Array.of(127, 0, 0, 1), n) : unknown(n)), [`static getAllByName(${S})[${IA}`]: (n) => Object.assign([vm.callStatic(find(IA), 'getByName', `(${S})${IA}`, n)], { desc: `[${IA}` }), [`static getByAddress([B)${IA}`]: (b) => ia(b), [`static getByAddress(${S}[B)${IA}`]: (n, b) => ia(b, n), [`static getLoopbackAddress()${IA}`]: () => ia(Int8Array.of(127, 0, 0, 1), 'localhost'), [`static getLocalHost()${IA}`]: () => ia(Int8Array.of(127, 0, 0, 1), 'localhost'),
+    'getAddress()[B': function () { return this.b.slice(); }, [`getHostAddress()${S}`]: function () { return dotted(this.b); }, [`getHostName()${S}`]: function () { return this.n ?? dotted(this.b); }, [`getCanonicalHostName()${S}`]: function () { return this.n ?? dotted(this.b); }, 'isAnyLocalAddress()Z': function () { return this.b.every((x) => x === 0); }, 'isLoopbackAddress()Z': function () { return this.b[0] === 127; }, [`toString()${S}`]: function () { return `${this.n ?? ''}/${dotted(this.b)}`; }, [`equals(${O})Z`]: function (o) { return !!o && o.b && dotted(o.b) === dotted(this.b); }, 'hashCode()I': function () { return this.b.reduce((h, x) => (h << 8) | (x & 255), 0); } } });
+  define('Ljava/net/Inet4Address;', { extends: IA }); define('Ljava/net/Inet6Address;', { extends: IA });
+  define(ISA, { extends: SA, fields: { a: null, n: null, port: 0 }, methods: { [`<init>(${S}I)V`]: function (n, p) { this.n = n; this.port = p; if (/^\d+\.\d+\.\d+\.\d+$/.test(n ?? '')) this.a = ia(Int8Array.from(n.split('.').map(Number)), n); }, [`<init>(${IA}I)V`]: function (a, p) { this.a = a; this.port = p; }, '<init>(I)V': function (p) { this.a = ia(new Int8Array(4)); this.port = p; }, [`static createUnresolved(${S}I)${ISA}`]: (n, p) => ev(ISA, { n, port: p }),
+    [`getAddress()${IA}`]: function () { return this.a; }, [`getHostName()${S}`]: function () { return this.n ?? (this.a && vm.atOnce(this.a, 'getHostName', `()${S}`)); }, [`getHostString()${S}`]: function () { return this.n ?? (this.a && dotted(this.a.b)); }, 'getPort()I': function () { return this.port; }, 'isUnresolved()Z': function () { return !this.a; }, 'hashCode()I': function () { let h = this.port; for (const c of this.n ?? '') h = (31 * h + c.charCodeAt(0)) | 0; return h; }, [`equals(${O})Z`]: function (o) { return !!o && o.port === this.port && o.n === this.n; }, [`toString()${S}`]: function () { return `${this.n ?? ''}/${this.a ? dotted(this.a.b) : '<unresolved>'}:${this.port}`; } } });
+  enumOf(PT_, ['DIRECT', 'HTTP', 'SOCKS']);
+  define(PX, { fields: { t: null, at: null }, methods: { [`<init>(${PT_}${SA})V`]: function (t, a) { this.t = t; this.at = a; }, [`type()${PT_}`]: function () { return this.t; }, [`address()${SA}`]: function () { return this.at; }, [`toString()${S}`]: function () { return this.t.called === 'DIRECT' ? 'DIRECT' : `${this.t.called} @ ${this.at}`; } } }); vm.constants(PX, { NO_PROXY: ev(PX, { t: find(PT_).statics[Object.keys(find(PT_).statics).find((k) => k === 'DIRECT')] }) });
+  define(PS, { methods: { [`static getDefault()${PS}`]: () => (find(PS).one ??= create(find(PS))), [`static setDefault(${PS})V`]: (p) => { find(PS).one = p; }, [`select(Ljava/net/URI;)Ljava/util/List;`]: () => listOf([find(PX).statics.NO_PROXY]), [`connectFailed(Ljava/net/URI;${SA}Ljava/io/IOException;)V`]: none } });
+  // java.net.URI: RFC 3986's parts, raw as written and decoded.
+  const URI_ = 'Ljava/net/URI;', parts = (t) => { const m = /^(?:([^:/?#]+):)?(?:\/\/([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(t), a = m[2], at = a === undefined ? -1 : a.lastIndexOf('@'), hp = a === undefined ? '' : a.slice(at + 1), pm = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(hp);
+    return { s: t, scheme: m[1] ?? null, auth: a ?? null, user: at < 0 ? null : a.slice(0, at), host: a === undefined || !pm[1] ? null : pm[1], port: pm && pm[2] ? Number(pm[2]) : -1, path: m[3], query: m[4] ?? null, frag: m[5] ?? null }; };
+  const undo = (v) => { if (v === null) return null; try { return decodeURIComponent(v); } catch { return v; } }, uri = (t) => Object.assign(create(find(URI_)), parts(t));
+  const USE = 'Ljava/net/URISyntaxException;', unparsed = function (i, r, at = -1) { Object.assign(this, { input: i, reason: r, index: at, message: `${r}${at >= 0 ? ` at index ${at}` : ''}: ${i}` }); };
+  define(USE, { extends: 'Ljava/lang/Exception;', fields: { input: '', reason: '', index: -1 }, methods: { [`<init>(${S}${S})V`]: unparsed, [`<init>(${S}${S}I)V`]: unparsed, 'getIndex()I': function () { return this.index; }, [`getInput()${S}`]: function () { return this.input; }, [`getReason()${S}`]: function () { return this.reason; } } });
+  define(URI_, { implements: ['Ljava/lang/Comparable;', 'Ljava/io/Serializable;'], fields: { s: '', scheme: null, auth: null, user: null, host: null, port: -1, path: '', query: null, frag: null }, methods: {
+    [`<init>(${S})V`]: function (t) { const at = t.search(/[\s"<>\\^`{|}]/); if (at >= 0) { const e = create(find(USE)); unparsed.call(e, t, 'Illegal character', at); throw e; } Object.assign(this, parts(t)); },
+    // What follows the scheme, up to the fragment.
+    [`getRawSchemeSpecificPart()${S}`]: function () { const a = this.scheme === null ? 0 : this.scheme.length + 1, z = this.s.indexOf('#'); return this.s.slice(a, z < 0 ? undefined : z); }, [`getSchemeSpecificPart()${S}`]: function () { return undo(vm.atOnce(this, 'getRawSchemeSpecificPart', `()${S}`)); }, [`static create(${S})${URI_}`]: (t) => uri(t),
+    [`<init>(${S}${S}${S}I${S}${S}${S})V`]: function (sc, ui, h, port, p, q, f) { Object.assign(this, parts(`${sc ? `${sc}:` : ''}${h !== null ? `//${ui ? `${ui}@` : ''}${h}${port >= 0 ? `:${port}` : ''}` : ''}${p ? encodeURI(p) : ''}${q !== null ? `?${encodeURI(q)}` : ''}${f !== null ? `#${encodeURI(f)}` : ''}`)); },
+    [`<init>(${S}${S}${S}${S})V`]: function (sc, h, p, f) { Object.assign(this, parts(`${sc ? `${sc}:` : ''}${h !== null ? `//${h}` : ''}${p ? encodeURI(p) : ''}${f !== null ? `#${encodeURI(f)}` : ''}`)); },
+    [`getScheme()${S}`]: function () { return this.scheme; }, [`getHost()${S}`]: function () { return this.host; }, 'getPort()I': function () { return this.port; }, [`getRawPath()${S}`]: function () { return this.path; }, [`getPath()${S}`]: function () { return undo(this.path); }, [`getRawQuery()${S}`]: function () { return this.query; }, [`getQuery()${S}`]: function () { return undo(this.query); }, [`getRawFragment()${S}`]: function () { return this.frag; }, [`getFragment()${S}`]: function () { return undo(this.frag); }, [`getRawUserInfo()${S}`]: function () { return this.user; }, [`getUserInfo()${S}`]: function () { return undo(this.user); }, [`getRawAuthority()${S}`]: function () { return this.auth; }, [`getAuthority()${S}`]: function () { return undo(this.auth); }, 'isAbsolute()Z': function () { return this.scheme !== null; }, 'isOpaque()Z': function () { return this.scheme !== null && !this.path.startsWith('/') && this.auth === null; },
+    [`toString()${S}`]: function () { return this.s; }, [`toASCIIString()${S}`]: function () { return encodeURI(decodeURI(this.s)); }, [`equals(${O})Z`]: function (o) { return !!o && o.s === this.s && o.cls === this.cls; }, 'hashCode()I': function () { let h = 0; for (let i = 0; i < this.s.length; i++) h = (31 * h + this.s.charCodeAt(i)) | 0; return h; }, [`compareTo(${O})I`]: function (o) { return this.s < o.s ? -1 : this.s > o.s ? 1 : 0; },
+    [`resolve(${S})${URI_}`]: function (t) { try { return uri(new globalThis.URL(t, this.s).href); } catch { return uri(t); } }, [`resolve(${URI_})${URI_}`]: function (u) { try { return uri(new globalThis.URL(u.s, this.s).href); } catch { return u; } }, [`normalize()${URI_}`]: function () { return this; },
+    [`toURL()${URL}`]: function () { if (this.scheme === null) throw raise('Ljava/lang/IllegalArgumentException;', 'URI is not absolute'); return create(find(URL), `(${S})V`, this.s); } } });
   define(URL, { fields: { s: '' }, methods: { [`<init>(${S})V`]: function (s) { if (!/^[a-z]+:/i.test(s)) throw raise('Ljava/net/MalformedURLException;', `no protocol: ${s}`); this.s = s; }, [`toString()${S}`]: function () { return this.s; }, [`getFile()${S}`]: function () { return this.s.replace(/^[a-z]+:(\/\/[^/]*)?/i, ''); }, [`openStream()${IS}`]: function () { const m = /^jar:file:\/base\.apk!(.*)$/.exec(this.s), b = m && opened(m[1]); if (b) return b; throw raise('Ljava/io/IOException;', `no network here: ${this.s}`); }, [`openConnection()${UC}`]: function () { return ev(UC, { url: this }); } } });
   define(UC, { fields: { url: null }, methods: { [`static guessContentTypeFromName(${S})${S}`]: (n) => ({ html: 'text/html', htm: 'text/html', txt: 'text/plain', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', xml: 'application/xml', zip: 'application/zip', pdf: 'application/pdf', wav: 'audio/x-wav' })[(/\.([^./]*)$/.exec(n) || [, ''])[1].toLowerCase()] || null, [`<init>(${URL})V`]: function (u) { this.url = u; }, 'setUseCaches(Z)V': none, 'setConnectTimeout(I)V': none, 'setReadTimeout(I)V': none, 'connect()V': function () { vm.call(this.url, 'openStream', `()${IS}`); }, [`getInputStream()${IS}`]: function () { return vm.call(this.url, 'openStream', `()${IS}`); }, [`getURL()${URL}`]: function () { return this.url; } } });
   // The classes an application names in its files for a service another part asks for, each made when it is reached.
@@ -97,6 +172,10 @@ export function jdk(vm, { mono, listOf, now, enumOf, call, text, strings, post, 
   const up = (p) => { const i = p.lastIndexOf('/'); return i < 0 ? null : i ? p.slice(0, i) : p.length > 1 ? '/' : null; };
   const temp = (a, b, d) => { const at = d ? d.path : '/data/local/tmp'; if (!disk.stat(at)) disk.mkdir(at); for (;;) { const p = `${at}/${a}${Math.floor(Math.random() * 2 ** 40)}${b ?? '.tmp'}`; if (disk.stat(p)) continue; disk.write(p, new Uint8Array(0)); return file(p); } };
   also(F, { [`getParent()${S}`]: function () { return up(this.path); }, [`getParentFile()${F}`]: function () { const p = up(this.path); return p === null ? null : file(p); }, [`static createTempFile(${S}${S})${F}`]: (a, b) => temp(a, b), [`static createTempFile(${S}${S}${F})${F}`]: temp, 'canRead()Z': function () { return !!disk.stat(disk.norm(this.path)); }, 'canExecute()Z': function () { return !!disk.stat(disk.norm(this.path)); }, 'canWrite()Z': function () { return !!disk.stat(disk.norm(this.path)); } });
+  // Sockets and selectors of java.nio: the phone is offline, so opening one fails as it does without a network.
+  const SP = 'Ljava/nio/channels/spi/SelectorProvider;', offline = () => { throw raise('Ljava/io/IOException;', 'Network is unreachable'); };
+  define(SP, { methods: { [`static provider()${SP}`]: () => (find(SP).one ??= create(find(SP))), 'openSelector()Ljava/nio/channels/spi/AbstractSelector;': offline, 'openSocketChannel()Ljava/nio/channels/SocketChannel;': offline, 'openServerSocketChannel()Ljava/nio/channels/ServerSocketChannel;': offline, 'openDatagramChannel()Ljava/nio/channels/DatagramChannel;': offline, 'openPipe()Ljava/nio/channels/Pipe;': offline } });
+  define('Ljava/nio/channels/Selector;', { methods: { 'static open()Ljava/nio/channels/Selector;': offline } }); define('Ljava/nio/channels/spi/AbstractSelector;', { extends: 'Ljava/nio/channels/Selector;' }); define('Ljava/nio/channels/SocketChannel;', { methods: { 'static open()Ljava/nio/channels/SocketChannel;': offline } });
   const FC = 'Ljava/nio/channels/FileChannel;', MM = 'Ljava/nio/channels/FileChannel$MapMode;', RA = 'Ljava/io/RandomAccessFile;', MB = 'Ljava/nio/MappedByteBuffer;'; define(MM); constants(MM, { READ_ONLY: create(find(MM)), READ_WRITE: create(find(MM)), PRIVATE: create(find(MM)) });
   define(FC, { fields: { bytes: null }, methods: { [`map(${MM}JJ)${MB}`]: function (m, at, n) { return buffers.mapped(this.bytes().subarray(Number(at), Number(at + n))); }, 'size()J': function () { return BigInt(this.bytes().length); }, 'close()V': none } });
   also('Ljava/io/FileInputStream;', { [`getChannel()${FC}`]: function () { return ev(FC, { bytes: () => this.bytes }); }, '<init>(Ljava/io/FileDescriptor;)V': function (d) { this.bytes = d.bytes(); } });
@@ -137,6 +216,10 @@ export function jdk(vm, { mono, listOf, now, enumOf, call, text, strings, post, 
 
   // ---- what else is asked of the classes made elsewhere ----
   for (const n of ['ArrayIndexOutOfBoundsException', 'StringIndexOutOfBoundsException', 'IndexOutOfBoundsException']) also(`Ljava/lang/${n};`, { '<init>(I)V': function (i) { this.message = `${{ A: 'Array index', S: 'String index', I: 'Index' }[n[0]]} out of range: ${i}`; } });
+  // Character.getType: the general category of Unicode, as Java numbers them.
+  const KINDS = [['Lu', 1], ['Ll', 2], ['Lt', 3], ['Lm', 4], ['Lo', 5], ['Mn', 6], ['Me', 7], ['Mc', 8], ['Nd', 9], ['Nl', 10], ['No', 11], ['Zs', 12], ['Zl', 13], ['Zp', 14], ['Cc', 15], ['Cf', 16], ['Co', 18], ['Cs', 19], ['Pd', 20], ['Ps', 21], ['Pe', 22], ['Pc', 23], ['Po', 24], ['Sm', 25], ['Sc', 26], ['Sk', 27], ['So', 28], ['Pi', 29], ['Pf', 30]].map(([k, n]) => [new RegExp(`^\\p{${k}}$`, 'u'), n]);
+  const kind = (cp) => { if (cp >= 0xd800 && cp <= 0xdfff) return 19; const t = String.fromCodePoint(cp); for (const [r, n] of KINDS) if (r.test(t)) return n; return 0; };
+  also('Ljava/lang/Character;', { 'static getType(C)I': kind, 'static getType(I)I': kind });
   also('Ljava/lang/Character;', { 'static isSpace(C)Z': (c) => c === 32 || (c >= 9 && c <= 13 && c !== 11) });
   also('Ljava/io/BufferedReader;', { 'mark(I)V': function () { this.marked = this.at; }, 'markSupported()Z': () => 1, 'reset()V': function () { this.at = this.marked || 0; } });
   // A class that keeps its bytes in Java's own fields reads them: an array remade as it grew.

@@ -31,7 +31,7 @@ export function readAxml(bytes, typed = false) {
 }
 
 /**
- * { package, launcher, activities, version }: the application's name, the class of the activity a phone starts, by its whole name, and
+ * { package, launcher, application, activities, version }: the application's name, its Application class by its whole name (or null), the class of the activity a phone starts, by its whole name, and
  * what the manifest says of each activity: { label, theme, screenOrientation... }.
  */
 export function readManifest(bytes) {
@@ -46,5 +46,5 @@ export function readManifest(bytes) {
     if (e.name === 'action' && e.attrs.name === 'android.intent.action.MAIN') main = true;
     if (e.name === 'category' && e.attrs.name === 'android.intent.category.LAUNCHER' && main) launcher ??= activity;
   }
-  return { package: pkg, least, launcher, activities, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
+  return { package: pkg, least, launcher, application: app.name ? whole(app.name) : null, activities, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
 }
