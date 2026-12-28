@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Android games made with libGDX run: AppleFlinger, Shattered Pixel Dungeon and Klooni 1010! play in local tests.
 - More Android games run, with their themes, animations and gestures: Flow It and BobBall play in local tests.
 - Android applications made with AndroidX and Material run, with databases, drag and drop and Java 8: Minesweeper and Chess, against its computer player, in local tests.
+- Android applications whose work is done by a program of their own run, with drop-down menus, help pages with links and switches: Simon Tatham's Puzzles, in local tests.
 
 ## 2026-12-27
 

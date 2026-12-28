@@ -12,6 +12,10 @@ const TABLE = {
   10: ['GetSuperclass', 'p'], 19: ['PushLocalFrame', 'i'], 20: ['PopLocalFrame', 'p'], 24: ['IsSameObject', 'pp'], 26: ['EnsureLocalCapacity', 'i'], 32: ['IsInstanceOf', 'pp'], 171: ['GetArrayLength', 'p'], 172: ['NewObjectArray', 'ipp'], 173: ['GetObjectArrayElement', 'pi'], 174: ['SetObjectArrayElement', 'pip'],
   222: ['GetPrimitiveArrayCritical', 'pp'], 223: ['ReleasePrimitiveArrayCritical', 'ppi'], 226: ['NewWeakGlobalRef', 'p'], 227: ['DeleteWeakGlobalRef', 'p'], 229: ['NewDirectByteBuffer', 'pii'], 230: ['GetDirectBufferAddress', 'p'], 231: ['GetDirectBufferCapacity', 'p'], 219: ['GetJavaVM', 'p'], 228: ['ExceptionCheck', ''],
 };
+/** Java's modified UTF-8, each byte a character of the string: a zero is two bytes, a pair of surrogates is two of three. */
+export const toUtf = (s) => s.replace(/[^\x01-\x7f]/g, (c) => { const n = c.charCodeAt(0); return n < 0x800 ? String.fromCharCode(0xc0 | (n >> 6), 0x80 | (n & 63)) : String.fromCharCode(0xe0 | (n >> 12), 0x80 | ((n >> 6) & 63), 0x80 | (n & 63)); });
+/** What such bytes say; four of them, which a careless library hands over, as well. */
+export const fromUtf = (s) => s.replace(/[\xc0-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf7][\x80-\xbf]{3}/g, (t) => { const b = [...t].map((c) => c.charCodeAt(0)), n = b.slice(1).reduce((v, c) => (v << 6) | (c & 63), b[0] & (0xff >> (b.length + 1))); return String.fromCodePoint(n); });
 const KINDS = ['Object', 'Boolean', 'Byte', 'Char', 'Short', 'Int', 'Long', 'Float', 'Double'];
 /** A primitive array's bytes. */
 const raw = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
@@ -55,8 +59,8 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
     NewDirectByteBuffer: (x, p, n) => ref(running.buffer(p, Number(n))), GetDirectBufferAddress: (x, b) => { const o = of(b); return o && o.ptr ? o.ptr : 0; }, GetDirectBufferCapacity: (x, b) => { const n = of(b).cap; return { eax: n, edx: 0 }; },
     GetMethodID: (x, c, n, s) => method(x, c, n, s), GetStaticMethodID: (x, c, n, s) => method(x, c, n, s),
     GetFieldID: (x, c, n, s) => once(members, `${of(c)?.class}.${x.str(n)} ${x.str(s)}`, () => ({ field: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' })), GetStaticFieldID: (x, c, n, s) => does.GetFieldID(x, c, n, s),
-    NewStringUTF: (x, p) => ref(x.str(p)), GetStringUTFLength: (x, r) => new TextEncoder().encode(String(of(r))).length, GetStringLength: (x, r) => String(of(r)).length,
-    GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(String(of(r))); },
+    NewStringUTF: (x, p) => ref(p ? fromUtf(x.str(p)) : null), GetStringUTFLength: (x, r) => toUtf(String(of(r))).length, GetStringLength: (x, r) => String(of(r)).length,
+    GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(toUtf(String(of(r)))); },
     RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) natives.set(x.str(x.r32(list + 12 * i)), { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }); return 0; },
     GetJavaVM: (x, pp) => { x.w32(pp, vm); return 0; },
     ExceptionOccurred: () => 0, ExceptionDescribe: () => 0, ExceptionClear: () => 0, ExceptionCheck: () => 0, DeleteGlobalRef: (x, r) => drop(r), DeleteLocalRef: () => 0, ReleaseStringUTFChars: () => 0,

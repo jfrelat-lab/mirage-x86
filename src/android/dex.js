@@ -35,13 +35,13 @@ export function readDex(bytes) {
     if (t === 0x1c) return Array.from({ length: uleb() }, value); if (t === 0x1d) return note();
     let r = 0n; for (let i = 0; i < n; i++) r |= BigInt(b[at++]) << BigInt(8 * i);
     if (t === 0x10 || t === 0x11) { const d = new DataView(new ArrayBuffer(8)), w = t === 0x10 ? 4 : 8; d.setBigUint64(0, r << BigInt(8 * (8 - n)), true); return w === 4 ? d.getFloat32(4, true) : d.getFloat64(0, true); }
-    if (t === 0x17) return string(Number(r)); if (t === 0x18) return { type: type(Number(r)) };
+    if (t === 0x17) return string(Number(r)); if (t === 0x18) return { type: type(Number(r)) }; if (t === 0x1b) return { constant: field(Number(r)) };
     return t === 6 ? BigInt.asIntN(8 * n, r) : t === 3 || t >= 0x15 ? Number(r) : Number(BigInt.asIntN(8 * n, r));
   };
 
   const note = () => ({ note: type(uleb()), values: Object.fromEntries(Array.from({ length: uleb() }, () => [string(uleb()), value()])) });
-  /** The annotations of an annotation_set: [{ note: its class, values }]. */
-  const notes = (o) => Array.from({ length: u32(o) }, (_, i) => { at = u32(o + 4 + 4 * i) + 1; return note(); });
+  /** The annotations of an annotation_set: [{ note: its class, values, seen: 1 when a program may see it }]. */
+  const notes = (o) => Array.from({ length: u32(o) }, (_, i) => { at = u32(o + 4 + 4 * i); const seen = b[at++]; return { ...note(), seen }; });
 
   /** A method's code: { regs, ins, insns: [{ pc, op, ... }], tries: [{ from, to, handlers: [{ type, pc }], all }] }. */
   const code = (o) => {
@@ -93,9 +93,14 @@ export function readDex(bytes) {
     // Generics are an annotation of the compiler's own: a field's type with its parameters, in pieces.
     if (about) {
       const its = u32(about), inner = its ? notes(its) : [], by = (n) => inner.find((a) => a.note === `Ldalvik/annotation/${n};`)?.values;
-      const ic = by('InnerClass'); if (ic) { c.inner = { name: ic.name, access: ic.accessFlags }; } const ec = by('EnclosingClass'); if (ec) c.within = ec.value.type; else if (by('EnclosingMethod')) c.within = method(by('EnclosingMethod').value).cls; c.notes = inner.filter((a) => !a.note.startsWith('Ldalvik/annotation/'));
+      const ic = by('InnerClass'); if (ic) { c.inner = { name: ic.name, access: ic.accessFlags }; } const ec = by('EnclosingClass'); if (ec) c.within = ec.value.type; else if (by('EnclosingMethod')) c.within = (c.inside = method(by('EnclosingMethod').value)).cls;
+      if (by('MemberClasses')) c.holds = by('MemberClasses').value; if (by('Signature')) c.generic = by('Signature').value.join(''); if (by('AnnotationDefault')) c.standard = by('AnnotationDefault').value.values;
+      c.notes = inner.filter((a) => !a.note.startsWith('Ldalvik/annotation/'));
       const n = u32(about + 4), own = new Map(); for (let i = 0; i < n; i++) own.set(field(u32(about + 16 + 8 * i)).name, u32(about + 20 + 8 * i));
-      for (const f of c.fields) if (own.has(f.name)) { const all = notes(own.get(f.name)), g = all.find((a) => a.note === 'Ldalvik/annotation/Signature;'); f.notes = all.filter((a) => a !== g).map((a) => a.note); if (g) f.generic = g.values.value.join(''); }
+      for (const f of c.fields) if (own.has(f.name)) { const all = notes(own.get(f.name)), g = all.find((a) => a.note === 'Ldalvik/annotation/Signature;'); f.notes = all.filter((a) => a !== g); if (g) f.generic = g.values.value.join(''); }
+      const m0 = about + 16 + 8 * n, nm = u32(about + 8), told = (o) => method(u32(o)), of = (m) => c.methods.find((x) => x.name === m.name && x.sig === m.sig);
+      for (let i = 0; i < nm; i++) { const m = of(told(m0 + 8 * i)), all = notes(u32(m0 + 8 * i + 4)), own = (k) => all.find((a) => a.note === `Ldalvik/annotation/${k};`)?.values.value; if (!m) continue; m.notes = all.filter((a) => !a.note.startsWith('Ldalvik/annotation/')); if (own('Signature')) m.generic = own('Signature').join(''); if (own('Throws')) m.throws = own('Throws'); }
+      for (let i = 0, p0 = m0 + 8 * nm; i < u32(about + 12); i++) { const m = of(told(p0 + 8 * i)), o = u32(p0 + 8 * i + 4); if (m) m.given = Array.from({ length: u32(o) }, (_, k) => { const s = u32(o + 4 + 4 * k); return s ? notes(s) : []; }); }
     }
     if (first) { at = first; const n = uleb(), st = c.fields.filter((f) => f.static); for (let i = 0; i < n; i++) st[i].value = value(); }
     classes.push(c);

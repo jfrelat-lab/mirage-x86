@@ -12383,6 +12383,14 @@ await (async () => {
     for (const i of [2, 3, 4]) g2.free(ps[i]); const again = g2.malloc(5000), joined = g2.malloc((3 << 20) + 70000); g2.free(ps[0]); const small = g2.malloc(20);
     eq('Android: a library\'s memory in one run', [whole, again === ps[2], joined > 0 && !!g2.view(joined, (3 << 20) + 70000), small === ps[0], g2.get32(small), g2.malloc(1 << 30), ps.every((p) => p % 16 === 0)].join(' '), 'true true true true 0 0 true'); m2.rec.reset(); }
 
+  // A program an application starts beside itself (tools/android/testexe.asm): its argument, its input, how it ended, and
+  // its memory as new at each run.
+  { const exe = new Uint8Array(Buffer.from('f0VMRgEBAQAAAAAAAAAAAAMAAwABAAAAkAEAADQAAAAAAAAAAAAAADQAIAACACgAAAAAAAEAAAAAAAAAAAAAAAAAAAD9AQAAPQIAAAcAAAAAEAAAAgAAACQBAAAkAQAAJAEAAEgAAABIAAAABgAAAAQAAAAAX19saWJjX2luaXQAcmVhZABwcmludGYAZXhpdACQkAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAASAAAADQAAAAAAAAAAAAAAEgAAABIAAAAAAAAAAAAAABIAAAAZAAAAAAAAAAAAAAASAAAAbAEAAAcBAABwAQAABwIAAHQBAAAHAwAAeAEAAAcEAAABAAAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAQAABQAAAHQAAAAGAAAAlAAAAAoAAAAgAAAACwAAABAAAAARAAAA5AAAABIAAAAgAAAAEwAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJXMgJWQgJWQKAJCQkJCQkIng6AAAAABbgeuXAQAAagCNi7ABAABRagBQ/5NsAQAAU+gAAAAAW4HrtgEAAP+DfAEAAGpAjYP9AQAAUGoA/5NwAQAAg8QM/7N8AQAAUItMJBT/cQSNg4ABAABQ/5N0AQAAg8QQagP/k3gBAAA=', 'base64')), m3 = new Machine({ memSize: 32 << 20, cpu: '686' }); installBIOS(m3); const l3 = installLinux(m3, {}), got = []; let bad = '', ask = null, n = 0; m3.onError = (e) => { bad = e.message; };
+    const app3 = { name: 'Three', assets: '/a', data: '/d', start: () => ({ java: { say() {} }, uses: (f) => { ask = f; }, frame: () => ask({ program: true, path: n < 2 ? '/d/tool' : '/d/none', argv: ['tool', `run${n}`], input: new Uint8Array(5 + n++) }, (r) => { got.push(r ? `${r.code} ${new TextDecoder().decode(r.out).trim()} ${r.err.length}` : r); return n < 3 ? 0 : l3.exit(0); }) }) };
+    loadAndroid(l3, m3, new Uint8Array(so), { app: app3, host: { lstat: (f) => (f.endsWith('/tool') ? { size: exe.length, mode: 0o100755, file: true } : null), list: () => [], read: (f) => (f.endsWith('/tool') ? exe : null) }, gl: gl().fns, backend: traceBackend() });
+    for (let i = 0; i < 400 && !l3.done && !bad; i++) m3.runSlice(20000);
+    eq('Android: a program an application starts', [bad, got.join(', ')].join('|'), '|3 run0 5 1 0, 3 run1 6 1 0, '); m3.rec.reset(); }
+
   // The bar under the screen: where its level is dragged is how the phone leans, and a game with no use for it has no level.
   { const { leanAt, beside } = await import('../src/android/bar.js'), r = { left: 100, top: 50, width: 218, height: 34 };
     loaded.input.lean([1, 0]); const by = loaded.state.lean.join(); loaded.input.lean(null);
@@ -12467,6 +12475,23 @@ await (async () => {
     eq('Android: EGL\'s configurations and contexts', [choose(0x3024, 5, 0x3025, 16), choose(0x3031, 4), choose(0x3025, 32), c(egl10, 'eglCreateContext', `(${K}EGLDisplay;${K}EGLConfig;${K}EGLContext;[I)${K}EGLContext;`, null, null, null, Int32Array.of(0x3098, 2, 0x3038)).version].join(' '), '1true 0false 0false 2'); }
 
   { const { manifest: made } = await import('./android/app/demo.mjs'), { readManifest } = await import('../src/android/manifest.js'), of = (o) => JSON.stringify(readManifest(made(['manifest', { package: 'a.b', ...o }])).version); eq('Android: the version a manifest says', `${of({ versionName: '4.0.4', versionCode: 937 })} ${of({})}`, '{"name":"4.0.4","code":937} {"name":"1.0","code":1}'); }
+  // What an application lays over its window, links, pages, ticked rows, colours, addresses (tools/android/windows.mjs).
+  { const { windows } = await import('./android/windows.mjs'); eq('Android: windows over a window', windows().join('\n'), `a menu: under@0,21 inside@10,66 / tap inside, gone 0 / under@0,21
+in a corner: under@0,21 inside@280,815 0
+a window of its own: under@0,21 floats@40,221 / under@0,21 floats@40,321 / under@0,21
+a dialog: onCreate onStart onStop under filled / under@0,21
+a link: 0 link true
+a page: One second   10 One 01 3
+kinds of file: image/png html  jpeg
+ticked: 2 1 0010 / -1 2 0101 / -1 0 ----
+set in: 1,2,3,4 11,12,13,14 0,0,0,0
+coloured: 80ff0000 80800000 ffc04040 80ff0000 3,2,1,255
+it follows: 101009e  101009e+10100a0
+told where it is: 0,0,480,854
+played again: save() fillStyle=red fillRect(0,0,5,6) restore() #000000
+an address: http|me@host.org:81|host.org|/a b/c|/a%20b/c|c|q=x+y&r=é&q=2|end 81 x y é 
+one made: content://p/x/a%2Fb%20c?k=%C3%A9%261 a/b%3Ac ×+ 1
+modified UTF-8: 61 c3 97 e2 82 ac / c0 80 / ed a0 bd ed b8 80 true`); }
   // What stands around an application's classes (tools/android/platform.mjs): its window, fragments, databases, widgets, areas, pictures made in code, text laid out, dragging, insets.
   { const { platform } = await import('./android/platform.mjs'); eq('Android: around an application', platform().join('\n'), `the window: 400 true true
 values there: 00 11 00

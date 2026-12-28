@@ -48,7 +48,7 @@ export function dalvik({ log = () => {} } = {}) {
       const [, stat, wait, name, sig] = /^(static )?(wait )?([^(]+)(\(.*)$/.exec(key), p = id(name, sig);
       (stat ? c.statics : c.proto)[p] = sig.endsWith('Z') && !wait ? function (...a) { const r = f.apply(this, a); return asks(r) ? truth(r) : r ? 1 : 0; } : f;
       if (!wait && Object.getPrototypeOf(f) === GENERATOR) throw new Error(`mirage-android: ${desc}${key} is a generator and does not say "wait"`);
-      if (wait) waiting.add(stat || name === '<init>' ? `${desc} ${name}${sig}` : p);
+      if (wait) waiting.add(stat || name === '<init>' ? `${desc} ${name}${sig}` : p); else if (dexes.size && !stat && waiting.has(p)) patient(c.proto, p);
     }
   };
   /** Static fields of a class made here, given once its objects can be. */
@@ -327,7 +327,7 @@ export function dalvik({ log = () => {} } = {}) {
     const step = (v, error) => { const s = error ? r.throw(error) : r.next(v); return s.done ? then(s.value) : leave(s.value, step); };
     return step();
   }
-  return { define, also, constants, lent, /** Whether an object's method is not the one of the class `base`. */ owns: (o, name, sig, base) => J.vt(o)[id(name, sig)] !== find(base).proto[id(name, sig)], holds: (d) => classes.has(d), named: (p) => names.get(p), isA: (o, d) => instance(o, find(d)), set newString(all) { Object.assign(strung, all); }, now: () => 0, hooks, find, init, started, create, born, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
+  return { define, also, constants, lent, /** Whether an object's method is not the one of the class `base`. */ owns: (o, name, sig, base) => J.vt(o)[id(name, sig)] !== find(base).proto[id(name, sig)], holds: (d) => classes.has(d), /** Whether a method, by its property, is a generator. */ waits: (p) => waiting.has(p), named: (p) => names.get(p), isA: (o, d) => instance(o, find(d)), set newString(all) { Object.assign(strung, all); }, now: () => 0, hooks, find, init, started, create, born, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
     /** Call a method by name on an object, or a static one of a class. */
     call: (o, name, sig, ...a) => { const m = J.vt(o)[id(name, sig)]; return (m.plain || m).call(o, ...a); }, callStatic: (c, name, sig, ...a) => init(c).statics[id(name, sig)](...a),
     /** The same for what is called where nothing can wait. */

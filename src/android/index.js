@@ -7,6 +7,7 @@ import { bionic, appDisk } from './bionic.js';
 import { jni } from './jni.js';
 import { together } from './heap.js';
 import { gles1 } from './gles1.js';
+import { programs } from './process.js';
 import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { pagedGuest } from '../hle/guest.js';
@@ -35,7 +36,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   };
   const disk = appDisk(host, app.assets, app.data);
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place), made = new Map();
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place), made = new Map();
   const exported = new Map(), resolve = (name) => {
     if (c.data[name]) return c.data[name](); if (exported.has(name)) return exported.get(name);
     if (made.has(name)) return made.get(name);
@@ -59,7 +60,9 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
     create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args), () => done(o)); },
   } });
   // A native method Java calls: registered by the library, or exported by its name.
-  if (game.uses) game.uses(({ cls, method: m, self, args }, then) => {
+  let child = null; if (game.uses) game.uses((ask, then) => {
+    if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }
+    const { cls, method: m, self, args } = ask;
     const n = env.natives.get(m.name), short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`);
     if (!fn) throw new Error(`mirage-android: the library has no ${cls.name}.${m.name}${m.sig}`);
     const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });

@@ -3,7 +3,7 @@
 import { dalvik } from './dalvik.js';
 import { framework } from './framework.js';
 import { readManifest } from './manifest.js';
-import { needs } from './elf.js';
+import { needs, isProgram } from './elf.js';
 import { readResources } from './resources.js';
 
 /**
@@ -25,21 +25,21 @@ export function javaApp(host) {
   return {
     /** Which way the phone is held: as the first activity asks, else upright. */
     portrait: ![0, 6, 8, 11].includes(held),
-    name: pkg, assets: '/\0', data,
+    name: pkg, assets: '/\0', data, properties: { 'ro.build.version.sdk': String(sdk) },
     /** The bytes of its libraries, one that another needs before it. */
     libraries() {
       const dir = '/lib/x86', at = new Map(host.list(dir).filter((n) => n.endsWith('.so')).sort().map((n) => [n, host.read(`${dir}/${n}`)])), out = [], seen = new Set();
-      const add = (n) => { if (seen.has(n)) return; seen.add(n); const b = at.get(n); if (!b) return; for (const k of needs(b)) add(k); out.push(b); };
+      const add = (n) => { if (seen.has(n)) return; seen.add(n); const b = at.get(n); if (!b || isProgram(b)) return; for (const k of needs(b)) add(k); out.push(b); };
       for (const n of at.keys()) add(n); return out;
     },
     start({ state, lx, disk, backend, log, call, guest, es }) {
       const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, on = null;   // `on`: the thread that runs
       const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0, of = null, what = null, on = null) => { tasks.push({ fn, at, of, what, on }); };
       /** Take back what was posted for `of` (a Runnable, a Handler and its message). */
-      const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); };
+      const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); }, posted = (of, what = null) => tasks.some((t) => t.of === of && (what === null || t.what === what));
       const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
       const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk });
-      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, post, unpost, res, activities, log, exit, thread: () => on, guest, es });
+      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, post, unpost, posted, res, activities, log, exit, thread: () => on, guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
       droid.launch(`L${launcher.replace(/\./g, '/')};`);
       /** Nothing of Java's leaves here but the end of the application, by its exit or by what nothing caught. */

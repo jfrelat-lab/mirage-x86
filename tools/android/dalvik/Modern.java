@@ -1,5 +1,7 @@
 // Modern.java — what came with Java 8 and later, compiled for a phone that has it (Android 8: nothing is rewritten by D8):
 // interfaces with methods of their own, streams, java.util.regex, what maps and collections gained. A line a case.
+import java.lang.annotation.*;
+import java.lang.reflect.Proxy;
 import java.util.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.*;
@@ -83,6 +85,46 @@ public class Modern {
         Matcher r = Pattern.compile("a").matcher("banana"); say("from there", r.find(2) + " " + r.start() + r.find() + r.start() + r.find() + r.hitEnd()); fails("nothing found", () -> Pattern.compile("a").matcher("b").group()); r.reset("aab").region(1, 3); say("a part", r.lookingAt() + " " + r.find() + r.regionStart());
     }
 
-    public static String run() { interfaces(); streams(); gained(); expressions(); return out.toString(); }
+    // ---- collections an application completes itself, and what never changes ----
+    static class Squares extends AbstractList<Integer> { public Integer get(int i) { if (i < 0 || i > 5) throw new IndexOutOfBoundsException(); return i * i; } public int size() { return 6; } }
+    static class Own extends AbstractList<String> { final ArrayList<String> l = new ArrayList<>(); public String get(int i) { return l.get(i); } public int size() { return l.size(); } public void add(int i, String v) { l.add(i, v); modCount++; } public String set(int i, String v) { return l.set(i, v); } public String remove(int i) { modCount++; return l.remove(i); } }
+    static class Doubles extends AbstractMap<String, Integer> { public Set<Map.Entry<String, Integer>> entrySet() { Set<Map.Entry<String, Integer>> s = new LinkedHashSet<>(); for (int i = 0; i < 4; i++) s.add(new AbstractMap.SimpleEntry<>("k" + i, 2 * i)); return s; } }
+    static class Evens extends AbstractSet<Integer> { public int size() { return 3; } public Iterator<Integer> iterator() { return Arrays.asList(0, 2, 4).iterator(); } }
+    static void completed() {
+        Squares q = new Squares(); say("a list completed", q + " " + q.contains(9) + q.indexOf(16) + q.lastIndexOf(5) + q.equals(Arrays.asList(0, 1, 4, 9, 16, 25)) + q.hashCode() + q.isEmpty() + Arrays.toString(q.toArray(new Integer[0])) + q.containsAll(Arrays.asList(1, 4)));
+        fails("not to be changed", () -> new Squares().add(1)); fails("nor taken from", () -> new Squares().remove(0)); fails("nor set", () -> new Squares().set(0, 1)); fails("nor cleared", () -> new Squares().clear());
+        List<Integer> part = q.subList(1, 5); say("a part of it", part + " " + part.size() + part.get(2) + part.indexOf(16) + part.subList(1, 3)); fails("past its end", () -> new Squares().subList(1, 3).get(2));
+        Own o = new Own(); Collections.addAll(o, "a", "b", "c", "d", "e"); say("written to", o + " " + o.remove("c") + o.addAll(1, Arrays.asList("x", "y")) + o); List<String> cut = o.subList(1, 4); cut.set(0, "X"); cut.add("z"); cut.remove(1); say("through a part", o + " " + cut); cut.clear(); say("a part cleared", o + " " + cut.size());
+        ListIterator<String> w = o.listIterator(); while (w.hasNext()) { int i = w.nextIndex(); String v = w.next(); if (v.equals("a")) w.set("A"); else if (i == 1) w.remove(); else w.add(v + "!"); } say("walked", o + " " + w.previous() + w.previousIndex() + w.hasPrevious()); fails("changed underfoot", () -> { Own k = new Own(); k.add("1"); k.add("2"); k.add("3"); for (String v : k) k.add(v); });
+        ArrayList<Integer> l = new ArrayList<>(Arrays.asList(5, 3, 9, 1, 7)); List<Integer> mid = l.subList(1, 4); Collections.sort(mid); say("a part sorted", l + " " + mid + mid.contains(9)); mid.add(0, 0); say("a part grown", l + " " + mid.size());
+        mid = l.subList(0, 5); Collections.reverse(mid); say("a part turned", l + ""); Collections.swap(mid, 0, 4); Collections.shuffle(mid, new Random(3)); say("a part mixed", l + ""); Collections.rotate(mid, 2); Collections.fill(l.subList(4, 6), 8); say("a part turned round", l + " " + Collections.max(mid) + Collections.min(mid) + Collections.frequency(l, 8)); mid.sort(Comparator.reverseOrder()); mid.replaceAll(v -> v + 1); mid.removeIf(v -> v > 8); say("a part thinned", l + " " + mid);
+        Doubles m = new Doubles(); say("a map completed", m + " " + m.get("k2") + m.get("no") + m.containsKey("k3") + m.containsValue(6) + m.size() + m.keySet() + m.values() + m.equals(new TreeMap<>(m)) + m.hashCode()); fails("not put in", () -> new Doubles().put("a", 1));
+        AbstractMap.SimpleEntry<String, Integer> pair = new AbstractMap.SimpleEntry<>("a", 1); say("an entry", pair + " " + pair.setValue(4) + pair + pair.hashCode() + pair.equals(new AbstractMap.SimpleImmutableEntry<>("a", 4)) + new AbstractMap.SimpleEntry<String, String>(null, null)); fails("never written", () -> new AbstractMap.SimpleImmutableEntry<>("a", 4).setValue(2)); fails("a list changed underfoot", () -> { List<Integer> k = new ArrayList<>(Arrays.asList(1, 2, 3)); for (Integer v : k) k.add(v); });
+        Evens e = new Evens(); say("a set completed", e + " " + e.contains(2) + e.contains(3) + e.equals(new HashSet<>(Arrays.asList(4, 2, 0))) + e.hashCode());
+        List<Integer> r = Collections.unmodifiableList(l); l.set(0, 42); say("seen through", r.get(0) + " " + r + r.equals(l)); fails("only seen", () -> Collections.unmodifiableList(new ArrayList<>(Arrays.asList(1))).add(2)); fails("a map only seen", () -> Collections.unmodifiableMap(new HashMap<String, String>()).put("a", "b")); fails("none", () -> Collections.emptyList().add(null)); fails("one", () -> Collections.singletonList(1).add(2));
+        say("one and none", Collections.singleton(3) + "" + Collections.singletonMap("a", 1) + Collections.emptySet() + Collections.emptyMap() + Collections.nCopies(3, "n") + Collections.emptyList().equals(new ArrayList<>()));
+    }
+
+    // ---- a program that looks at itself ----
+    @Retention(RetentionPolicy.RUNTIME) @interface Tag { String value() default "none"; int[] sizes() default { 1, 2 }; Op how() default Op.PLUS; Class<?> of() default String.class; }
+    @Retention(RetentionPolicy.RUNTIME) @Inherited @interface Down { long n(); }
+    @Tag("top") @Down(n = 1L << 40) static class Marked { @Tag(sizes = {}) public int f; @Tag(value = "m", how = Op.TIMES, of = int[].class) public void m(@Tag("p") int a, String b) throws java.io.IOException { } public void bare() { } }
+    static class Under extends Marked { }
+    interface Shape { int area(int w, int h); String name(); default String both() { return name() + "!"; } }
+    static void itself() throws Exception {
+        Tag t = Marked.class.getAnnotation(Tag.class); say("a note", t.value() + Arrays.toString(t.sizes()) + t.how() + t.of().getName() + t.annotationType().getName()); say("handed down", Under.class.getAnnotation(Down.class).n() + " " + Under.class.isAnnotationPresent(Tag.class) + Under.class.getAnnotations().length + Under.class.getDeclaredAnnotations().length);
+        Tag f = Marked.class.getField("f").getAnnotation(Tag.class); say("a field's", f.value() + f.sizes().length); java.lang.reflect.Method m = Marked.class.getMethod("m", int.class, String.class); Tag g = m.getAnnotation(Tag.class); say("a method's", g.value() + g.how() + g.of().getName() + ((Tag) m.getParameterAnnotations()[0][0]).value() + m.getParameterAnnotations()[1].length + m.getExceptionTypes()[0].getName() + Marked.class.getMethod("bare").getAnnotations().length); say("two alike", f.equals(Marked.class.getField("f").getAnnotation(Tag.class)) + " " + f.equals(g) + (f.hashCode() == Marked.class.getField("f").getAnnotation(Tag.class).hashCode()));
+        StringBuilder told = new StringBuilder(); Shape p = (Shape) Proxy.newProxyInstance(Shape.class.getClassLoader(), new Class<?>[] { Shape.class, Runnable.class }, (o, k, a) -> { told.append(k.getName()).append(a == null ? "-" : Arrays.toString(a)); switch (k.getName()) { case "area": return (int) a[0] * (int) a[1]; case "name": return "it"; case "run": return null; case "hashCode": return 7; case "both": return "all"; default: return "" + k.getDeclaringClass().getSimpleName(); } });
+        say("made for it", p.area(3, 4) + p.name() + p.both() + p.hashCode() + p + " " + (p instanceof Runnable) + Proxy.isProxyClass(p.getClass()) + Proxy.isProxyClass(String.class)); ((Runnable) p).run(); say("what it heard", told); Shape bad = (Shape) Proxy.newProxyInstance(Shape.class.getClassLoader(), new Class<?>[] { Shape.class }, (o, k, a) -> { throw new IllegalStateException("no"); }); fails("thrown through", bad::name);
+        say("where written", Marked.class.getDeclaringClass().getName() + " " + Marked.class.isMemberClass() + new Object() { }.getClass().isAnonymousClass() + Tag.class.isAnnotation() + Marked.class.getSimpleName());
+    }
+
+    // ---- which way words go, and where they end ----
+    static void words() {
+        for (String s : new String[] { "plain words", "abc \u05d0\u05d1\u05d2 def", "\u05d0\u05d1 12 cd", "123", "" }) { java.text.Bidi b = new java.text.Bidi(s, java.text.Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT); StringBuilder r = new StringBuilder(); for (int i = 0; i < b.getRunCount(); i++) r.append(b.getRunStart(i)).append('-').append(b.getRunLimit(i)).append(':').append(b.getRunLevel(i)).append(' '); say("ways " + s.length(), r + "" + b.isLeftToRight() + b.isMixed() + b.getBaseLevel()); }
+        for (String s : new String[] { "It's one, two... three!", "a  b", "" }) { java.text.BreakIterator b = java.text.BreakIterator.getWordInstance(Locale.US); b.setText(s); StringBuilder r = new StringBuilder(); for (int i = b.first(); i != java.text.BreakIterator.DONE; i = b.next()) r.append(i).append(' '); say("words end " + s, r); }
+    }
+
+    public static String run() { interfaces(); streams(); gained(); expressions(); completed(); try { itself(); } catch (Exception e) { say("itself", e); } words(); return out.toString(); }
     public static void main(String[] a) throws Exception { System.out.write(run().getBytes("UTF-8")); }
 }

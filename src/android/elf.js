@@ -4,12 +4,12 @@
 
 const R = { 32: 1, PC32: 2, GLOB_DAT: 6, JMP_SLOT: 7, RELATIVE: 8 };
 
-/** Returns { exports: name -> address, init: [addresses], end, needed }. `resolve(name, isFunction)`: an address, or 0. */
+/** Returns { exports: name -> address, init: [addresses], end, needed, entry, written: [its [address, size] that may change] }. `resolve(name, isFunction)`: an address, or 0. */
 export function loadSo(lx, bytes, base, resolve) {
   const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (f.getUint32(0, false) !== 0x7f454c46 || bytes[4] !== 1 || f.getUint16(18, true) !== 3 || f.getUint16(16, true) !== 3) throw new Error('mirage-android: not an i386 shared object');
   const phoff = f.getUint32(28, true), phnum = f.getUint16(44, true);
-  const ph = Array.from({ length: phnum }, (_, i) => { const o = phoff + 32 * i, g = (k) => f.getUint32(o + 4 * k, true); return { type: g(0), off: g(1), va: g(2), filesz: g(4), memsz: g(5) }; });
+  const ph = Array.from({ length: phnum }, (_, i) => { const o = phoff + 32 * i, g = (k) => f.getUint32(o + 4 * k, true); return { type: g(0), off: g(1), va: g(2), filesz: g(4), memsz: g(5), flags: g(6) }; });
   let end = base;
   for (const p of ph) if (p.type === 1) {
     const a = base + p.va; end = Math.max(end, a + p.memsz);
@@ -57,8 +57,11 @@ export function loadSo(lx, bytes, base, resolve) {
     if (f.getUint32(o + 4, true) !== 11) continue;
     for (let k = 1; k < f.getUint32(o + 20, true) / 16; k++) { const s = sym(k); if (!s.undef && s.value) exports.set(s.name, base + s.value); }
   }
-  return { exports, init, end, needed: needed.map(str) };
+  return { exports, init, end, needed: needed.map(str), entry: base + f.getUint32(24, true), written: ph.filter((p) => p.type === 1 && p.flags & 2).map((p) => [base + p.va, p.memsz]) };
 }
+
+/** Whether the file is a program under a library's name: one with a linker to ask for. */
+export function isProgram(bytes) { const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); return Array.from({ length: f.getUint16(44, true) }, (_, i) => f.getUint32(f.getUint32(28, true) + 32 * i, true)).includes(3); }
 
 /** The names of the libraries one needs, from its file alone. */
 export function needs(bytes) {

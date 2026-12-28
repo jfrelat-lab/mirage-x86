@@ -7,17 +7,19 @@ import { ctime } from './time.js';
 const E = { ENOENT: 2, EBADF: 9, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
 // strerror's texts by number, as bionic says them.
 const ERRORS = 'Success|Operation not permitted|No such file or directory|No such process|Interrupted system call|I/O error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Try again|Out of memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Cross-device link|No such device|Not a directory|Is a directory|Invalid argument|File table overflow|Too many open files|Not a typewriter|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Math argument out of domain of func|Math result not representable|Resource deadlock would occur|File name too long|No record locks available|Function not implemented|Directory not empty|Too many symbolic links encountered||No message of desired type|Identifier removed|Channel number out of range|Level 2 not synchronized|Level 3 halted|Level 3 reset|Link number out of range|Protocol driver not attached|No CSI structure available|Level 2 halted|Invalid exchange|Invalid request descriptor|Exchange full|No anode|Invalid request code|Invalid slot||Bad font file format|Device not a stream|No data available|Timer expired|Out of streams resources|Machine is not on the network|Package not installed|Object is remote|Link has been severed|Advertise error|Srmount error|Communication error on send|Protocol error|Multihop attempted|RFS specific error|Not a data message|Value too large for defined data type|Name not unique on network|File descriptor in bad state|Remote address changed|Can not access a needed shared library|Accessing a corrupted shared library|.lib section in a.out corrupted|Attempting to link in too many shared libraries|Cannot exec a shared library directly|Illegal byte sequence|Interrupted system call should be restarted|Streams pipe error|Too many users|Socket operation on non-socket|Destination address required|Message too long|Protocol wrong type for socket|Protocol not available|Protocol not supported|Socket type not supported|Operation not supported on transport endpoint|Protocol family not supported|Address family not supported by protocol|Address already in use|Cannot assign requested address|Network is down|Network is unreachable|Network dropped connection because of reset|Software caused connection abort|Connection reset by peer|No buffer space available|Transport endpoint is already connected|Transport endpoint is not connected|Cannot send after transport endpoint shutdown|Too many references: cannot splice|Connection timed out|Connection refused|Host is down|No route to host|Operation already in progress|Operation now in progress|Stale NFS file handle|Structure needs cleaning|Not a XENIX named type file|No XENIX semaphores available|Is a named type file|Remote I/O error|Quota exceeded|No medium found|Wrong medium type|Operation Canceled|Required key not available|Key has expired|Key has been revoked|Key was rejected by service|Owner died|State not recoverable||'.split('|');
+// What the system says of itself by name: the phone framework.js describes.
+const PROPERTIES = { 'ro.build.version.sdk': '23', 'ro.build.version.release': '6.0', 'ro.product.cpu.abi': 'x86', 'ro.product.cpu.abilist': 'x86', 'ro.product.model': 'MIRAGE', 'ro.product.manufacturer': 'MIRAGE', 'ro.build.version.codename': 'REL', 'ro.hardware': 'mirage' };
 const latin = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const FILE = 84;                                              // bionic's struct __sFILE on i386: &__sF[1] is stdout
 
 /**
- * The application's files: `host`'s (lstat, list, read: a directory of the image) below `from`, seen at `at`, and those
+ * The application's files: `host`'s (lstat, list, read: a directory of the image) below `from`, seen at `at` (its libraries in `lib`), and those
  * the program writes, kept in memory.
  */
 export function appDisk(host, from, at) {
   const own = new Map();                                      // path -> { data } or { dir: true } or { gone: true }
   const norm = (p, cwd = '/') => { const out = []; for (const s of (p.startsWith('/') ? p : `${cwd}/${p}`).split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); } return '/' + out.join('/'); };
-  const there = (p) => (p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : null);
+  const there = (p) => (p === `${at}/lib` || p.startsWith(`${at}/lib/`) ? `/lib/x86${p.slice(at.length + 4)}` : p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : null);
   const above = (p) => p === '/' || p === at || at.startsWith(p + '/');
   return {
     norm, own,
@@ -38,7 +40,7 @@ export function appDisk(host, from, at) {
   };
 }
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {} }) {
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => lx.exit(n), out = null }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
@@ -75,14 +77,14 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     return b;
   };
   const writeFd = (f, b) => {
-    if (f.out) { stdio(String.fromCharCode(...b)); return b.length; }       // Android leaves an application's on /dev/null
+    if (f.out && out) { out(f.out, b.slice()); return b.length; } if (f.out) { stdio(String.fromCharCode(...b)); return b.length; }       // Android leaves an application's on /dev/null
     if (f.append) f.pos = f.size;
     const end = f.pos + b.length;
     if (end > f.data.length || !f.own) { const d = new Uint8Array(Math.max(end, f.data.length * 2, 256)); d.set(f.data.subarray(0, f.size)); f.data = d; f.own = true; }
     f.data.set(b, f.pos); f.pos = end; f.size = Math.max(f.size, end); f.dirty = true; return b.length;
   };
   const close = (fd) => { const f = fds.get(fd); if (!f) return -1; save(f); fds.delete(fd); return 0; };
-  for (const fd of [1, 2]) fds.set(fd, { out: true, data: new Uint8Array(0), size: 0, pos: 0 });
+  for (const fd of [1, 2]) fds.set(fd, { out: fd, data: new Uint8Array(0), size: 0, pos: 0 });
   const fdOf = (F) => (st.sF && F >= st.sF && F < st.sF + 3 * FILE ? (F - st.sF) / FILE : files.get(F));
   const fileOf = (F) => fds.get(fdOf(F));
   const seek = (f, off, whence) => { const p = whence === 0 ? off : whence === 1 ? f.pos + off : whence === 2 ? f.size + off : -1; if (p < 0) return -1; f.pos = p; f.eof = false; f.back = undefined; return p; };
@@ -270,11 +272,11 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     localtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000))], gmtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000), 'GMT')],
     // ---- the process ----
     zlibVersion: ['', () => guest.string('1.2.11')],
-    __errno: ['', () => errno()], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
+    __errno: ['', () => errno()], __system_property_get: ['pp', (x, n, v) => { const s = { ...PROPERTIES, ...properties }[x.str(n)] ?? ''; x.write(v, latin(s + '\0')); return s.length; }], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
     getpid: ['', () => 1000], getuid: ['', () => 10000], geteuid: ['', () => 10000], getpwuid: ok('u'), getpwnam_r: ['ppppp', (x, n, p, b, l, r) => { x.w32(r, 0); return 0; }],
     getpwuid_r: ['upppp', (x, u, p, b, l, r) => { x.w32(r, 0); return 0; }], setlocale: ['ip', () => guest.string('C')], sysconf: ['i', (x, n) => (n === 39 || n === 40 ? 4096 : n === 96 || n === 97 ? 1 : -1)],
     uname: ['p', (x, p) => { x.write(p, new Uint8Array(390)); ['Linux', 'localhost', '3.10.0', '#1', 'i686'].forEach((s, i) => x.write(p + 65 * i, latin(s))); return 0; }],
-    exit: ['i', (x, c) => lx.exit(c)], _exit: ['i', (x, c) => lx.exit(c)], abort: ['', () => { log('abort() called\n'); return lx.exit(134); }],
+    exit: ['i', (x, c) => over(c)], _exit: ['i', (x, c) => over(c)], abort: ['', () => { log('abort() called\n'); return over(134); }],
     __assert2: ['pipp', (x, f, l, fn, e) => { throw new Error(`mirage-android: assertion ${x.str(e)} (${x.str(f)}:${l})`); }], __stack_chk_fail: ['', () => { throw new Error('mirage-android: stack smashed'); }],
     __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), dl_iterate_phdr: ok('pp'), dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
     // ---- one thread: a lock is always free ----
@@ -283,6 +285,15 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     pthread_getspecific: ['u', (x, k) => st.keys.get(k) || 0], pthread_setspecific: ['up', (x, k, v) => { st.keys.set(k, v); return 0; }],
     pthread_once: ['pp', (x, once, fn) => { if (x.r32(once)) return 0; x.w32(once, 2); return guest.callThen(fn, [], 'void', () => 0); }],
   };
+  // Fortified calls: the room of what they write comes last, and too little of it ends the program.
+  const room = (n, cap, name) => { if (n > cap >>> 0 && cap >>> 0 !== 0xffffffff) { log(`FORTIFY: ${name}: prevented ${n}-byte write into ${cap >>> 0}-byte buffer\n`); return over(134); } }, length = (x, p) => x.str(p).length;
+  const fortified = (name, more, need) => { const [sig, f] = fns[name]; fns[`__${name}_chk`] = [sig + more, (x, ...a) => { need(x, ...a); return f(x, ...a.slice(0, sig.length)); }]; };
+  for (const n of ['memcpy', 'memmove', 'memset', 'strncpy', 'strlcpy']) fortified(n, 'u', (x, a, b, c, cap) => room(c, cap, n));
+  fortified('strcpy', 'u', (x, a, b, cap) => room(length(x, b) + 1, cap, 'strcpy')); fortified('strcat', 'u', (x, a, b, cap) => room(length(x, a) + length(x, b) + 1, cap, 'strcat')); fortified('strncat', 'u', (x, a, b, n, cap) => room(length(x, a) + Math.min(n, length(x, b)) + 1, cap, 'strncat')); fortified('strlcat', 'u', (x, a, b, c, cap) => room(c, cap, 'strlcat'));
+  for (const n of ['strlen', 'strchr', 'strrchr']) fortified(n, 'u', () => {}); fortified('read', 'u', (x, d, b, n, cap) => room(n, cap, 'read')); fortified('fgets', 'u', (x, b, n, F, cap) => room(n, cap, 'fgets'));
+  const formatted = (x, b, cap, s, name) => { room(s.length + 1, cap, name); return into(x, b, Infinity, s); };
+  Object.assign(fns, { __vsprintf_chk: ['piupp', (x, b, how, cap, f, ap) => formatted(x, b, cap, cformat(x, x.str(f), ap), 'vsprintf')], __sprintf_chk: ['piup', (x, b, how, cap, f) => formatted(x, b, cap, cformat(x, x.str(f), varargs(x, 4)), 'sprintf')],
+    __vsnprintf_chk: ['puiupp', (x, b, n, how, cap, f, ap) => { room(n, cap, 'vsnprintf'); return into(x, b, n, cformat(x, x.str(f), ap)); }], __snprintf_chk: ['puiup', (x, b, n, how, cap, f) => { room(n, cap, 'snprintf'); return into(x, b, n, cformat(x, x.str(f), varargs(x, 5))); }] });
   /** The variables a library imports: name -> address. */
   const data = {
     __sF: () => (st.sF ||= guest.malloc(3 * FILE)), environ: () => (st.environ ||= (() => { const l = Object.entries(env).map(([k, v]) => guest.string(`${k}=${v}`)), p = guest.malloc(4 * l.length + 8); guest.set32(p, p + 4); l.forEach((q, i) => guest.set32(p + 4 + 4 * i, q)); return p; })()),
@@ -294,5 +305,5 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const back = [0x8b, 0x54, 0x24, 4, 0x8b, 0x44, 0x24, 8, 0x8b, 0x0a, 0x8b, 0x5a, 4, 0x8b, 0x62, 8, 0x8b, 0x6a, 12, 0x8b, 0x72, 16, 0x8b, 0x7a, 20, 0x85, 0xc0, 0x75, 1, 0x40, 0x89, 0x0c, 0x24, 0xc3];
   const code = (b) => { let p = 0; return () => { if (!p) guest.copyOut(p = guest.malloc(b.length), Uint8Array.from(b)); return p; }; }, set = code(kept), jump = code(back);
   for (const n of ['setjmp', '_setjmp', 'sigsetjmp']) data[n] = set; for (const n of ['longjmp', '_longjmp', 'siglongjmp']) data[n] = jump;
-  return { fns, data, state: st };
+  return { fns, data, state: st, stdin: (b) => { fds.set(0, { read: true, data: b, size: b.length, pos: 0 }); } };
 }
