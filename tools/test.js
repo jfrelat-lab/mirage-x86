@@ -12549,7 +12549,13 @@ settings by their defaults: 1 Ann
 a raw resource: raw! -1
 an animation-list: android.graphics.drawable.AnimationDrawable 2 200 1
 an image's matrix: android.graphics.Matrix true 1
-an array of items named 0: abc`); }
+an array of items named 0: abc
+a manifest's providers: x.Early:b test.app.Late:a meta key=text on=4294967295 n=7
+an intent filter: 2 a.TWO 1 0
+settings whole: 3 java.lang.Integer 3 Ann
+JSON written as it goes: {"a":1,"b":[true,"x\\"y",null]}
+HTTP without a network: javax.net.ssl.HttpsURLConnection java.net.UnknownHostException 10000
+a DEX loaded later: 1 7`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
   const { lists } = await import('./android/app/demo.mjs'), listed = await lists();

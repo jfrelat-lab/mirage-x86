@@ -40,7 +40,7 @@ export function appDisk(host, from, at) {
   };
 }
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => lx.exit(n), out = null }) {
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, host = null }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
@@ -51,6 +51,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const path = (x, p) => {
     const s = x.str(p); if (!s) { fail(x, E.ENOENT); return null; }
     const q = disk.norm(s, st.cwd);
+    if (q === '/dev/urandom' || q === '/dev/random') return q;
     for (let i = q.indexOf('/', 1); i > 0; i = q.indexOf('/', i + 1)) { const d = disk.stat(q.slice(0, i)); if (!d || !d.dir) { fail(x, d ? E.ENOTDIR : E.ENOENT); return null; } }
     return q;
   };
@@ -64,6 +65,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   // ---- descriptors: a file's bytes, where it is read, whether it is written back ----
   const open = (x, p, { read = true, write = false, create = false, trunc = false, append = false, excl = false } = {}) => {
     if (p === null) return -1;
+    if (p === '/dev/urandom' || p === '/dev/random') { let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, { path: p, data: new Uint8Array(0), size: 0, pos: 0, read: true, write: false, random: true, eof: false, own: false }); return fd; }
     const s = disk.stat(p);
     if (!s && !create) return fail(x, E.ENOENT);
     if (s && excl) return fail(x, E.EEXIST);
@@ -74,6 +76,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   };
   const save = (f) => { if (f.dirty) { disk.write(f.path, f.data.slice(0, f.size)); f.dirty = false; } };
   const readFd = (f, n) => {
+    if (f.random) { const b = new Uint8Array(n); crypto.getRandomValues(b.subarray(0, Math.min(n, 65536))); return b; }   // /dev/urandom: bytes without end
     let b = f.data.subarray(f.pos, Math.min(f.size, f.pos + n)); f.pos += b.length; if (b.length < n) f.eof = true;
     if (f.back !== undefined && b.length) { b = b.slice(); b[0] = f.back; f.back = undefined; }      // ungetc's byte
     return b;
@@ -168,6 +171,17 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     for (let i = 1; i < k; i++) { if (i >= b.length) return [0, -2]; if ((b[i] & 0xc0) !== 0x80) return [0, -1]; v = (v << 6) | (b[i] & 0x3f); } return (k === 3 && (v < 0x800 || (v >= 0xd800 && v < 0xe000))) || (k === 4 && v < 0x10000) ? [0, -1] : [v, k]; };
   const enc8 = (c) => { c >>>= 0; if (c < 0x80) return [c]; if (c < 0x800) return [0xc0 | (c >> 6), 0x80 | (c & 63)]; if (c < 0x10000) return [0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)]; if (c < 0x200000) return [0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)]; return null; };
   const put8 = (x, p, c) => { const b = enc8(c); if (!b) { fail(x, 84); return -1; } b.forEach((v, i) => x.w8(p + i, v)); return b.length; };
+  // Threads' locks (by address: { owner, count }) and conditions (address -> signals so far); a waiter's place in its wait, by thread.
+  const locks = new Map(), conds = new Map(), waiting = new Map(), le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+  const take = (m) => { const o = locks.get(m); if (!o) { locks.set(m, { owner: lx.pid, count: 1 }); return true; } if (o.owner === lx.pid) { o.count++; return true; } return false; };
+  const give = (m) => { const o = locks.get(m); if (!o || o.owner !== lx.pid) return 1; if (!--o.count) locks.delete(m); return 0; };
+  const condWait = (x, c, m, until) => {
+    const k = lx.pid; let w = waiting.get(k);
+    if (!w || w.c !== c) { const o = locks.get(m); w = { c, seq: conds.get(c) || 0, count: o && o.owner === k ? o.count : 1, phase: 0 }; waiting.set(k, w); locks.delete(m); }
+    if (w.phase === 0) { if ((conds.get(c) || 0) === w.seq && lx.now() < until) return x.waitUntil(lx.mono() + Math.min(0.001, Math.max(0, until - lx.now()))); w.phase = 1; w.late = (conds.get(c) || 0) === w.seq; }
+    const o = locks.get(m); if (o && o.owner !== k) return x.waitUntil(lx.mono() + 0.0005);
+    locks.set(m, { owner: k, count: w.count }); waiting.delete(k); return w.late ? 110 : 0;
+  };
   const math = {};
   for (const n of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor', 'trunc', 'log2', 'cbrt', 'expm1', 'log1p', 'acosh', 'asinh', 'atanh']) { math[n] = m1(Math[n]); math[n + 'f'] = m1f(Math[n]); }
   for (const [n, f] of Object.entries({ fabs: Math.abs, rint, nearbyint: rint, round, exp2: (v) => 2 ** v })) { math[n] = m1(f); math[n + 'f'] = m1f(f); }
@@ -188,6 +202,9 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     malloc: ['u', (x, n) => malloc(n)], memalign: ['uu', (x, a, n) => memalign(a, n)], aligned_alloc: ['uu', (x, a, n) => memalign(a, n)], valloc: ['u', (x, n) => memalign(4096, n)], posix_memalign: ['puu', (x, pp, a, n) => { x.w32(pp, memalign(a, n)); return 0; }], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
     // C++'s new and delete, and what a call of a method no class made reaches.
     _Znwj: ['u', (x, n) => malloc(n || 1)], _Znaj: ['u', (x, n) => malloc(n || 1)], _ZdlPv: ['p', (x, p) => { free(p); return 0; }], _ZdaPv: ['p', (x, p) => { free(p); return 0; }], __cxa_pure_virtual: ['', () => { throw new Error('mirage-android: a pure virtual function was called'); }],
+    // A function's static, made once (Android's libstdc++): 1 when the caller is to make it, its guard's first byte set once made.
+    __cxa_guard_acquire: ['p', (x, g) => (x.bytes(g, 1)[0] ? 0 : 1)], __cxa_guard_release: ['p', (x, g) => { x.w8(g, 1); return 0; }], __cxa_guard_abort: ['p', () => 0],
+    _ZnwjRKSt9nothrow_t: ['u', (x, n) => malloc(n || 1)], _ZnajRKSt9nothrow_t: ['u', (x, n) => malloc(n || 1)], _ZdlPvRKSt9nothrow_t: ['p', (x, p) => { free(p); return 0; }], _ZdaPvRKSt9nothrow_t: ['p', (x, p) => { free(p); return 0; }],
     memcpy: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }], memmove: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }],
     memset: ['piu', (x, d, c, n) => { guest.fill(d, n, c & 255); return d; }],
     memcmp: ['ppu', (x, a, b, n) => { const p = x.bytes(a, n), q = x.bytes(b, n); for (let i = 0; i < n; i++) if (p[i] !== q[i]) return p[i] - q[i]; return 0; }],
@@ -212,7 +229,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
       let j = i; while (j < t.length && !by.includes(t[j])) j++;
       st.tok = j < t.length ? p + j + 1 : 0; x.w8(p + j, 0); return p + i;
     }],
-    strdup: ['p', (x, s) => strdup(x, x.str(s))], strndup: ['pu', (x, s, n) => strdup(x, x.str(s, n))], strerror: ['i', (x, e) => guest.string(ERRORS[e] || `Unknown error ${e}`)],
+    strdup: ['p', (x, s) => strdup(x, x.str(s))], strndup: ['pu', (x, s, n) => strdup(x, x.str(s, n))], strerror: ['i', (x, e) => guest.string(ERRORS[e] || `Unknown error ${e}`)], strerror_r: ['ipu', (x, e, b, n) => { const t = ERRORS[e] || `Unknown error ${e}`, cut = t.length >= n; if (n) x.write(b, Uint8Array.from(`${t.slice(0, n - 1)}\0`, (c) => c.charCodeAt(0) & 255)); return cut ? fail(x, 34) : 0; }],   // too short: what fits, ERANGE
     atoi: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atol: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atof: ['p', (x, s) => strtod(x, s, 0)],
     strtol: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true)], strtoul: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false)],
     strtoll: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true, 64)], strtoull: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false, 64)], strtof: ['pp', (x, s, e) => strtod(x, s, e, Math.fround)],
@@ -291,6 +308,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     // ---- the process ----
     zlibVersion: ['', () => guest.string('1.2.11')],
     __errno: ['', () => errno()], __system_property_get: ['pp', (x, n, v) => { const s = { ...PROPERTIES, ...properties }[x.str(n)] ?? ''; x.write(v, latin(s + '\0')); return s.length; }], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
+    setenv: ['ppi', (x, n, v, over) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); if (over || env[k] === undefined) env[k] = x.str(v); return 0; }],
+    unsetenv: ['p', (x, n) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); delete env[k]; return 0; }],
     // syscall(2) by its i386 number: the few a library asks so (getpid, gettid, getrandom).
     syscall: ['iiii', (x, n, a, b) => { if (n === 20 || n === 224) return 1000; if (n === 355) { for (let i = 0; i < b; i++) x.w8(a + i, (Math.random() * 256) | 0); return b; } throw new Error(`mirage-android: syscall ${n} is called and not made yet`); }],
     // Multibyte text as bionic's: UTF-8 whatever the locale (surrogates written, not read; codes past 0x10ffff both), a wchar_t of 4 bytes;
@@ -308,26 +327,79 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     uname: ['p', (x, p) => { x.write(p, new Uint8Array(390)); ['Linux', 'localhost', '3.10.0', '#1', 'i686'].forEach((s, i) => x.write(p + 65 * i, latin(s))); return 0; }],
     exit: ['i', (x, c) => over(c)], _exit: ['i', (x, c) => over(c)], abort: ['', () => { log('abort() called\n'); return over(134); }],
     __assert2: ['pipp', (x, f, l, fn, e) => { throw new Error(`mirage-android: assertion ${x.str(e)} (${x.str(f)}:${l})`); }], __stack_chk_fail: ['', () => { throw new Error('mirage-android: stack smashed'); }],
-    __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), dl_iterate_phdr: ok('pp'), dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
-    // ---- one thread: a lock is always free ----
-    pthread_mutexattr_init: ok('p'), pthread_mutexattr_settype: ok('pi'), pthread_mutexattr_destroy: ok('p'), pthread_condattr_init: ok('p'), pthread_condattr_setclock: ok('pi'), pthread_condattr_destroy: ok('p'), pthread_mutex_trylock: ok('p'),
-    pthread_mutex_init: ok('pp'), pthread_mutex_destroy: ok('p'), pthread_mutex_lock: ok('p'), pthread_mutex_unlock: ok('p'), pthread_cond_init: ok('pp'), pthread_cond_destroy: ok('p'), pthread_cond_broadcast: ok('p'), pthread_cond_signal: ok('p'),
-    pthread_self: ['', () => 1], pthread_key_create: ['pp', (x, k) => { x.w32(k, st.nextKey++); return 0; }], pthread_key_delete: ok('u'),
-    pthread_getspecific: ['u', (x, k) => st.keys.get(k) || 0], pthread_setspecific: ['up', (x, k, v) => { st.keys.set(k, v); return 0; }],
+    __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), // A handler for the machine's signals (src/linux.js's, as its old sigaction: bionic's i386 struct is { handler, mask, flags, restorer }).
+    sigaction: ['ipp', (x, n, a, o) => { const h = lx.sigHandlers, i = (lx.sigInfo && lx.sigInfo[n]) || { flags: 0, mask: [0, 0], restorer: 0 }; if (o) { x.w32(o, (h && h[n]) || 0); x.w32(o + 4, i.mask[0]); x.w32(o + 8, i.flags); x.w32(o + 12, i.restorer); }
+      if (a && h) { h[n] = x.r32(a); lx.sigInfo[n] = { mask: [x.r32(a + 4), 0], flags: x.r32(a + 8), restorer: x.r32(a + 12) }; } return 0; }], sigemptyset: ['p', (x, p) => { x.w32(p, 0); return 0; }], sigfillset: ['p', (x, p) => { x.w32(p, 0xffffffff); return 0; }],
+    sigaddset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) | (1 << ((n - 1) & 31))); return 0; }], sigdelset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) & ~(1 << ((n - 1) & 31))); return 0; }], sigprocmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], pthread_sigmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], dl_iterate_phdr: ok('pp'), dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
+    // ---- threads: src/linux.js's, each its own turn; what they share kept here by address, a wait its call made again ----
+    pthread_create: ['pppp', (x, t, attr, fn, arg) => {
+      const size = (attr && x.r32(attr + 8)) || 0x100000, stack = guest.malloc(size), code = guest.malloc(24), exit = entry ? entry('pthread_exit') : 0;
+      // push arg ; mov eax, fn ; call eax ; push eax ; push eax ; mov eax, pthread_exit ; call eax
+      x.write(code, Uint8Array.of(0x68, ...le(arg), 0xb8, ...le(fn), 0xff, 0xd0, 0x50, 0x50, 0xb8, ...le(exit), 0xff, 0xd0));
+      const tid = lx.spawnThread({ eip: code, esp: stack + size - 16 }); x.w32(t, tid); return 0;
+    }],
+    pthread_exit: ['p', (x, v) => { lx.exitThread(v); return 0; }],
+    pthread_join: ['pp', (x, t, r) => { if (!lx.threadExits.has(t)) return x.waitUntil(lx.mono() + 0.001); if (r) x.w32(r, lx.threadExits.get(t)); return 0; }],
+    pthread_detach: ok('p'), pthread_self: ['', () => lx.pid], pthread_equal: ['pp', (x, a, b) => (a === b ? 1 : 0)], pthread_kill: ok('pi'), gettid: ['', () => lx.pid],
+    pthread_attr_init: ['p', (x, a) => { guest.fill(a, 24, 0); return 0; }], pthread_attr_destroy: ok('p'), pthread_attr_setstacksize: ['pu', (x, a, n) => { x.w32(a + 8, n); return 0; }], pthread_attr_getstacksize: ['pp', (x, a, n) => { x.w32(n, x.r32(a + 8) || 0x100000); return 0; }],
+    pthread_attr_setdetachstate: ok('pi'), pthread_attr_setschedparam: ok('pp'), pthread_attr_setschedpolicy: ok('pi'), pthread_attr_setguardsize: ok('pu'), pthread_setname_np: ok('pp'), pthread_setschedparam: ok('pip'), pthread_getschedparam: ok('ppp'),
+    // A mutex held by one thread, as many times as it takes it; another waits (its call made again).
+    pthread_mutexattr_init: ok('p'), pthread_mutexattr_settype: ok('pi'), pthread_mutexattr_destroy: ok('p'), pthread_condattr_init: ok('p'), pthread_condattr_setclock: ok('pi'), pthread_condattr_destroy: ok('p'),
+    pthread_mutex_init: ['pp', (x, m) => { locks.delete(m); return 0; }], pthread_mutex_destroy: ['p', (x, m) => { locks.delete(m); return 0; }],
+    pthread_mutex_lock: ['p', (x, m) => (take(m) ? 0 : x.waitUntil(lx.mono() + 0.0005))], pthread_mutex_trylock: ['p', (x, m) => (take(m) ? 0 : 16)], pthread_mutex_unlock: ['p', (x, m) => give(m)],
+    // A condition: the mutex let go, a signal waited for (or the time), the mutex taken again. A signal wakes all its waiters (POSIX allows it).
+    pthread_cond_init: ok('pp'), pthread_cond_destroy: ok('p'), pthread_cond_broadcast: ['p', (x, c) => { conds.set(c, (conds.get(c) || 0) + 1); return 0; }], pthread_cond_signal: ['p', (x, c) => { conds.set(c, (conds.get(c) || 0) + 1); return 0; }],
+    pthread_cond_wait: ['pp', (x, c, m) => condWait(x, c, m, Infinity)], pthread_cond_timedwait: ['ppp', (x, c, m, t) => condWait(x, c, m, x.r32(t) + x.r32(t + 4) / 1e9)],
+    pthread_rwlock_init: ['pp', (x, m) => { locks.delete(m); return 0; }], pthread_rwlock_destroy: ['p', (x, m) => { locks.delete(m); return 0; }], pthread_rwlock_rdlock: ['p', (x, m) => (take(m) ? 0 : x.waitUntil(lx.mono() + 0.0005))], pthread_rwlock_wrlock: ['p', (x, m) => (take(m) ? 0 : x.waitUntil(lx.mono() + 0.0005))], pthread_rwlock_unlock: ['p', (x, m) => give(m)],
+    // Semaphores: their count in their own word.
+    sem_init: ['piu', (x, p, sh, n) => { x.w32(p, n); return 0; }], sem_destroy: ok('p'), sem_post: ['p', (x, p) => { x.w32(p, x.r32(p) + 1); return 0; }], sem_getvalue: ['pp', (x, p, v) => { x.w32(v, x.r32(p)); return 0; }],
+    sem_wait: ['p', (x, p) => { const n = x.r32(p) | 0; if (n > 0) { x.w32(p, n - 1); return 0; } return x.waitUntil(lx.mono() + 0.0005); }], sem_trywait: ['p', (x, p) => { const n = x.r32(p) | 0; if (n > 0) { x.w32(p, n - 1); return 0; } return fail(x, 11); }],
+    sem_timedwait: ['pp', (x, p, t) => { const n = x.r32(p) | 0; if (n > 0) { x.w32(p, n - 1); return 0; } if (lx.now() >= x.r32(t) + x.r32(t + 4) / 1e9) return fail(x, 110); return x.waitUntil(lx.mono() + 0.0005); }],
+    // Sleeps: this thread's, the others run meanwhile.
+    usleep: ['u', (x, us) => x.sleep(us / 1e6)], sleep: ['u', (x, s) => x.sleep(s)], nanosleep: ['pp', (x, t, r) => { const v = x.sleep(x.r32(t) + x.r32(t + 4) / 1e9); if (r && v === 0) { x.w32(r, 0); x.w32(r + 4, 0); } return v; }],
+    sched_yield: ['', (x) => x.sleep(0.0001)],
+    prctl: ['iuuuu', (x, op, a) => { if (op === 16 && a) x.write(a, Uint8Array.of(109, 97, 105, 110, 0)); return 0; }],   // PR_GET_NAME: "main"; the others done
+    // A key's value is each thread's own.
+    pthread_key_create: ['pp', (x, k) => { x.w32(k, st.nextKey++); return 0; }], pthread_key_delete: ['u', (x, k) => { st.keys.delete(k); return 0; }],
+    pthread_getspecific: ['u', (x, k) => (st.keys.get(k) && st.keys.get(k).get(lx.pid)) || 0], pthread_setspecific: ['up', (x, k, v) => { if (!st.keys.has(k)) st.keys.set(k, new Map()); st.keys.get(k).set(lx.pid, v); return 0; }],
     pthread_once: ['pp', (x, once, fn) => { if (x.r32(once)) return 0; x.w32(once, 2); return guest.callThen(fn, [], 'void', () => 0); }],
   };
+  // libandroid's assets: the APK's assets/ (an AAsset its bytes and where it is; a directory its names), as the Java AssetManager reads them.
+  { const assets = new Map(), dirs = new Map(), at = (p) => `/assets/${String(p).replace(/^\/+/, '')}`.replace(/\/+$/, '');
+    let next = 0x100; const handle = () => (next += 0x10) >>> 0;
+    const seek = (a, o, w) => { const n = w === 0 ? o : w === 1 ? a.pos + o : a.data.length + o; if (n < 0 || n > a.data.length) return -1; a.pos = n; return n; };
+    Object.assign(fns, {
+      AAssetManager_fromJava: ['pp', () => 0x7a55e7], AAssetManager_open: ['ppi', (x, m, n) => { const d = host && host.read(at(x.str(n))); if (!d) return 0; const h = handle(); assets.set(h, { data: d, pos: 0, buf: 0 }); return h; }],
+      AAsset_read: ['ppu', (x, h, b, n) => { const a = assets.get(h); if (!a) return -1; const got = a.data.subarray(a.pos, Math.min(a.data.length, a.pos + n)); x.write(b, got); a.pos += got.length; return got.length; }],
+      AAsset_seek: ['pii', (x, h, o, w) => { const a = assets.get(h); return a ? seek(a, o, w) : -1; }], AAsset_seek64: ['piii', (x, h, lo, hi, w) => { const a = assets.get(h), r = a ? seek(a, hi * 4294967296 + (lo >>> 0), w) : -1; return { eax: r >>> 0, edx: r < 0 ? -1 : 0 }; }],
+      AAsset_getLength: ['p', (x, h) => assets.get(h)?.data.length ?? 0], AAsset_getLength64: ['p', (x, h) => ({ eax: assets.get(h)?.data.length ?? 0, edx: 0 })],
+      AAsset_getRemainingLength: ['p', (x, h) => { const a = assets.get(h); return a ? a.data.length - a.pos : 0; }], AAsset_getRemainingLength64: ['p', (x, h) => { const a = assets.get(h); return { eax: a ? a.data.length - a.pos : 0, edx: 0 }; }],
+      AAsset_getBuffer: ['p', (x, h) => { const a = assets.get(h); if (!a) return 0; if (!a.buf) { a.buf = guest.malloc(a.data.length || 1); x.write(a.buf, a.data); } return a.buf; }], AAsset_isAllocated: ['p', () => 1],
+      AAsset_close: ['p', (x, h) => { const a = assets.get(h); if (a && a.buf) guest.free(a.buf); assets.delete(h); return 0; }],
+      // The asset as a file of its own from 0 to its end: what reads it by its descriptor reads its bytes.
+      AAsset_openFileDescriptor: ['ppp', (x, h, start, len) => { const a = assets.get(h); if (!a) return -1; let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, { path: '', data: a.data, size: a.data.length, pos: 0, read: true, write: false, eof: false, own: false }); x.w32(start, 0); x.w32(len, a.data.length); return fd; }],
+      AAssetManager_openDir: ['pp', (x, m, n) => { const p = at(x.str(n)), st = host && host.lstat(p), h = handle(); dirs.set(h, { names: st && st.type === 'dir' ? host.list(p).filter((q) => host.lstat(`${p}/${q}`)?.type !== 'dir') : [], i: 0, strings: [] }); return h; }],
+      AAssetDir_getNextFileName: ['p', (x, h) => { const d = dirs.get(h); if (!d || d.i >= d.names.length) return 0; const q = guest.string(d.names[d.i++]); d.strings.push(q); return q; }],
+      AAssetDir_rewind: ['p', (x, h) => { const d = dirs.get(h); if (d) d.i = 0; return 0; }], AAssetDir_close: ['p', (x, h) => { const d = dirs.get(h); if (d) for (const q of d.strings) guest.free(q); dirs.delete(h); return 0; }],
+    }); }
   // Fortified calls: the room of what they write comes last, and too little of it ends the program.
   const room = (n, cap, name) => { if (n > cap >>> 0 && cap >>> 0 !== 0xffffffff) { log(`FORTIFY: ${name}: prevented ${n}-byte write into ${cap >>> 0}-byte buffer\n`); return over(134); } }, length = (x, p) => x.str(p).length;
   const fortified = (name, more, need) => { const [sig, f] = fns[name]; fns[`__${name}_chk`] = [sig + more, (x, ...a) => { need(x, ...a); return f(x, ...a.slice(0, sig.length)); }]; };
   for (const n of ['memcpy', 'memmove', 'memset', 'strncpy', 'strlcpy']) fortified(n, 'u', (x, a, b, c, cap) => room(c, cap, n));
   fortified('strcpy', 'u', (x, a, b, cap) => room(length(x, b) + 1, cap, 'strcpy')); fortified('strcat', 'u', (x, a, b, cap) => room(length(x, a) + length(x, b) + 1, cap, 'strcat')); fortified('strncat', 'u', (x, a, b, n, cap) => room(length(x, a) + Math.min(n, length(x, b)) + 1, cap, 'strncat')); fortified('strlcat', 'u', (x, a, b, c, cap) => room(c, cap, 'strlcat'));
-  for (const n of ['strlen', 'strchr', 'strrchr']) fortified(n, 'u', () => {}); fortified('read', 'u', (x, d, b, n, cap) => room(n, cap, 'read')); fortified('fgets', 'u', (x, b, n, F, cap) => room(n, cap, 'fgets'));
+  for (const n of ['strlen', 'strchr', 'strrchr']) fortified(n, 'u', () => {});
+  // open's fortified: no mode (O_CREAT asks for one, so it is not given here).
+  fns.__open_2 = ['pi', (x, p, f) => fns.open[1](x, p, f, 0)]; if (fns.openat) fns.__openat_2 = ['ipi', (x, d, p, f) => fns.openat[1](x, d, p, f, 0)]; fortified('read', 'u', (x, d, b, n, cap) => room(n, cap, 'read')); fortified('fgets', 'u', (x, b, n, F, cap) => room(n, cap, 'fgets'));
   const formatted = (x, b, cap, s, name) => { room(s.length + 1, cap, name); return into(x, b, Infinity, s); };
   Object.assign(fns, { __vsprintf_chk: ['piupp', (x, b, how, cap, f, ap) => formatted(x, b, cap, cformat(x, x.str(f), ap), 'vsprintf')], __sprintf_chk: ['piup', (x, b, how, cap, f) => formatted(x, b, cap, cformat(x, x.str(f), varargs(x, 4)), 'sprintf')],
     __vsnprintf_chk: ['puiupp', (x, b, n, how, cap, f, ap) => { room(n, cap, 'vsnprintf'); return into(x, b, n, cformat(x, x.str(f), ap)); }], __snprintf_chk: ['puiup', (x, b, n, how, cap, f) => { room(n, cap, 'snprintf'); return into(x, b, n, cformat(x, x.str(f), varargs(x, 5))); }] });
   /** The variables a library imports: name -> address. */
   const data = {
     __sF: () => (st.sF ||= guest.malloc(3 * FILE)), environ: () => (st.environ ||= (() => { const l = Object.entries(env).map(([k, v]) => guest.string(`${k}=${v}`)), p = guest.malloc(4 * l.length + 8); guest.set32(p, p + 4); l.forEach((q, i) => guest.set32(p + 4 + 4 * i, q)); return p; })()),
+    // `const char *_ctype_`: the table <ctype.h>'s macros read, by the character plus one (EOF first): bionic's, OpenBSD's ctype_.c.
+    _ctype_: () => (st.ctype ||= (() => { const U = 1, L = 2, N = 4, SP = 8, P = 16, C = 32, X = 64, B = 128, t = new Uint8Array(257);
+      for (let c = 0; c < 128; c++) t[c + 1] = c < 32 || c === 127 ? C | (c >= 9 && c <= 13 ? SP : 0) : c === 32 ? SP | B : c >= 48 && c <= 57 ? N : c >= 65 && c <= 90 ? U | (c <= 70 ? X : 0) : c >= 97 && c <= 122 ? L | (c <= 102 ? X : 0) : P;
+      const p = guest.malloc(257 + 4); guest.copyOut(p + 4, t); guest.set32(p, p + 4); return p; })()),
     __stack_chk_guard: () => (st.guard ||= (() => { const p = guest.malloc(4); guest.set32(p, 0x5bd1e995); return p; })()),
   };
   data.__sF();

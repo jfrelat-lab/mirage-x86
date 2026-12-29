@@ -3,6 +3,10 @@
 What changed in MIRAGE, as [OASIS](https://oasis-images.pages.dev) runs it, newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-29
+
+- Android games whose native code runs threads, and those whose SDKs start themselves from the manifest, go further: Cut the Rope reaches its logo in local tests.
+
 ## 2026-12-28
 
 - More Android games start in local tests: HyperRogue in native code, Anuto, Simple Solitaire and Andor's Trail; Unciv now shows its text.

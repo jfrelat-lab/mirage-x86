@@ -7,6 +7,7 @@ import { readHtml } from '../../src/android/text.js';
 import { paper } from './apk.mjs';
 import { axml, arsc } from './compiled.mjs';
 import { readResources } from '../../src/android/resources.js';
+import { readManifest } from '../../src/android/manifest.js';
 
 const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', ME = 'Landroid/view/MotionEvent;', C = 'Landroid/content/Context;', S = 'Ljava/lang/String;', CS = 'Ljava/lang/CharSequence;', O = 'Ljava/lang/Object;', SB = 'Landroid/text/SpannableStringBuilder;', st = (n) => `Landroid/text/style/${n};`, W = (n) => `Landroid/widget/${n};`, A = (n) => `Landroid/animation/${n};`, TOUCH = `(${ME})Z`;
 
@@ -117,6 +118,31 @@ export function pieces() {
   const iv2 = make(W('ImageView'), `(${C})V`, act), m = call(iv2, 'getImageMatrix', '()Landroid/graphics/Matrix;'); say('an image\'s matrix', m.cls.name, m === call(iv2, 'getImageMatrix', '()Landroid/graphics/Matrix;'), call(call(act, 'getSystemService', `(${S})${O}`, 'uimode'), 'getCurrentModeType', '()I'));
   const names = readResources(arsc('array', 1, [{ key: 'three', bag: [[0, { text: 'a' }], [0, { text: 'b' }], [0, { text: 'c' }]] }]), { language: 'en', country: 'US', dpi: 240, width: 480, height: 854, portrait: true, sdk: 29 });
   say('an array of items named 0', [...names.find(0x7f010000).bag.values()].map((v) => v.text).join(''));
+
+  // ---- what SDKs ask as an application starts: the manifest's providers and meta-data, filters, settings whole, JSON written, HTTP without a network ----
+  const man = readManifest(axml({ name: 'manifest', attrs: { package: 'test.app' }, children: [{ name: 'application', attrs: { name: '.App' }, children: [
+    { name: 'meta-data', attrs: { name: 'key', value: 'v1' } }, { name: 'meta-data', attrs: { name: 'on', value: typed(0x12, -1) } }, { name: 'meta-data', attrs: { name: 'n', value: typed(0x10, 7) } },
+    { name: 'provider', attrs: { name: '.Late', authorities: 'a' } }, { name: 'provider', attrs: { name: 'x.Early', initOrder: typed(0x10, 5), authorities: 'b' } }, { name: 'provider', attrs: { name: '.Away', process: ':other' } },
+    { name: 'activity', attrs: { name: '.Main' }, children: [{ name: 'meta-data', attrs: { name: 'inner', value: 'no' } }] }] }] }));
+  say('a manifest\'s providers', ...man.providers.map((q) => `${q.name}:${q.authority}`), 'meta', ...man.meta.map((m) => `${m.name}=${m.value.type === 3 ? 'text' : m.value.data}`));
+  const filter = make('Landroid/content/IntentFilter;', `(${S})V`, 'a.ONE'); call(filter, 'addAction', `(${S})V`, 'a.TWO'); call(filter, 'addAction', `(${S})V`, 'a.ONE');
+  say('an intent filter', call(filter, 'countActions', '()I'), call(filter, 'getAction', `(I)${S}`, 1), call(filter, 'hasAction', `(${S})Z`, 'a.TWO'), call(filter, 'hasAction', `(${S})Z`, 'a.NO'));
+  const ed2 = call(kept, 'edit', '()Landroid/content/SharedPreferences$Editor;'); call(ed2, 'putInt', `(${S}I)Landroid/content/SharedPreferences$Editor;`, 'count', 3); call(ed2, 'commit', '()Z');
+  const whole = call(kept, 'getAll', '()Ljava/util/Map;'), count = call(whole, 'get', `(${O})${O}`, 'count'); say('settings whole', call(whole, 'size', '()I'), count.cls.name, call(count, 'intValue', '()I'), call(whole, 'get', `(${O})${O}`, 'name'));
+  const JS = 'Lorg/json/JSONStringer;', js = make(JS, '()V'); call(js, 'object', `()${JS}`); call(js, 'key', `(${S})${JS}`, 'a'); call(js, 'value', `(J)${JS}`, 1n); call(js, 'key', `(${S})${JS}`, 'b'); call(js, 'array', `()${JS}`);
+  call(js, 'value', `(Z)${JS}`, 1); call(js, 'value', `(${O})${JS}`, 'x"y'); call(js, 'value', `(${O})${JS}`, null); call(js, 'endArray', `()${JS}`); call(js, 'endObject', `()${JS}`); say('JSON written as it goes', call(js, 'toString', `()${S}`));
+  const http = call(make('Ljava/net/URL;', `(${S})V`, 'https://example.com/x'), 'openConnection', '()Ljava/net/URLConnection;'); let answered; try { call(http, 'getResponseCode', '()I'); answered = 'answered'; } catch (e) { answered = vm.thrown(e).cls.name; }
+  say('HTTP without a network', http.cls.name, answered, stat('Landroid/os/Process;', 'myUid', '()I'));
+  // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
+  define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });
+  const ref = (cls, name, args, ret) => ({ cls, name, args, ret, sig: `(${args.join('')})${ret}` }), placed = (code) => { let at = 0; for (const i of code) { i.pc = at; at += i.op === 0x71 ? 3 : i.op === 0x39 ? 2 : 1; i.next = at; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc; return code; };
+  const method = (cls, name, args, regs, insns) => ({ cls, name, args, ret: 'I', sig: `(${args.join('')})I`, access: 9, static: true, native: false, abstract: false, direct: true, code: { regs, ins: args.length, insns: placed(insns), tries: [] } });
+  const klass = (desc, ...methods) => ({ desc, access: 1, super: 'Ljava/lang/Object;', interfaces: [], fields: [], methods });
+  vm.load([klass('Ltest/Old;', method('Ltest/Old;', 'outer', ['I'], 2, [{ op: 0x71, method: ref('Ltest/Mid;', 'm', ['I'], 'I'), regs: [1] }, { op: 0x0a, a: 0 }, { op: 0x0f, a: 0 }])),
+    klass('Ltest/Mid;', method('Ltest/Mid;', 'm', ['I'], 2, [{ op: 0x39, a: 1, to: 3 }, { op: 0x12, a: 0, lit: 1 }, { op: 0x0f, a: 0 }, { op: 0x71, method: ref('Ltest/Late;', 'l', [], 'I'), regs: [] }, { op: 0x0a, a: 0 }, { op: 0x0f, a: 0 }]))]);
+  const before = stat('Ltest/Old;', 'outer', '(I)I', 0);
+  vm.load([klass('Ltest/Late;', method('Ltest/Late;', 'l', [], 1, [{ op: 0x71, method: ref('Ltest/Slow;', 'v', [], 'I'), regs: [] }, { op: 0x0a, a: 0 }, { op: 0x0f, a: 0 }]))]);
+  say('a DEX loaded later', before, stat('Ltest/Old;', 'outer', '(I)I', 1));
   return lines;
 }
 

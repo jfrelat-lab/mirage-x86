@@ -7,10 +7,10 @@
 const TABLE = {
   4: ['GetVersion', ''], 6: ['FindClass', 'p'], 15: ['ExceptionOccurred', ''], 16: ['ExceptionDescribe', ''], 17: ['ExceptionClear', ''], 21: ['NewGlobalRef', 'p'], 22: ['DeleteGlobalRef', 'p'],
   23: ['DeleteLocalRef', 'p'], 25: ['NewLocalRef', 'p'], 31: ['GetObjectClass', 'p'], 33: ['GetMethodID', 'ppp'], 113: ['GetStaticMethodID', 'ppp'], 94: ['GetFieldID', 'ppp'], 144: ['GetStaticFieldID', 'ppp'],
-  164: ['GetStringLength', 'p'], 167: ['NewStringUTF', 'p'], 168: ['GetStringUTFLength', 'p'], 169: ['GetStringUTFChars', 'pp'], 170: ['ReleaseStringUTFChars', 'pp'],
+  163: ['NewString', 'pi'], 164: ['GetStringLength', 'p'], 165: ['GetStringChars', 'pp'], 166: ['ReleaseStringChars', 'pp'], 220: ['GetStringRegion', 'piip'], 221: ['GetStringUTFRegion', 'piip'], 224: ['GetStringCritical', 'pp'], 225: ['ReleaseStringCritical', 'pp'], 167: ['NewStringUTF', 'p'], 168: ['GetStringUTFLength', 'p'], 169: ['GetStringUTFChars', 'pp'], 170: ['ReleaseStringUTFChars', 'pp'],
   215: ['RegisterNatives', 'ppp'], 217: ['MonitorEnter', 'p'], 218: ['MonitorExit', 'p'],
   10: ['GetSuperclass', 'p'], 19: ['PushLocalFrame', 'i'], 20: ['PopLocalFrame', 'p'], 24: ['IsSameObject', 'pp'], 26: ['EnsureLocalCapacity', 'i'], 32: ['IsInstanceOf', 'pp'], 171: ['GetArrayLength', 'p'], 172: ['NewObjectArray', 'ipp'], 173: ['GetObjectArrayElement', 'pi'], 174: ['SetObjectArrayElement', 'pip'],
-  222: ['GetPrimitiveArrayCritical', 'pp'], 223: ['ReleasePrimitiveArrayCritical', 'ppi'], 226: ['NewWeakGlobalRef', 'p'], 227: ['DeleteWeakGlobalRef', 'p'], 229: ['NewDirectByteBuffer', 'pii'], 230: ['GetDirectBufferAddress', 'p'], 231: ['GetDirectBufferCapacity', 'p'], 219: ['GetJavaVM', 'p'], 228: ['ExceptionCheck', ''],
+  222: ['GetPrimitiveArrayCritical', 'pp'], 223: ['ReleasePrimitiveArrayCritical', 'ppi'], 226: ['NewWeakGlobalRef', 'p'], 227: ['DeleteWeakGlobalRef', 'p'], 229: ['NewDirectByteBuffer', 'pii'], 230: ['GetDirectBufferAddress', 'p'], 231: ['GetDirectBufferCapacity', 'p'], 219: ['GetJavaVM', 'p'], 228: ['ExceptionCheck', ''], 232: ['GetObjectRefType', 'p'],
 };
 /** Java's modified UTF-8, each byte a character of the string: a zero is two bytes, a pair of surrogates is two of three. */
 export const toUtf = (s) => s.replace(/[^\x01-\x7f]/g, (c) => { const n = c.charCodeAt(0); return n < 0x800 ? String.fromCharCode(0xc0 | (n >> 6), 0x80 | (n & 63)) : String.fromCharCode(0xe0 | (n >> 12), 0x80 | ((n >> 6) & 63), 0x80 | (n & 63)); });
@@ -52,7 +52,7 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
   };
   const field = (f, self = null) => { const { field: n, cls } = of(f); if (running) return running.get(cls, n, self); if (!(n in fields)) throw new Error(`mirage-android: the application's field ${n} is not made here`); return fields[n]; };
   const does = {
-    GetVersion: () => 0x10006, FindClass: (x, n) => classRef(x.str(n)), NewGlobalRef: (x, r) => (of(r)?.forever ? r : keep(of(r))), NewWeakGlobalRef: (x, r) => does.NewGlobalRef(x, r), DeleteWeakGlobalRef: (x, r) => drop(r), NewLocalRef: (x, r) => r, GetObjectClass: (x, r) => classRef(of(r)?.class ?? (running ? running.classOf(of(r)) : '')),
+    GetVersion: () => 0x10006, FindClass: (x, n) => classRef(x.str(n)), NewGlobalRef: (x, r) => (of(r)?.forever ? r : keep(of(r))), NewWeakGlobalRef: (x, r) => does.NewGlobalRef(x, r), GetObjectRefType: (x, r) => (!r || of(r) === null ? 0 : r & GLOBAL ? 2 : 1), DeleteWeakGlobalRef: (x, r) => drop(r), NewLocalRef: (x, r) => r, GetObjectClass: (x, r) => classRef(of(r)?.class ?? (running ? running.classOf(of(r)) : '')),
     MonitorEnter: () => 0, MonitorExit: () => 0, PushLocalFrame: () => 0, PopLocalFrame: (x, r) => r, EnsureLocalCapacity: () => 0, IsSameObject: (x, a, b) => (of(a) === of(b) ? 1 : 0), IsInstanceOf: (x, o, c) => (of(o) === null || running.isA(of(o), of(c).class) ? 1 : 0), GetSuperclass: (x, c) => { const s = running.superOf(of(c).class); return s ? classRef(s) : 0; },
     GetArrayLength: (x, a) => of(a).length, NewObjectArray: (x, n, c, first) => ref(running.array(`[${of(c).class[0] === '[' ? of(c).class : `L${of(c).class};`}`, n).fill(of(first))), GetObjectArrayElement: (x, a, i) => ref(of(a)[i]), SetObjectArrayElement: (x, a, i, o) => { of(a)[i] = of(o); return 0; },
     GetPrimitiveArrayCritical: (x, a, copied) => { const b = raw(of(a)), p = guest.malloc(b.length || 4); guest.copyOut(p, b); if (copied) x.w8(copied, 1); return p; }, ReleasePrimitiveArrayCritical: (x, a, p, mode) => { const b = raw(of(a)); if (mode !== 2) b.set(guest.copyIn(p, b.length)); if (mode !== 1) guest.free(p); return 0; },
@@ -60,6 +60,12 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
     GetMethodID: (x, c, n, s) => method(x, c, n, s), GetStaticMethodID: (x, c, n, s) => method(x, c, n, s),
     GetFieldID: (x, c, n, s) => once(members, `${of(c)?.class}.${x.str(n)} ${x.str(s)}`, () => ({ field: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' })), GetStaticFieldID: (x, c, n, s) => does.GetFieldID(x, c, n, s),
     NewStringUTF: (x, p) => ref(p ? fromUtf(x.str(p)) : null), GetStringUTFLength: (x, r) => toUtf(String(of(r))).length, GetStringLength: (x, r) => String(of(r)).length,
+    // A string's UTF-16 units, in memory of their own (released with free), and its parts copied out.
+    NewString: (x, p, n) => { let t = ''; for (let i = 0; i < n; i++) t += String.fromCharCode(x.r16(p + 2 * i)); return ref(t); },
+    GetStringChars: (x, r, copied) => { if (copied) x.w8(copied, 0); const t = String(of(r)), p = guest.malloc(2 * t.length + 2); for (let i = 0; i <= t.length; i++) x.w16(p + 2 * i, i < t.length ? t.charCodeAt(i) : 0); return p; },
+    ReleaseStringChars: (x, r, p) => { guest.free(p); return 0; }, GetStringCritical: (x, r, c) => does.GetStringChars(x, r, c), ReleaseStringCritical: (x, r, p) => { guest.free(p); return 0; },
+    GetStringRegion: (x, r, a, n, b) => { const t = String(of(r)); for (let i = 0; i < n; i++) x.w16(b + 2 * i, t.charCodeAt(a + i)); return 0; },
+    GetStringUTFRegion: (x, r, a, n, b) => { const u = toUtf(String(of(r)).slice(a, a + n)); x.write(b, Uint8Array.from(u + '\0', (c) => c.charCodeAt(0) & 255)); return 0; },
     GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(toUtf(String(of(r)))); },
     RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) natives.set(x.str(x.r32(list + 12 * i)), { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }); return 0; },
     GetJavaVM: (x, pp) => { x.w32(pp, vm); return 0; },

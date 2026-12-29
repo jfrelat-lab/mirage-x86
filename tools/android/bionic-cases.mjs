@@ -87,6 +87,10 @@ for (const c of [65, 200, -1]) one('i', 'btowc', c); for (const c of [65, 0xe9, 
 for (const f of ['acosh', 'asinh', 'atanh']) for (const v of [0, 0.5, 1, 2, -3, 10, Infinity]) { one('d', f, D(v)); one('d', f + 'f', F(v)); }
 one('i', 'posix_memalign', HID(4), 64, 100); one('h', 'memalign', 4096, 10); one('h', 'aligned_alloc', 16, 32); one('i', 'clock_getres', 1, B(8)); one('i', 'clock_getres', 0, B(8));
 one('u', 'uselocale', 0); one('h', 'newlocale', 63, 'C', 0); one('i', '__ctype_get_mb_cur_max');
+all(['i', 'setenv', 'MIRAGE_T', 'one', 1], ['s', 'getenv', 'MIRAGE_T'], ['i', 'setenv', 'MIRAGE_T', 'two', 0], ['s', 'getenv', 'MIRAGE_T'], ['i', 'setenv', 'MIRAGE_T', 'three', 1], ['s', 'getenv', 'MIRAGE_T'], ['i', 'unsetenv', 'MIRAGE_T'], ['h', 'getenv', 'MIRAGE_T']);
+one('i', 'setenv', 'A=B', 'x', 1); one('i', 'setenv', '', 'x', 1); one('i', 'unsetenv', 'A=B');
+for (const e of [0, 1, 2, 22, 110, 4000]) one('i', 'strerror_r', e, B(64), 64); one('i', 'strerror_r', 2, B(8), 8);
+one('i', 'sigemptyset', I(-1)); one('i', 'sigfillset', I(0)); for (const n of [1, 2, 11, 31, 32]) { one('i', 'sigaddset', I(0), n); one('i', 'sigdelset', I(-1), n); }
 all(['i', 'rand'], ['i', 'rand'], ['v', 'srand', 42], ['i', 'rand'], ['i', 'rand'], ['v', 'srandom', 0], ['i', 'random'], ['v', 'srand', 0x80000001], ['i', 'rand'], ['v', 'srandom', 7], ['i', 'random'], ['i', 'random']);
 
 // ---- the memory of a group, laid out alike on both sides ----

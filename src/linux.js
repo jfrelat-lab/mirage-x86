@@ -891,7 +891,9 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
     cpu.halted = true;
     machine.rec.stop && machine.rec.stop();
   };
-  lx.exit = (status, signal = 0) => exit(status, signal);                // ExitProcess (src/win32); a signal's end (src/cpu64/linux64.js)
+  lx.exit = (status, signal = 0) => exit(status, signal);
+  // exit_group: the process ends, its threads with it (libc's exit and _exit; exit alone ends only its thread).
+  lx.exitGroup = (status) => { for (let i = lx.procs.length - 1; i >= 0; i--) if (lx.procs[i].vm === lx.vm) { if (lx.procs[i].pid === lx.rootPid) lx.rootPid = lx.pid; lx.procs.splice(i, 1); } exit(status); };                // ExitProcess (src/win32); a signal's end (src/cpu64/linux64.js)
   lx.fault = (n, err) => {
     // The stack grows on demand, as a kernel grows it: a page fault anywhere in its 8 MiB maps the
     // page and the instruction runs again. gcc's memcpy-1 keeps two 1 MiB arrays there.
@@ -3207,10 +3209,7 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   const SYS = {
     1: (status) => { exit(status); },                                      // exit
     // exit_group: every thread of the process ends with it (exit alone ends only its thread).
-    252: (status) => {
-      for (let i = lx.procs.length - 1; i >= 0; i--) if (lx.procs[i].vm === lx.vm) { if (lx.procs[i].pid === lx.rootPid) lx.rootPid = lx.pid; lx.procs.splice(i, 1); }
-      exit(status);
-    },
+    252: (status) => lx.exitGroup(status),
     3: (fd, buf, n) => doRead(fd, buf, n),                                 // read
     4: (fd, buf, n) => writeFrom(fd, buf, n),                              // write
     145: (fd, iov, cnt) => {                                               // readv

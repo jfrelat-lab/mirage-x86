@@ -69,14 +69,14 @@ export function dalvik({ log = () => {} } = {}) {
       if (m.abstract) continue;
       const on = m.static ? k.statics : k.proto, p = id(m.name, m.sig);
       if (m.native) { on[p] = nativeStub(k, m); continue; }
-      // Made at its first call: the function that makes it calls what it made.
-      const lazy = function (...a) { const f = compile(k, m); if (on[p] === lazy) on[p] = f; return f.apply(this, a); };
-      on[p] = lazy;
+      on[p] = lazily(k, m, on, p);
     }
     if (!(d.access & 0x200)) inherited(k);
     if (!k.clinit) k.state = k.super && k.super.state < 2 ? 0 : 2;
     return k;
   }
+  // A method made at its first call: the function that makes it calls what it made.
+  function lazily(k, m, on, p) { const lazy = function (...a) { const f = compile(k, m); if (on[p] === lazy) on[p] = f; return f.apply(this, a); }; lazy.lazy = true; return lazy; }
   /** Whether the interface `a` is `b` or extends it. */
   const below = (a, b) => a === b || a.interfaces.some((i) => below(i, b));
   /** What a class has of its interfaces: their methods with a body, where neither it nor a class above it has its own; the most precise interface's. */
@@ -314,17 +314,27 @@ export function dalvik({ log = () => {} } = {}) {
   const patient = (table, p) => { const f = table[p]; if (Object.getPrototypeOf(f) !== GENERATOR) { table[p] = function* (...a) { const r = f.apply(this, a); return asks(r) ? yield* r : r; }; table[p].plain = f; } };
 
   /** An application's DEX: its classes known, and which methods may leave JavaScript worked out. */
+  let unsettled = [];
   function load(...files) {
     const settled = new Set(), settle = (c) => { if (settled.has(c)) return; settled.add(c); if (c.super) settle(c.super); if (c.made && !(c.access & 0x200)) inherited(c); }; for (const c of [...classes.values()]) settle(c);
     // A DEX file's bytes, or classes as readDex gives them (a test's own code, by its instructions).
     const all = files.flatMap((f) => (Array.isArray(f) ? f : readDex(f))); for (const c of all) dexes.set(c.desc, c);
-    const calls = [], called = (i) => { const o = i.op >= 0x74 ? i.op - 6 : i.op, x = i.method; return o === 0x71 || o === 0x70 ? [x, o === 0x71] : id(x.name, x.sig); };
+    // The calls of the methods that did not wait so far stay: a DEX loaded later (DexClassLoader's) can make what they call wait.
+    const calls = unsettled, called = (i) => { const o = i.op >= 0x74 ? i.op - 6 : i.op, x = i.method; return o === 0x71 || o === 0x70 ? [x, o === 0x71] : id(x.name, x.sig); };
     for (const k of all) for (const m of k.methods) {
       const key = m.name === '<clinit>' ? `${k.desc} <clinit>()V` : directId(k.desc, m); if (m.native) { waiting.add(key); continue; }
       if (m.code) calls.push([key, m.code.insns.filter((i) => i.method || i.op === 0x22 || (i.op >= 0x60 && i.op <= 0x6d)).flatMap((i) => { const c = i.op === 0x22 ? i.type : i.field ? i.field.cls : i.op === 0x71 || i.op === 0x77 ? i.method.cls : null, first = c && c !== k.desc && dexes.has(c) ? [{ init: c }] : []; return i.method ? [...first, called(i)] : first; })]);
     }
     const direct = ([x, stat]) => { for (let d = x.cls; d;) { const key = `${d} ${x.name}${x.sig}`; if (waiting.has(key)) return true; const c = dexes.get(d); if (!c || c.methods.some((y) => y.name === x.name && y.sig === x.sig && y.static === stat)) return false; d = c.super; } return false; };
-    for (let more = true; more;) { more = false; for (const [key, list] of calls) if (!waiting.has(key) && list.some((c) => (typeof c === 'string' ? waiting.has(c) : c.init ? slowly(c.init) : direct(c)))) { waiting.add(key); more = true; } }
+    const added = [];
+    for (let more = true; more;) { more = false; for (const [key, list] of calls) if (!waiting.has(key) && list.some((c) => (typeof c === 'string' ? waiting.has(c) : c.init ? slowly(c.init) : direct(c)))) { waiting.add(key); added.push(key); more = true; } }
+    unsettled = calls.filter(([key]) => !waiting.has(key));
+    // Methods of the classes made before that now wait (what they call came with this DEX), and calls of theirs elsewhere that did not
+    // wait and now must: every method made so far is made again at its next call.
+    if (added.length && settled.size) for (const c of classes.values()) if (c.dex) for (const m of c.dex.methods) {
+      if (m.abstract || m.native || m.name === '<clinit>') continue; const on = m.static ? c.statics : c.proto, p = id(m.name, m.sig);
+      if (Object.hasOwn(on, p) && !on[p].lazy) on[p] = lazily(c, m, on, p);
+    }
     for (const c of classes.values()) if (c.made || c.element) for (const p of Object.getOwnPropertyNames(c.proto)) if (waiting.has(p)) patient(c.proto, p);
     return all;
   }

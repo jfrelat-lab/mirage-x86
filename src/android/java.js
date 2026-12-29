@@ -21,7 +21,7 @@ const CARE = {
 /** The application in `host` (an APK's files), as loadAndroid's `app`. */
 export function javaApp(host) {
   const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'), more = []; for (let n = 2, b; host.lstat(`/classes${n}.dex`) && (b = host.read(`/classes${n}.dex`)); n++) more.push(b); if (!bytes || !dex) throw new Error('world "android": an APK\'s AndroidManifest.xml and classes.dex are needed');
-  const { package: pkg, launcher, application, activities, version, least } = readManifest(bytes), sdk = Math.max(23, least), data = `/data/data/${pkg}`, dpi = 240, held = (activities[launcher] || {}).screenOrientation;
+  const { package: pkg, launcher, application, activities, providers, meta, version, least } = readManifest(bytes), sdk = Math.max(23, least), data = `/data/data/${pkg}`, dpi = 240, held = (activities[launcher] || {}).screenOrientation;
   return {
     /** Which way the phone is held: as the first activity asks, else upright. */
     portrait: ![0, 6, 8, 11].includes(held),
@@ -39,13 +39,13 @@ export function javaApp(host) {
       const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); }, posted = (of, what = null) => tasks.some((t) => t.of === of && (what === null || t.what === what));
       const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
       const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk });
-      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, post, unpost, posted, res, activities, log, exit, thread: () => on, guest, es });
+      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, meta, post, unpost, posted, res, activities, log, exit, thread: () => on, guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
-      droid.launch(`L${launcher.replace(/\./g, '/')};`, application && `L${application.replace(/\./g, '/')};`);
+      droid.launch(`L${launcher.replace(/\./g, '/')};`, application && `L${application.replace(/\./g, '/')};`, providers.map((q) => `L${q.name.replace(/\./g, '/')};`));
       /** Nothing of Java's leaves here but the end of the application, by its exit or by what nothing caught. */
       const guard = (f) => {
         try { return f(); } catch (e) {
-          if (e === EXIT) return lx.exit(EXIT.exit);
+          if (e === EXIT) return lx.exitGroup ? lx.exitGroup(EXIT.exit) : lx.exit(EXIT.exit);
           const lost = e instanceof TypeError && /([\w$]+\$\d+) is not a function/.exec(e.message), m = lost && vm.named(lost[1]); if (m) throw new Error(`mirage-android: ${m[0]}${m[1]} is not made here`, { cause: e });
           if (e && e.cls) {
             const told = (x) => { try { return vm.atOnce(x, 'toString', '()Ljava/lang/String;'); } catch { return `${x.cls.name}: ${x.message}`; } }; let why = told(e); for (let c = e.cause, n = 0; c && c.cls && n < 5; c = c.cause, n++) why += `, caused by ${told(c)}`;

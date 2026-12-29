@@ -181,6 +181,14 @@ export function util(vm, { call, text, post, iface, thread }) {
   const FD = 'Ljava/lang/reflect/Field;', slot = (f, o) => (f.f.static ? vm.init(f.c).statics : o), more = { 'setInt(Ljava/lang/Object;I)V': 0 }; for (const [n, t] of [['Int', 'I'], ['Boolean', 'Z'], ['Float', 'F'], ['Long', 'J'], ['Double', 'D'], ['Byte', 'B'], ['Short', 'S'], ['Char', 'C']]) { more[`set${n}(${O}${t})V`] = function (o, v) { slot(this, o)[this.f.prop] = v; }; more[`get${n}(${O})${t}`] = function (o) { return slot(this, o)[this.f.prop]; }; }
   vm.also(FD, { ...more, [`set(${O}${O})V`]: function (o, v) { slot(this, o)[this.f.prop] = this.f.type && this.f.type.length === 1 ? v.value : v; } });
   }
+  // JSONStringer: JSON written as it goes, a comma before each item but a scope's first, a colon after a key.
+  { const JS = 'Lorg/json/JSONStringer;';
+    const item = function (t) { const top = this.scopes.at(-1); if (top && !top.object && top.n++) this.out += ','; this.out += t; return this; };
+    const open = (o, c) => function () { item.call(this, c); this.scopes.push({ object: o, n: 0, key: false }); return this; }, close = (c) => function () { this.scopes.pop(); this.out += c; return this; };
+    const value = function (v) { return item.call(this, JSON.stringify(plain(v)) ?? 'null'); };
+    define(JS, { fields: { out: '', scopes: () => [] }, methods: { '<init>()V': () => {}, [`object()${JS}`]: open(true, '{'), [`endObject()${JS}`]: close('}'), [`array()${JS}`]: open(false, '['), [`endArray()${JS}`]: close(']'),
+      [`key(${S})${JS}`]: function (k) { const top = this.scopes.at(-1); if (top.n++) this.out += ','; this.out += `${JSON.stringify(k)}:`; top.key = true; return this; },
+      [`value(Ljava/lang/Object;)${JS}`]: value, [`value(Z)${JS}`]: function (v) { return item.call(this, v ? 'true' : 'false'); }, [`value(D)${JS}`]: function (v) { return item.call(this, String(v)); }, [`value(J)${JS}`]: function (v) { return item.call(this, String(v)); }, [`toString()${S}`]: function () { return this.out; } } }); }
   return { same, listOf, iterator, items, strings, enumOf, boxed, setOf, entries };
 }
 /** The interfaces the application's own classes may implement, known before any class is. */
