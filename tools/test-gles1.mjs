@@ -1,4 +1,4 @@
-// test-gles1.mjs — OpenGL ES 1.1 as MIRAGE's Android layer gives it (src/android/gles1.js on PRISM's gl.js, its software
+// test-gles1.mjs — OpenGL ES 1.1 as MIRAGE's Android layer gives it (PRISM's src/env/gles.js on its gl.js, its software
 // rasteriser) against Mesa's, scene by scene (tools/android/gles1/scenes.c): the picture and what the scene says.
 //
 //   node tools/test-gles1.mjs [scene...]    against tools/android/gles1/mesa.bin (tools/test.js runs it too)
@@ -44,7 +44,7 @@ async function draw(so, n) {
   } }) };
   const backend = { setVideoMode: (w, h) => { gl.resize(w, h); M.rt.glViewport(0, 0, w, h); }, swap() {} };
   try {
-    loadAndroid(lx, mc, new Uint8Array(so), { app, host: { lstat: () => null, list: () => [], read: () => null }, gl: lib.fns, backend, size: [W, W] });
+    loadAndroid(lx, mc, new Uint8Array(so), { app, host: { lstat: () => null, list: () => [], read: () => null }, gl: lib.fns, backend, glError: (e) => gl.setError(e), size: [W, W] });
     for (let i = 0; i < 200 && !lx.done && !error; i++) mc.runSlice(20000);
   } catch (e) { error = e.message; }
   const px = gl.readPixels(), rgb = new Uint8Array(W * W * 3); mc.rec.reset();                   // top row first

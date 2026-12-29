@@ -12457,7 +12457,7 @@ await (async () => {
   eq('Android: the sounds mixed', [first, second, third, take(4), ended, vb.at].join(' '), '16383,8191 4095,4095 8191,8191 0,0 1 11');
 
   // What a program's shaders say of their attributes and uniforms, which GL is asked for; a view's own chooser of a configuration and its context's version.
-  { const { gles1: over } = await import('../src/android/gles1.js'), ram = new Uint8Array(8192), dv = new DataView(ram.buffer); let top = 64; const str = (s) => { const p = top; for (const c of `${s}\0`) ram[top++] = c.charCodeAt(0); return p; };
+  { const { gles1: over } = await import('../vendor/prism/src/env/gles.js'), ram = new Uint8Array(8192), dv = new DataView(ram.buffer); let top = 64; const str = (s) => { const p = top; for (const c of `${s}\0`) ram[top++] = c.charCodeAt(0); return p; };
     const g3 = { get8: (p) => ram[p], get32: (p) => dv.getUint32(p, true), set32: (p, v) => dv.setUint32(p, v, true), set8: (p, v) => { ram[p] = v; }, copyOut: (p, b) => ram.set(b, p), string: str, malloc: () => 4096, free() {} }, nothing = (sig) => [sig, () => undefined];
     const e3 = over({ ...Object.fromEntries(Object.entries(gl().fns).map(([k, [sig]]) => [k, nothing(sig)])), glShaderSource: nothing('uipp'), glAttachShader: nothing('uu'), glGetProgramiv: ['uup', (p, w, v) => dv.setUint32(v, 77, true)] }, g3), src = (n, s) => { const p = str(s); top = (top + 3) & ~3; dv.setUint32(top, p, true); e3.glShaderSource[1](n, 1, top, 0); top += 4; e3.glAttachShader[1](9, n); };
     src(1, 'attribute vec4 at; attribute vec2 uv, unused; // uniform vec3 no;\nuniform mat4 m; varying vec2 t; void main() { t = uv; gl_Position = m * at; }'); src(2, '#define N 3\nuniform lowp sampler2D tex; uniform vec4 inks[N]; varying vec2 t; void main() { gl_FragColor = texture2D(tex, t) * inks[1]; }');
@@ -12617,7 +12617,7 @@ glDrawArrays(4, 0, 3)`);
   eq('Android: JNI\'s arrays, references and buffers', said_.join(' '), '3 7,8,9 7,8,9 7,80,9 7,80,5 80,5 4  true  640');
 
   // What OpenGL ES is told of pixels, by a view whose lower left corner is not the screen's; its own framebuffer has none.
-  const { gles1 } = await import('../src/android/gles1.js'), told_ = [], fake = (n, sig) => [n, [sig, (...a) => { told_.push(`${n} ${a}`); }]];
+  const { gles1 } = await import('../vendor/prism/src/env/gles.js'), told_ = [], fake = (n, sig) => [n, [sig, (...a) => { told_.push(`${n} ${a}`); }]];
   const part = gles1(new Proxy(Object.fromEntries([fake('glViewport', 'iiii'), fake('glCopyTexImage2D', 'uuiiiiii'), fake('glBindFramebuffer', 'uu')]), { get: (o, k) => o[k] || ['', () => 0] }), {}, () => [5, 70]);
   part.glViewport[1](0, 1, 20, 30); part.glCopyTexImage2D[1](1, 0, 2, 3, 4, 8, 8, 0); part.glBindFramebuffer[1](9, 1); part.glViewport[1](0, 1, 20, 30);
   eq('Android: OpenGL ES in a part of the screen', told_.join(' | '), 'glViewport 5,71,20,30 | glCopyTexImage2D 1,0,2,8,74,8,8,0 | glBindFramebuffer 9,1 | glViewport 0,1,20,30');
