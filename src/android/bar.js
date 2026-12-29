@@ -93,7 +93,8 @@ export function phoneBar(canvas, input, full = null) {
   // Full screen on a phone: turned the way the game is drawn, where the browser lets a page ask.
   const turn = () => { place(); const o = globalThis.screen && screen.orientation; if (doc.fullscreenElement === stage && o && o.lock) Promise.resolve().then(() => o.lock(canvas.width >= canvas.height ? 'landscape' : 'portrait')).catch(() => {}); };
   doc.addEventListener('fullscreenchange', turn);
-  stage.insertBefore(body, canvas); stage.append(css, bar); place();   // the body under the screen const watch = new ResizeObserver(place); watch.observe(stage);
+  stage.insertBefore(body, canvas);                                    // the body under the screen
+  stage.append(css, bar); place(); const watch = new ResizeObserver(place); watch.observe(stage);
   return {
     /** Called at each picture of the page. */
     show() {
