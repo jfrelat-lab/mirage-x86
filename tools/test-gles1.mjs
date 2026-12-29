@@ -22,7 +22,7 @@ const DIR = fileURLToPath(new URL('./android/gles1/', import.meta.url)), W = 96;
 // The share of pixels that may differ by more than NEAR: two rasterisers do not cut an edge or round a size alike.
 const EDGE = 0.012, NEAR = 10;
 // What PRISM's gl.js has not yet (asked of it); one that comes to agree is a failure too: take it off.
-const KNOWN = new Map([['blend', 'blend equations other than GL_FUNC_ADD'], ['wrap', 'GL_MIRRORED_REPEAT'], ['errors', 'glGetError after a wrong name or value']]);
+const KNOWN = new Map();
 
 /** Mesa's answers: [{ said, rgb (bottom row first) }]. */
 function recorded() {

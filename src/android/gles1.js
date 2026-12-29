@@ -122,8 +122,12 @@ export function gles1(gl, guest, at = () => [0, 0]) {
   es.glEnableClientState = client('glEnableClientState', true); es.glDisableClientState = client('glDisableClientState', false);
   es.glPointSizePointerOES = ['uip', (type, stride, p) => { Object.assign(sizes, { type, stride: stride || 4, p }); }];
   const dots = (each, count) => { const f = ask('glGetFloatv', 0x0b11), was = guest.getf32(f); for (let i = 0; i < count; i++) { const v = each(i), at = sizes.p + sizes.stride * v; call('glPointSize', sizes.type === 0x140c ? (guest.get32(at) | 0) * X : guest.getf32(at)); call('glDrawArrays', 0, v, 1); } return call('glPointSize', was); };
-  es.glDrawArrays = [gl.glDrawArrays[0], (mode, first, count) => { if (arrays.size && count > 0) converted(first, count); return mode === 0 && sizes.on ? dots((i) => first + i, count) : call('glDrawArrays', mode, first, count); }];
+  // OpenGL ES draws GL_POINTS to GL_TRIANGLE_FAN only: desktop GL's quads and polygons (7 to 9) are GL_INVALID_ENUM there,
+  // as gl.js makes a mode past its own last one, with nothing drawn.
+  const NOT_ES = 0xffff;
+  es.glDrawArrays = [gl.glDrawArrays[0], (mode, first, count) => { if (mode > 6) return call('glDrawArrays', NOT_ES, first, count); if (arrays.size && count > 0) converted(first, count); return mode === 0 && sizes.on ? dots((i) => first + i, count) : call('glDrawArrays', mode, first, count); }];
   es.glDrawElements = [gl.glDrawElements[0], (mode, count, type, p) => {
+    if (mode > 6) return call('glDrawElements', NOT_ES, count, type, p);
     if (arrays.size || (mode === 0 && sizes.on)) {
       if (int(0x8895)) throw new Error('mirage-android: fixed-point numbers or sizes a point drawn by a buffer of indices');
       const w = type === 0x1401 ? 1 : type === 0x1403 ? 2 : 4, b = guest.copyIn(p, count * w), v = new DataView(b.buffer, b.byteOffset), at = (i) => (w === 1 ? b[i] : w === 2 ? v.getUint16(2 * i, true) : v.getUint32(4 * i, true));
