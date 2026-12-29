@@ -155,6 +155,10 @@ export function pieces() {
   define('Ltest/Render;', { implements: ['Landroid/opengl/GLSurfaceView$Renderer;'], methods: { 'onSurfaceCreated(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V': () => { glTold.push('renderer'); }, 'onSurfaceChanged(Ljavax/microedition/khronos/opengles/GL10;II)V': () => { glTold.push('changed'); }, 'onDrawFrame(Ljavax/microedition/khronos/opengles/GL10;)V': () => { glTold.push('drawn'); } } });
   const glv = make('Ltest/GLView;', '(Landroid/content/Context;)V', null); call(glv, 'setRenderer', '(Landroid/opengl/GLSurfaceView$Renderer;)V', make('Ltest/Render;', '()V')); run(it.frame()); run(it.frame());
   say('a GL view told of its surface', glTold.join(', '));
+  const TMF = 'Ljavax/net/ssl/TrustManagerFactory;', tmf = stat(TMF, 'getInstance', `(${S})${TMF}`, stat(TMF, 'getDefaultAlgorithm', `()${S}`)); call(tmf, 'init', '(Ljava/security/KeyStore;)V', null);
+  const tms = call(tmf, 'getTrustManagers', '()[Ljavax/net/ssl/TrustManager;'), ctx = stat('Ljavax/net/ssl/SSLContext;', 'getInstance', `(${S})Ljavax/net/ssl/SSLContext;`, 'TLS'); call(ctx, 'init', '([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V', null, tms, null);
+  let sock; try { call(call(ctx, 'getSocketFactory', '()Ljavax/net/ssl/SSLSocketFactory;'), 'createSocket', `(${S}I)Ljava/net/Socket;`, 'example.com', 443); sock = 'connected'; } catch (e) { sock = vm.thrown(e).cls.name; }
+  say('TLS set up, no network', tms.length, vm.isA(tms[0], 'Ljavax/net/ssl/X509TrustManager;'), call(ctx, 'getProtocol', `()${S}`), sock);
   stat('Landroid/os/Looper;', 'prepare', '()V'); stat('Landroid/os/Looper;', 'loop', '()V'); say('a big number in hex, a looper prepared', fmt);
   // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
   define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });

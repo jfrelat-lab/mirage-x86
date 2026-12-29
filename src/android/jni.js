@@ -24,13 +24,17 @@ const raw = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
  * `java`: the application's methods by name, `fields` its fields; or `vm`: a Java that runs (dalvik.js), with
  * vm.invoke({ cls, name, sig, self }, args, done), vm.get(cls, name, self), vm.set(cls, name, self, value), vm.create(cls, sig, args), vm.classOf(object).
  */
-export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
+export function jni({ guest, java, fields = {}, vm: running = null, stub, thread = () => 0 }) {
   // Local references go when the native method that Java called returns; classes, methods, fields and global ones stay.
-  const objects = [null], kept = [null], free = [], classes = new Map(), members = new Map(), natives = new Map(), GLOBAL = 0x40000000; let env = 0, vm = 0, depth = 0;
-  const ref = (o) => (o === null || o === undefined ? 0 : objects.push(o) - 1), of = (r) => (r & GLOBAL ? kept[r - GLOBAL] : objects[r]) ?? null;
+  // Each thread has its own (its number in the reference's top bits): one thread's return does not take another's.
+  const kept = [null], free = [], classes = new Map(), members = new Map(), natives = new Map(), GLOBAL = 0x40000000, SLOT = 22, threads = new Map(); let env = 0, vm = 0;
+  const local = (t = thread()) => { let l = threads.get(t); if (!l) threads.set(t, (l = { slot: threads.size, objects: [null], depth: 0 })); return l; };
+  const ref = (o) => { if (o === null || o === undefined) return 0; const l = local(), i = l.objects.push(o) - 1; if (i >= 1 << SLOT || l.slot >= GLOBAL >>> SLOT) throw new Error('mirage-android: too many local references'); return (l.slot << SLOT) | i; };
+  const ofLocal = (r) => { for (const l of threads.values()) if (l.slot === r >>> SLOT) return l.objects[r & ((1 << SLOT) - 1)]; return undefined; };
+  const of = (r) => (r & GLOBAL ? kept[r - GLOBAL] : ofLocal(r)) ?? null;
   const keep = (o) => { if (o === null) return 0; const i = free.length ? free.pop() : kept.length; kept[i] = o; return (GLOBAL + i) >>> 0; }, drop = (r) => { if (r & GLOBAL && !kept[r - GLOBAL].forever) { kept[r - GLOBAL] = null; free.push(r - GLOBAL); } return 0; };
   const once = (map, key, make) => { if (!map.has(key)) map.set(key, keep({ ...make(), forever: true })); return map.get(key); }, classRef = (n) => once(classes, n, () => ({ class: n }));
-  const enter = () => { depth++; }, leave = () => { if (!--depth) objects.length = 1; };
+  const enter = () => { const l = local(); l.depth++; return l; }, leave = (l = local()) => { if (!--l.depth) l.objects.length = 1; };
   const method = (x, c, n, s) => once(members, `${of(c)?.class} ${x.str(n)}${x.str(s)}`, () => ({ method: x.str(n), sig: x.str(s), cls: of(c)?.class ?? '' }));
   /** The arguments of `sig` at the va_list `ap`; `slot` 8: an array of jvalue. */
   const args = (x, sig, ap, slot) => (sig.slice(1, sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || []).map((t) => {
@@ -69,7 +73,7 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub }) {
     GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(toUtf(String(of(r)))); },
     RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) natives.set(x.str(x.r32(list + 12 * i)), { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }); return 0; },
     GetJavaVM: (x, pp) => { x.w32(pp, vm); return 0; },
-    ExceptionOccurred: () => 0, ExceptionDescribe: () => 0, ExceptionClear: () => 0, ExceptionCheck: () => 0, DeleteGlobalRef: (x, r) => drop(r), DeleteLocalRef: () => 0, ReleaseStringUTFChars: () => 0,
+    ExceptionOccurred: () => 0, ExceptionDescribe: () => 0, ExceptionClear: () => 0, ExceptionCheck: () => 0, DeleteGlobalRef: (x, r) => drop(r), DeleteLocalRef: (x, r) => { if (r && !(r & GLOBAL)) for (const l of threads.values()) if (l.slot === r >>> SLOT && (r & ((1 << SLOT) - 1)) === l.objects.length - 1 && l.objects.length > 1) l.objects.pop(); return 0; }, ReleaseStringUTFChars: () => 0,
   };
   const table = (n, entry) => { const t = guest.malloc(4 * n), p = guest.malloc(4); for (let i = 0; i < n; i++) guest.set32(t + 4 * i, entry(i)); guest.set32(p, t); return p; };
   const calls = new Map();                                    // place -> { sig, fn }: Call<kind>Method and CallStatic<kind>Method, their V and A forms

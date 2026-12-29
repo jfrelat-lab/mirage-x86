@@ -12441,6 +12441,9 @@ await (async () => {
   const names = { 1: 'C', 2: 'big', 3: 'f', 4: 'o', 5: 'none', 6: 'J' }, xx = { str: (p) => names[p] }, jn = (n, ...a) => stubs[`JNI ${n}`][1](xx, 0, ...a), cl = jn('FindClass', 1), fid = (n) => jn('GetStaticFieldID', cl, n, 6);
   const big = jn(151, cl, fid(2)); jn(161, cl, fid(3), 1.5);
   eq('Android: JNI reads and writes Java\'s fields', `${big.eax},${big.edx} ${kept.f} ${env.of(jn(145, cl, fid(4)))} ${jn(145, cl, fid(5))} ${stubs['JNI 161'][0]}`, '4294967291,-1 C.1.5 text 0 pppf');
+  { let on = 1; const two = jni({ guest: { malloc: () => 0, set32() {} }, stub: () => 0, thread: () => on });
+    const frame = two.enter(); const mine = two.ref('main'); on = 2; const theirs = two.ref('loader'); on = 1; two.leave(frame);
+    eq('Android: a thread\'s local JNI references outlive another thread\'s native return', `${two.of(mine)} ${two.of(theirs)}`, 'null loader'); }
 
   // Sounds: two mixed, a loop goes round, a volume, a voice stopped and gone on with, one that ends says so.
   const { mixer } = await import('../src/android/sound.js');
@@ -12561,6 +12564,7 @@ a host in ASCII and back: xn--bcher-kva.example bücher.example münchen.de java
 a JSON object in part, a disk's room, a WebView's name: {"b":"x","a":1} 4096 true true
 a digest of its own: COUNT 7
 a GL view told of its surface: view, sized true, renderer, changed, drawn, drawn
+TLS set up, no network: 1 1 TLS java.net.UnknownHostException
 a big number in hex, a looper prepared: 0000000000ABCDEF0123456789ABCDEF
 a DEX loaded later: 1 7`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java

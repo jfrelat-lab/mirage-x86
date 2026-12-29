@@ -53,7 +53,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   const f64 = (v) => [...new Uint32Array(new Float64Array([v]).buffer)], f32 = (v) => [new Uint32Array(new Float32Array([v]).buffer)[0]];
   // The application's Java, when it runs: what the library asks of it, its classes named "com/x/Y".
   const vm = game.vm, named = (c) => vm.find(c[0] === '[' ? c : `L${c};`), at_ = (cls, name, self) => { const f = vm.fieldOf({ cls: named(cls).desc, name }); return [f.static ? vm.init(f.c).statics : self, f.prop]; };
-  const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, vm: vm && {
+  const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: vm && {
     invoke: ({ cls, name, sig, self }, args, done) => game.run(self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args), done),
     get: (cls, name, self) => { const [o, p] = at_(cls, name, self); return o[p]; }, set: (cls, name, self, v) => { const [o, p] = at_(cls, name, self); o[p] = v; },
     classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''), superOf: (n) => { const s = named(n).super; return s && s.desc.slice(1, -1); }, isA: (o, n) => vm.instance(o, named(n)), array: vm.array, buffer: (p, n) => game.droid.buffers.at(p, n),
@@ -67,8 +67,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
     if (!fn) throw new Error(`mirage-android: the library has no ${cls.name}.${m.name}${m.sig}`);
     const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });
     const t = m.ret, kind = t === 'F' || t === 'D' ? 'f64' : t === 'J' ? 'i64' : t === 'V' ? 'void' : 'i32';
-    env.enter();
-    return guest.callThen(fn, [env.env, env.ref(self || { class: cls.desc.slice(1, -1) }), ...words], kind, (r) => { const v = t === 'V' ? undefined : t === 'J' ? BigInt(r) : t === 'F' ? Math.fround(r) : t === 'D' ? r : t === 'Z' ? r & 255 : t === 'B' ? (r << 24) >> 24 : t === 'S' ? (r << 16) >> 16 : t === 'C' ? r & 65535 : t === 'I' ? r | 0 : env.of(r); env.leave(); return then(v); });
+    const frame = env.enter();
+    return guest.callThen(fn, [env.env, env.ref(self || { class: cls.desc.slice(1, -1) }), ...words], kind, (r) => { const v = t === 'V' ? undefined : t === 'J' ? BigInt(r) : t === 'F' ? Math.fround(r) : t === 'D' ? r : t === 'Z' ? r & 255 : t === 'B' ? (r << 24) >> 24 : t === 'S' ? (r << 16) >> 16 : t === 'C' ? r & 65535 : t === 'I' ? r | 0 : env.of(r); env.leave(frame); return then(v); });
   });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
