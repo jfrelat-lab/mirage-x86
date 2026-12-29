@@ -48,7 +48,7 @@ export function readResources(bytes, phone) {
     const size = u16(o), flags = u16(o + 2);
     if (flags & 8) { const type = flags >> 8, data = u32(o + 4); return { key: size, type, data, text: type === T.STRING ? strings[data] : null }; }   // a compact entry
     if (!(flags & 1)) return { key: u32(o + 4), ...value(o + size) };
-    const bag = new Map(), n = u32(o + 12); for (let i = 0, a = o + size; i < n; i++, a += 4 + u16(a + 4)) bag.set(u32(a), value(a + 4));
+    const bag = new Map(), n = u32(o + 12); for (let i = 0, a = o + size; i < n; i++, a += 4 + u16(a + 4)) bag.set(u32(a) || (0x02000000 | i), value(a + 4));   // an array's items may all be named 0: Android goes by their order
     return { key: u32(o + 4), parent: u32(o + 8), bag };
   };
   const type = (o, pkg, kinds, keys) => {

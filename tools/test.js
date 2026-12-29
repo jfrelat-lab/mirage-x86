@@ -12540,7 +12540,16 @@ sparse: 3 -1=10 3=30 5=51 7 -3
 told as text: test.Named@fffffffe PointF(1.5, 2.0)
 an application first: application, created, its application test.App, Created First, Started First, Resumed First
 a theme it makes: ff445566 ff112233
-a zero two ways: 2 2 1`); }
+a zero two ways: 2 2 1
+a fragment its layout names: test.Part part of hello in android.widget.FrameLayout true
+a view inflated by View: android.widget.TextView inflated
+a grid of two columns: 0,0 10x20 10,0 30x10 0,20 5x5
+a row shared by weights: 0,0 120x10 120,0 360x10
+settings by their defaults: 1 Ann
+a raw resource: raw! -1
+an animation-list: android.graphics.drawable.AnimationDrawable 2 200 1
+an image's matrix: android.graphics.Matrix true 1
+an array of items named 0: abc`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
   const { lists } = await import('./android/app/demo.mjs'), listed = await lists();

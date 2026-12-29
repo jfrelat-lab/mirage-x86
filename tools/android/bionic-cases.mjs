@@ -77,6 +77,18 @@ all(['i', 'open', name('c'), 0o1101, 0o644], ['i', 'write', R(0), 'data', 4], ['
 all(['i', 'mkdir', name('d'), 0o755], ['i', 'mkdir', name('d'), 0o755], ['i', 'mkdir', name('e/f'), 0o755], ['i', 'access', name('d'), 0], ['i', 'access', name('none'), 0], ['i', 'rename', name('c'), name('d/c')], ['i', 'access', name('c'), 0], ['i', 'access', name('d/c'), 0], ['i', 'rename', name('none'), name('x')], ['i', 'rmdir', name('d')], ['i', 'chdir', name('d')], ['i', 'chdir', name('none')], ['i', 'chdir', name('a')], ['s', 'getcwd', B(32), 32], ['i', 'access', 'c', 0],
   ['h', 'getcwd', B(4), 4], ['s', 'realpath', '../a', 0], ['s', 'realpath', '.././d//c', 0], ['h', 'realpath', 'none', 0], ['i', 'unlink', 'c'], ['i', 'unlink', 'c'], ['i', 'unlink', name('d')], ['i', 'chdir', '/w'], ['i', 'remove', name('d')], ['i', 'access', name('d'), 0], ['i', 'rmdir', name('d')], ['i', 'rmdir', name('a')], ['i', 'unlink', name('a')], ['i', 'unlink', name('b')]);
 
+// ---- multibyte text (UTF-8 and wchar_t), and rand()'s series ----
+for (const t of ['A', '\xc3\xa9', '\xe2\x82\xac', '\xf0\x9f\x98\x80', '\xc3', '\xff', '\xe0\x80\x80', '\xed\xa0\x80', '\xf4\x90\x80\x80', '']) { one('i', 'mbtowc', B(4), t, 4); one('i', 'mblen', t, 4); one('u', 'mbrtowc', B(4), t, 4, 0); }
+one('i', 'mbtowc', B(4), '\xe2\x82\xac', 2); one('i', 'mbtowc', B(4), 0, 4); one('i', 'mblen', 'A', 0);
+for (const c of [0x41, 0xe9, 0x20ac, 0x1f600, 0xd800, 0x110000, 0]) { one('i', 'wctomb', B(8), c); one('u', 'wcrtomb', B(8), c, 0); }
+one('i', 'mbstowcs', B(32), 'a\xc3\xa9\xe2\x82\xac', 8); one('i', 'mbstowcs', B(32), 'a\xc3\xa9', 1); one('u', 'mbstowcs', B(8), '\xff', 2); one('i', 'mbstowcs', 0, 'a\xc3\xa9', 0);
+one('i', 'wcstombs', B(16), I(0x41, 0xe9, 0x20ac, 0), 16); one('i', 'wcstombs', B(16), I(0x41, 0xe9, 0), 2); one('i', 'wcstombs', 0, I(0x41, 0x20ac, 0), 0);
+for (const c of [65, 200, -1]) one('i', 'btowc', c); for (const c of [65, 0xe9, -1]) one('i', 'wctob', c); one('b', 'mbsinit', 0);
+for (const f of ['acosh', 'asinh', 'atanh']) for (const v of [0, 0.5, 1, 2, -3, 10, Infinity]) { one('d', f, D(v)); one('d', f + 'f', F(v)); }
+one('i', 'posix_memalign', HID(4), 64, 100); one('h', 'memalign', 4096, 10); one('h', 'aligned_alloc', 16, 32); one('i', 'clock_getres', 1, B(8)); one('i', 'clock_getres', 0, B(8));
+one('u', 'uselocale', 0); one('h', 'newlocale', 63, 'C', 0); one('i', '__ctype_get_mb_cur_max');
+all(['i', 'rand'], ['i', 'rand'], ['v', 'srand', 42], ['i', 'rand'], ['i', 'rand'], ['v', 'srandom', 0], ['i', 'random'], ['v', 'srand', 0x80000001], ['i', 'rand'], ['v', 'srandom', 7], ['i', 'random'], ['i', 'random']);
+
 // ---- the memory of a group, laid out alike on both sides ----
 const latin = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255), hex = (b) => [...b].map((v) => v.toString(16).padStart(2, '0')).join('');
 const short = (h) => h.replace(/(00)+$/, '') || '0';            // without the zeros at the end

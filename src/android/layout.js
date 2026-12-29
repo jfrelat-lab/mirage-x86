@@ -92,8 +92,18 @@ const KINDS = {
     const cols = [], rows = seen(v).filter((r) => r.kind === 'row');
     for (const r of rows) seen(r).forEach((c, i) => { measure(c, ...(c.lp.w >= 0 ? [EXACT, c.lp.w] : [wm === FREE ? FREE : MOST, ws]), FREE, 0); cols[i] = Math.max(cols[i] || 0, c.mw + c.lp.m[0] + c.lp.m[2]); });
     const left = ws - v.pad[0] - v.pad[2] - cols.reduce((a, b) => a + b, 0), wide = cols.map((_, i) => i).filter((i) => v.stretch === '*' || (v.stretch && v.stretch.includes(i)));
-    if (wm === EXACT && left > 0) wide.forEach((c, k) => { cols[c] += Math.trunc((left * (k + 1)) / wide.length) - Math.trunc((left * k) / wide.length); });
+    // Cells with a weight share what is left by their weights, as their row (a LinearLayout) does; else the stretched columns, alike.
+    const weights = cols.map((_, i) => Math.max(0, ...rows.map((r) => { const c = seen(r)[i]; return c ? c.lp.weight || 0 : 0; }))), all = weights.reduce((a, b) => a + b, 0);
+    if (wm === EXACT && left > 0 && all > 0) { let given = 0, sum = 0; weights.forEach((k, i) => { if (!k) return; sum += k; const to = Math.trunc((left * sum) / all); cols[i] += to - given; given = to; }); }
+    else if (wm === EXACT && left > 0) wide.forEach((c, k) => { cols[c] += Math.trunc((left * (k + 1)) / wide.length) - Math.trunc((left * k) / wide.length); });
     for (const r of rows) r.cols = cols; v.vertical = true; KINDS.linear(v, wm, ws, hm, hs);
+  },
+  /** GridLayout's children in their order, `columns` to a row: each column as wide as its widest, each row as tall as its tallest. */
+  grid(v, wm, ws, hm, hs) {
+    const kids = seen(v), n = Math.max(1, v.columns || kids.length), cols = [], rows = [], sum = (a, k) => a.slice(0, k).reduce((p, q) => p + q, 0);
+    kids.forEach((c, i) => { measure(c, ...(c.lp.w >= 0 ? [EXACT, c.lp.w] : [wm === FREE ? FREE : MOST, ws]), ...(c.lp.h >= 0 ? [EXACT, c.lp.h] : [hm === FREE ? FREE : MOST, hs])); const x = i % n, y = (i / n) | 0; cols[x] = Math.max(cols[x] || 0, c.mw + c.lp.m[0] + c.lp.m[2]); rows[y] = Math.max(rows[y] || 0, c.mh + c.lp.m[1] + c.lp.m[3]); });
+    v.mw = fit(sum(cols) + v.pad[0] + v.pad[2], wm, ws); v.mh = fit(sum(rows) + v.pad[1] + v.pad[3], hm, hs);
+    kids.forEach((c, i) => { const x = i % n, y = (i / n) | 0, g = c.lp.gravity || 0; c.l = v.pad[0] + sum(cols, x) + c.lp.m[0] + across(g, cols[x] - c.lp.m[0] - c.lp.m[2], c.mw); c.t = v.pad[1] + sum(rows, y) + c.lp.m[1] + down(g, rows[y] - c.lp.m[1] - c.lp.m[3], c.mh); });
   },
   row(v, wm, ws, hm, hs) {
     const kids = seen(v), cols = v.cols || []; let h = 0, x = v.pad[0];

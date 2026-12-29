@@ -55,7 +55,9 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     return q;
   };
   const malloc = (n) => { const p = guest.malloc(n); st.sizes.set(p, n); return p; };
-  const free = (p) => { if (p && st.sizes.delete(p)) guest.free(p); };
+  const free = (p) => { if (!p || !st.sizes.delete(p)) return; const u = st.under && st.under.get(p); if (u === undefined) guest.free(p); else { st.under.delete(p); guest.free(u); } };
+  /** `n` bytes at a multiple of `a`: more taken, the block it is in freed with it. */
+  const memalign = (a, n) => { if (a <= 8) return malloc(n); const p = guest.malloc(n + a), q = (p + a - 1) & -a; st.sizes.set(q, n); (st.under ||= new Map()).set(q, p); return q; };
   const realloc = (x, p, n) => { if (!p) return malloc(n); if (!n) { free(p); return 0; } const old = st.sizes.get(p) || 0; if (n <= old && n > old / 2) return p; const q = malloc(n); x.write(q, x.bytes(p, Math.min(old, n))); free(p); return q; };
   const strdup = (x, s) => { const p = malloc(s.length + 1); x.write(p, latin(s + '\0')); return p; };
 
@@ -157,8 +159,17 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const m1 = (f) => ['d', (x, a) => ({ st0: f(a) })], m1f = (f) => ['f', (x, a) => ({ st0: Math.fround(f(a)) })];
   const is = (re) => ['i', (x, c) => (c >= 0 && c < 256 && re.test(String.fromCharCode(c)) ? 1 : 0)];
   const ok = (sig) => [sig, () => 0];
+  const logged = (x, p, t, m) => { console.debug(`${'??VDIWEFS'[p] || '?'}/${t ? x.str(t) : ''}: ${m.replace(/\n$/, '')}`); return 1; };
+  let rs = null, ri = 0;
+  const seeded = (n) => { const r = new Int32Array(34); r[0] = n | 0; for (let i = 1; i < 31; i++) { const hi = Math.trunc(r[i - 1] / 127773), lo = r[i - 1] % 127773; let w = 16807 * lo - 2836 * hi; if (w <= 0) w += 2147483647; r[i] = w; } for (let i = 31; i < 34; i++) r[i] = r[i - 31]; rs = r; ri = 0; for (let i = 0; i < 310; i++) step(); };
+  const step = () => { const k = ri % 34, v = (rs[(ri + 34 - 31) % 34] + rs[(ri + 34 - 3) % 34]) | 0; rs[k] = v; ri++; return v; }, random = () => { if (!rs) seeded(1); return step() >>> 1; };
+  /** The character UTF-8 has at `p` (at most `n` bytes): [code, bytes]; bytes -1 when it is not UTF-8, -2 when `n` ends it too soon. */
+  const utf8 = (x, p, n) => { if (n < 1) return [0, -2]; const b = x.bytes(p, Math.min(n, 4)), c = b[0]; if (c < 0x80) return [c, 1]; const k = c >= 0xf0 && c < 0xf5 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0; if (!k || c >= 0xf5) return [0, -1]; let v = c & (0x7f >> k);
+    for (let i = 1; i < k; i++) { if (i >= b.length) return [0, -2]; if ((b[i] & 0xc0) !== 0x80) return [0, -1]; v = (v << 6) | (b[i] & 0x3f); } return (k === 3 && (v < 0x800 || (v >= 0xd800 && v < 0xe000))) || (k === 4 && v < 0x10000) ? [0, -1] : [v, k]; };
+  const enc8 = (c) => { c >>>= 0; if (c < 0x80) return [c]; if (c < 0x800) return [0xc0 | (c >> 6), 0x80 | (c & 63)]; if (c < 0x10000) return [0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)]; if (c < 0x200000) return [0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)]; return null; };
+  const put8 = (x, p, c) => { const b = enc8(c); if (!b) { fail(x, 84); return -1; } b.forEach((v, i) => x.w8(p + i, v)); return b.length; };
   const math = {};
-  for (const n of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor', 'trunc', 'log2', 'cbrt', 'expm1', 'log1p']) { math[n] = m1(Math[n]); math[n + 'f'] = m1f(Math[n]); }
+  for (const n of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor', 'trunc', 'log2', 'cbrt', 'expm1', 'log1p', 'acosh', 'asinh', 'atanh']) { math[n] = m1(Math[n]); math[n + 'f'] = m1f(Math[n]); }
   for (const [n, f] of Object.entries({ fabs: Math.abs, rint, nearbyint: rint, round, exp2: (v) => 2 ** v })) { math[n] = m1(f); math[n + 'f'] = m1f(f); }
   for (const [n, f] of Object.entries({ atan2: Math.atan2, pow, fmod: (a, b) => a % b, hypot: Math.hypot, fmin: pick(Math.min), fmax: pick(Math.max), remainder, copysign: (a, b) => (b < 0 || Object.is(b, -0) ? -Math.abs(a) : Math.abs(a)) })) { math[n] = m2(f); math[n + 'f'] = m2f(f); }
   for (const [n, f] of [['lrint', rint], ['lround', round]]) { math[n] = ['d', (x, v) => f(v) | 0]; math[n + 'f'] = ['f', (x, v) => f(v) | 0]; }
@@ -174,7 +185,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     sincos: ['dpp', (x, v, s, c) => { guest.setf64(s, Math.sin(v)); guest.setf64(c, Math.cos(v)); }], sincosf: ['fpp', (x, v, s, c) => { guest.setf32(s, Math.sin(v)); guest.setf32(c, Math.cos(v)); }],
     modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? v - i || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
     // ---- memory ----
-    malloc: ['u', (x, n) => malloc(n)], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
+    malloc: ['u', (x, n) => malloc(n)], memalign: ['uu', (x, a, n) => memalign(a, n)], aligned_alloc: ['uu', (x, a, n) => memalign(a, n)], valloc: ['u', (x, n) => memalign(4096, n)], posix_memalign: ['puu', (x, pp, a, n) => { x.w32(pp, memalign(a, n)); return 0; }], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
     // C++'s new and delete, and what a call of a method no class made reaches.
     _Znwj: ['u', (x, n) => malloc(n || 1)], _Znaj: ['u', (x, n) => malloc(n || 1)], _ZdlPv: ['p', (x, p) => { free(p); return 0; }], _ZdaPv: ['p', (x, p) => { free(p); return 0; }], __cxa_pure_virtual: ['', () => { throw new Error('mirage-android: a pure virtual function was called'); }],
     memcpy: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }], memmove: ['ppu', (x, d, s, n) => { x.write(d, x.bytes(s, n)); return d; }],
@@ -209,8 +220,14 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     isalpha: is(/[A-Za-z]/), islower: is(/[a-z]/), isupper: is(/[A-Z]/), isspace: is(/[ \t-\r]/), isxdigit: is(/[\da-fA-F]/), isdigit: is(/\d/), isalnum: is(/[A-Za-z\d]/), ispunct: is(/[!-/:-@[-`{-~]/), isprint: is(/[ -~]/), isgraph: is(/[!-~]/), iscntrl: is(/[\0-\x1f\x7f]/),
     tolower: ['i', (x, c) => (c >= 65 && c <= 90 ? c + 32 : c)], toupper: ['i', (x, c) => (c >= 97 && c <= 122 ? c - 32 : c)],
     qsort: ['puup', qsort], bsearch: ['ppuup', bsearch], srand48: ['i', (x, s) => { st.seed = (BigInt(s >>> 0) << 16n) | 0x330en; return 0; }],
+    // random() as bionic's (BSD's TYPE_3; glibc's but for a seed 0, kept, and a step's 0, made 2^31-1): rand() is the same, seeded 1 at first.
+    srandom: ['i', (x, n) => { seeded(n); return 0; }], srand: ['i', (x, n) => { seeded(n); return 0; }], random: ['', () => random()], rand: ['', () => random()],
     lrand48: ['', () => Number(rand48() >> 17n)], mrand48: ['', () => Number(rand48() >> 16n) | 0], drand48: ['', () => ({ st0: Number(rand48()) / 2 ** 48 })],
     // ---- text out and in ----
+    // liblog: a line to the log as android.util.Log's (priority 2 verbose to 7 assert, 8 silent).
+    __android_log_write: ['ipp', (x, p, t, m) => logged(x, p, t, m ? x.str(m) : '')], __android_log_print: ['ipp', (x, p, t, f) => logged(x, p, t, cformat(x, x.str(f), varargs(x, 3)))],
+    __android_log_vprint: ['ippp', (x, p, t, f, ap) => logged(x, p, t, cformat(x, x.str(f), ap))], __android_log_buf_write: ['iipp', (x, b, p, t, m) => logged(x, p, t, m ? x.str(m) : '')],
+    __android_log_assert: ['ppp', (x, c, t, f) => { logged(x, 7, t, f ? cformat(x, x.str(f), varargs(x, 3)) : `assertion failed: ${c ? x.str(c) : ''}`); return over(134); }], __android_log_is_loggable: ['ipi', () => 1],
     printf: ['p', (x, f) => print(x, st.sF + FILE, cformat(x, x.str(f), varargs(x, 1)))], fprintf: ['pp', (x, F, f) => print(x, F, cformat(x, x.str(f), varargs(x, 2)))],
     vprintf: ['pp', (x, f, ap) => print(x, st.sF + FILE, cformat(x, x.str(f), ap))], vfprintf: ['ppp', (x, F, f, ap) => print(x, F, cformat(x, x.str(f), ap))],
     sprintf: ['pp', (x, b, f) => into(x, b, Infinity, cformat(x, x.str(f), varargs(x, 2)))], snprintf: ['pup', (x, b, n, f) => into(x, b, n, cformat(x, x.str(f), varargs(x, 3)))],
@@ -265,7 +282,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     // ---- time ----
     time: ['p', (x, p) => { const t = Math.floor(lx.now()); if (p) x.w32(p, t); return t; }],
     gettimeofday: ['pp', (x, p) => { const t = lx.now(); x.w32(p, Math.floor(t)); x.w32(p + 4, Math.floor((t % 1) * 1e6)); return 0; }],
-    clock: ['', () => Math.floor(lx.mono() * 1e6)], tzset: ok(''),
+    clock: ['', () => Math.floor(lx.mono() * 1e6)], clock_gettime: ['ip', (x, c, p) => { const t = c === 0 || c === 5 || c === 8 ? lx.now() : lx.mono(), sec = Math.floor(t); x.w32(p, sec); x.w32(p + 4, Math.min(999999999, Math.floor((t - sec) * 1e9))); return 0; }],
+    clock_getres: ['ip', (x, c, p) => { if (p) { x.w32(p, 0); x.w32(p + 4, 1); } return 0; }], tzset: ok(''),
     localtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000))], gmtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000), 'GMT')],
     asctime: ['p', (x, t) => { x.write(st.asc ||= guest.malloc(32), latin(asctime(x, t) + '\0')); return st.asc; }], mktime: ['p', (x, t) => { const s = seconds(x, t); tm(x, t, new Date(s * 1000)); return s; }],
     strftime: ['pupp', (x, b, n, f, t) => { const s = strftime(x, x.str(f), t); if (s.length >= n) return 0; x.write(b, latin(s + '\0')); return s.length; }],
@@ -273,13 +291,26 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     // ---- the process ----
     zlibVersion: ['', () => guest.string('1.2.11')],
     __errno: ['', () => errno()], __system_property_get: ['pp', (x, n, v) => { const s = { ...PROPERTIES, ...properties }[x.str(n)] ?? ''; x.write(v, latin(s + '\0')); return s.length; }], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
+    // syscall(2) by its i386 number: the few a library asks so (getpid, gettid, getrandom).
+    syscall: ['iiii', (x, n, a, b) => { if (n === 20 || n === 224) return 1000; if (n === 355) { for (let i = 0; i < b; i++) x.w8(a + i, (Math.random() * 256) | 0); return b; } throw new Error(`mirage-android: syscall ${n} is called and not made yet`); }],
+    // Multibyte text as bionic's: UTF-8 whatever the locale (surrogates written, not read; codes past 0x10ffff both), a wchar_t of 4 bytes;
+    // a conversion's state is not kept (no partial characters).
+    mbtowc: ['ppu', (x, w, p, n) => { if (!p) return 0; const [c, k] = utf8(x, p, n); if (k < 0) { if (k === -1) fail(x, 84); return -1; } if (w) x.w32(w, c); return c ? k : 0; }],
+    mbrtowc: ['ppup', (x, w, p, n) => { if (!p) return 0; const [c, k] = utf8(x, p, n); if (k < 0) { if (k === -2) return 0xfffffffe; fail(x, 84); return 0xffffffff; } if (w) x.w32(w, c); return c ? k : 0; }],
+    mblen: ['pu', (x, p, n) => { if (!p || !n) return 0; const [c, k] = utf8(x, p, n); if (k < 0) { fail(x, 84); return -1; } return c ? k : 0; }], mbrlen: ['pup', (x, p, n) => { const [c, k] = utf8(x, p, n); if (k < 0) { if (k === -2) return 0xfffffffe; fail(x, 84); return 0xffffffff; } return c ? k : 0; }],
+    wctomb: ['pi', (x, p, c) => (p ? put8(x, p, c) : 0)], wcrtomb: ['pip', (x, p, c) => (p ? put8(x, p, c) : 1)], btowc: ['i', (x, c) => (c >= 0 && c < 0x80 ? c : -1)], wctob: ['i', (x, c) => (c >= 0 && c < 0x80 ? c : -1)], mbsinit: ['p', () => 1],
+    mbstowcs: ['ppu', (x, w, p, n) => { let k = 0; for (;;) { const [c, m] = utf8(x, p, 4); if (m < 0) { fail(x, 84); return 0xffffffff; } if (!c) { if (w && k < n) x.w32(w + 4 * k, 0); return k; } if (w) { if (k >= n) return k; x.w32(w + 4 * k, c); } k++; p += m; } }],
+    wcstombs: ['ppu', (x, p, w, n) => { let k = 0; for (;; w += 4) { const c = x.r32(w); if (!c) { if (p && k < n) x.w8(p + k, 0); return k; } const b = enc8(c); if (!b) { fail(x, 84); return 0xffffffff; } if (p) { if (k + b.length > n) return k; b.forEach((v, i) => x.w8(p + k + i, v)); } k += b.length; } }],
+    __ctype_get_mb_cur_max: ['', () => 4],
     getpid: ['', () => 1000], getuid: ['', () => 10000], geteuid: ['', () => 10000], getpwuid: ok('u'), getpwnam_r: ['ppppp', (x, n, p, b, l, r) => { x.w32(r, 0); return 0; }],
-    getpwuid_r: ['upppp', (x, u, p, b, l, r) => { x.w32(r, 0); return 0; }], setlocale: ['ip', () => guest.string('C')], sysconf: ['i', (x, n) => (n === 39 || n === 40 ? 4096 : n === 96 || n === 97 ? 1 : -1)],
+    getpwuid_r: ['upppp', (x, u, p, b, l, r) => { x.w32(r, 0); return 0; }], setlocale: ['ip', () => guest.string('C')], // One locale, C's, as bionic's: newlocale gives a handle, uselocale says the one in use (LC_GLOBAL_LOCALE, -1, at first).
+    newlocale: ['ipp', () => 0x1c], uselocale: ['p', (x, l) => { const was = st.locale ?? -1; if (l) st.locale = l; return was; }], freelocale: ['p', () => 0], duplocale: ['p', (x, l) => l], sysconf: ['i', (x, n) => (n === 39 || n === 40 ? 4096 : n === 96 || n === 97 ? 1 : -1)],
     uname: ['p', (x, p) => { x.write(p, new Uint8Array(390)); ['Linux', 'localhost', '3.10.0', '#1', 'i686'].forEach((s, i) => x.write(p + 65 * i, latin(s))); return 0; }],
     exit: ['i', (x, c) => over(c)], _exit: ['i', (x, c) => over(c)], abort: ['', () => { log('abort() called\n'); return over(134); }],
     __assert2: ['pipp', (x, f, l, fn, e) => { throw new Error(`mirage-android: assertion ${x.str(e)} (${x.str(f)}:${l})`); }], __stack_chk_fail: ['', () => { throw new Error('mirage-android: stack smashed'); }],
     __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), dl_iterate_phdr: ok('pp'), dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
     // ---- one thread: a lock is always free ----
+    pthread_mutexattr_init: ok('p'), pthread_mutexattr_settype: ok('pi'), pthread_mutexattr_destroy: ok('p'), pthread_condattr_init: ok('p'), pthread_condattr_setclock: ok('pi'), pthread_condattr_destroy: ok('p'), pthread_mutex_trylock: ok('p'),
     pthread_mutex_init: ok('pp'), pthread_mutex_destroy: ok('p'), pthread_mutex_lock: ok('p'), pthread_mutex_unlock: ok('p'), pthread_cond_init: ok('pp'), pthread_cond_destroy: ok('p'), pthread_cond_broadcast: ok('p'), pthread_cond_signal: ok('p'),
     pthread_self: ['', () => 1], pthread_key_create: ['pp', (x, k) => { x.w32(k, st.nextKey++); return 0; }], pthread_key_delete: ok('u'),
     pthread_getspecific: ['u', (x, k) => st.keys.get(k) || 0], pthread_setspecific: ['up', (x, k, v) => { st.keys.set(k, v); return 0; }],

@@ -5,6 +5,8 @@ import { framework } from '../../src/android/framework.js';
 import { appDisk } from '../../src/android/bionic.js';
 import { readHtml } from '../../src/android/text.js';
 import { paper } from './apk.mjs';
+import { axml, arsc } from './compiled.mjs';
+import { readResources } from '../../src/android/resources.js';
 
 const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', ME = 'Landroid/view/MotionEvent;', C = 'Landroid/content/Context;', S = 'Ljava/lang/String;', CS = 'Ljava/lang/CharSequence;', O = 'Ljava/lang/Object;', SB = 'Landroid/text/SpannableStringBuilder;', st = (n) => `Landroid/text/style/${n};`, W = (n) => `Landroid/widget/${n};`, A = (n) => `Landroid/animation/${n};`, TOUCH = `(${ME})Z`;
 
@@ -19,13 +21,26 @@ export function phone(extra = {}) {
   const dim = (n) => ({ type: 5, data: (n << 8) | 1 }), ink = (c) => ({ type: 0x1c, data: c }), ref = (n) => ({ type: 1, data: n }), ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002;
   const table = { ...extra.table, 0x7f020000: { bag: new Map([[ACC, ink(0xff112233)], [PAD, dim(8)], [STY, ref(0x7f020002)]]), parent: 0 }, 0x7f020001: { bag: new Map([[ACC, ink(0xff445566)]]), parent: 0x7f020000 }, 0x7f020002: { bag: new Map([[0x01010095, dim(20)], [0x01010098, { type: 2, data: ACC }]]), parent: 0 } };
   const sheet = paper(480, 854), state = { width: 480, height: 854, dpi: 240, held: new Set(), make: paper, es: null, screen: sheet };
-  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: () => null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 } }, pkg: 'test', version: {}, post: (fn, at = 0, of = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => null });
+  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 } }, pkg: 'test', version: {}, post: (fn, at = 0, of = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => null });
   const act = make('Landroid/app/Activity;', '()V'); it.stack.push(act); const show = (v) => { act.content = v; it.ui.again(); run(it.ui.draw()); return sheet.said.map(([s, x, y]) => `${s}@${x},${y}`).join(' '); };
   return { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now: () => t, pass: (s) => { t += s; }, dim, ink, ref };
 }
 
+// What larger games ask of a phone (pieces' last block): their layouts, settings, raw and animated resources, by number.
+const LAYOUT = 0x7f040000, ONE = 0x7f040001, WORD = 0x7f050000, RAW = 0x7f060000, PREFS = 0x7f070000, FRAMES = 0x7f080000, PART = 0x7f090000;
+const typed = (type, data) => ({ type, data }), GAME = {
+  table: { [LAYOUT]: { type: 3, text: 'res/layout/host.xml' }, [ONE]: { type: 3, text: 'res/layout/one.xml' }, [WORD]: { type: 3, text: 'hello' }, [RAW]: { type: 3, text: 'res/raw/a.txt' }, [PREFS]: { type: 3, text: 'res/xml/prefs.xml' }, [FRAMES]: { type: 3, text: 'res/drawable/frames.xml' } },
+  files: {
+    '/res/layout/host.xml': axml({ name: 'LinearLayout', attrs: { layout_width: typed(0x10, -1), layout_height: typed(0x10, -1) }, children: [{ name: 'fragment', attrs: { name: 'test.Part', id: typed(1, PART), layout_width: typed(0x10, -1), layout_height: typed(0x10, -2) } }] }),
+    '/res/layout/one.xml': axml({ name: 'TextView', attrs: { text: 'inflated' } }),
+    '/res/raw/a.txt': new TextEncoder().encode('raw!'),
+    '/res/xml/prefs.xml': axml({ name: 'PreferenceScreen', children: [{ name: 'CheckBoxPreference', attrs: { key: 'sound', defaultValue: typed(0x12, 1) } }, { name: 'EditTextPreference', attrs: { key: 'name', defaultValue: 'Ann' } }] }),
+    '/res/drawable/frames.xml': axml({ name: 'animation-list', attrs: { oneshot: typed(0x12, 1) }, children: [{ name: 'item', attrs: { color: typed(0x1c, 0xff0000ff), duration: typed(0x10, 100) } }, { name: 'item', attrs: { color: typed(0x1c, 0xff00ff00), duration: typed(0x10, 200) } }] }),
+  },
+};
+
 export function pieces() {
-  const { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now, pass, ink } = phone(), { define, find, create } = vm, ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002; void sheet;
+  const { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now, pass, ink } = phone(GAME), { define, find, create } = vm, ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002; void sheet;
 
   // ---- text ----
   const b = make(SB, `(${CS})V`, 'one two'), red = make(st('ForegroundColorSpan'), '(I)V', 0xffff0000 | 0), big = make(st('RelativeSizeSpan'), '(F)V', 2), set = `(${O}III)V`; call(b, 'setSpan', set, red, 0, 3, 0x21); call(b, 'setSpan', set, big, 4, 7, 0x22);
@@ -83,6 +98,25 @@ export function pieces() {
   void get; let pc = 0; for (const i of code) { i.pc = pc; pc += i.op === 0x38 ? 2 : i.op === 0xd8 ? 2 : 1; i.next = pc; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc;
   vm.load([{ desc: 'Ltest/Mixed;', access: 1, super: 'Ljava/lang/Object;', interfaces: [], fields: [], methods: [{ cls: 'Ltest/Mixed;', name: 'g', args: ['I', O], ret: 'I', sig: `(I${O})I`, access: 9, static: true, native: false, abstract: false, direct: true, code: { regs: 4, ins: 2, insns: code, tries: [] } }] }]);
   say('a zero two ways', ...[[0, null], [1, null], [1, act]].map(([k, o]) => stat('Ltest/Mixed;', 'g', `(I${O})I`, k, o)));
+
+  // ---- what larger games ask: a layout's <fragment>, a grid, a table's weights, settings' defaults, raw and animated resources ----
+  const FR = 'Landroid/app/Fragment;', LI = 'Landroid/view/LayoutInflater;', B = 'Landroid/os/Bundle;', RES = 'Landroid/content/res/Resources;', GLP = 'Landroid/view/ViewGroup$LayoutParams;';
+  define('Ltest/Part;', { extends: FR, methods: { [`onCreateView(${LI}${VG}${B})${V}`]: function () { const t = make(W('TextView'), `(${C})V`, call(this, 'getActivity', '()Landroid/app/Activity;')); call(t, 'setText', `(${CS})V`, `part of ${call(this, 'getString', `(I)${S}`, WORD)}`); return t; } } });
+  define('Ltest/Host;', { extends: 'Landroid/app/Activity;', methods: { 'onCreate(Landroid/os/Bundle;)V': function () { call(this, 'setContentView', '(I)V', LAYOUT); } } });
+  it.launch('Ltest/Host;'); until(now() + 0.05); const host = it.stack.at(-1), part = call(call(host, 'getFragmentManager', '()Landroid/app/FragmentManager;'), 'findFragmentById', `(I)${FR}`, PART), pv = part && call(part, 'getView', `()${V}`);
+  say('a fragment its layout names', part ? part.cls.name : 'none', pv ? call(pv, 'getText', `()${CS}`) : 'no view', pv && pv.parent ? `in ${pv.parent.cls.name} ${call(pv.parent, 'getId', '()I') === PART}` : 'nowhere');
+  const flat = stat(V, 'inflate', `(${C}I${VG})${V}`, host, ONE, null); say('a view inflated by View', flat.cls.name, call(flat, 'getText', `()${CS}`));
+  const shown = (v) => { host.content = v; it.ui.again(); run(it.ui.draw()); };
+  const box2 = (v) => `${call(v, 'getLeft', '()I')},${call(v, 'getTop', '()I')} ${call(v, 'getWidth', '()I')}x${call(v, 'getHeight', '()I')}`, sized = (g, w, h, lp = make(GLP, '(II)V', w, h)) => { const k = make(V, `(${C})V`, act); call(k, 'setLayoutParams', `(${GLP})V`, lp); call(g, 'addView', `(${V})V`, k); return k; };
+  const grid = make(W('GridLayout'), `(${C})V`, act); call(grid, 'setColumnCount', '(I)V', 2); const cells = [[10, 20], [30, 10], [5, 5]].map(([w, h]) => sized(grid, w, h)); shown(grid); say('a grid of two columns', ...cells.map(box2));
+  const table2 = make(W('TableLayout'), `(${C})V`, act), row = make(W('TableRow'), `(${C})V`, act); call(table2, 'addView', `(${V})V`, row); const shared = [1, 3].map((k) => sized(row, 0, 10, make('Landroid/widget/TableRow$LayoutParams;', '(IIF)V', 0, 10, k))); shown(table2); say('a row shared by weights', ...shared.map(box2));
+  stat('Landroid/preference/PreferenceManager;', 'setDefaultValues', `(${C}IZ)V`, act, PREFS, 0); const kept = stat('Landroid/preference/PreferenceManager;', 'getDefaultSharedPreferences', `(${C})Landroid/content/SharedPreferences;`, act);
+  say('settings by their defaults', call(kept, 'getBoolean', `(${S}Z)Z`, 'sound', 0), call(kept, 'getString', `(${S}${S})${S}`, 'name', null));
+  const res = call(act, 'getResources', `()${RES}`), raw = call(res, 'openRawResource', '(I)Ljava/io/InputStream;', RAW); say('a raw resource', String.fromCharCode(...[0, 1, 2, 3].map(() => call(raw, 'read', '()I'))), call(raw, 'read', '()I'));
+  const anim2 = call(res, 'getDrawable', '(I)Landroid/graphics/drawable/Drawable;', FRAMES); say('an animation-list', anim2.cls.name, call(anim2, 'getNumberOfFrames', '()I'), call(anim2, 'getDuration', '(I)I', 1), call(anim2, 'isOneShot', '()Z'));
+  const iv2 = make(W('ImageView'), `(${C})V`, act), m = call(iv2, 'getImageMatrix', '()Landroid/graphics/Matrix;'); say('an image\'s matrix', m.cls.name, m === call(iv2, 'getImageMatrix', '()Landroid/graphics/Matrix;'), call(call(act, 'getSystemService', `(${S})${O}`, 'uimode'), 'getCurrentModeType', '()I'));
+  const names = readResources(arsc('array', 1, [{ key: 'three', bag: [[0, { text: 'a' }], [0, { text: 'b' }], [0, { text: 'c' }]] }]), { language: 'en', country: 'US', dpi: 240, width: 480, height: 854, portrait: true, sdk: 29 });
+  say('an array of items named 0', [...names.find(0x7f010000).bag.values()].map((v) => v.text).join(''));
   return lines;
 }
 
