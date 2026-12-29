@@ -159,6 +159,14 @@ export function pieces() {
   const tms = call(tmf, 'getTrustManagers', '()[Ljavax/net/ssl/TrustManager;'), ctx = stat('Ljavax/net/ssl/SSLContext;', 'getInstance', `(${S})Ljavax/net/ssl/SSLContext;`, 'TLS'); call(ctx, 'init', '([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V', null, tms, null);
   let sock; try { call(call(ctx, 'getSocketFactory', '()Ljavax/net/ssl/SSLSocketFactory;'), 'createSocket', `(${S}I)Ljava/net/Socket;`, 'example.com', 443); sock = 'connected'; } catch (e) { sock = vm.thrown(e).cls.name; }
   say('TLS set up, no network', tms.length, vm.isA(tms[0], 'Ljavax/net/ssl/X509TrustManager;'), call(ctx, 'getProtocol', `()${S}`), sock);
+  const PIn = 'Landroid/app/PendingIntent;', pend = stat(PIn, 'getBroadcast', '(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;', null, 7, make('Landroid/content/Intent;', '()V'), 0x4000000);
+  const alarms = call(act, 'getSystemService', `(${S})${O}`, 'alarm'); call(alarms, 'setExact', '(IJLandroid/app/PendingIntent;)V', 0, 60000n, pend);
+  const place = call(act, 'getSystemService', `(${S})${O}`, 'location');
+  say('an alarm set, no place known', pend.cls.name, alarms.cls.name, call(place, 'getLastKnownLocation', `(${S})Landroid/location/Location;`, 'gps'), call(place, 'isProviderEnabled', `(${S})Z`, 'gps'));
+  const seen2 = []; define('Ltest/Watch;', { implements: ['Landroid/media/MediaPlayer$OnPreparedListener;', 'Landroid/media/MediaPlayer$OnCompletionListener;'], methods: { 'onPrepared(Landroid/media/MediaPlayer;)V': () => { seen2.push('ready'); }, 'onCompletion(Landroid/media/MediaPlayer;)V': () => { seen2.push('ended'); } } });
+  const vv = make('Landroid/widget/VideoView;', '(Landroid/content/Context;Landroid/util/AttributeSet;)V', act, null), watch = make('Ltest/Watch;', '()V');
+  call(vv, 'setOnPreparedListener', '(Landroid/media/MediaPlayer$OnPreparedListener;)V', watch); call(vv, 'setOnCompletionListener', '(Landroid/media/MediaPlayer$OnCompletionListener;)V', watch); call(vv, 'setVideoPath', `(${S})V`, '/assets/intro.mp4'); until(now() + 0.1);
+  call(vv, 'start', '()V'); const during = call(vv, 'isPlaying', '()Z'); until(now() + 0.1); say('a video asked for, not played', seen2.join(' '), during, call(vv, 'isPlaying', '()Z'));
   stat('Landroid/os/Looper;', 'prepare', '()V'); stat('Landroid/os/Looper;', 'loop', '()V'); say('a big number in hex, a looper prepared', fmt);
   // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
   define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });

@@ -81,6 +81,8 @@ all(['i', 'mkdir', name('d'), 0o755], ['i', 'mkdir', name('d'), 0o755], ['i', 'm
 for (const t of ['A', '\xc3\xa9', '\xe2\x82\xac', '\xf0\x9f\x98\x80', '\xc3', '\xff', '\xe0\x80\x80', '\xed\xa0\x80', '\xf4\x90\x80\x80', '']) { one('i', 'mbtowc', B(4), t, 4); one('i', 'mblen', t, 4); one('u', 'mbrtowc', B(4), t, 4, 0); }
 one('i', 'mbtowc', B(4), '\xe2\x82\xac', 2); one('i', 'mbtowc', B(4), 0, 4); one('i', 'mblen', 'A', 0);
 for (const c of [0x41, 0xe9, 0x20ac, 0x1f600, 0xd800, 0x110000, 0]) { one('i', 'wctomb', B(8), c); one('u', 'wcrtomb', B(8), c, 0); }
+// arc4random_uniform below 2: always 0 (above, random).
+for (const n of [0, 1]) one('u', 'arc4random_uniform', n);
 one('i', 'mbstowcs', B(32), 'a\xc3\xa9\xe2\x82\xac', 8); one('i', 'mbstowcs', B(32), 'a\xc3\xa9', 1); one('u', 'mbstowcs', B(8), '\xff', 2); one('i', 'mbstowcs', 0, 'a\xc3\xa9', 0);
 one('i', 'wcstombs', B(16), I(0x41, 0xe9, 0x20ac, 0), 16); one('i', 'wcstombs', B(16), I(0x41, 0xe9, 0), 2); one('i', 'wcstombs', 0, I(0x41, 0x20ac, 0), 0);
 for (const c of [65, 200, -1]) one('i', 'btowc', c); for (const c of [65, 0xe9, -1]) one('i', 'wctob', c); one('b', 'mbsinit', 0);

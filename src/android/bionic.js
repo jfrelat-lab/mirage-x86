@@ -239,6 +239,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     qsort: ['puup', qsort], bsearch: ['ppuup', bsearch], srand48: ['i', (x, s) => { st.seed = (BigInt(s >>> 0) << 16n) | 0x330en; return 0; }],
     // random() as bionic's (BSD's TYPE_3; glibc's but for a seed 0, kept, and a step's 0, made 2^31-1): rand() is the same, seeded 1 at first.
     srandom: ['i', (x, n) => { seeded(n); return 0; }], srand: ['i', (x, n) => { seeded(n); return 0; }], random: ['', () => random()], rand: ['', () => random()],
+    // arc4random: the host's random bytes, a bound met without the bias of a modulo (as OpenBSD's: drawn again below 2^32 mod n).
+    arc4random: ['', () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 0],
+    arc4random_uniform: ['u', (x, n) => { if (n < 2) return 0; const min = (0x100000000 % n) >>> 0; for (;;) { const r = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0; if (r >= min) return r % n; } }],
+    arc4random_buf: ['pu', (x, p, n) => { for (let i = 0; i < n; i += 65536) { const b = crypto.getRandomValues(new Uint8Array(Math.min(65536, n - i))); b.forEach((v, j) => x.w8(p + i + j, v)); } }],
     lrand48: ['', () => Number(rand48() >> 17n)], mrand48: ['', () => Number(rand48() >> 16n) | 0], drand48: ['', () => ({ st0: Number(rand48()) / 2 ** 48 })],
     // ---- text out and in ----
     // liblog: a line to the log as android.util.Log's (priority 2 verbose to 7 assert, 8 silent).
