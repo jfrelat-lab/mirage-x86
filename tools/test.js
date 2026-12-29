@@ -12572,6 +12572,7 @@ a host in ASCII and back: xn--bcher-kva.example bücher.example münchen.de java
 a JSON object in part, a disk's room, a WebView's name: {"b":"x","a":1} 4096 true true
 a digest of its own: COUNT 7
 a GL view told of its surface: view, sized true, renderer, changed, drawn, drawn
+a surface of a fixed size: 480x854 100x50 100
 TLS set up, no network: 1 1 TLS java.net.UnknownHostException
 an alarm set, no place known: android.app.PendingIntent android.app.AlarmManager  0
 a video asked for, not played: ready ended 1 0

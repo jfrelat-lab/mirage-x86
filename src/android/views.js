@@ -339,7 +339,7 @@ export function views(vm, at) {
   function* body(v, g) {
     g.save(); if (v.back) { g.save(); v.back.draw(g, 0, 0, v.mw, v.mh, states(v)); g.restore(); }
     if (v.pressed && clickable(v) && (!v.back || v.act)) { g.fillStyle = css(blink()); g.fillRect(0, 0, v.mw, v.mh); }
-    g.beginPath(); g.rect(0, 0, v.mw, v.mh); g.clip(); if (v.surface) { state.over = true; live.add(v); const c = v.holder && v.holder.canvas; g.fillStyle = '#000'; g.fillRect(0, 0, v.mw, v.mh); if (c) g.drawImage(c, 0, 0); at.surface.sized(v, v.mw, v.mh); }
+    g.beginPath(); g.rect(0, 0, v.mw, v.mh); g.clip(); if (v.surface) { state.over = true; live.add(v); const c = v.holder && v.holder.canvas; g.fillStyle = '#000'; g.fillRect(0, 0, v.mw, v.mh); if (c) g.drawImage(c, 0, 0, v.mw, v.mh); at.surface.sized(v, v.mw, v.mh); }
     if (v.rx || v.ry) g.translate(-v.rx, -v.ry); if (v.paint) { g.save(); v.paint(g, v.mw, v.mh); g.restore(); } yield* told_(v, 'onDraw', g, v.mw, v.mh, null);
     if (v.kind === 'scroll') g.translate(0, -v.scroll); yield* told_(v, 'dispatchDraw', g, v.mw, v.mh, kids); g.restore(); if (v.front) { g.save(); v.front.draw(g, 0, 0, v.mw, v.mh, states(v)); g.restore(); }
   }
