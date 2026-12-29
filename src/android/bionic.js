@@ -19,8 +19,9 @@ const FILE = 84;                                              // bionic's struct
 export function appDisk(host, from, at) {
   const own = new Map();                                      // path -> { data } or { dir: true } or { gone: true }
   const norm = (p, cwd = '/') => { const out = []; for (const s of (p.startsWith('/') ? p : `${cwd}/${p}`).split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); } return '/' + out.join('/'); };
-  const there = (p) => (p === `${at}/lib` || p.startsWith(`${at}/lib/`) ? `/lib/x86${p.slice(at.length + 4)}` : p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : null);
-  const above = (p) => p === '/' || p === at || at.startsWith(p + '/');
+  // The image's /data/app is Android's: the APK itself, where ApplicationInfo.sourceDir names it, for a game that reads its own zip (Fruit Ninja).
+  const there = (p) => (p === `${at}/lib` || p.startsWith(`${at}/lib/`) ? `/lib/x86${p.slice(at.length + 4)}` : p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : p === '/data/app' || p.startsWith('/data/app/') ? p : null);
+  const above = (p) => p === '/' || p === at || at.startsWith(p + '/') || p === '/data/app';   // (Android's, whether the image has it or not)
   return {
     norm, own,
     stat(p) {
@@ -40,7 +41,15 @@ export function appDisk(host, from, at) {
   };
 }
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, host = null }) {
+const WCLASSES = ['alnum', 'alpha', 'blank', 'cntrl', 'digit', 'graph', 'lower', 'print', 'punct', 'space', 'upper', 'xdigit'];
+const WRE = { alnum: /[\p{Alphabetic}\p{Nd}]/u, alpha: /\p{Alphabetic}/u, blank: /[\t\p{Zs}]/u, cntrl: /\p{Cc}/u, digit: /\p{Nd}/u, graph: /[^\p{White_Space}\p{Cc}\p{Cs}\p{Cn}]/u,
+  lower: /\p{Lowercase}/u, print: /[^\p{Cc}\p{Cs}\p{Cn}\u2028\u2029]/u, punct: /\p{P}/u, space: /\p{White_Space}/u, upper: /\p{Uppercase}/u, xdigit: /[\p{Nd}\p{Hex_Digit}]/u };   // ICU's, as bionic asks it: any decimal digit
+/** Whether the wide character `c` is of the class `k` (a wctype name). */
+const wclass = (k, c) => c <= 0x10ffff && WRE[k].test(String.fromCodePoint(c));
+/** `c`'s other case, ICU's simple mapping: one character for one, else `c` (ß stays ß); İ's lower case is i, the dot dropped. */
+const wcase = (c, how) => { if (c > 0x10ffff) return c; const t = [...String.fromCodePoint(c)[how]()]; return t.length === 1 || (how === 'toLowerCase' && c === 0x130) ? t[0].codePointAt(0) : c; };
+
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, host = null, objects = () => [] }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
@@ -236,6 +245,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     strtod: ['pp', (x, s, e) => strtod(x, s, e)],
     isalpha: is(/[A-Za-z]/), islower: is(/[a-z]/), isupper: is(/[A-Z]/), isspace: is(/[ \t-\r]/), isxdigit: is(/[\da-fA-F]/), isdigit: is(/\d/), isalnum: is(/[A-Za-z\d]/), ispunct: is(/[!-/:-@[-`{-~]/), isprint: is(/[ -~]/), isgraph: is(/[!-~]/), iscntrl: is(/[\0-\x1f\x7f]/),
     tolower: ['i', (x, c) => (c >= 65 && c <= 90 ? c + 32 : c)], toupper: ['i', (x, c) => (c >= 97 && c <= 122 ? c - 32 : c)],
+    // Wide characters' classes, by wctype's names in bionic's order (1 alnum ... 12 xdigit, 0 none), and their cases.
+    wctype: ['p', (x, n) => WCLASSES.indexOf(x.str(n)) + 1], iswctype: ['uu', (x, c, t) => (t >= 1 && t <= WCLASSES.length ? +wclass(WCLASSES[t - 1], c) : 0)],
+    ...Object.fromEntries(WCLASSES.map((k) => [`isw${k}`, ['u', (x, c) => +wclass(k, c)]])),
+    towlower: ['u', (x, c) => wcase(c, 'toLowerCase')], towupper: ['u', (x, c) => wcase(c, 'toUpperCase')],
     qsort: ['puup', qsort], bsearch: ['ppuup', bsearch], srand48: ['i', (x, s) => { st.seed = (BigInt(s >>> 0) << 16n) | 0x330en; return 0; }],
     // random() as bionic's (BSD's TYPE_3; glibc's but for a seed 0, kept, and a step's 0, made 2^31-1): rand() is the same, seeded 1 at first.
     srandom: ['i', (x, n) => { seeded(n); return 0; }], srand: ['i', (x, n) => { seeded(n); return 0; }], random: ['', () => random()], rand: ['', () => random()],
@@ -334,7 +347,13 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), // A handler for the machine's signals (src/linux.js's, as its old sigaction: bionic's i386 struct is { handler, mask, flags, restorer }).
     sigaction: ['ipp', (x, n, a, o) => { const h = lx.sigHandlers, i = (lx.sigInfo && lx.sigInfo[n]) || { flags: 0, mask: [0, 0], restorer: 0 }; if (o) { x.w32(o, (h && h[n]) || 0); x.w32(o + 4, i.mask[0]); x.w32(o + 8, i.flags); x.w32(o + 12, i.restorer); }
       if (a && h) { h[n] = x.r32(a); lx.sigInfo[n] = { mask: [x.r32(a + 4), 0], flags: x.r32(a + 8), restorer: x.r32(a + 12) }; } return 0; }], sigemptyset: ['p', (x, p) => { x.w32(p, 0); return 0; }], sigfillset: ['p', (x, p) => { x.w32(p, 0xffffffff); return 0; }],
-    sigaddset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) | (1 << ((n - 1) & 31))); return 0; }], sigdelset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) & ~(1 << ((n - 1) & 31))); return 0; }], sigprocmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], pthread_sigmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], dl_iterate_phdr: ok('pp'), dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
+    sigaddset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) | (1 << ((n - 1) & 31))); return 0; }], sigdelset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) & ~(1 << ((n - 1) & 31))); return 0; }], sigprocmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], pthread_sigmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], dl_iterate_phdr: ['pp', (x, fn, arg) => {
+      // Each library loaded, its dl_phdr_info (address, name, program headers, their count, then 64-bit adds and subs: 32 bytes) to `fn`, until it answers non-zero.
+      const all = objects().filter((o) => o.phdr), info = (st.phdrInfo ||= guest.malloc(32)), name = (st.phdrName ||= guest.string(''));
+      const each = (i) => { if (i >= all.length) return 0; const o = all[i]; x.write(info, new Uint8Array(32)); x.w32(info, o.base); x.w32(info + 4, name); x.w32(info + 8, o.phdr); x.w8(info + 12, o.phnum & 255); x.w8(info + 13, o.phnum >> 8); x.w32(info + 16, all.length);
+        return guest.callThen(fn, [info, 32, arg], 'i32', (v) => (v ? v : each(i + 1))); };
+      return each(0);
+    }], dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
     // ---- threads: src/linux.js's, each its own turn; what they share kept here by address, a wait its call made again ----
     pthread_create: ['pppp', (x, t, attr, fn, arg) => {
       const size = (attr && x.r32(attr + 8)) || 0x100000, stack = guest.malloc(size), code = guest.malloc(24), exit = entry ? entry('pthread_exit') : 0;
@@ -346,7 +365,11 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     pthread_join: ['pp', (x, t, r) => { if (!lx.threadExits.has(t)) return x.waitUntil(lx.mono() + 0.001); if (r) x.w32(r, lx.threadExits.get(t)); return 0; }],
     pthread_detach: ok('p'), pthread_self: ['', () => lx.pid], pthread_equal: ['pp', (x, a, b) => (a === b ? 1 : 0)], pthread_kill: ok('pi'), gettid: ['', () => lx.pid],
     pthread_attr_init: ['p', (x, a) => { guest.fill(a, 24, 0); return 0; }], pthread_attr_destroy: ok('p'), pthread_attr_setstacksize: ['pu', (x, a, n) => { x.w32(a + 8, n); return 0; }], pthread_attr_getstacksize: ['pp', (x, a, n) => { x.w32(n, x.r32(a + 8) || 0x100000); return 0; }],
-    pthread_attr_setdetachstate: ok('pi'), pthread_attr_setschedparam: ok('pp'), pthread_attr_setschedpolicy: ok('pi'), pthread_attr_setguardsize: ok('pu'), pthread_setname_np: ok('pp'), pthread_setschedparam: ok('pip'), pthread_getschedparam: ok('ppp'),
+    pthread_attr_setdetachstate: ok('pi'), // A thread's scheduling in its attributes, where bionic's pthread_attr_t keeps it: the policy at 16, the priority at 20.
+    pthread_attr_setschedparam: ['pp', (x, a, p) => { x.w32(a + 20, x.r32(p)); return 0; }], pthread_attr_getschedparam: ['pp', (x, a, p) => { x.w32(p, x.r32(a + 20)); return 0; }],
+    pthread_attr_setschedpolicy: ['pi', (x, a, n) => { x.w32(a + 16, n); return 0; }], pthread_attr_getschedpolicy: ['pp', (x, a, p) => { x.w32(p, x.r32(a + 16)); return 0; }],
+    sched_get_priority_max: ['i', (x, n) => (n === 1 || n === 2 ? 99 : n === 0 || n === 3 || n === 5 ? 0 : (fail(x, E.EINVAL), -1))], sched_get_priority_min: ['i', (x, n) => (n === 1 || n === 2 ? 1 : n === 0 || n === 3 || n === 5 ? 0 : (fail(x, E.EINVAL), -1))],
+    pthread_attr_setguardsize: ok('pu'), pthread_setname_np: ok('pp'), pthread_setschedparam: ok('pip'), pthread_getschedparam: ok('ppp'),
     // A mutex held by one thread, as many times as it takes it; another waits (its call made again).
     pthread_mutexattr_init: ok('p'), pthread_mutexattr_settype: ok('pi'), pthread_mutexattr_destroy: ok('p'), pthread_condattr_init: ok('p'), pthread_condattr_setclock: ok('pi'), pthread_condattr_destroy: ok('p'),
     pthread_mutex_init: ['pp', (x, m) => { locks.delete(m); return 0; }], pthread_mutex_destroy: ['p', (x, m) => { locks.delete(m); return 0; }],
@@ -397,6 +420,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const formatted = (x, b, cap, s, name) => { room(s.length + 1, cap, name); return into(x, b, Infinity, s); };
   Object.assign(fns, { __vsprintf_chk: ['piupp', (x, b, how, cap, f, ap) => formatted(x, b, cap, cformat(x, x.str(f), ap), 'vsprintf')], __sprintf_chk: ['piup', (x, b, how, cap, f) => formatted(x, b, cap, cformat(x, x.str(f), varargs(x, 4)), 'sprintf')],
     __vsnprintf_chk: ['puiupp', (x, b, n, how, cap, f, ap) => { room(n, cap, 'vsnprintf'); return into(x, b, n, cformat(x, x.str(f), ap)); }], __snprintf_chk: ['puiup', (x, b, n, how, cap, f) => { room(n, cap, 'snprintf'); return into(x, b, n, cformat(x, x.str(f), varargs(x, 5))); }] });
+  /** A case table, `turn` of each byte, behind a pointer to it: where the pointer is. */
+  const cases = (turn) => { const t = new Int16Array(257); t[0] = -1; for (let c = 0; c < 256; c++) t[c + 1] = turn(c); const p = guest.malloc(4 + 514); guest.copyOut(p + 4, new Uint8Array(t.buffer)); guest.set32(p, p + 4); return p; };
   /** The variables a library imports: name -> address. */
   const data = {
     __sF: () => (st.sF ||= guest.malloc(3 * FILE)), environ: () => (st.environ ||= (() => { const l = Object.entries(env).map(([k, v]) => guest.string(`${k}=${v}`)), p = guest.malloc(4 * l.length + 8); guest.set32(p, p + 4); l.forEach((q, i) => guest.set32(p + 4 + 4 * i, q)); return p; })()),
@@ -404,6 +429,9 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     _ctype_: () => (st.ctype ||= (() => { const U = 1, L = 2, N = 4, SP = 8, P = 16, C = 32, X = 64, B = 128, t = new Uint8Array(257);
       for (let c = 0; c < 128; c++) t[c + 1] = c < 32 || c === 127 ? C | (c >= 9 && c <= 13 ? SP : 0) : c === 32 ? SP | B : c >= 48 && c <= 57 ? N : c >= 65 && c <= 90 ? U | (c <= 70 ? X : 0) : c >= 97 && c <= 122 ? L | (c <= 102 ? X : 0) : P;
       const p = guest.malloc(257 + 4); guest.copyOut(p + 4, t); guest.set32(p, p + 4); return p; })()),
+    // `const short *_tolower_tab_`, `*_toupper_tab_`: the case tables of the same libc, the character plus one too (EOF first, -1),
+    // ASCII's letters turned, the rest themselves (Fruit Ninja's tolower inlined).
+    _tolower_tab_: () => (st.lower ||= cases((c) => (c >= 65 && c <= 90 ? c + 32 : c))), _toupper_tab_: () => (st.upper ||= cases((c) => (c >= 97 && c <= 122 ? c - 32 : c))),
     __stack_chk_guard: () => (st.guard ||= (() => { const p = guest.malloc(4); guest.set32(p, 0x5bd1e995); return p; })()),
   };
   data.__sF();

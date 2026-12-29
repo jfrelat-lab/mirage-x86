@@ -4,7 +4,7 @@ const RATE = 44100;
 
 /** `decode(bytes)`: [left, right] at 44100 Hz. Returns { voice(bytes, key) }: the same key, a file's path, is decoded once. */
 export function mixer({ lx, decode = browserDecode }) {
-  const pcm = new Map(), playing = new Set(); let start = -1, frames = 0, on = false;
+  const pcm = new Map(), playing = new Set(), streams = new Set(); let start = -1, frames = 0, on = false;
   const drain = () => {
     const now = lx.mono(); if (start < 0 || now - start - frames / RATE > 1) { start = now; frames = 0; }
     const n = Math.max(0, Math.floor((now - start) * RATE) - frames), out = new Int16Array(2 * n), sum = new Float32Array(2 * n); frames += n;
@@ -17,15 +17,30 @@ export function mixer({ lx, decode = browserDecode }) {
       }
       if (ended) { playing.delete(v); v.at = 0; v.ended?.(); }
     }
+    // A stream: samples the game writes (an AudioTrack), played at their rate as they come; none written yet, silence.
+    for (const t of streams) {
+      for (let i = 0; i < n && t.chunks.length; i++) {
+        const c = t.chunks[0], k = (t.at | 0) * 2; sum[2 * i] += c[k] * t.left; sum[2 * i + 1] += c[k + 1] * t.right;
+        t.at += t.rate; t.played += t.rate; if (t.at * 2 >= c.length) { t.at -= c.length / 2; t.queued -= c.length / 2; t.chunks.shift(); }
+      }
+    }
     for (let i = 0; i < sum.length; i++) out[i] = Math.max(-32768, Math.min(32767, sum[i] * 32767));
     return { rate: RATE, samples: out };
   };
   const one = (key) => { const v = { key, at: 0, left: 1, right: 1, rate: 1, looping: false, ended: null, start: () => playing.add(v), pause: () => playing.delete(v), playing: () => playing.has(v) }; return v; };
+  const sounding = () => { if (!on) { on = true; lx.setSoundSource(drain, 'android'); } };
   return {
+    /** Samples written as they are played (`rate` Hz): `write(stereo)` interleaved left, right in -1..1; `queued` frames not played yet, `played` frames. */
+    stream(rate) {
+      sounding(); const t = { chunks: [], at: 0, queued: 0, played: 0, rate: rate / RATE, left: 1, right: 1,
+        write(c) { if (c.length) { t.chunks.push(c); t.queued += c.length / 2; } }, flush() { t.chunks = []; t.queued = 0; t.at = 0; },
+        start: () => streams.add(t), pause: () => streams.delete(t), playing: () => streams.has(t) };
+      return t;
+    },
     /** The same sound, played beside the first. */
     again(v) { return one(v.key); },
     voice(bytes, key) {
-      if (!on) { on = true; lx.setSoundSource(drain, 'android'); }
+      sounding();
       if (!pcm.has(key)) { pcm.set(key, undefined); decode(bytes).then((c) => pcm.set(key, c), (e) => { pcm.set(key, null); console.warn(`mirage-android: ${key}: ${e.message}`); }); }
       return one(key);
     },

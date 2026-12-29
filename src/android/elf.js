@@ -57,7 +57,10 @@ export function loadSo(lx, bytes, base, resolve) {
     if (f.getUint32(o + 4, true) !== 11) continue;
     for (let k = 1; k < f.getUint32(o + 20, true) / 16; k++) { const s = sym(k); if (!s.undef && s.value) exports.set(s.name, base + s.value); }
   }
-  return { exports, init, end, needed: needed.map(str), entry: base + f.getUint32(24, true), written: ph.filter((p) => p.type === 1 && p.flags & 2).map((p) => [base + p.va, p.memsz]) };
+  // Its program headers in memory, for dl_iterate_phdr (an unwinder finds .eh_frame_hdr by them): PT_PHDR's, else inside the segment that holds them.
+  const own = ph.find((p) => p.type === 6), holds = ph.find((p) => p.type === 1 && p.off <= phoff && phoff + 32 * phnum <= p.off + p.filesz);
+  const phdr = own ? base + own.va : holds ? base + holds.va + (phoff - holds.off) : 0;
+  return { exports, init, end, base, phdr, phnum, needed: needed.map(str), entry: base + f.getUint32(24, true), written: ph.filter((p) => p.type === 1 && p.flags & 2).map((p) => [base + p.va, p.memsz]) };
 }
 
 /** Whether the file is a program under a library's name: one with a linker to ask for. */

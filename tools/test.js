@@ -12413,6 +12413,21 @@ await (async () => {
     const gx = { bytes: () => new Uint8Array([72, 105]), str: () => 'open', r32: () => 2, w32() {} };
     for (const fd of [1, 2]) fns.write[1](gx, fd, 0, 2); fns.perror[1](gx, 0);
     eq('Android: a library\'s stdout and stderr stay out of the page\'s log', `${shown.length} ${thrown.join('|')}`, '0 Hi|Hi|open: No such file or directory\n'); }
+  // The case tables an old library's inlined tolower and toupper read: a pointer to 257 shorts, EOF's -1 first (Fruit Ninja's).
+  { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 16)); let top = 16;
+    const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => mem.setUint32(p, v, true), copyOut: (p, b) => b.forEach((v, i) => mem.setUint8(p + i, v)) };
+    const { data } = bionic({ lx: {}, guest, disk: {}, log() {}, stdio() {} }), at = (tab, c) => mem.getInt16(mem.getUint32(data[tab](), true) + 2 * (c + 1), true);
+    eq('Android: _tolower_tab_ and _toupper_tab_ as bionic\'s', [-1, 65, 90, 97, 122, 64, 200].map((c) => `${at('_tolower_tab_', c)}/${at('_toupper_tab_', c)}`).join(' '), '-1/-1 97/65 122/90 97/65 122/90 64/64 200/200'); }
+  // The image's /data/app is Android's: a game that reads its own APK by ApplicationInfo.sourceDir finds it there, the directory too (Fruit Ninja).
+  { const { appDisk } = await import('../src/android/bionic.js'), files = { '/data/app/a.b.apk': 7, '/assets/x': 3 };
+    const d = appDisk({ lstat: (p) => (p in files ? { type: 'file', size: files[p] } : null), read: () => null }, '/', '/data/data/a.b');
+    eq('Android: the APK at /data/app', [d.stat('/data/app/a.b.apk'), d.stat('/data/app'), d.stat('/data/app/none')].map((x) => (x ? `${x.dir ? 'dir' : 'file'} ${x.size}` : 'none')).join(' | '), 'file 7 | dir 0 | none'); }
+  // A thread's scheduling kept in its attributes, where bionic's pthread_attr_t has it (policy at 16, priority at 20): what is set is got back.
+  { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64;
+    const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => mem.setUint32(p, v, true), copyOut() {}, fill: (p, n, v) => { for (let i = 0; i < n; i++) mem.setUint8(p + i, v); } };
+    const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true) }, { fns } = bionic({ lx: {}, guest, disk: {}, log() {}, stdio() {} }), A = 2048, P = 2560, Q = 2600;
+    fns.pthread_attr_init[1](x, A); x.w32(P, 7); fns.pthread_attr_setschedparam[1](x, A, P); fns.pthread_attr_setschedpolicy[1](x, A, 2); fns.pthread_attr_getschedparam[1](x, A, Q); const got = x.r32(Q); fns.pthread_attr_getschedpolicy[1](x, A, Q);
+    eq('Android: a thread\'s scheduling in its attributes', `${got} ${x.r32(Q)} ${x.r32(A + 16)} ${x.r32(A + 20)}`, '7 2 2 7'); }
 
   // The libc against Android's own, call by call: tools/test-bionic.mjs says which differ.
   const { testBionic } = await import('./test-bionic.mjs'), libc = testBionic();
@@ -12575,6 +12590,12 @@ a JSON object in part, a disk's room, a WebView's name: {"b":"x","a":1} 4096 tru
 a digest of its own: COUNT 7
 a GL view told of its surface: view, sized true, renderer, changed, drawn, drawn
 a surface of a fixed size: 480x854 100x50 100
+the lock screen and EGL now: android.app.KeyguardManager 0 javax.microedition.khronos.egl.EGLDisplay javax.microedition.khronos.egl.EGLSurface
+a semaphore's permits: 1 0 1 2 0 2 0
+a line logged answers its bytes: 12 6
+arrays, empty lists, vectors: [Ljava/lang/reflect/Constructor; 0 0 java.lang.UnsupportedOperationException [z, c] 1
+properties and pushed-back bytes: 1|two lines|x 1 9 2 java.io.IOException
+a track and an HTTP client: 3528 100 3 GET java.net.UnknownHostException a+b=c%26d
 TLS set up, no network: 1 1 TLS java.net.UnknownHostException
 an alarm set, no place known: android.app.PendingIntent android.app.AlarmManager  0
 a video asked for, not played: ready ended 1 0

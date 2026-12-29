@@ -37,7 +37,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   };
   const disk = appDisk(host, app.assets, app.data);
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n) => resolve(n), host }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n) => resolve(n), host, objects: () => libs }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
   const exported = new Map(), resolve = (name) => {
     if (c.data[name]) return c.data[name](); if (exported.has(name)) return exported.get(name);
     if (made.has(name)) return made.get(name);

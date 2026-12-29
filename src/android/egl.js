@@ -21,10 +21,10 @@ export function egl(vm, { state, only, call, G }) {
     [`eglGetConfigs(${DPY}[${CFG}I[I)Z`]: (d, out, n, count) => { if (count) count[0] = 1; if (out && n) out[0] = only(CFG); return 1; },
     [`eglGetConfigAttrib(${DPY}${CFG}I[I)Z`]: (d, c, what, v) => { if (HAS[what] === undefined) return 0; v[0] = HAS[what]; return 1; },
     [`eglCreateContext(${DPY}${CFG}${CTX}[I)${CTX}`]: (d, c, shared, want) => { const x = create(find(CTX)); for (let i = 0; want && i < want.length && want[i] !== 0x3038; i += 2) if (want[i] === 0x3098) x.version = want[i + 1]; return x; },
-    [`eglDestroyContext(${DPY}${CTX})Z`]: yes, [`eglGetCurrentContext()${CTX}`]: () => G.context || none, [`eglQueryString(${DPY}I)Ljava/lang/String;`]: (d, n) => ({ 0x3053: 'MIRAGE', 0x3054: '1.4', 0x3055: '' }[n] ?? null),
+    [`eglDestroyContext(${DPY}${CTX})Z`]: yes, [`eglGetCurrentContext()${CTX}`]: () => G.context || none, [`eglGetCurrentDisplay()${DPY}`]: () => (G.context ? only(DPY) : noDisplay), [`eglGetCurrentSurface(I)${SFC}`]: () => (G.context ? only(SFC) : noSurface), [`eglQueryString(${DPY}I)Ljava/lang/String;`]: (d, n) => ({ 0x3053: 'MIRAGE', 0x3054: '1.4', 0x3055: '' }[n] ?? null),
   } });
   define(CTX, { fields: { version: 1 }, methods: { [`static getEGL()${K}EGL;`]: () => only(EGL) } });
-  const none = create(find(CTX)); constants(EGL, { EGL_NO_CONTEXT: none, EGL_DEFAULT_DISPLAY: create(find(O)), EGL_NO_DISPLAY: create(find(DPY)), EGL_NO_SURFACE: create(find(SFC)) });
+  const none = create(find(CTX)), noDisplay = create(find(DPY)), noSurface = create(find(SFC)); constants(EGL, { EGL_NO_CONTEXT: none, EGL_DEFAULT_DISPLAY: create(find(O)), EGL_NO_DISPLAY: noDisplay, EGL_NO_SURFACE: noSurface });
   vm.also(VIEW, { [`setEGLConfigChooser(${CHOOSER})V`]: (c) => { G.chooser = c; }, [`setEGLContextFactory(${FACTORY})V`]: (f) => { G.factory = f; } });
   return {
     *chosen() {

@@ -188,6 +188,31 @@ export function pieces() {
   const svTold = []; define('Ltest/Map;', { extends: 'Landroid/view/SurfaceView;', implements: ['Landroid/view/SurfaceHolder$Callback;'], methods: { 'surfaceCreated(Landroid/view/SurfaceHolder;)V': () => {}, 'surfaceChanged(Landroid/view/SurfaceHolder;III)V': (h, f, w, hh) => svTold.push(`${w}x${hh}`), 'surfaceDestroyed(Landroid/view/SurfaceHolder;)V': () => {} } });
   const sv = make('Ltest/Map;', `(${C})V`, act), svh = call(sv, 'getHolder', '()Landroid/view/SurfaceHolder;'); call(svh, 'addCallback', '(Landroid/view/SurfaceHolder$Callback;)V', sv); shown(sv); until(now() + 0.02);
   call(svh, 'setFixedSize', '(II)V', 100, 50); shown(sv); until(now() + 0.02); say('a surface of a fixed size', svTold.join(' '), call(call(svh, 'getSurfaceFrame', '()Landroid/graphics/Rect;'), 'width', '()I'));
+  // The lock screen's service (Angry Birds Rio asks it), and EGL's current display and surface once a GL view has drawn.
+  const kg = call(act, 'getSystemService', `(${S})${O}`, 'keyguard'), egl10 = stat('Ljavax/microedition/khronos/egl/EGLContext;', 'getEGL', '()Ljavax/microedition/khronos/egl/EGL;');
+  say('the lock screen and EGL now', kg.cls.name, call(kg, 'inKeyguardRestrictedInputMode', '()Z'), call(egl10, 'eglGetCurrentDisplay', '()Ljavax/microedition/khronos/egl/EGLDisplay;').cls.name, call(egl10, 'eglGetCurrentSurface', '(I)Ljavax/microedition/khronos/egl/EGLSurface;', 0x3059).cls.name);
+  // A semaphore's permits: taken while there are enough, given back, drained.
+  { const sem = make('Ljava/util/concurrent/Semaphore;', '(I)V', 2), took = [call(sem, 'tryAcquire', '()Z'), call(sem, 'tryAcquire', '(I)Z', 2), call(sem, 'availablePermits', '()I')];
+    call(sem, 'release', '(I)V', 3); call(sem, 'acquire', '(I)V', 2);
+    say('a semaphore\'s permits', ...took, call(sem, 'availablePermits', '()I'), call(sem, 'tryAcquire', '(I)Z', 5), call(sem, 'drainPermits', '()I'), call(sem, 'availablePermits', '()I')); }
+  const alist = (xs) => { const l = make('Ljava/util/ArrayList;', '()V'); for (const x of xs) call(l, 'add', `(${O})Z`, x); return l; };
+  // What Fruit Ninja's libraries count on. A line logged answers the bytes it wrote (priority, tag, message, each ended by a zero).
+  say('a line logged answers its bytes', stat('Landroid/util/Log;', 'println', `(I${S}${S})I`, 5, 'Tag', 'héllo'), stat('Landroid/util/Log;', 'w', `(${S}${S})I`, 'T', 'ab'));
+  // A reflected array is of its own kind; an empty list has nothing to take away; a Vector's older names.
+  { const ctors = call(vm.classObject('Ljava/lang/String;'), 'getConstructors', '()[Ljava/lang/reflect/Constructor;'), none = stat('Ljava/util/Collections;', 'emptyList', '()Ljava/util/List;');
+    let added; try { call(none, 'add', `(${O})Z`, 'x'); added = 'added'; } catch (e) { added = vm.thrown(e).cls.name; }
+    const v = make('Ljava/util/Vector;', '()V'); for (const x of ['a', 'b', 'c']) call(v, 'addElement', `(${O})V`, x); call(v, 'insertElementAt', `(${O}I)V`, 'z', 1); call(v, 'removeElement', `(${O})Z`, 'b'); call(v, 'removeElementAt', '(I)V', 0);
+    say('arrays, empty lists, vectors', ctors.desc, call(none, 'removeAll', '(Ljava/util/Collection;)Z', alist(['x'])), call(none, 'remove', `(${O})Z`, 'x'), added, call(v, 'toString', `()${S}`), call(v, 'indexOf', `(${O}I)I`, 'c', 1)); }
+  // A .properties file read; bytes pushed back read again first.
+  { const pr = make('Ljava/util/Properties;', '()V'); call(pr, 'load', '(Ljava/io/InputStream;)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.from(new TextEncoder().encode('# c\na=1\nb : two \\\n  lines\nc\\u0041 x\n'))));
+    const pb = make('Ljava/io/PushbackInputStream;', '(Ljava/io/InputStream;I)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.of(1, 2, 3)), 2), r1 = call(pb, 'read', '()I'); call(pb, 'unread', '(I)V', 9); let full; try { call(pb, 'unread', '([B)V', Int8Array.of(7, 8)); full = 'kept'; } catch (e) { full = vm.thrown(e).cls.name; }
+    say('properties and pushed-back bytes', ['a', 'b', 'cA'].map((k) => call(pr, 'getProperty', `(${S})${S}`, k)).join('|'), r1, call(pb, 'read', '()I'), call(pb, 'read', '()I'), full); }
+  // Samples written to a track: its least buffer, what a write takes; Apache's HTTP client, its request failing offline.
+  { const AT = 'Landroid/media/AudioTrack;', min = stat(AT, 'getMinBufferSize', '(III)I', 22050, 12, 2), t = make(AT, '(IIIIII)V', 3, 22050, 12, 2, min, 1);
+    const wrote = call(t, 'write', '([SII)I', new Int16Array(100), 0, 100); call(t, 'play', '()V');
+    const hc = make('Lorg/apache/http/impl/client/DefaultHttpClient;', '()V'), get = make('Lorg/apache/http/client/methods/HttpGet;', `(${S})V`, 'http://example.com/a?b'); let sent; try { call(hc, 'execute', '(Lorg/apache/http/client/methods/HttpUriRequest;)Lorg/apache/http/HttpResponse;', get); sent = 'answered'; } catch (e) { sent = vm.thrown(e).cls.name; }
+    const form = make('Lorg/apache/http/client/entity/UrlEncodedFormEntity;', '(Ljava/util/List;)V', alist([make('Lorg/apache/http/message/BasicNameValuePair;', `(${S}${S})V`, 'a b', 'c&d')]));
+    say('a track and an HTTP client', min, wrote, call(t, 'getPlayState', '()I'), call(get, 'getMethod', `()${S}`), sent, stat('Lorg/apache/http/util/EntityUtils;', 'toString', `(Lorg/apache/http/HttpEntity;)${S}`, form)); }
   const TMF = 'Ljavax/net/ssl/TrustManagerFactory;', tmf = stat(TMF, 'getInstance', `(${S})${TMF}`, stat(TMF, 'getDefaultAlgorithm', `()${S}`)); call(tmf, 'init', '(Ljava/security/KeyStore;)V', null);
   const tms = call(tmf, 'getTrustManagers', '()[Ljavax/net/ssl/TrustManager;'), ctx = stat('Ljavax/net/ssl/SSLContext;', 'getInstance', `(${S})Ljavax/net/ssl/SSLContext;`, 'TLS'); call(ctx, 'init', '([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V', null, tms, null);
   let sock; try { call(call(ctx, 'getSocketFactory', '()Ljavax/net/ssl/SSLSocketFactory;'), 'createSocket', `(${S}I)Ljava/net/Socket;`, 'example.com', 443); sock = 'connected'; } catch (e) { sock = vm.thrown(e).cls.name; }

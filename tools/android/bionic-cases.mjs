@@ -49,6 +49,17 @@ one('p', 'memset', B(8), 0x1ff, 5); one('p', 'memcpy', B(8), 'abcdef', 4); all([
 for (const e of [0, 1, 2, 5, 9, 11, 12, 13, 17, 20, 21, 22, 28, 34, 38, 39, 110, 111, 999, -1]) one('s', 'strerror', e);
 for (const f of ['isalpha', 'islower', 'isupper', 'isspace', 'isxdigit', 'isdigit', 'isalnum', 'ispunct', 'isprint', 'iscntrl', 'isgraph', 'tolower', 'toupper']) for (const c of [-1, 0, 9, 10, 13, 27, 32, 33, 47, 48, 57, 64, 65, 70, 71, 90, 91, 97, 102, 103, 122, 126, 127, 128, 200, 233, 255]) one(f[0] === 't' ? 'i' : 'b', f, c);
 
+// Wide characters' classes and cases (Fruit Ninja's, Jetpack Joyride's): ASCII, Latin-1, Greek, Cyrillic, other digits and spaces, CJK, an emoji, past Unicode.
+const WIDE = [0, 9, 10, 32, 48, 57, 65, 70, 71, 95, 97, 127, 128, 160, 170, 181, 0xb2, 0xbf, 0xc0, 0xdf, 0xe9, 0xff, 0x130, 0x131, 0x178, 0x1c5, 0x370, 0x391, 0x3b1, 0x3c2, 0x410, 0x430, 0x660, 0x1e9e, 0x2003, 0x2028, 0x2160, 0x3000, 0x4e00, 0xd800, 0xff10, 0xff21, 0xfffe, 0x1f600, 0x10ffff, 0x110000, 0xffffffff];
+for (const n of ['alnum', 'alpha', 'blank', 'cntrl', 'digit', 'graph', 'lower', 'print', 'punct', 'space', 'upper', 'xdigit', 'nope', '']) one('i', 'wctype', n);
+for (const f of ['iswalnum', 'iswalpha', 'iswblank', 'iswcntrl', 'iswdigit', 'iswgraph', 'iswlower', 'iswprint', 'iswpunct', 'iswspace', 'iswupper', 'iswxdigit']) for (const c of WIDE) one('b', f, c);
+for (const t of [0, 2, 5, 11, 13]) for (const c of [65, 0xe9, 0x660, 0x4e00]) one('b', 'iswctype', c, t);
+for (const f of ['towlower', 'towupper']) for (const c of WIDE) one('u', f, c);
+
+// A thread's scheduling: the priorities a policy allows (SCHED_OTHER, FIFO, RR, BATCH, IDLE, none).
+for (const n of [0, 1, 2, 3, 5, 9]) { one('i', 'sched_get_priority_max', n); one('i', 'sched_get_priority_min', n); }
+// (pthread_attr_[gs]etsched*: names longer than the oracle's 24 bytes, tested in tools/test.js.)
+
 const X = [0, -0, 0.5, -0.5, 1, -1, 1.5, 2, 2.5, -2.5, 3.7, 10, 100, -1000.25, 1e-8, 1e10, 710, 1e300, Infinity, -Infinity, NaN];
 for (const f of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor', 'fabs', 'round', 'trunc', 'rint', 'log2', 'exp2', 'cbrt', 'expm1', 'log1p']) for (const v of X) { one('d', f, D(v)); one('d', f + 'f', F(v)); }
 for (const f of ['atan2', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'copysign', 'remainder']) for (const a of [0, -0, 1, -1, 2.5, -8, 1e200, Infinity, NaN]) for (const b of [0, -0, 1, -1, 0.5, 3, -2, Infinity, -Infinity, NaN]) { one('d', f, D(a), D(b)); if (a !== 1e200) one('d', f + 'f', F(a), F(b)); }

@@ -84,7 +84,13 @@ export function dates(vm, { now }) {
     });
     return utc(v.y, v.M, v.d, v.H + (pm ? 12 : 0), v.m, v.s, v.S) - off;
   };
+  const DATES = ['EEEE, MMMM d, yyyy', 'MMMM d, yyyy', 'MMM d, yyyy', 'M/d/yy'], TIMES = ['h:mm:ss a zzzz', 'h:mm:ss a z', 'h:mm:ss a', 'h:mm a'];
   define(FT, { methods: { [`format(${O})${S}`]: function (d) { return written(this.p, typeof d.value === 'bigint' ? Number(d.value) : d.t, this.zone); } } });
-  define(DF, { extends: FT, fields: { p: 'MMM d, yyyy h:mm:ss a', zone: () => zone('UTC') }, methods: { [`format(${D})${S}`]: function (d) { return written(this.p, d.t, this.zone); }, [`parse(${S})${D}`]: function (s) { return ev(D, { t: parsed(this.p, s, this.zone) }); }, [`setTimeZone(${TZ})V`]: function (z) { this.zone = z; }, 'setLenient(Z)V': none, ...Object.fromEntries([['getDateInstance', 'MMM d, yyyy'], ['getTimeInstance', 'h:mm:ss a'], ['getDateTimeInstance', 'MMM d, yyyy h:mm:ss a']].map(([n, p]) => [`static ${n}()${DF}`, () => ev(SD, { p })])) } });
+  define(DF, { extends: FT, fields: { p: 'MMM d, yyyy h:mm:ss a', zone: () => zone('UTC') }, methods: { [`format(${D})${S}`]: function (d) { return written(this.p, d.t, this.zone); }, [`parse(${S})${D}`]: function (s) { return ev(D, { t: parsed(this.p, s, this.zone) }); }, [`setTimeZone(${TZ})V`]: function (z) { this.zone = z; }, 'setLenient(Z)V': none, ...Object.fromEntries([['getDateInstance', 'MMM d, yyyy'], ['getTimeInstance', 'h:mm:ss a'], ['getDateTimeInstance', 'MMM d, yyyy h:mm:ss a']].map(([n, p]) => [`static ${n}()${DF}`, () => ev(SD, { p })])),
+    // By style (FULL, LONG, MEDIUM, SHORT), as the US English ones: the locale asked for is not looked at.
+    [`static getDateInstance(I)${DF}`]: (d) => ev(SD, { p: DATES[d] ?? DATES[2] }), [`static getDateInstance(I${LC})${DF}`]: (d) => ev(SD, { p: DATES[d] ?? DATES[2] }),
+    [`static getTimeInstance(I)${DF}`]: (t) => ev(SD, { p: TIMES[t] ?? TIMES[2] }), [`static getTimeInstance(I${LC})${DF}`]: (t) => ev(SD, { p: TIMES[t] ?? TIMES[2] }),
+    [`static getDateTimeInstance(II)${DF}`]: (d, t) => ev(SD, { p: `${DATES[d] ?? DATES[2]} ${TIMES[t] ?? TIMES[2]}` }), [`static getDateTimeInstance(II${LC})${DF}`]: (d, t) => ev(SD, { p: `${DATES[d] ?? DATES[2]} ${TIMES[t] ?? TIMES[2]}` }) },
+    statics: { FULL: 0, LONG: 1, MEDIUM: 2, SHORT: 3, DEFAULT: 2 } });
   define(SD, { extends: DF, methods: { '<init>()V': none, [`<init>(${S})V`]: function (p) { this.p = p; }, [`<init>(${S}${LC})V`]: function (p) { this.p = p; }, [`applyPattern(${S})V`]: function (p) { this.p = p; }, [`toPattern()${S}`]: function () { return this.p; } } });
 }

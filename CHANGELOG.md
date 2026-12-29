@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-29
 
+- Android games that read their own APK, write their own sound, use the old Apache HTTP client or look for a network, a SIM or a location go further offline: Fruit Ninja starts in local tests.
 - Android games are shown in a phone's body, its buttons under the screen, or beside it when the game is held on its side; full screen stays bare.
 - Android games whose native code runs threads, and those whose SDKs start themselves from the manifest, go further: Cut the Rope reaches its logo in local tests.
 - Android games whose OpenGL view waits to hear of its surface now draw: Cut the Rope shows its first screen in local tests.
