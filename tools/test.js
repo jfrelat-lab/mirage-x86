@@ -12546,6 +12546,7 @@ a keyboard wanted: false true false true
 an application first: application, created, its application test.App, Created First, Started First, Resumed First
 a theme it makes: ff445566 ff112233
 a dialog theme: 1 Theme.Material.Dialog.Alert
+the application by name: test.App -1 test
 a zero two ways: 2 2 1
 a fragment its layout names: test.Part part of hello in android.widget.FrameLayout true
 a view inflated by View: android.widget.TextView inflated

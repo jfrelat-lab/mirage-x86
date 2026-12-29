@@ -41,6 +41,7 @@ export function javaApp(host) {
       const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk });
       const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, meta, post, unpost, posted, res, activities, log, exit, thread: () => on, guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
+      state.application = application; state.label = (activities[launcher] || {}).label;   // ApplicationInfo's name, its label
       droid.launch(`L${launcher.replace(/\./g, '/')};`, application && `L${application.replace(/\./g, '/')};`, providers.map((q) => `L${q.name.replace(/\./g, '/')};`));
       /** Nothing of Java's leaves here but the end of the application, by its exit or by what nothing caught. */
       const guard = (f) => {

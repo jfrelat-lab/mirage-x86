@@ -106,6 +106,7 @@ export function pieces() {
   // Google Play services' error dialog asks for alertDialogTheme and its name: a phone's theme always has one.
   const TV = create(find('Landroid/util/TypedValue;')), alerted = call(call(act, 'getTheme', `()${TH}`), 'resolveAttribute', '(ILandroid/util/TypedValue;Z)Z', 0x01010309, TV, 1);
   say('a dialog theme', alerted, call(call(act, 'getResources', '()Landroid/content/res/Resources;'), 'getResourceEntryName', '(I)Ljava/lang/String;', TV.resourceId));
+  state.application = 'test.App'; const info = call(act, 'getApplicationInfo', '()Landroid/content/pm/ApplicationInfo;'); say('the application by name', info.name, info.category, call(call(act, 'getPackageManager', '()Landroid/content/pm/PackageManager;'), 'getApplicationLabel', `(Landroid/content/pm/ApplicationInfo;)${CS}`, info));
   // A const 0 that is a number on one way and null on the other (R8 shares it so): `g(k, o)` is 1 when it ends with an object, else 2.
   const get = (a, b) => ({ op: 0x01, a, b }), code = [{ op: 0x12, a: 0, lit: 0 }, { op: 0x38, a: 2, to: 8 }, { op: 0x07, a: 0, b: 3 }, { op: 0x38, a: 0, to: 6 }, { op: 0x12, a: 1, lit: 1 }, { op: 0x0f, a: 1 }, { op: 0x12, a: 1, lit: 2 }, { op: 0x0f, a: 1 }, { op: 0xd8, a: 1, b: 0, lit: 5 }, { op: 0x28, to: 3 }];
   void get; let pc = 0; for (const i of code) { i.pc = pc; pc += i.op === 0x38 ? 2 : i.op === 0xd8 ? 2 : 1; i.next = pc; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc;
