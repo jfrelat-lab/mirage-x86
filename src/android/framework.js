@@ -291,7 +291,9 @@ export function framework(vm, { lx, state, disk, host, pkg, version = { name: '1
   // The GLSurfaceView: its renderer is called at each frame, or at one asked for.
   const G = { renderer: null, always: true, asked: false, ready: false, paused: false, view: null }, RENDER = 'Landroid/opengl/GLSurfaceView$Renderer;', ask = () => { G.asked = true; };
   const ctor = {}; for (const s of [C, `${C}Landroid/util/AttributeSet;`]) ctor[`<init>(${s})V`] = find(V).proto[id('<init>', `(${s})V`)]; define('Landroid/view/SurfaceView;', { extends: V, fields: { holder: null, surface: true }, methods: { ...ctor, 'getHolder()Landroid/view/SurfaceHolder;': function () { return surface.holder(this); }, 'setZOrderOnTop(Z)V': none, 'setZOrderMediaOverlay(Z)V': none, 'setSecure(Z)V': none } });
-  define('Landroid/opengl/GLSurfaceView;', { extends: 'Landroid/view/SurfaceView;', fields: { gl: true, surface: false }, methods: { ...ctor, [`setRenderer(${RENDER})V`]: function (r) { Object.assign(G, { renderer: r, view: this, asked: true }); }, 'setRenderMode(I)V': (n) => { G.always = n === 1; }, 'requestRender()V': ask, 'setPreserveEGLContextOnPause(Z)V': none, 'setEGLContextClientVersion(I)V': (n) => { state.es = n; }, 'setEGLConfigChooser(IIIIII)V': none, 'setEGLConfigChooser(Z)V': none, 'onPause()V': () => { G.paused = true; }, 'onResume()V': () => { G.paused = false; ask(); }, 'queueEvent(Ljava/lang/Runnable;)V': (r) => { post(() => call(r, 'run', '()V')); } } });
+  define('Landroid/opengl/GLSurfaceView;', { extends: 'Landroid/view/SurfaceView;', implements: ['Landroid/view/SurfaceHolder$Callback;'], fields: { gl: true, surface: false }, methods: { ...ctor,
+    // Its own surface's listener, as Android's is: a view that adds to these (a flag that it has a surface) is told first.
+    'surfaceCreated(Landroid/view/SurfaceHolder;)V': none, 'surfaceChanged(Landroid/view/SurfaceHolder;III)V': none, 'surfaceDestroyed(Landroid/view/SurfaceHolder;)V': none, 'surfaceRedrawNeeded(Landroid/view/SurfaceHolder;)V': none, [`setRenderer(${RENDER})V`]: function (r) { Object.assign(G, { renderer: r, view: this, asked: true }); }, 'setRenderMode(I)V': (n) => { G.always = n === 1; }, 'requestRender()V': ask, 'setPreserveEGLContextOnPause(Z)V': none, 'setEGLContextClientVersion(I)V': (n) => { state.es = n; }, 'setEGLConfigChooser(IIIIII)V': none, 'setEGLConfigChooser(Z)V': none, 'onPause()V': () => { G.paused = true; }, 'onResume()V': () => { G.paused = false; ask(); }, 'queueEvent(Ljava/lang/Runnable;)V': (r) => { post(() => call(r, 'run', '()V')); } } });
   const chooser = egl(vm, { state, only, call, G });
 
   // ---- android.hardware, android.media, android.net ----
@@ -366,6 +368,9 @@ export function framework(vm, { lx, state, disk, host, pkg, version = { name: '1
       const gl = only('Lmirage/GL;'), GL10 = 'Ljavax/microedition/khronos/opengles/GL10;'; G.asked = false;
       // Its view's place on the screen: OpenGL counts from the lower left corner.
       const v = G.view, w = v && v.mw || state.width, h = v && v.mh || state.height; let l = 0, t = 0; for (let u = v && v.mw ? v : null; u; u = u.parent) { l += u.l; t += u.t - (u !== v && u.kind === 'scroll' ? u.scroll : 0); } state.place = [l, state.height - t - h];
+      const SH = 'Landroid/view/SurfaceHolder;';
+      if (!G.ready && v) { yield* call(v, 'surfaceCreated', `(${SH})V`, surface.holder(v)); }
+      if (v && (!G.size || G.size[0] !== w || G.size[1] !== h)) yield* call(v, 'surfaceChanged', `(${SH}III)V`, surface.holder(v), 1, w, h);
       if (!G.ready) { G.ready = true; G.size = null; es.glViewport?.[1](0, 0, w, h); yield* call(G.renderer, 'onSurfaceCreated', `(${GL10}Ljavax/microedition/khronos/egl/EGLConfig;)V`, gl, yield* chooser.chosen()); }
       if (!G.size || G.size[0] !== w || G.size[1] !== h) { G.size = [w, h]; yield* call(G.renderer, 'onSurfaceChanged', `(${GL10}II)V`, gl, w, h); }
       yield* call(G.renderer, 'onDrawFrame', `(${GL10})V`, gl);

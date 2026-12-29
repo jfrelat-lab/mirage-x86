@@ -82,6 +82,10 @@ export function system(vm, { ui, call, text, strings, listOf, only, post, disk, 
 
   // ---- threads with a loop of their own (the one loop here), policies ----
   const HT = 'Landroid/os/HandlerThread;', LOOP = 'Landroid/os/Looper;'; define(HT, { extends: 'Ljava/lang/Thread;', methods: { [`<init>(${S})V`]: none, [`<init>(${S}I)V`]: none, [`getLooper()${LOOP}`]: () => only(LOOP), 'quit()Z': one, 'quitSafely()Z': one, 'start()V': none } });
+  // A file system's room: 4 GB in blocks of 4 KB, a quarter of them in use, wherever it is asked.
+  { const blocks = { 'getBlockSize()I': 4096, 'getBlockCount()I': 1 << 20, 'getAvailableBlocks()I': 3 << 18, 'getFreeBlocks()I': 3 << 18 }, F = 'Landroid/os/StatFs;';
+    define(F, { methods: { [`<init>(${S})V`]: none, [`restat(${S})V`]: none, ...Object.fromEntries(Object.entries(blocks).flatMap(([k, v]) => [[k, () => v], [k.replace('()I', 'Long()J'), () => BigInt(v)]])),
+      'getTotalBytes()J': () => 4096n << 20n, 'getAvailableBytes()J': () => 3n << 30n, 'getFreeBytes()J': () => 3n << 30n } }); }
   define('Landroid/os/Trace;', { methods: { [`static beginSection(${S})V`]: none, 'static endSection()V': none, 'static isEnabled()Z': zero } }); define('Landroid/os/Debug;', { methods: { 'static getNativeHeapAllocatedSize()J': () => 1n << 24n, 'static getNativeHeapSize()J': () => 1n << 25n, 'static getNativeHeapFreeSize()J': () => 1n << 24n, 'static isDebuggerConnected()Z': zero, 'static getMemoryInfo(Landroid/os/Debug$MemoryInfo;)V': none } });
   // A process's memory as Debug tells it, in kilobytes: 16 MB in all.
   define('Landroid/os/Debug$MemoryInfo;', { fields: { dalvikPss: 8192, nativePss: 8192, otherPss: 0, dalvikPrivateDirty: 8192, nativePrivateDirty: 8192, otherPrivateDirty: 0 }, methods: { '<init>()V': none, 'getTotalPss()I': () => 16384, 'getTotalPrivateDirty()I': () => 16384, 'getTotalSharedDirty()I': zero, [`getMemoryStat(${S})${S}`]: () => '0' } });

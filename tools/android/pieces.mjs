@@ -142,6 +142,19 @@ export function pieces() {
   say('an object written and read back', kept2.length, call(oi, 'readObject', `()${O}`), bad);
   const url = make('Ljava/net/URL;', `(${S})V`, 'https://u@ex.com:8080/a/b?q=1#top'), plain = make('Ljava/net/URL;', `(${S})V`, 'http://ex.com/');
   say('a URL\'s parts', ...['getProtocol', 'getHost', 'getPath', 'getQuery', 'getRef', 'getUserInfo', 'getAuthority'].map((n) => call(url, n, `()${S}`)), call(url, 'getPort', '()I'), call(plain, 'getPort', '()I'), call(plain, 'getDefaultPort', '()I'), call(plain, 'getQuery', `()${S}`));
+  const IDN = 'Ljava/net/IDN;', puny = stat(IDN, 'toASCII', `(${S})${S}`, 'bücher.example'); let empty; try { stat(IDN, 'toASCII', `(${S})${S}`, 'a..b'); empty = 'kept'; } catch (e) { empty = vm.thrown(e).cls.name; }
+  say('a host in ASCII and back', puny, stat(IDN, 'toUnicode', `(${S})${S}`, puny), stat(IDN, 'toUnicode', `(${S})${S}`, 'xn--mnchen-3ya.de'), empty);
+  const JO2 = 'Lorg/json/JSONObject;', whole2 = make(JO2, `(${S})V`, '{"a":1,"b":"x","c":true}'), jpart = make(JO2, `(${JO2}[${S})V`, whole2, ['b', 'z', 'a']);
+  const dfs = make('Landroid/os/StatFs;', `(${S})V`, '/data');
+  say('a JSON object in part, a disk\'s room, a WebView\'s name', call(jpart, 'toString', `()${S}`), call(dfs, 'getBlockSizeLong', '()J'), call(dfs, 'getAvailableBytes', '()J') > 0n, stat('Landroid/webkit/WebSettings;', 'getDefaultUserAgent', `(Landroid/content/Context;)${S}`, null).startsWith('Mozilla/5.0 (Linux; Android'));
+  define('Ltest/Digest;', { extends: 'Ljava/security/MessageDigest;', fields: { n: 0 }, methods: { '<init>()V': function () { vm.atOnce(this, '<init>', `(${S})V`, 'COUNT'); }, 'engineUpdate([BII)V': function (b, i, n) { this.n += n; }, 'engineDigest()[B': function () { return new Int8Array([this.n]); }, 'engineReset()V': function () { this.n = 0; } } });
+  const dg = make('Ltest/Digest;', '()V'); call(dg, 'update', '([B)V', new Int8Array(3)); call(dg, 'update', '([BII)V', new Int8Array(9), 2, 4);
+  say('a digest of its own', call(dg, 'getAlgorithm', `()${S}`), call(dg, 'digest', '()[B')[0]);
+  // A GLSurfaceView of the application's own hears of its surface before its renderer does (Cut the Rope draws only then).
+  const glTold = []; define('Ltest/GLView;', { extends: 'Landroid/opengl/GLSurfaceView;', methods: { 'surfaceCreated(Landroid/view/SurfaceHolder;)V': () => { glTold.push('view'); }, 'surfaceChanged(Landroid/view/SurfaceHolder;III)V': (h, f, w2, h2) => { glTold.push(`sized ${w2 > 0 && h2 > 0}`); } } });
+  define('Ltest/Render;', { implements: ['Landroid/opengl/GLSurfaceView$Renderer;'], methods: { 'onSurfaceCreated(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V': () => { glTold.push('renderer'); }, 'onSurfaceChanged(Ljavax/microedition/khronos/opengles/GL10;II)V': () => { glTold.push('changed'); }, 'onDrawFrame(Ljavax/microedition/khronos/opengles/GL10;)V': () => { glTold.push('drawn'); } } });
+  const glv = make('Ltest/GLView;', '(Landroid/content/Context;)V', null); call(glv, 'setRenderer', '(Landroid/opengl/GLSurfaceView$Renderer;)V', make('Ltest/Render;', '()V')); run(it.frame()); run(it.frame());
+  say('a GL view told of its surface', glTold.join(', '));
   stat('Landroid/os/Looper;', 'prepare', '()V'); stat('Landroid/os/Looper;', 'loop', '()V'); say('a big number in hex, a looper prepared', fmt);
   // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
   define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });

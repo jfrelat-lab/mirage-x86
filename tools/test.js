@@ -12557,6 +12557,10 @@ JSON written as it goes: {"a":1,"b":[true,"x\\"y",null]}
 HTTP without a network: javax.net.ssl.HttpsURLConnection java.net.UnknownHostException 10000
 an object written and read back: 14 kept java.io.StreamCorruptedException
 a URL's parts: https ex.com /a/b q=1 top u u@ex.com:8080 8080 -1 80 
+a host in ASCII and back: xn--bcher-kva.example bücher.example münchen.de java.lang.IllegalArgumentException
+a JSON object in part, a disk's room, a WebView's name: {"b":"x","a":1} 4096 true true
+a digest of its own: COUNT 7
+a GL view told of its surface: view, sized true, renderer, changed, drawn, drawn
 a big number in hex, a looper prepared: 0000000000ABCDEF0123456789ABCDEF
 a DEX loaded later: 1 7`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
