@@ -84,6 +84,15 @@ export function pieces() {
   // ---- small tables ----
   const SI = 'Landroid/util/SparseIntArray;', sp = make(SI, '()V'); for (const [k, v] of [[5, 50], [-1, 10], [3, 30], [5, 51]]) call(sp, 'put', '(II)V', k, v); say('sparse', call(sp, 'size', R), [0, 1, 2].map((i) => `${call(sp, 'keyAt', '(I)I', i)}=${call(sp, 'valueAt', '(I)I', i)}`).join(' '), call(sp, 'get', '(II)I', 4, 7), call(sp, 'indexOfKey', '(I)I', 4));
   define('Ltest/Named;', { methods: { 'wait hashCode()I': function* () { return -2; } } }); say('told as text', ...[create(find('Ltest/Named;')), make('Landroid/graphics/PointF;', '(FF)V', 1.5, 2)].map((x) => call(x, 'toString', `()${S}`)));
+  // Two fingers: the second's POINTER_DOWN and POINTER_UP with its index, each finger's id and place; the first up leaves id 1 alone.
+  const prints = []; define('Ltest/Fingers;', { extends: V, methods: { [`onTouchEvent${TOUCH}`]: function (e) { const n = vm.call(e, 'getPointerCount', '()I'), fs = []; for (let k = 0; k < n; k++) fs.push(`${vm.call(e, 'getPointerId', '(I)I', k)}@${vm.call(e, 'getX', '(I)F', k)},${vm.call(e, 'getY', '(I)F', k)}`); prints.push(`${vm.call(e, 'getActionMasked', '()I')}/${vm.call(e, 'getActionIndex', '()I')} ${fs.join(' ')}`); return 1; } } });
+  const pad = create(find('Ltest/Fingers;')); pad.context = act; show(pad);
+  for (const [k, x, y, f] of [['down', 20, 20, 11], ['down', 50, 60, 12], ['move', 55, 65, 12], ['up', 20, 20, 11], ['move', 57, 66, 12], ['up', 57, 66, 12]]) { it.touch(k, x, y, f); until(now() + 0.02); }
+  say('two fingers', prints.join(', '));
+  // The keyboard a touch screen shows: wanted once a field is touched, put away and asked for again by InputMethodManager.
+  const field = make(W('EditText'), `(${C})V`, act), wanted = [state.ime]; show(field); it.touch('down', 10, 10); until(now() + 0.02); it.touch('up', 10, 10); until(now() + 0.02); wanted.push(state.ime);
+  const imm = call(act, 'getSystemService', '(Ljava/lang/String;)Ljava/lang/Object;', 'input_method'); call(imm, 'hideSoftInputFromWindow', '(Landroid/os/IBinder;I)Z', null, 0); wanted.push(state.ime);
+  call(imm, 'showSoftInput', '(Landroid/view/View;I)Z', field, 0); wanted.push(state.ime); call(imm, 'hideSoftInputFromWindow', '(Landroid/os/IBinder;I)Z', null, 0); say('a keyboard wanted', wanted.map(Boolean).join(' '));
 
   // ---- what a phone does before an activity, and a theme a context of the application's makes itself ----
   const APP = 'Landroid/app/Application;', LCB = 'Landroid/app/Application$ActivityLifecycleCallbacks;', life = [], one = (n) => function (a) { life.push(`${n} ${a.cls.name.slice(5)}`); };
@@ -94,6 +103,9 @@ export function pieces() {
   const TH = 'Landroid/content/res/Resources$Theme;', base = call(call(act, 'getResources', '()Landroid/content/res/Resources;'), 'newTheme', `()${TH}`); call(base, 'applyStyle', '(IZ)V', 0x7f020000, 1);
   define('Ltest/Own;', { extends: 'Landroid/content/ContextWrapper;', methods: { [`getTheme()${TH}`]: () => base } }); const wrapped = make('Ltest/Own;', `(${C})V`, act), TA2 = 'Landroid/content/res/TypedArray;';
   say('a theme it makes', ...[act, wrapped].map((c) => (call(call(c, 'obtainStyledAttributes', `([I)${TA2}`, Int32Array.of(ACC)), 'getColor', '(II)I', 0, 0) >>> 0).toString(16)));
+  // Google Play services' error dialog asks for alertDialogTheme and its name: a phone's theme always has one.
+  const TV = create(find('Landroid/util/TypedValue;')), alerted = call(call(act, 'getTheme', `()${TH}`), 'resolveAttribute', '(ILandroid/util/TypedValue;Z)Z', 0x01010309, TV, 1);
+  say('a dialog theme', alerted, call(call(act, 'getResources', '()Landroid/content/res/Resources;'), 'getResourceEntryName', '(I)Ljava/lang/String;', TV.resourceId));
   // A const 0 that is a number on one way and null on the other (R8 shares it so): `g(k, o)` is 1 when it ends with an object, else 2.
   const get = (a, b) => ({ op: 0x01, a, b }), code = [{ op: 0x12, a: 0, lit: 0 }, { op: 0x38, a: 2, to: 8 }, { op: 0x07, a: 0, b: 3 }, { op: 0x38, a: 0, to: 6 }, { op: 0x12, a: 1, lit: 1 }, { op: 0x0f, a: 1 }, { op: 0x12, a: 1, lit: 2 }, { op: 0x0f, a: 1 }, { op: 0xd8, a: 1, b: 0, lit: 5 }, { op: 0x28, to: 3 }];
   void get; let pc = 0; for (const i of code) { i.pc = pc; pc += i.op === 0x38 ? 2 : i.op === 0xd8 ? 2 : 1; i.next = pc; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc;

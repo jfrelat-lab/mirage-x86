@@ -8,6 +8,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Android games whose native code runs threads, and those whose SDKs start themselves from the manifest, go further: Cut the Rope reaches its logo in local tests.
 - Android games whose OpenGL view waits to hear of its surface now draw: Cut the Rope shows its first screen in local tests.
 - Android games go on past their consent screen and introduction video, and a native thread no longer loses another's Java objects: Cut the Rope's first level plays in local tests.
+- Android games on a touch screen take several fingers at once, and the device's keyboard comes up only when a game asks for text; Google Play's error dialog no longer stops a game.
 
 ## 2026-12-28
 

@@ -12541,8 +12541,11 @@ a style of the theme's: 30 ff445566
 pictures: 30x20 rgba(0,255,0,1.000) rgba(0,0,255,1.000) true
 sparse: 3 -1=10 3=30 5=51 7 -3
 told as text: test.Named@fffffffe PointF(1.5, 2.0)
+two fingers: 0/0 0@21,21, 5/1 0@21,21 1@51,61, 2/0 0@21,21 1@56,66, 6/0 0@21,21 1@56,66, 2/0 1@58,67, 1/0 1@58,67
+a keyboard wanted: false true false true
 an application first: application, created, its application test.App, Created First, Started First, Resumed First
 a theme it makes: ff445566 ff112233
+a dialog theme: 1 Theme.Material.Dialog.Alert
 a zero two ways: 2 2 1
 a fragment its layout names: test.Part part of hello in android.widget.FrameLayout true
 a view inflated by View: android.widget.TextView inflated

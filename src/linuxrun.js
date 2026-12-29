@@ -244,13 +244,14 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const toX = x64 ? (codes) => { for (const c of codes) if (c !== 0xe0) xIn.push({ down: !(c & 0x80), scan: c & 0x7f, ascii: 0 }); }
     : (codes) => { xPush(codes); mc.blocked = false; };
   const xMouse = xIn && !x64 && hle.backend.xmouse;
-  const keyboard = new Keyboard({ keyQueue: w32in || sdlIn || xIn || droid ? { length: 0, shift() {}, push() {} } : typed,
+  const keyboard = new Keyboard({ typeChar: droid ? (ch) => droid.input.type(ch) : null, keyQueue: w32in || sdlIn || xIn || droid ? { length: 0, shift() {}, push() {} } : typed,
     pushScancodes: (a) => { if (w32in) toWin32(a); else if (droid) toDroid(a); else if (sdlIn) toSdl(a); else if (xIn) toX(a); else if (lx.tty.kbMode !== 1) lx.keyScancodes(a); } });
   // A PRISM program's keys, before the console's (capture): its scan codes and characters, as PRISM's page sends them.
   const pdKey = (down) => (e) => { if (pd && pd.shown() && pd.key(e, down)) { e.preventDefault(); e.stopImmediatePropagation(); } };
   const pdDown = pdKey(true), pdUp = pdKey(false);
   window.addEventListener('keydown', pdDown, true); window.addEventListener('keyup', pdUp, true);
-  if (!term) keyboard.attach(window, { text: canvas });              // and text that comes without keys (pasted, composed); a page terminal takes its own
+  // An Android game's keyboard (a touch screen's) comes up only when it asks for text.
+  if (!term) keyboard.attach(window, { text: canvas, soft: !droid });   // and text that comes without keys (pasted, composed); a page terminal takes its own
   // The mouse: a click on the screen captures it (pointer lock, Esc releases it), and its moves and
   // buttons go to /dev/mouse as a Microsoft serial mouse's packets — SVGAlib's mouse, Quake's aim.
   let buttons = 0;
@@ -336,12 +337,15 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     if (free) { if (ev.target === canvas || buttons) free.at(...screenPoint(ev)); return; }
     if (locked() && (ev.movementX || ev.movementY)) { if (w32in) w32in.mouseMove(ev.movementX, ev.movementY); else lx.mouseInput(ev.movementX, ev.movementY, buttons); }
   };
-  // An Android game's fingers are pointer events: a touch screen gives a mouse's only once the finger has left.
+  // An Android game's fingers are pointer events: a touch screen gives a mouse's only once the finger has left. Each finger
+  // is told by its pointer's number (two thumbs, a pinch); a mouse is one finger, its left button.
+  let typing = false;
   const finger = new Set(), onFinger = (ev) => {
     const kind = { pointerdown: 'down', pointermove: 'move', pointerup: 'up', pointercancel: 'up' }[ev.type];
-    if (kind === 'down') { if (ev.button !== 0 || finger.size) return; finger.add(ev.pointerId); canvas.setPointerCapture(ev.pointerId); canvas.focus(); ev.preventDefault(); } else if (!finger.has(ev.pointerId)) return;
+    if (kind === 'down') { if (ev.button !== 0 || finger.has(ev.pointerId) || (ev.pointerType === 'mouse' && finger.size)) return; finger.add(ev.pointerId); try { canvas.setPointerCapture(ev.pointerId); } catch { /* a pointer the page made */ } canvas.focus(); ev.preventDefault(); } else if (!finger.has(ev.pointerId)) return;
     if (kind === 'up') finger.delete(ev.pointerId);
-    droid.input.touch(kind, ...screenPoint(ev));
+    droid.input.touch(kind, ...screenPoint(ev), ev.pointerId);
+    if (kind === 'up' && typing) keyboard.tapped();                  // in the tap itself, as Safari wants
   };
   const FINGER = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
   // A letter for the text an application is asking for, as the visitor's keyboard writes it.
@@ -457,11 +461,12 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       last = now; c0 = mc.cpu.cycles; f0 = f; busy = 0;
     }
     if (phone) phone.show();
+    if (droid && droid.input.typing() !== typing) { typing = droid.input.typing(); keyboard.soft(typing); }
     raf = requestAnimationFrame(draw);
   };
   draw();
   return {
-    mc, lx, audio, hle, resumed, win64,
+    mc, lx, audio, hle, resumed, win64, droid,
     /** This moment as bytes to keep (src/snapshot.js packSnapshot), `meta` with it. */
     async keep(meta = {}) {
       if (win32 || hle) throw new Error('a Windows program or HLE libraries cannot be kept yet');

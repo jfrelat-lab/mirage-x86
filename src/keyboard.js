@@ -80,11 +80,20 @@ export class Keyboard {
   /** `text`: the screen (a canvas). Clicked or focused, it hands the focus to a hidden text field,
    *  which takes what arrives as text rather than keys (typed with text() below). A key the page
    *  handles is not inserted there too (_onDown prevents it), so nothing is typed twice. */
-  attach(el = window, { text } = {}) {
+  attach(el = window, { text, soft = true } = {}) {
     el.addEventListener('keydown', this._down);
     el.addEventListener('keyup', this._up);
-    if (text && typeof document !== 'undefined') this._textField(text);
+    if (text && typeof document !== 'undefined') { this._textField(text); this.soft(soft); }
   }
+  /** Whether a touch screen's own keyboard comes up for the hidden field (inputmode "none" keeps it down; a
+   *  physical keyboard types either way). Turned on, the field is focused again so that the keyboard opens:
+   *  at once in a tap's handler, a few seconds after one in Chrome, at the next tap in Safari. */
+  soft(on) {
+    const f = this._field; if (!f) return; f.inputMode = on ? 'text' : 'none'; this._tapped = false;
+    if (document.activeElement === f || on) { f.blur(); f.focus({ preventScroll: true }); }
+  }
+  /** A tap while the keyboard is wanted: once, the field focused again within it (Safari opens a keyboard only so). */
+  tapped() { if (this._field && this._field.inputMode === 'text' && !this._tapped) { this._tapped = true; this._field.blur(); this._field.focus({ preventScroll: true }); } }
   detach(el = window) {
     el.removeEventListener('keydown', this._down);
     el.removeEventListener('keyup', this._up);
@@ -116,6 +125,7 @@ export class Keyboard {
    *  it), and its (scan, ascii) pair on the BIOS path. */
   text(str) {
     for (const ch of str.replace(/\r\n?/g, '\n')) {
+      if (this.machine.typeChar && !'\n\t\b'.includes(ch)) { this.machine.typeChar(ch); continue; }   // a letter as such (an accent too)
       const k = CHAR2KEY[ch], code = ch === '\n' ? 0x0d : ch === '\b' ? 0x08 : ch.codePointAt(0);
       if (k && this.machine.pushScancodes) this.machine.pushScancodes([...(k[1] ? [0x2a] : []), k[0], k[0] | 0x80, ...(k[1] ? [0xaa] : [])]);
       if (code <= 0xff) this._push(k ? k[0] : 0, code, 32 + str.length);

@@ -99,7 +99,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   lx.exe = app.name;
   return { state, disk, game,
     input: {
-      touch(kind, px, py) { game.touch && game.touch(kind, Math.round(px), Math.round(py)); mc.blocked = false; },
+      touch(kind, px, py, finger = 0) { game.touch && game.touch(kind, Math.round(px), Math.round(py), finger); mc.blocked = false; },
       key(down, scan, e0) { const k = (e0 ? 0xe000 : 0) | scan; if (down === state.held.has(k)) return; if (down) state.held.add(k); else state.held.delete(k); game.key && game.key(down, k); mc.blocked = false; },
       /** A letter typed, for the text being written if there is one. */
       type(letter) { game.type && game.type(letter); mc.blocked = false; },
@@ -107,5 +107,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
       lean(to) { state.lean = to; },
       /** How it leans now; null when the game does not listen to the accelerometer. */
       tilt: () => (game.tilt ? game.tilt() : null),
+      /** Whether the application waits for text: a field it writes in, or its keyboard asked for (InputMethodManager). */
+      typing: () => !!(game.typing && game.typing()),
     } };
 }

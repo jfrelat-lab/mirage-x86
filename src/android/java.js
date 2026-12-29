@@ -61,7 +61,7 @@ export function javaApp(host) {
       const run = (r, then) => guard(() => vm.drive(r, leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
       return {
         vm, droid, uses: (f) => { native = f; }, run,
-        touch: droid.touch, key: droid.key, type: droid.type, tilt: () => (droid.listeners.size ? droid.tilt : null),
+        touch: droid.touch, key: droid.key, type: droid.type, typing: () => !!state.ime, tilt: () => (droid.listeners.size ? droid.tilt : null),
         /** One task, or one frame, or a wait. */
         turn(x, show) {
           const now = lx.mono(); let i = -1; tasks.forEach((t, k) => { if (t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; });   // the earliest due, first posted first
