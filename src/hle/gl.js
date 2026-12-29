@@ -85,6 +85,9 @@ export function gl() {
   for (const arb of ['', 'ARB']) {
     for (const n of [1, 2, 3, 4]) { put(`glUniform${n}fv${arb}`, 'iip'); put(`glUniform${n}iv${arb}`, 'iip'); put(`glUniform${n}i${arb}`, 'i'.repeat(n + 1)); put(`glUniform${n}f${arb}`, 'i' + 'f'.repeat(n)); }
   }
+  // A constant attribute where its array is off, and ETC1/ETC2 images (Cut the Rope, GLES 2): PRISM reads them through the pointer.
+  for (const arb of ['', 'ARB']) for (const n of [1, 2, 3, 4]) { put(`glVertexAttrib${n}f${arb}`, 'u' + 'f'.repeat(n)); put(`glVertexAttrib${n}fv${arb}`, 'up'); }
+  put('glCompressedTexImage2D', 'uiuiiiip'); put('glCompressedTexSubImage2D', 'uiiiiiuip');
   put('glUniformMatrix3fv', 'iiup'); put('glUniformMatrix4fv', 'iiup'); put('glUniformMatrix4fvARB', 'iiup');
   put('glGetIntegerv', 'up');
   put('glListBase', 'u'); put('glCallLists', 'iup'); put('glGetFloatv', 'up'); put('glGetDoublev', 'up'); put('glGetBooleanv', 'up');

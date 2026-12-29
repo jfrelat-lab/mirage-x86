@@ -133,6 +133,16 @@ export function pieces() {
   call(js, 'value', `(Z)${JS}`, 1); call(js, 'value', `(${O})${JS}`, 'x"y'); call(js, 'value', `(${O})${JS}`, null); call(js, 'endArray', `()${JS}`); call(js, 'endObject', `()${JS}`); say('JSON written as it goes', call(js, 'toString', `()${S}`));
   const http = call(make('Ljava/net/URL;', `(${S})V`, 'https://example.com/x'), 'openConnection', '()Ljava/net/URLConnection;'); let answered; try { call(http, 'getResponseCode', '()I'); answered = 'answered'; } catch (e) { answered = vm.thrown(e).cls.name; }
   say('HTTP without a network', http.cls.name, answered, stat('Landroid/os/Process;', 'myUid', '()I'));
+  // What ad and analytics SDKs ask next: a big number in hex, an object written and read back, a URL's parts, a thread's own looper.
+  const BI = 'Ljava/math/BigInteger;', huge = make(BI, `(${S}I)V`, 'abcdef0123456789abcdef', 16);
+  const fmt = stat(S, 'format', `(${S}[${O})${S}`, '%032X', [huge]);
+  const OO = 'Ljava/io/ObjectOutputStream;', bytes = make('Ljava/io/ByteArrayOutputStream;', '()V'), oo = make(OO, '(Ljava/io/OutputStream;)V', bytes); call(oo, 'writeObject', `(${O})V`, 'kept'); call(oo, 'writeBytes', `(${S})V`, 'AB'); call(oo, 'close', '()V');
+  const kept2 = call(bytes, 'toByteArray', '()[B'), oi = make('Ljava/io/ObjectInputStream;', '(Ljava/io/InputStream;)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', kept2));
+  let bad; try { make('Ljava/io/ObjectInputStream;', '(Ljava/io/InputStream;)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', new Int8Array(8))); bad = 'read'; } catch (e) { bad = vm.thrown(e).cls.name; }
+  say('an object written and read back', kept2.length, call(oi, 'readObject', `()${O}`), bad);
+  const url = make('Ljava/net/URL;', `(${S})V`, 'https://u@ex.com:8080/a/b?q=1#top'), plain = make('Ljava/net/URL;', `(${S})V`, 'http://ex.com/');
+  say('a URL\'s parts', ...['getProtocol', 'getHost', 'getPath', 'getQuery', 'getRef', 'getUserInfo', 'getAuthority'].map((n) => call(url, n, `()${S}`)), call(url, 'getPort', '()I'), call(plain, 'getPort', '()I'), call(plain, 'getDefaultPort', '()I'), call(plain, 'getQuery', `()${S}`));
+  stat('Landroid/os/Looper;', 'prepare', '()V'); stat('Landroid/os/Looper;', 'loop', '()V'); say('a big number in hex, a looper prepared', fmt);
   // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
   define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });
   const ref = (cls, name, args, ret) => ({ cls, name, args, ret, sig: `(${args.join('')})${ret}` }), placed = (code) => { let at = 0; for (const i of code) { i.pc = at; at += i.op === 0x71 ? 3 : i.op === 0x39 ? 2 : 1; i.next = at; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc; return code; };

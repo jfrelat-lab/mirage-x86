@@ -12555,6 +12555,9 @@ an intent filter: 2 a.TWO 1 0
 settings whole: 3 java.lang.Integer 3 Ann
 JSON written as it goes: {"a":1,"b":[true,"x\\"y",null]}
 HTTP without a network: javax.net.ssl.HttpsURLConnection java.net.UnknownHostException 10000
+an object written and read back: 14 kept java.io.StreamCorruptedException
+a URL's parts: https ex.com /a/b q=1 top u u@ex.com:8080 8080 -1 80 
+a big number in hex, a looper prepared: 0000000000ABCDEF0123456789ABCDEF
 a DEX loaded later: 1 7`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
