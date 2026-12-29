@@ -12397,7 +12397,9 @@ await (async () => {
   { const { leanAt, beside } = await import('../src/android/bar.js'), r = { left: 100, top: 50, width: 218, height: 34 };
     loaded.input.lean([1, 0]); const by = loaded.state.lean.join(); loaded.input.lean(null);
     eq('Android: the phone leant from the page', [leanAt(r, 209, 67).join(), leanAt(r, 309, 101).join(), leanAt(r, 0, 67).join(), by, loaded.state.lean, loaded.input.tilt()].join(' | '), '0,0 | 0.9174311926605505,0.7555555555555555 | -1,0 | 1,0 |  | ');
-    eq('Android: its bar under the screen, beside it on a phone held on its side', [[934, 670], [1280, 800], [359, 269], [700, 300], [844, 390]].map((s) => beside(...s)).join(), 'false,false,false,true,true'); }
+    eq('Android: its bar under the screen, beside it on a phone held on its side', [[934, 670], [1280, 800], [359, 269], [700, 300], [844, 390]].map((s) => beside(...s)).join(), 'false,false,false,true,true');
+    const { phoneFrame } = await import('../src/android/bar.js'), boxes = (f) => f ? [f.body, f.screen, f.bar].map((b) => b.join()).join(' ') : 'none';
+    eq('Android: a phone\'s body round its screen and bar, the bar on the right when held on its side; none in a small box', [phoneFrame(1255, 658, 480, 854, false), phoneFrame(1255, 658, 854, 480, true), phoneFrame(340, 600, 480, 854, false)].map(boxes).join(' | '), '453,10,349,638 465,22,325,578 465,600,325,48 | 52,10,1152,638 64,22,1092,614 1156,22,48,614 | none'); }
   const { cformat } = await import('../src/android/format.js');
   const ram = new DataView(new ArrayBuffer(4096)), strs = { 100: 'a word' };
   const x = { r32: (a) => ram.getUint32(a, true), f64: (a) => ram.getFloat64(a, true), str: (a, max) => strs[a].slice(0, max) };
