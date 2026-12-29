@@ -12,8 +12,9 @@ export function stringPool(b, o) {
   });
 }
 
-/** The elements in their order: [{ name, attrs: { name: value }, depth }]; a reference to a resource is its number. `typed`: a value as { type, data, text }, as resources.js has them. */
-export function readAxml(bytes, typed = false) {
+/** The elements in their order: [{ name, attrs: { name: value }, depth }]; a reference to a resource is its number. `typed`: a value as { type, data, text }, as resources.js has them.
+ *  `texts`: the text between elements too, as { text, depth } (depth: the elements it is inside). */
+export function readAxml(bytes, typed = false, texts = false) {
   const b = bytes, v = new DataView(b.buffer, b.byteOffset, b.length), u16 = (o) => v.getUint16(o, true), u32 = (o) => v.getUint32(o, true), out = [];
   let strings = [], ids = [], depth = 0;
   for (let o = u16(2); o + 8 <= b.length;) {
@@ -25,6 +26,7 @@ export function readAxml(bytes, typed = false) {
       for (let i = 0; i < n; i++) { const a = at + step * i, kind = b[a + 15], data = u32(a + 16); attrs[strings[u32(a + 4)]] = typed ? { type: kind, data, text: kind === 3 ? strings[data] : null, id: ids[u32(a + 4)] || 0 } : kind === 3 ? strings[data] : kind === 0x12 ? data !== 0 : data; }
       out.push({ name: strings[u32(o + 20)], attrs, depth: depth++ });
     } else if (type === 0x0103) depth--;
+    else if (type === 0x0104 && texts) out.push({ text: strings[u32(o + 16)] ?? '', depth });
     o += size;
   }
   return out;

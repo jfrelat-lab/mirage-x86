@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - Android games whose OpenGL view waits to hear of its surface now draw: Cut the Rope shows its first screen in local tests.
 - Android games go on past their consent screen and introduction video, and a native thread no longer loses another's Java objects: Cut the Rope's first level plays in local tests.
 - Android games on a touch screen take several fingers at once, and the device's keyboard comes up only when a game asks for text; Google Play's error dialog no longer stops a game.
+- Android games with radio buttons, maps kept as compiled XML and centred status bars go further: Andor's Trail starts a new game in local tests.
 
 ## 2026-12-28
 

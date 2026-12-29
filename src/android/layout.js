@@ -77,10 +77,12 @@ const KINDS = {
       const [a, b] = edges(c, k, mode === FREE ? null : full), d = k ? c.lp.h : c.lp.w, m = c.lp.m; if (a !== null && b !== null) return [EXACT, Math.max(0, b - a)];
       if (mode === FREE) return d >= 0 ? [EXACT, d] : [FREE, 0]; const max = Math.max(0, (b ?? full - v.pad[k + 2] - m[k + 2]) - (a ?? v.pad[k] + m[k])); return d >= 0 ? [EXACT, d] : [d === MATCH ? EXACT : MOST, max];
     };
-    const place = (c, k, full) => { const [a, b] = edges(c, k, full), n = k ? c.mh : c.mw, r = c.lp.rules, mid = r[NAMES[k][6]] || r.centerInParent, at = a ?? (b !== null ? b - n : mid && full !== null ? (full - n) >> 1 : v.pad[k] + c.lp.m[k]); if (k) c.t = at; else c.l = at; };
+    // A centred child of a group that takes its children's size is first put at the start, as Android's does: the size
+    // comes from the children, the second pass centres it in that.
+    const place = (c, k, full, wraps) => { const [a, b] = edges(c, k, full), n = k ? c.mh : c.mw, r = c.lp.rules, mid = r[NAMES[k][6]] || r.centerInParent, at = a ?? (b !== null ? b - n : mid && full !== null && !wraps ? (full - n) >> 1 : v.pad[k] + c.lp.m[k]); if (k) c.t = at; else c.l = at; };
     const pass = (W, WM, H, HM) => {
-      for (const c of order(0)) { measure(c, ...told(c, 0, W, WM), HM === FREE ? FREE : MOST, H); place(c, 0, WM === FREE ? null : W); }
-      for (const c of order(1)) { measure(c, EXACT, c.mw, ...told(c, 1, H, HM)); place(c, 1, HM === FREE ? null : H); }
+      for (const c of order(0)) { measure(c, ...told(c, 0, W, WM), HM === FREE ? FREE : MOST, H); place(c, 0, WM === FREE ? null : W, WM !== EXACT); }
+      for (const c of order(1)) { measure(c, EXACT, c.mw, ...told(c, 1, H, HM)); place(c, 1, HM === FREE ? null : H, HM !== EXACT); }
     };
     pass(ws, wm, hs, hm); let w = 0, h = 0;
     for (const c of kids) { w = Math.max(w, c.l + c.mw + c.lp.m[2] + v.pad[2]); h = Math.max(h, c.t + c.mh + c.lp.m[3] + v.pad[3]); }

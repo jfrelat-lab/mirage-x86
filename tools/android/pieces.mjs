@@ -28,12 +28,13 @@ export function phone(extra = {}) {
 }
 
 // What larger games ask of a phone (pieces' last block): their layouts, settings, raw and animated resources, by number.
-const LAYOUT = 0x7f040000, ONE = 0x7f040001, WORD = 0x7f050000, RAW = 0x7f060000, PREFS = 0x7f070000, FRAMES = 0x7f080000, PART = 0x7f090000;
+const MAPX = 0x7f0a0000, LAYOUT = 0x7f040000, ONE = 0x7f040001, WORD = 0x7f050000, RAW = 0x7f060000, PREFS = 0x7f070000, FRAMES = 0x7f080000, PART = 0x7f090000;
 const typed = (type, data) => ({ type, data }), GAME = {
-  table: { [LAYOUT]: { type: 3, text: 'res/layout/host.xml' }, [ONE]: { type: 3, text: 'res/layout/one.xml' }, [WORD]: { type: 3, text: 'hello' }, [RAW]: { type: 3, text: 'res/raw/a.txt' }, [PREFS]: { type: 3, text: 'res/xml/prefs.xml' }, [FRAMES]: { type: 3, text: 'res/drawable/frames.xml' } },
+  table: { [MAPX]: { type: 3, text: 'res/xml/map.xml' }, [LAYOUT]: { type: 3, text: 'res/layout/host.xml' }, [ONE]: { type: 3, text: 'res/layout/one.xml' }, [WORD]: { type: 3, text: 'hello' }, [RAW]: { type: 3, text: 'res/raw/a.txt' }, [PREFS]: { type: 3, text: 'res/xml/prefs.xml' }, [FRAMES]: { type: 3, text: 'res/drawable/frames.xml' } },
   files: {
     '/res/layout/host.xml': axml({ name: 'LinearLayout', attrs: { layout_width: typed(0x10, -1), layout_height: typed(0x10, -1) }, children: [{ name: 'fragment', attrs: { name: 'test.Part', id: typed(1, PART), layout_width: typed(0x10, -1), layout_height: typed(0x10, -2) } }] }),
     '/res/layout/one.xml': axml({ name: 'TextView', attrs: { text: 'inflated' } }),
+    '/res/xml/map.xml': axml({ name: 'map', children: [{ name: 'layer', children: [{ name: 'data', attrs: { encoding: 'csv' }, children: ['\n1,2,\n3,4\n'] }] }, { name: 'end' }] }),
     '/res/raw/a.txt': new TextEncoder().encode('raw!'),
     '/res/xml/prefs.xml': axml({ name: 'PreferenceScreen', children: [{ name: 'CheckBoxPreference', attrs: { key: 'sound', defaultValue: typed(0x12, 1) } }, { name: 'EditTextPreference', attrs: { key: 'name', defaultValue: 'Ann' } }] }),
     '/res/drawable/frames.xml': axml({ name: 'animation-list', attrs: { oneshot: typed(0x12, 1) }, children: [{ name: 'item', attrs: { color: typed(0x1c, 0xff0000ff), duration: typed(0x10, 100) } }, { name: 'item', attrs: { color: typed(0x1c, 0xff00ff00), duration: typed(0x10, 200) } }] }),
@@ -93,6 +94,18 @@ export function pieces() {
   const field = make(W('EditText'), `(${C})V`, act), wanted = [state.ime]; show(field); it.touch('down', 10, 10); until(now() + 0.02); it.touch('up', 10, 10); until(now() + 0.02); wanted.push(state.ime);
   const imm = call(act, 'getSystemService', '(Ljava/lang/String;)Ljava/lang/Object;', 'input_method'); call(imm, 'hideSoftInputFromWindow', '(Landroid/os/IBinder;I)Z', null, 0); wanted.push(state.ime);
   call(imm, 'showSoftInput', '(Landroid/view/View;I)Z', field, 0); wanted.push(state.ime); call(imm, 'hideSoftInputFromWindow', '(Landroid/os/IBinder;I)Z', null, 0); say('a keyboard wanted', wanted.map(Boolean).join(' '));
+  // Radio buttons in their group: the one asked for checked, the others not, the group's listener told the id.
+  const told2 = []; define('Ltest/Picked;', { implements: ['Landroid/widget/RadioGroup$OnCheckedChangeListener;'], methods: { 'onCheckedChanged(Landroid/widget/RadioGroup;I)V': (g, n) => told2.push(n) } });
+  const group = make(W('RadioGroup'), `(${C})V`, act), [r1, r2] = [1, 2].map((n) => { const r = make(W('RadioButton'), `(${C})V`, act); call(r, 'setId', '(I)V', n); call(group, 'addView', `(${V})V`, r); return r; });
+  call(group, 'setOnCheckedChangeListener', '(Landroid/widget/RadioGroup$OnCheckedChangeListener;)V', create(find('Ltest/Picked;'))); call(group, 'check', '(I)V', 2); const middle2 = call(group, 'getCheckedRadioButtonId', '()I'); call(r1, 'setChecked', '(Z)V', 1); void r2;
+  call(group, 'clearCheck', '()V'); say('radio buttons in a group', middle2, told2.join(','), call(group, 'getCheckedRadioButtonId', '()I'), group.vertical);
+  // A compiled XML's text, as a map's tiles are kept: TEXT (4) between the tags, its depth that of its element.
+  const px = call(call(act, 'getResources', '()Landroid/content/res/Resources;'), 'getXml', '(I)Landroid/content/res/XmlResourceParser;', MAPX), evs = [];
+  for (let e = call(px, 'getEventType', '()I'); e !== 1; e = call(px, 'next', '()I')) evs.push(e === 4 ? `4:${JSON.stringify(call(px, 'getText', '()Ljava/lang/String;'))}@${call(px, 'getDepth', '()I')}` : e === 2 ? `2:${call(px, 'getName', '()Ljava/lang/String;')}` : String(e));
+  say('a compiled XML with its text', evs.join(' '));
+  // A digest is a byte[] as any other (a JavaScript array made without its descriptor): its class, and a clone of it.
+  const sum = call(stat('Ljava/security/MessageDigest;', 'getInstance', '(Ljava/lang/String;)Ljava/security/MessageDigest;', 'MD5'), 'digest', '()[B');
+  say('a digest as a byte[]', call(call(sum, 'getClass', '()Ljava/lang/Class;'), 'getName', '()Ljava/lang/String;'), vm.isA(call(sum, 'clone', '()Ljava/lang/Object;'), '[B'), sum.length);
 
   // ---- what a phone does before an activity, and a theme a context of the application's makes itself ----
   const APP = 'Landroid/app/Application;', LCB = 'Landroid/app/Application$ActivityLifecycleCallbacks;', life = [], one = (n) => function (a) { life.push(`${n} ${a.cls.name.slice(5)}`); };
@@ -124,6 +137,9 @@ export function pieces() {
   const box2 = (v) => `${call(v, 'getLeft', '()I')},${call(v, 'getTop', '()I')} ${call(v, 'getWidth', '()I')}x${call(v, 'getHeight', '()I')}`, sized = (g, w, h, lp = make(GLP, '(II)V', w, h)) => { const k = make(V, `(${C})V`, act); call(k, 'setLayoutParams', `(${GLP})V`, lp); call(g, 'addView', `(${V})V`, k); return k; };
   const grid = make(W('GridLayout'), `(${C})V`, act); call(grid, 'setColumnCount', '(I)V', 2); const cells = [[10, 20], [30, 10], [5, 5]].map(([w, h]) => sized(grid, w, h)); shown(grid); say('a grid of two columns', ...cells.map(box2));
   const table2 = make(W('TableLayout'), `(${C})V`, act), row = make(W('TableRow'), `(${C})V`, act); call(table2, 'addView', `(${V})V`, row); const shared = [1, 3].map((k) => sized(row, 0, 10, make('Landroid/widget/TableRow$LayoutParams;', '(IIF)V', 0, 10, k))); shown(table2); say('a row shared by weights', ...shared.map(box2));
+  // A RelativeLayout as tall as its children, one of them centred: as tall as that one, which is centred in it (Andor's Trail's bars).
+  const outer2 = make(W('LinearLayout'), `(${C})V`, act), rel = make(W('RelativeLayout'), `(${C})V`, act); call(rel, 'setLayoutParams', `(${GLP})V`, make(GLP, '(II)V', -1, -2)); call(outer2, 'addView', `(${V})V`, rel);
+  const RLP = 'Landroid/widget/RelativeLayout$LayoutParams;', clp = make(RLP, '(II)V', 40, 18); call(clp, 'addRule', '(I)V', 13); const centred = sized(rel, 40, 18, clp); shown(outer2); say('a centred child, a group its size', box2(rel), box2(centred));
   stat('Landroid/preference/PreferenceManager;', 'setDefaultValues', `(${C}IZ)V`, act, PREFS, 0); const kept = stat('Landroid/preference/PreferenceManager;', 'getDefaultSharedPreferences', `(${C})Landroid/content/SharedPreferences;`, act);
   say('settings by their defaults', call(kept, 'getBoolean', `(${S}Z)Z`, 'sound', 0), call(kept, 'getString', `(${S}${S})${S}`, 'name', null));
   const res = call(act, 'getResources', `()${RES}`), raw = call(res, 'openRawResource', '(I)Ljava/io/InputStream;', RAW); say('a raw resource', String.fromCharCode(...[0, 1, 2, 3].map(() => call(raw, 'read', '()I'))), call(raw, 'read', '()I'));

@@ -12,10 +12,11 @@ function pool(strings) {
 const join = (parts) => { const out = new Uint8Array(parts.reduce((a, b) => a + b.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
 const chunk = (type, header, size) => { const v = new DataView(new ArrayBuffer(size)); v.setUint16(0, type, true); v.setUint16(2, header, true); v.setUint32(4, size, true); return v; };
 
-/** A binary XML of `root`: { name, attrs: { name: value }, children }; a value is a string or a typed { type, data } (resources.js's T). */
+/** A binary XML of `root`: { name, attrs: { name: value }, children }; a value is a string or a typed { type, data } (resources.js's T); a child that is a string is text (CDATA). */
 export function axml(root) {
   const strings = [], index = (s) => { let i = strings.indexOf(s); if (i < 0) i = strings.push(s) - 1; return i; }, parts = [];
   const walk = (n) => {
+    if (typeof n === 'string') { const t = chunk(0x0104, 16, 28); t.setUint32(12, 0xffffffff, true); t.setUint32(16, index(n), true); t.setUint16(20, 8, true); t.setUint8(23, 3); t.setUint32(24, index(n), true); parts.push(new Uint8Array(t.buffer)); return; }
     const name = index(n.name), attrs = Object.entries(n.attrs || {}).map(([k, v]) => [index(k), typeof v === 'string' ? { type: 3, data: index(v), raw: index(v) } : { ...v, raw: 0xffffffff }]);
     const e = chunk(0x0102, 16, 36 + 20 * attrs.length); e.setUint32(12, 0xffffffff, true); e.setUint32(16, 0xffffffff, true); e.setUint32(20, name, true); e.setUint16(24, 20, true); e.setUint16(26, 20, true); e.setUint16(28, attrs.length, true);
     attrs.forEach(([k, v], i) => { const a = 36 + 20 * i; e.setUint32(a, 0xffffffff, true); e.setUint32(a + 4, k, true); e.setUint32(a + 8, v.raw, true); e.setUint16(a + 12, 8, true); e.setUint8(a + 15, v.type); e.setUint32(a + 16, v.data >>> 0, true); });

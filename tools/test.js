@@ -12543,6 +12543,9 @@ sparse: 3 -1=10 3=30 5=51 7 -3
 told as text: test.Named@fffffffe PointF(1.5, 2.0)
 two fingers: 0/0 0@21,21, 5/1 0@21,21 1@51,61, 2/0 0@21,21 1@56,66, 6/0 0@21,21 1@56,66, 2/0 1@58,67, 1/0 1@58,67
 a keyboard wanted: false true false true
+radio buttons in a group: 2 2,1,-1 -1 true
+a compiled XML with its text: 0 2:map 2:layer 2:data 4:"\\n1,2,\\n3,4\\n"@3 3 3 2:end 3 3
+a digest as a byte[]: [B 1 16
 an application first: application, created, its application test.App, Created First, Started First, Resumed First
 a theme it makes: ff445566 ff112233
 a dialog theme: 1 Theme.Material.Dialog.Alert
@@ -12552,6 +12555,7 @@ a fragment its layout names: test.Part part of hello in android.widget.FrameLayo
 a view inflated by View: android.widget.TextView inflated
 a grid of two columns: 0,0 10x20 10,0 30x10 0,20 5x5
 a row shared by weights: 0,0 120x10 120,0 360x10
+a centred child, a group its size: 0,0 480x18 220,0 40x18
 settings by their defaults: 1 Ann
 a raw resource: raw! -1
 an animation-list: android.graphics.drawable.AnimationDrawable 2 200 1

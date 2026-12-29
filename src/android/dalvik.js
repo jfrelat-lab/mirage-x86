@@ -128,7 +128,9 @@ export function dalvik({ log = () => {} } = {}) {
 
   // ---- what the generated code calls ----
   const isA = (c, want) => { for (let k = c; k; k = k.super) { if (k === want) return true; for (const i of k.interfaces) if (isA(i, want)) return true; } return want.element !== undefined && c.element !== undefined && isRef(want.element) && isRef(c.element) && isA(find(c.element), find(want.element)) || want.desc === 'Ljava/lang/Object;'; };
-  const classOf = (o) => (typeof o === 'string' ? find('Ljava/lang/String;') : o.desc && !o.cls ? find(o.desc) : o.cls);
+  // An array made in JavaScript without its descriptor is known by its kind: Int8Array a byte[], an Array an Object[].
+  const UNTOLD = new Map([[Int8Array, '[B'], [Int16Array, '[S'], [Uint16Array, '[C'], [Int32Array, '[I'], [BigInt64Array, '[J'], [Float32Array, '[F'], [Float64Array, '[D'], [Array, '[Ljava/lang/Object;']]);
+  const classOf = (o) => (typeof o === 'string' ? find('Ljava/lang/String;') : o.desc && !o.cls ? find(o.desc) : o.cls || (UNTOLD.has(o.constructor) ? find(UNTOLD.get(o.constructor)) : o.cls));
   const instance = (o, want) => (o !== null && isA(classOf(o), want) ? 1 : 0);
   /** A JavaScript error made now, with enough of the stack to read the Java methods running (`stack`). */
   const caught = (m) => { const w = Error.stackTraceLimit; Error.stackTraceLimit = 200; const e = new Error(m); Error.stackTraceLimit = w; return e; };
@@ -148,7 +150,7 @@ export function dalvik({ log = () => {} } = {}) {
     fill(a, d) { const T = ARRAYS[a.desc[1]], s = new T(d.bytes.buffer, d.bytes.byteOffset, d.n); a.set(s); },
     // 0 is a null that came through a mixed web (one const 0 read as a number elsewhere).
     cast(o, c) { if (o === 0) return null; if (o !== null && !instance(o, c)) throw raise('Ljava/lang/ClassCastException;', `${classOf(o).name} cannot be cast to ${c.name}`); return o; },
-    vt: (o) => (typeof o === 'string' ? find('Ljava/lang/String;').proto : o.desc && !o.cls ? find(o.desc).proto : o),
+    vt: (o) => (typeof o === 'string' ? find('Ljava/lang/String;').proto : o.desc && !o.cls ? find(o.desc).proto : !o.cls && UNTOLD.has(o.constructor) ? find(UNTOLD.get(o.constructor)).proto : o),
     /** What a catch sees: Java's own, or JavaScript's error for a null used. */
     /** `bare`: the method answers for a class that lacks one of an interface's methods (AbstractMethodError). */
     thrown(e, bare = false) {

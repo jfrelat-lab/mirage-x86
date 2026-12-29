@@ -1,12 +1,22 @@
 // widgets.js — the smaller views and what draws around them: bars, a chronometer, a layout made when it is wanted, the
 // glow at the end of a list, outlines, regions; and the words a screen reader would be told, which nobody reads here.
 const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', C = 'Landroid/content/Context;', S = 'Ljava/lang/String;', O = 'Ljava/lang/Object;', CS = 'Ljava/lang/CharSequence;', RC = 'Landroid/graphics/Rect;', PA = 'Landroid/graphics/Path;', DR = 'Landroid/graphics/drawable/Drawable;', CSL = 'Landroid/content/res/ColorStateList;', B = 'Landroid/os/Bundle;', W = (n) => `Landroid/widget/${n};`, ACC = 'Landroid/view/accessibility/';
-export const WIDGET_INTERFACES = ['android.widget.Checkable', 'android.widget.SeekBar$OnSeekBarChangeListener', 'android.widget.RatingBar$OnRatingBarChangeListener', 'android.widget.Chronometer$OnChronometerTickListener', 'android.view.ViewStub$OnInflateListener', 'android.view.ViewTreeObserver$OnScrollChangedListener', 'android.view.View$OnLayoutChangeListener', 'android.view.accessibility.AccessibilityManager$TouchExplorationStateChangeListener', 'android.view.accessibility.AccessibilityManager$AccessibilityStateChangeListener'];
+export const WIDGET_INTERFACES = ['android.widget.RadioGroup$OnCheckedChangeListener', 'android.widget.Checkable', 'android.widget.SeekBar$OnSeekBarChangeListener', 'android.widget.RatingBar$OnRatingBarChangeListener', 'android.widget.Chronometer$OnChronometerTickListener', 'android.view.ViewStub$OnInflateListener', 'android.view.ViewTreeObserver$OnScrollChangedListener', 'android.view.View$OnLayoutChangeListener', 'android.view.accessibility.AccessibilityManager$TouchExplorationStateChangeListener', 'android.view.accessibility.AccessibilityManager$AccessibilityStateChangeListener'];
 
 /** `kit`: { ui, only, ev, call, post, listOf, state, lx }. */
 export function widgets(vm, { ui, only, ev, call, post, listOf, state, lx, text }) {
   const { define, also, find, create, atOnce } = vm, { mk, dp, ctors, again, relay, is, css, look, inflate, own } = ui.kit, none = () => {}, zero = () => 0, self = function () { return this; }, seen = (f) => function (...a) { f.call(this, ...a); again(); };
   const quiet = (d, all) => also(d, Object.fromEntries(all.trim().split(/\s+/).map((m) => { const r = m.slice(m.lastIndexOf(')') + 1); return [m, r === 'V' ? none : r === 'J' ? () => 0n : 'ZBCSIFD'.includes(r) ? zero : () => null]; })));
+
+  // ---- a group of radio buttons: one of them checked, the group told which (by its id, -1 for none) ----
+  const RGP = W('RadioGroup'), RGL = 'Landroid/widget/RadioGroup$OnCheckedChangeListener;', linear = find(W('LinearLayout')).own.set(), radios = (g) => g.children.filter((c) => c.toggles && vm.isA(c, W('RadioButton')));
+  define(RGP, { extends: W('LinearLayout'), fields: { vertical: true, pick: -1, hears: null,
+    set: () => function (a) { linear.call(this, a); if (a.checkedButton) this.pick = is.int(a.checkedButton, -1); },
+    adopted: () => function (v) { if (!radios(this).includes(v)) return; if (this.pick !== -1 && v.id === this.pick) v.checked = true; if (v.checked) { for (const c of radios(this)) if (c !== v) c.checked = false; this.pick = v.id; } },
+    picked: () => function* (n, by) { if (by) for (const c of radios(this)) if (c !== by) c.checked = false; this.pick = n; if (this.hears) yield* call(this.hears, 'onCheckedChanged', `(${RGP}I)V`, this, n); } },
+  methods: { ...ctors, 'getCheckedRadioButtonId()I': function () { const c = radios(this).find((r) => r.checked); return c ? c.id : -1; },
+    'wait check(I)V': function* (n) { if (n === vm.call(this, 'getCheckedRadioButtonId', '()I')) return; for (const c of radios(this)) c.checked = c.id === n && n !== -1; again(); yield* this.picked(n); },
+    'wait clearCheck()V': function* () { yield* call(this, 'check', '(I)V', -1); }, [`setOnCheckedChangeListener(${RGL})V`]: function (l) { this.hears = l; } } });
 
   // ---- bars: how far a thing is, and the one a finger moves ----
   const PB = W('ProgressBar'), SB = W('SeekBar'), share = (b, n) => Math.max(0, Math.min(1, b.most > b.least_ ? (n - b.least_) / (b.most - b.least_) : 0));
