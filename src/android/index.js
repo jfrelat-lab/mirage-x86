@@ -69,7 +69,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
     if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }
     const { cls, method: m, self, args } = ask;
     const n = env.natives.get(m.name), short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`);
-    if (!fn) throw new Error(`mirage-android: the library has no ${cls.name}.${m.name}${m.sig}`);
+    // None: Java gets the UnsatisfiedLinkError Android throws, which an application may catch.
+    if (!fn) return then(undefined, vm.raise('Ljava/lang/UnsatisfiedLinkError;', `No implementation found for ${cls.name}.${m.name}${m.sig}`));
     const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });
     const t = m.ret, kind = t === 'F' || t === 'D' ? 'f64' : t === 'J' ? 'i64' : t === 'V' ? 'void' : 'i32';
     const frame = env.enter();

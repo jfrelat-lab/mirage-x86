@@ -168,7 +168,17 @@ define(URL, { fields: { s: '' }, methods: { [`<init>(${S})V`]: function (s) { if
   also(CL, { [`getResource(${S})${URL}`]: function (n) { const p = place(this, n); return has(p) ? ev(URL, { s: `jar:file:/base.apk!${p}` }) : null; }, [`getResourceAsStream(${S})${IS}`]: function (n) { return opened(place(this, n)); }, 'isMemberClass()Z': function () { const i = this.of.dex; if (i) return !!(i.inner && i.inner.name && i.within); return this.of.name.includes('$') && !/\$\d+$/.test(this.of.name); }, 'isAnonymousClass()Z': function () { const i = this.of.dex; if (i && i.inner) return !i.inner.name; return /\$\d+$/.test(this.of.name); }, [`getClassLoader()Ljava/lang/ClassLoader;`]: () => LOADER });
   also('Ljava/lang/ClassLoader;', { [`getResourceAsStream(${S})${IS}`]: (n) => opened(`/${n}`), [`getResource(${S})${URL}`]: (n) => (has(`/${n}`) ? ev(URL, { s: `jar:file:/base.apk!/${n}` }) : null), [`wait loadClass(${S})${CL}`]: function* (n) { return yield* vm.callStatic(find(CL), 'forName', `(${S})${CL}`, n); } });
   // A loader of DEX files the application wrote (an SDK's code kept in its assets): their classes join the application's.
-  { const loaded = new Set(), dexOf = function (paths) { for (const p of String(paths).split(':')) { if (loaded.has(p)) continue; const b = disk.read(p) || host.read(p); if (!b) throw raise('Ljava/lang/ClassNotFoundException;', p); loaded.add(p); vm.load(b); } };
+  // A jar, zip or APK gives its classes*.dex (stored or deflated), as Android's loader takes them.
+  const dexesIn = (b) => {
+    if (b[0] !== 0x50 || b[1] !== 0x4b) return [b];
+    const u16 = (o) => b[o] | (b[o + 1] << 8), u32 = (o) => (u16(o) | (u16(o + 2) << 16)) >>> 0; let end = b.length - 22; while (end >= 0 && u32(end) !== 0x06054b50) end--; if (end < 0) throw raise('Ljava/lang/ClassNotFoundException;', 'not a zip');
+    const out = []; for (let at = u32(end + 16), n = u16(end + 10); n-- > 0; at += 46 + u16(at + 28) + u16(at + 30) + u16(at + 32)) {
+      const name = new TextDecoder().decode(b.subarray(at + 46, at + 46 + u16(at + 28))); if (!/^classes\d*\.dex$/.test(name)) continue;
+      const lh = u32(at + 42), data = lh + 30 + u16(lh + 26) + u16(lh + 28), size = u32(at + 20); out.push([name, u16(at + 10) === 8 ? inflateAt(b, data).bytes : b.slice(data, data + size)]);
+    }
+    return out.sort((x, y) => x[0].length - y[0].length || (x[0] < y[0] ? -1 : 1)).map((e) => e[1]);
+  };
+  { const loaded = new Set(), dexOf = function (paths) { for (const p of String(paths).split(':')) { if (loaded.has(p)) continue; const b = disk.read(p) || host.read(p); if (!b) throw raise('Ljava/lang/ClassNotFoundException;', p); loaded.add(p); vm.load(...dexesIn(b)); } };
     define('Ldalvik/system/BaseDexClassLoader;', { extends: 'Ljava/lang/ClassLoader;', methods: { [`<init>(${S}Ljava/io/File;${S}Ljava/lang/ClassLoader;)V`]: dexOf, [`findLibrary(${S})${S}`]: () => null } });
     define('Ldalvik/system/DexClassLoader;', { extends: 'Ldalvik/system/BaseDexClassLoader;', methods: { [`<init>(${S}${S}${S}Ljava/lang/ClassLoader;)V`]: dexOf } });
     define('Ldalvik/system/PathClassLoader;', { extends: 'Ldalvik/system/BaseDexClassLoader;', methods: { [`<init>(${S}Ljava/lang/ClassLoader;)V`]: dexOf, [`<init>(${S}${S}Ljava/lang/ClassLoader;)V`]: dexOf } }); }

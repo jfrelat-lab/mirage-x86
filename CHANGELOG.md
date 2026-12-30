@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-30
 
+- Flappy Bird plays on Android, its ad library left quiet on a phone without Play services; Angry Birds starts up to its title screen.
 - Android games that draw with OpenGL from a thread of their own, or wait in a loop on the main thread, run: Doodle Jump plays, and the 2048 of F-Droid shows its coloured board and takes the arrow keys.
 - DOS programs that create files the DOS 4 way (extended open, create new) get their file: DJGPP's gcc makes its temporary files.
 - The exact x87 stores and loads packed BCD at full precision: Borland C++'s printf prints its last digits as a 387 does.

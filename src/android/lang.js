@@ -148,5 +148,5 @@ export function lang(vm, { text, float, double, thread, strings, pkg, ask }) {
     define('Ljava/io/FileWriter;', { extends: 'Ljava/io/OutputStreamWriter;', methods: { '<init>(Ljava/io/File;)V': to('(Ljava/io/File;)V'), [`<init>(${S})V`]: to(`(${S})V`), '<init>(Ljava/io/File;Z)V': to('(Ljava/io/File;Z)V'), [`<init>(${S}Z)V`]: to(`(${S}Z)V`) } }); }
   define('Ljava/io/StringWriter;', { extends: WR, methods: { '<init>()V': none, [`toString()${S}`]: function () { return this.s; } } });
   const PS = 'Ljava/io/PrintStream;', shown = (f) => (v) => { console.debug(f(v)); }; define(PS, { extends: OS, methods: Object.fromEntries(['println', 'print'].flatMap((n) => [[S, String], [O, text], ['I', String], ['J', String], ['F', float], ['D', double], ['C', ch], ['Z', (v) => (v ? 'true' : 'false')], ['', () => '']].map(([t, f]) => [`${n}(${t})V`, shown(f)]))) }); vm.constants('Ljava/lang/System;', { out: create(find(PS)), err: create(find(PS)) });
-  return { drain, charBuffers };
+  return { drain, charBuffers, main };
 }

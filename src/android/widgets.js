@@ -1,12 +1,18 @@
 // widgets.js — the smaller views and what draws around them: bars, a chronometer, a layout made when it is wanted, the
 // glow at the end of a list, outlines, regions; and the words a screen reader would be told, which nobody reads here.
 const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', C = 'Landroid/content/Context;', S = 'Ljava/lang/String;', O = 'Ljava/lang/Object;', CS = 'Ljava/lang/CharSequence;', RC = 'Landroid/graphics/Rect;', PA = 'Landroid/graphics/Path;', DR = 'Landroid/graphics/drawable/Drawable;', CSL = 'Landroid/content/res/ColorStateList;', B = 'Landroid/os/Bundle;', W = (n) => `Landroid/widget/${n};`, ACC = 'Landroid/view/accessibility/';
-export const WIDGET_INTERFACES = ['android.widget.RadioGroup$OnCheckedChangeListener', 'android.widget.ViewSwitcher$ViewFactory', 'android.widget.Checkable', 'android.widget.SeekBar$OnSeekBarChangeListener', 'android.widget.RatingBar$OnRatingBarChangeListener', 'android.widget.Chronometer$OnChronometerTickListener', 'android.view.ViewStub$OnInflateListener', 'android.view.ViewTreeObserver$OnScrollChangedListener', 'android.view.View$OnLayoutChangeListener', 'android.view.accessibility.AccessibilityManager$TouchExplorationStateChangeListener', 'android.view.accessibility.AccessibilityManager$AccessibilityStateChangeListener'];
+export const WIDGET_INTERFACES = ['android.gesture.GestureOverlayView$OnGesturePerformedListener', 'android.widget.RadioGroup$OnCheckedChangeListener', 'android.widget.ViewSwitcher$ViewFactory', 'android.widget.Checkable', 'android.widget.SeekBar$OnSeekBarChangeListener', 'android.widget.RatingBar$OnRatingBarChangeListener', 'android.widget.Chronometer$OnChronometerTickListener', 'android.view.ViewStub$OnInflateListener', 'android.view.ViewTreeObserver$OnScrollChangedListener', 'android.view.View$OnLayoutChangeListener', 'android.view.accessibility.AccessibilityManager$TouchExplorationStateChangeListener', 'android.view.accessibility.AccessibilityManager$AccessibilityStateChangeListener'];
 
 /** `kit`: { ui, only, ev, call, post, listOf, state, lx }. */
 export function widgets(vm, { ui, only, ev, call, post, listOf, state, lx, text }) {
   const { define, also, find, create, atOnce } = vm, { mk, dp, ctors, again, relay, is, css, look, inflate, own } = ui.kit, none = () => {}, zero = () => 0, self = function () { return this; }, seen = (f) => function (...a) { f.call(this, ...a); again(); };
   const quiet = (d, all) => also(d, Object.fromEntries(all.trim().split(/\s+/).map((m) => { const r = m.slice(m.lastIndexOf(')') + 1); return [m, r === 'V' ? none : r === 'J' ? () => 0n : 'ZBCSIFD'.includes(r) ? zero : () => null]; })));
+
+  // ---- gestures drawn over a view and a store of the known ones: an overlay that recognises none, a store that knows none ----
+  const GS = 'Landroid/gesture/GestureStore;', GOV = 'Landroid/gesture/GestureOverlayView;';
+  define(GS, { methods: { '<init>()V': none, 'load(Ljava/io/InputStream;)V': none, 'load(Ljava/io/InputStream;Z)V': none, 'recognize(Landroid/gesture/Gesture;)Ljava/util/ArrayList;': () => listOf([]) } });
+  define(GOV, { extends: W('FrameLayout'), methods: { ...ctors } });
+  quiet(GOV, 'setGestureStrokeType(I)V setEventsInterceptionEnabled(Z)V setGestureVisible(Z)V setGestureColor(I)V setUncertainGestureColor(I)V setFadeOffset(J)V addOnGesturePerformedListener(Landroid/gesture/GestureOverlayView$OnGesturePerformedListener;)V removeOnGesturePerformedListener(Landroid/gesture/GestureOverlayView$OnGesturePerformedListener;)V removeAllOnGesturePerformedListeners()V');
 
   // ---- a group of radio buttons: one of them checked, the group told which (by its id, -1 for none) ----
   const RGP = W('RadioGroup'), RGL = 'Landroid/widget/RadioGroup$OnCheckedChangeListener;', linear = find(W('LinearLayout')).own.set(), radios = (g) => g.children.filter((c) => c.toggles && vm.isA(c, W('RadioButton')));

@@ -274,6 +274,27 @@ export function pieces() {
     define('Ltest/Setter;', { implements: ['Ljava/lang/Runnable;'], methods: { 'run()V': () => { find('Ltest/Flag;').statics.on = 1; } } });
     call(make('Ljava/lang/Thread;', '(Ljava/lang/Runnable;)V', make('Ltest/Spinner;', '()V')), 'start', '()V'); call(make('Landroid/os/Handler;', '()V'), 'post', '(Ljava/lang/Runnable;)Z', make('Ltest/Setter;', '()V'));
     until(now() + 1); say('a thread that spins lets the others run', counted); }
+  // A phone with no other package (Play's checks), a bundle's int handed back boxed, a zone's name, a relative layout's gravity,
+  // an intent's own type; a handler of a HandlerThread runs there, not on the main thread (Flurry checks it is not).
+  { const Sg = 'Ljava/lang/String;', TZ = 'Ljava/util/TimeZone;', T = 'Ljava/lang/Thread;', R = 'Ljava/lang/Runnable;', LP = 'Landroid/os/Looper;', thrown = (f) => { try { f(); return 'none'; } catch (e) { return e && e.cls ? vm.classOf(e).name.split(/[.$]/).pop() : String(e); } };
+    const pm = call(act, 'getPackageManager', '()Landroid/content/pm/PackageManager;'), bun = make('Landroid/os/Bundle;', '()V'); call(bun, 'putInt', `(${Sg}I)V`, 'n', 5);
+    const z = stat(TZ, 'getDefault', `()${TZ}`), rl = make('Landroid/widget/RelativeLayout;', `(${C})V`, act); call(rl, 'setGravity', '(I)V', 17);
+    const it_ = make('Landroid/content/Intent;', '()V'); call(it_, 'setType', `(${Sg})Landroid/content/Intent;`, 'text/plain');
+    const ht = make('Landroid/os/HandlerThread;', `(${Sg})V`, 'w'), h = make('Landroid/os/Handler;', `(${LP})V`, call(ht, 'getLooper', `()${LP}`)); let ran = null;
+    define('Ltest/Where;', { implements: [R], methods: { 'run()V': () => { ran = stat(T, 'currentThread', `()${T}`) === ht; } } }); call(h, 'post', `(${R})Z`, make('Ltest/Where;', '()V')); until(now() + 0.1);
+    say('no other package, a boxed int, a zone named, gravity, a type, a handler thread', thrown(() => call(pm, 'getPackageInfo', `(${Sg}I)Landroid/content/pm/PackageInfo;`, 'com.android.vending', 0)),
+      thrown(() => call(act, 'createPackageContext', `(${Sg}I)${C}`, 'com.google.android.gms', 0)), vm.isA(call(bun, 'get', `(${Sg})${O}`, 'n'), 'Ljava/lang/Integer;') ? 1 : 0,
+      call(z, 'getDisplayName', `(ZI)${Sg}`, 0, 0), call(z, 'inDaylightTime', '(Ljava/util/Date;)Z', make('Ljava/util/Date;', '()V')), call(rl, 'getGravity', '()I'),
+      call(it_, 'resolveTypeIfNeeded', `(Landroid/content/ContentResolver;)${Sg}`, null), ran ? 1 : 0, stat(LP, 'getMainLooper', `()${LP}`) !== null && call(stat(LP, 'getMainLooper', `()${LP}`), 'getThread', `()${T}`) === stat(T, 'currentThread', `()${T}`) ? 1 : 0); }
+  // A relative layout tells a child that fills it EXACTLY in both passes, as Android does (AndEngine's view throws otherwise);
+  // AES in CBC with PKCS#5, as an ad library unwraps its settings (SP 800-38A's first block, then a round trip).
+  { const B = '[B', SK = 'Ljavax/crypto/spec/SecretKeySpec;', IV = 'Ljavax/crypto/spec/IvParameterSpec;', CI = 'Ljavax/crypto/Cipher;', hex = (h) => Int8Array.from(h.match(/../g).map((x) => parseInt(x, 16))), un = (a) => [...a].map((b) => (b & 255).toString(16).padStart(2, '0')).join('');
+    const modes = []; define('Ltest/Exact;', { extends: V, methods: { 'onMeasure(II)V': function (w, h) { modes.push(`${w >>> 30}${h >>> 30}`); call(this, 'setMeasuredDimension', '(II)V', w & 0x3fffffff, h & 0x3fffffff); } } });
+    const rl = make('Landroid/widget/RelativeLayout;', `(${C})V`, act), kid = make('Ltest/Exact;', `(${C})V`, act); call(rl, 'addView', `(${V}Landroid/view/ViewGroup$LayoutParams;)V`, kid, make('Landroid/widget/RelativeLayout$LayoutParams;', '(II)V', -1, -1));
+    it.stack.push(act); show(rl); it.stack.pop();   // drawn as the activity on top (a test before left another there)
+    const key = make(SK, `(${B}Ljava/lang/String;)V`, hex('2b7e151628aed2a6abf7158809cf4f3c'), 'AES'), iv = make(IV, `(${B})V`, hex('000102030405060708090a0b0c0d0e0f')), cipher = (t, m) => { const c = stat(CI, 'getInstance', `(Ljava/lang/String;)${CI}`, t); call(c, 'init', `(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V`, m, key, iv); return c; };
+    const one = call(cipher('AES/CBC/NoPadding', 1), 'doFinal', `(${B})${B}`, hex('6bc1bee22e409f96e93d7e117393172a')), sealed = call(cipher('AES/CBC/PKCS5Padding', 1), 'doFinal', `(${B})${B}`, hex('6869'));
+    say('a child that fills a relative layout, AES', modes.join(' '), un(one), sealed.length, un(call(cipher('AES/CBC/PKCS5Padding', 2), 'doFinal', `(${B})${B}`, sealed))); }
   // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
   define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });
   const ref = (cls, name, args, ret) => ({ cls, name, args, ret, sig: `(${args.join('')})${ret}` }), placed = (code) => { let at = 0; for (const i of code) { i.pc = at; at += i.op === 0x71 ? 3 : i.op === 0x39 ? 2 : 1; i.next = at; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc; return code; };

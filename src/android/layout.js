@@ -81,7 +81,10 @@ const KINDS = {
     // comes from the children, the second pass centres it in that.
     const place = (c, k, full, wraps) => { const [a, b] = edges(c, k, full), n = k ? c.mh : c.mw, r = c.lp.rules, mid = r[NAMES[k][6]] || r.centerInParent, at = a ?? (b !== null ? b - n : mid && full !== null && !wraps ? (full - n) >> 1 : v.pad[k] + c.lp.m[k]); if (k) c.t = at; else c.l = at; };
     const pass = (W, WM, H, HM) => {
-      for (const c of order(0)) { measure(c, ...told(c, 0, W, WM), HM === FREE ? FREE : MOST, H); place(c, 0, WM === FREE ? null : W, WM !== EXACT); }
+      // The first pass's height, as Android's measureChildHorizontal gives it: exactly what is left to a child that fills
+      // its parent, at most that to another (a size of its own, or nothing to go by in a parent that is free).
+      const tall = (c) => (HM === FREE ? (c.lp.h >= 0 ? [EXACT, c.lp.h] : [FREE, 0]) : [c.lp.h === MATCH ? EXACT : MOST, Math.max(0, H - v.pad[1] - v.pad[3] - c.lp.m[1] - c.lp.m[3])]);
+      for (const c of order(0)) { measure(c, ...told(c, 0, W, WM), ...tall(c)); place(c, 0, WM === FREE ? null : W, WM !== EXACT); }
       for (const c of order(1)) { measure(c, EXACT, c.mw, ...told(c, 1, H, HM)); place(c, 1, HM === FREE ? null : H, HM !== EXACT); }
     };
     pass(ws, wm, hs, hm); let w = 0, h = 0;

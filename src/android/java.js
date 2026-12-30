@@ -42,14 +42,17 @@ export function javaApp(host) {
       for (const n of at.keys()) add(n); return out;
     },
     start({ state, lx, disk, backend, log, call, guest, es }) {
-      const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, on = null;   // `on`: the thread that runs
+      const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, viewsAt = -1, on = null;   // `on`: the thread that runs
+      // A native thread of the library's that calls Java (JNI) is a Thread of its own there, as AttachCurrentThread makes it
+      // on Android, not the main one: the first thread (the process's) is the main one.
+      const first = lx.pid, natives = new Map(), attached = () => { const t = lx.pid; if (t === first) return null; let o = natives.get(t); if (!o) { o = Object.assign(vm.create(vm.find('Ljava/lang/Thread;')), { called: `Thread-${t}`, alive: true }); natives.set(t, o); } return o; };
       state.swap = () => backend.swap();   // for a game that drives EGL itself (its eglSwapBuffers)
       const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0, of = null, what = null, on = null) => { tasks.push({ fn, at, of, what, on }); };
       /** Take back what was posted for `of` (a Runnable, a Handler and its message). */
       const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); }, posted = (of, what = null) => tasks.some((t) => t.of === of && (what === null || t.what === what));
       const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
       const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk });
-      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, meta, post, unpost, posted, res, activities, permissions, receivers, log, exit, thread: () => on, guest, es });
+      const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, meta, post, unpost, posted, res, activities, permissions, receivers, log, exit, thread: () => on ?? attached(), guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
       state.application = application; state.label = (activities[launcher] || {}).label;   // ApplicationInfo's name, its label
       droid.launch(`L${launcher.replace(/\./g, '/')};`, application && `L${application.replace(/\./g, '/')};`, providers.map((q) => `L${q.name.replace(/\./g, '/')};`));
@@ -67,7 +70,7 @@ export function javaApp(host) {
       };
       const leave = (ask, go) => {
         if (ask.wait !== undefined) { tasks.push({ go, at: lx.mono() + ask.wait, on }); return 0; }
-        const by = on; return native(ask, (v) => { on = by; return guard(() => go(v)); });
+        const by = on; return native(ask, (v, error) => { on = by; return guard(() => go(v, error)); });
       };
       // `park(seconds, go)`: a wait spent by whoever started the run (a JNI call: its native thread), not by the task list;
       // null leaves it to the task list.
@@ -80,7 +83,9 @@ export function javaApp(host) {
           const now = lx.mono(); let i = -1; tasks.forEach((t, k) => { if (t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; });   // the earliest due, first posted first
           if (i >= 0) { const [t] = tasks.splice(i, 1); on = t.on; return t.go ? guard(() => t.go()) : guard(() => vm.drive(t.fn(), leave, () => 0)); }
           on = null;                                               // what is drawn is the first thread's
-          const wants = droid.wants(), stale = droid.ui.dirty; if (stale && now >= next) { if (!wants) next = Math.max(next + 1 / 60, now - 1 / 60); return run(droid.ui.draw(), () => { state.frames++; return 0; }); }
+          // The views are drawn once a frame at most: with a GL renderer that wants frames, the frame below advances `next`,
+          // so a view marked again at each drawing does not take every turn and starve the renderer.
+          const wants = droid.wants(), stale = droid.ui.dirty; if (stale && now >= next && viewsAt !== next) { viewsAt = next; if (!wants) next = Math.max(next + 1 / 60, now - 1 / 60); return run(droid.ui.draw(), () => { state.frames++; return 0; }); }
           const later = Math.min(wants || stale || droid.listeners.size ? next : Infinity, ...tasks.map((t) => t.at));
           if (now < later) return x.waitUntil(Math.min(later, now + 0.1));
           if (wants && backend.swapReady && !backend.swapReady()) return x.waitUntil(now + 0.001);

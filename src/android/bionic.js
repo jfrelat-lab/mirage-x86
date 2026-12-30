@@ -193,7 +193,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const give = (m) => { const o = locks.get(m); if (!o || o.owner !== lx.pid) return 1; if (!--o.count) locks.delete(m); return 0; };
   const condWait = (x, c, m, until) => {
     const k = lx.pid; let w = waiting.get(k);
-    if (!w || w.c !== c) { const o = locks.get(m); w = { c, seq: conds.get(c) || 0, count: o && o.owner === k ? o.count : 1, phase: 0 }; waiting.set(k, w); locks.delete(m); }
+    if (!w || w.c !== c) { const o = locks.get(m); w = { c, seq: conds.get(c) || 0, count: o && o.owner === k ? o.count : 1, phase: 0, until }; waiting.set(k, w); locks.delete(m); }
+    until = w.until;   // as it was when the wait began (a time from now counts from then)
     if (w.phase === 0) { if ((conds.get(c) || 0) === w.seq && lx.now() < until) return x.waitUntil(lx.mono() + Math.min(0.001, Math.max(0, until - lx.now()))); w.phase = 1; w.late = (conds.get(c) || 0) === w.seq; }
     const o = locks.get(m); if (o && o.owner !== k) return x.waitUntil(lx.mono() + 0.0005);
     locks.set(m, { owner: k, count: w.count }); waiting.delete(k); return w.late ? 110 : 0;
@@ -449,7 +450,11 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     uname: ['p', (x, p) => { x.write(p, new Uint8Array(390)); ['Linux', 'localhost', '3.10.0', '#1', 'i686'].forEach((s, i) => x.write(p + 65 * i, latin(s))); return 0; }],
     exit: ['i', (x, c) => over(c)], _exit: ['i', (x, c) => over(c)], abort: ['', () => { log('abort() called\n'); return over(134); }],
     __assert2: ['pipp', (x, f, l, fn, e) => { throw new Error(`mirage-android: assertion ${x.str(e)} (${x.str(f)}:${l})`); }], __stack_chk_fail: ['', () => { throw new Error('mirage-android: stack smashed'); }],
-    __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), // A handler for the machine's signals (src/linux.js's, as its old sigaction: bionic's i386 struct is { handler, mask, flags, restorer }).
+    __cxa_atexit: ok('ppp'), __cxa_finalize: ok('p'), 
+    // libgcc's unwinder tables a library registers for its C++ exceptions (the unwinder finds them by itself), and the
+    // marks Google's code puts around a call that may block, for a profiler.
+    __register_frame_info: ok('pp'), __register_frame_info_bases: ok('pppp'), __deregister_frame_info: ok('p'), __deregister_frame_info_bases: ok('p'), __google_potentially_blocking_region_begin: ok(''), __google_potentially_blocking_region_end: ok(''),
+    pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), // A handler for the machine's signals (src/linux.js's, as its old sigaction: bionic's i386 struct is { handler, mask, flags, restorer }).
     sigaction: ['ipp', (x, n, a, o) => { const h = lx.sigHandlers, i = (lx.sigInfo && lx.sigInfo[n]) || { flags: 0, mask: [0, 0], restorer: 0 }; if (o) { x.w32(o, (h && h[n]) || 0); x.w32(o + 4, i.mask[0]); x.w32(o + 8, i.flags); x.w32(o + 12, i.restorer); }
       if (a && h) { h[n] = x.r32(a); lx.sigInfo[n] = { mask: [x.r32(a + 4), 0], flags: x.r32(a + 8), restorer: x.r32(a + 12) }; } return 0; }], sigemptyset: ['p', (x, p) => { x.w32(p, 0); return 0; }], sigfillset: ['p', (x, p) => { x.w32(p, 0xffffffff); return 0; }],
     sigaddset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) | (1 << ((n - 1) & 31))); return 0; }], sigdelset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) & ~(1 << ((n - 1) & 31))); return 0; }], sigprocmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], pthread_sigmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], dl_iterate_phdr: ['pp', (x, fn, arg) => {
@@ -482,6 +487,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     // A condition: the mutex let go, a signal waited for (or the time), the mutex taken again. A signal wakes all its waiters (POSIX allows it).
     pthread_cond_init: ok('pp'), pthread_cond_destroy: ok('p'), pthread_cond_broadcast: ['p', (x, c) => { conds.set(c, (conds.get(c) || 0) + 1); return 0; }], pthread_cond_signal: ['p', (x, c) => { conds.set(c, (conds.get(c) || 0) + 1); return 0; }],
     pthread_cond_wait: ['pp', (x, c, m) => condWait(x, c, m, Infinity)], pthread_cond_timedwait: ['ppp', (x, c, m, t) => condWait(x, c, m, x.r32(t) + x.r32(t + 4) / 1e9)],
+    // Old bionic's: a deadline on the monotonic clock (put on the wall clock condWait counts by, once, when the wait begins),
+    // a time from now, or milliseconds from now.
+    pthread_cond_timedwait_monotonic: ['ppp', (x, c, m, t) => condWait(x, c, m, lx.now() - lx.mono() + x.r32(t) + x.r32(t + 4) / 1e9)], pthread_cond_timedwait_monotonic_np: ['ppp', (x, c, m, t) => condWait(x, c, m, lx.now() - lx.mono() + x.r32(t) + x.r32(t + 4) / 1e9)],
+    pthread_cond_timedwait_relative_np: ['ppp', (x, c, m, t) => condWait(x, c, m, lx.now() + x.r32(t) + x.r32(t + 4) / 1e9)], pthread_cond_timeout_np: ['ppi', (x, c, m, ms) => condWait(x, c, m, lx.now() + (ms >>> 0) / 1000)],
     pthread_rwlock_init: ['pp', (x, m) => { locks.delete(m); return 0; }], pthread_rwlock_destroy: ['p', (x, m) => { locks.delete(m); return 0; }], pthread_rwlock_rdlock: ['p', (x, m) => (take(m) ? 0 : x.waitUntil(lx.mono() + 0.0005))], pthread_rwlock_wrlock: ['p', (x, m) => (take(m) ? 0 : x.waitUntil(lx.mono() + 0.0005))], pthread_rwlock_unlock: ['p', (x, m) => give(m)],
     // Semaphores: their count in their own word.
     sem_init: ['piu', (x, p, sh, n) => { x.w32(p, n); return 0; }], sem_destroy: ok('p'), sem_post: ['p', (x, p) => { x.w32(p, x.r32(p) + 1); return 0; }], sem_getvalue: ['pp', (x, p, v) => { x.w32(v, x.r32(p)); return 0; }],
