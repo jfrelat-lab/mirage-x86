@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-30
 
+- The exact x87 stores and loads packed BCD at full precision: Borland C++'s printf prints its last digits as a 387 does.
 - Android games run on a processor with SSE2, their sound no longer stalls the game, they take OpenGL ES 2.0, and one that opens in landscape after its launcher starts that way: Jetpack Joyride reaches its title screen in local tests.
 
 ## 2026-12-29

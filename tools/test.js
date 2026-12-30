@@ -5303,6 +5303,16 @@ await (async () => { const { installFPUExact } = await import('../src/fpu-exact.
     got.push([cpu.bx, m.r16(0x2080 + step).toString(16), m.r16(0x2080 + 2 * step).toString(16), cpu.fpuStatus().toString(16), cpu.fst[cpu.ftop], cpu.fst[(cpu.ftop + 1) & 7].toFixed(3)].join(','));
   }
   eq('x87: the environment stored and loaded in its 32-bit and 16-bit layouts', [...new Set(got)].join(' '), '0,3004,2fff,3000,Infinity,3.142'); })();
+// Packed BCD in 80 bits: 333333333333333314.75 stored by FBSTP rounds to ...315, as a 387 does, and FBLD takes it back exactly.
+// Through a double it was ...312: Borland C++ 3.1's printf (FRNDINT, then FBSTP) printed 1/3 as 3.33333333333333312e-01 (PRISM, QEMU).
+await (async () => { const { installFPUExact } = await import('../src/fpu-exact.js'), got = [];
+  for (const exact of [false, true]) {
+    const { mc } = run([0xdb, 0xe3, 0xdb, 0x2e, 0x40, 0, 0xdf, 0x36, 0x60, 0, 0xdf, 0x26, 0x60, 0, 0xdb, 0x3e, 0x70, 0, 0xf4],   // fninit; fld tbyte [40h]; fbstp [60h]; fbld [60h]; fstp tbyte [70h]
+      ({ mc }) => { if (exact) installFPUExact(mc.cpu); mc.mem.blit(0x2040, Uint8Array.from(Buffer.from('58a82aa4d19c07943940', 'hex'))); });
+    const h = (a, n) => [...Array(n)].map((_, i) => mc.mem.r8(a + n - 1 - i).toString(16).padStart(2, '0')).join('');
+    got.push(`${h(0x2060, 10).replace(/^0+/, '')} ${h(0x2070, 10)}`);
+  }
+  eq('x87: packed BCD stored and loaded on the 64-bit significand', got.join(' | '), '333333333333333312 403994079cd1a42aa800 | 333333333333333315 403994079cd1a42aa860'); })();
 // tools/linux/sideexit.asm: three loops in one block, the first starting past the block's head, the
 // next closed by LOOP, the last branching forward past one instruction. Under paging each turns
 // inside the block, opened at its target, and a taken forward branch leaves by a side exit, which

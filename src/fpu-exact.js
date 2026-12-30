@@ -73,7 +73,43 @@ export function installFPUExact(cpu) {
   };
   // The environment's 16-bit layout (FLDENV, FNSTENV, FRSTOR, FNSAVE in 16-bit code) is the double code's: cpu64 has only the other.
   const env16 = (op, reg, wide) => !wide && (op === 0xd9 || op === 0xdd) && (reg === 4 || reg === 6);
-  cpu.fpuMem = (op, reg, a, wide = 0) => (env16(op, reg, wide) ? (pull(), inDouble(() => fpuMemD(op, reg, a, 0)), sync()) : exec({ sub: ((op & 7) << 3) | reg, mem: true, addr: a >>> 0 }, () => fpuMemD(op, reg, a, wide)));
+  // Packed BCD (FBLD, FBSTP) on the 64-bit significand: through a double, an 18-digit integer past 2^53 lost its low
+  // digits, and Borland C++'s printf (FRNDINT, then FBSTP of up to 18 digits) printed 1/3 as ...312e-01 for a 387's ...315e-01.
+  const fbld = (a) => {
+    pull();
+    const top = ((X.fsw >> 11) - 1) & 7;
+    if ((X.ftw >> top) & 1) return false;     // a stack overflow: the double code's answer
+    let n = 0n; for (let i = 8; i >= 0; i--) { const b = mem.r8((a + i) >>> 0); n = n * 100n + BigInt((b >> 4) * 10 + (b & 15)); }
+    const sign = mem.r8((a + 9) >>> 0) >> 7, L = n.toString(2).length, m = n === 0n ? 0n : n << BigInt(64 - L);
+    putReg(top, [sign, n === 0n ? 0 : 16383 + L - 1, Number(m >> 32n), Number(m & 0xffffffffn)]);
+    X.ftw |= 1 << top; X.fsw = (X.fsw & ~0x3800) | (top << 11); sync(); return true;
+  };
+  const fbstp = (a) => {
+    pull();
+    const top = (X.fsw >> 11) & 7;
+    if (!((X.ftw >> top) & 1)) return false;  // an empty register: the double code's answer
+    const [sign, e, hi, lo] = regOf(top), m = (BigInt(hi) << 32n) | BigInt(lo), sh = e - 16383 - 63;
+    let n = null;
+    if (e !== 0x7fff) {
+      if (sh >= 0) n = sh > 64 ? 10n ** 18n : m << BigInt(sh);
+      else {
+        const k = BigInt(-sh), q = m >> k, rest = m & ((1n << k) - 1n), half = 1n << (k - 1n), rc = (X.fcw >> 10) & 3;
+        const up = rest === 0n ? false : rc === 0 ? rest > half || (rest === half && (q & 1n) === 1n) : rc === 1 ? sign === 1 : rc === 2 ? sign === 0 : false;
+        n = up ? q + 1n : q; if (rest) X.fsw |= 0x20;   // PE
+      }
+    }
+    if (n === null || n >= 10n ** 18n) {
+      X.fsw |= 0x01;                           // IE, and the BCD indefinite
+      for (let i = 0; i < 7; i++) mem.w8((a + i) >>> 0, 0);
+      mem.w8((a + 7) >>> 0, 0xc0); mem.w8((a + 8) >>> 0, 0xff); mem.w8((a + 9) >>> 0, 0xff);
+    } else {
+      for (let i = 0; i < 9; i++) { const d = Number(n % 100n); n /= 100n; mem.w8((a + i) >>> 0, (((d / 10) | 0) << 4) | (d % 10)); }
+      mem.w8((a + 9) >>> 0, sign ? 0x80 : 0);
+    }
+    X.ftw &= ~(1 << top); X.fsw = (X.fsw & ~0x3800) | (((top + 1) & 7) << 11); sync(); return true;
+  };
+  const bcd = (op, reg, a, wide) => op === 0xdf && (reg === 4 ? fbld(a) : reg === 6 ? fbstp(a) : false);
+  cpu.fpuMem = (op, reg, a, wide = 0) => bcd(op, reg, a, wide) ? undefined : (env16(op, reg, wide) ? (pull(), inDouble(() => fpuMemD(op, reg, a, 0)), sync()) : exec({ sub: ((op & 7) << 3) | reg, mem: true, addr: a >>> 0 }, () => fpuMemD(op, reg, a, wide)));
   cpu.fpuReg = (op, reg, rm) => exec({ sub: ((op & 7) << 3) | reg, mem: false, rm }, () => fpuRegD(op, reg, rm));
   cpu.fpuExact = X;                          // the 80-bit state, for tests
 }
