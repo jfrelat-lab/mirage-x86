@@ -12503,6 +12503,15 @@ await (async () => {
     f('gethostname', 800, 64);
     eq('Android: a pipe, poll, sockets offline, temporary files, the host\'s name', [wrote, ready, ev.join('/'), got, empty.join('/'), ended, hup, so > 2, conn.join('/'), addr, one > 2 && two > 2, names[0] !== names[1] && /^\/t\/a[A-Za-z0-9]{6}$/.test(names[0]) && files.has(names[1]), bad.join('/'), str(800)].join(' '),
       '3 2 1/4 3 -1/11 0 16 true -1/101 7 true true -1/22 localhost'); }
+  // poll with a timeout and nothing ready waits (Angry Birds' threads waited 1 s at a time on their pipes and went round
+  // 18,000 times a second): blocked until its deadline, looked at again on the way, given what comes meanwhile.
+  { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 16)); let top = 4096, T = 0;
+    const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, free() {}, copyOut: (p, b) => b.forEach((v, i) => mem.setUint8(p + i, v)) };
+    const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true), r16: (p) => mem.getUint16(p, true), w16: (p, v) => mem.setUint16(p, v, true), bytes: (p, n) => new Uint8Array(mem.buffer, p, n).slice(), write: (p, b) => b.forEach((v, i) => mem.setUint8(p + i, v)), waitUntil: (t) => (T < t ? 'wait' : 0), sleep: () => 'wait' };
+    const { fns } = bionic({ lx: { pid: 7, mono: () => T, now: () => T }, guest, disk: { norm: (p) => p, stat: () => null }, log() {}, stdio() {} }), f = (n, ...a) => fns[n][1](x, ...a);
+    f('pipe', 100); const [rd, wr] = [x.r32(100), x.r32(104)]; x.w32(300, rd); x.w16(304, 1); const at = (t) => { T = t; return f('poll', 300, 1, 50); };
+    const waits = [at(0), at(0.016), at(0.04), at(0.051)], late = [at(1), at(1.02)]; x.write(200, [9]); f('write', wr, 200, 1); const came = at(1.03);
+    eq('Android: poll waits for its timeout, and for what comes', [...waits, ...late, came].join(' '), 'wait wait wait 0 wait wait 1'); }
 
   // The libc against Android's own, call by call: tools/test-bionic.mjs says which differ.
   const { testBionic } = await import('./test-bionic.mjs'), libc = testBionic();

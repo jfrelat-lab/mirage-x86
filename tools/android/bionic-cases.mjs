@@ -67,7 +67,7 @@ for (const f of ['atan2', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'copysign', 'r
 for (const v of [0, -0, 1, -2.5, 1e-310, -1e-40, 1e-45, 3e38, 1e300, Infinity, -Infinity, NaN]) for (const f of ['__signbit', '__isnan', '__isinf', '__isfinite', '__isnormal']) { one('i', f, D(v)); one('i', f + 'f', F(v)); }
 for (const v of [0, -0, 1, -2.5, 1e-310, -1e-40, 1e-45, 3e38, 1e300, Infinity, -Infinity, NaN]) { one('i', '__fpclassifyd', D(v)); one('i', '__fpclassifyf', F(v)); }
 for (const [a, b] of [[0, 0], [10, 3], [3, 10], [-5, 7], [2147483647, -2147483648], [-2147483648, 2147483647]]) one('d', 'difftime', a, b);
-for (const v of [0, 1, -1, 0.75, 1e-310, 1e300, 1 - 2 ** -53, Infinity, NaN]) { one('d', 'frexp', D(v), B(4)); one('d', 'modf', D(v * 1.25), B(8)); for (const n of [0, 1, -1, 1100, -1100]) one('d', 'ldexp', D(v), n); }
+for (const v of [0, 1, -1, 0.75, 1e-310, 1e300, 1 - 2 ** -53, Infinity, NaN]) { one('d', 'frexp', D(v), B(4)); one('d', 'modf', D(v * 1.25), B(8)); one('d', 'modff', F(v * 1.25), B(4)); for (const n of [0, 1, -1, 1100, -1100]) one('d', 'ldexp', D(v), n); }
 for (const v of [0, 0.5, -0.5, 1.5, 2.5, -2.5, 1e9]) { one('i', 'lrint', D(v)); one('i', 'lround', D(v)); one('i', 'lrintf', F(v)); one('i', 'lroundf', F(v)); }
 
 for (const list of [[], [1], [2, 1], [5, 3, 9, -1, 4, 0, 7, 2, 8, 6], Array.from({ length: 60 }, (_, i) => (i * 37) % 61)]) one('v', 'qsort', I(...list), list.length, 4, CMP);
@@ -198,7 +198,7 @@ export function run(groups = GROUPS) {
     str: (p, max = 1 << 20) => { let s = ''; for (let i = at(p); s.length < max && u8[i]; i++) s += String.fromCharCode(u8[i]); return s; },
   };
   const strings = new Map(), guest = {
-    malloc: alloc, free() {}, fill: (p, n, c) => u8.fill(c, at(p), at(p) + n), set32: x.w32, setf64: (p, n) => v.setFloat64(at(p), n, true),
+    malloc: alloc, free() {}, fill: (p, n, c) => u8.fill(c, at(p), at(p) + n), set32: x.w32, setf64: (p, n) => v.setFloat64(at(p), n, true), setf32: (p, n) => v.setFloat32(at(p), n, true),
     string: (s) => { if (!strings.has(s)) { const p = alloc(s.length + 1); x.write(p, latin(s + '\0')); strings.set(s, p); } return strings.get(s); },
     callThen: (fn, [a, b], ret, then) => { if (fn !== COMPARE) throw new Error('bionic-cases: not the comparison'); return then(Math.sign((x.r32(a) | 0) - (x.r32(b) | 0))); },
   };

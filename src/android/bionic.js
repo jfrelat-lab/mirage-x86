@@ -192,6 +192,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const locks = new Map(), conds = new Map(), waiting = new Map(), le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
   const take = (m) => { const o = locks.get(m); if (!o) { locks.set(m, { owner: lx.pid, count: 1 }); return true; } if (o.owner === lx.pid) { o.count++; return true; } return false; };
   const give = (m) => { const o = locks.get(m); if (!o || o.owner !== lx.pid) return 1; if (!--o.count) locks.delete(m); return 0; };
+  const polling = new Map();   // a thread in poll: when its timeout ends (lx.mono)
   const condWait = (x, c, m, until) => {
     const k = lx.pid; let w = waiting.get(k);
     if (!w || w.c !== c) { const o = locks.get(m); w = { c, seq: conds.get(c) || 0, count: o && o.owner === k ? o.count : 1, phase: 0, until }; waiting.set(k, w); locks.delete(m); }
@@ -263,6 +264,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     frexp: ['dp', (x, v, p) => { let e = 0, a = Math.abs(v); if (a && Number.isFinite(a)) { e = Math.floor(Math.log2(a)) + 1; let m = v / 2 ** e; while (Math.abs(m) >= 1) { m /= 2; e++; } while (Math.abs(m) < 0.5) { m *= 2; e--; } v = m; } x.w32(p, e); return { st0: v }; }],
     sincos: ['dpp', (x, v, s, c) => { guest.setf64(s, Math.sin(v)); guest.setf64(c, Math.cos(v)); }], sincosf: ['fpp', (x, v, s, c) => { guest.setf32(s, Math.sin(v)); guest.setf32(c, Math.cos(v)); }],
     modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? v - i || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
+    modff: ['fp', (x, v, p) => { const i = Math.trunc(v); guest.setf32(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? Math.fround(v - i) || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
     // ---- memory ----
     malloc: ['u', (x, n) => malloc(n)], memalign: ['uu', (x, a, n) => memalign(a, n)], aligned_alloc: ['uu', (x, a, n) => memalign(a, n)], valloc: ['u', (x, n) => memalign(4096, n)], posix_memalign: ['puu', (x, pp, a, n) => { x.w32(pp, memalign(a, n)); return 0; }], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
     // C++'s new and delete, and what a call of a method no class made reaches.
@@ -397,7 +399,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
         else got = (fd === 0 ? 0 : 4) | (f && f.read ? 1 : 0);
         got &= want | 0x38; x.w16(at + 6, got); if (got) ready++;
       }
-      if (!ready && ms) x.sleep(Math.min(ms < 0 ? 16 : ms, 16) / 1000);
+      // Nothing ready: the thread waits, its descriptors looked at again every 16 ms, until its timeout
+      // (none when negative). The call is made again after each wait, its deadline kept by thread.
+      if (!ready && ms) { const k = lx.pid, now = lx.mono(); let u = polling.get(k); if (u === undefined) polling.set(k, u = ms < 0 ? Infinity : now + ms / 1000); if (now < u) return x.waitUntil(Math.min(u, now + 0.016)); }
+      if (polling.size) polling.delete(lx.pid);
       return ready;
     }],
     pipe: ['p', (x, p) => pipe(x, p)], pipe2: ['pi', (x, p) => pipe(x, p)],

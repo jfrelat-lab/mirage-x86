@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-30
 
+- Angry Birds plays its first level on Android: threads that wait on their pipes no longer spin and starve its loading.
 - Android games' native code has zlib (libz.so): compressing and decompressing, all at once or by parts.
 - Flappy Bird plays on Android, its ad library left quiet on a phone without Play services; Angry Birds starts up to its title screen.
 - Android games that draw with OpenGL from a thread of their own, or wait in a loop on the main thread, run: Doodle Jump plays, and the 2048 of F-Droid shows its coloured board and takes the arrow keys.
