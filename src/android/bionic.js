@@ -4,6 +4,7 @@
 import { cformat, cscan, cfloat, scale } from './format.js';
 import { ctime } from './time.js';
 import { Sizes } from './heap.js';
+import { libz } from './libz.js';
 
 const E = { ENOENT: 2, EBADF: 9, EAGAIN: 11, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
 // strerror's texts by number, as bionic says them.
@@ -554,5 +555,6 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const back = [0x8b, 0x54, 0x24, 4, 0x8b, 0x44, 0x24, 8, 0x8b, 0x0a, 0x8b, 0x5a, 4, 0x8b, 0x62, 8, 0x8b, 0x6a, 12, 0x8b, 0x72, 16, 0x8b, 0x7a, 20, 0x85, 0xc0, 0x75, 1, 0x40, 0x89, 0x0c, 0x24, 0xc3];
   const code = (b) => { let p = 0; return () => { if (!p) guest.copyOut(p = guest.malloc(b.length), Uint8Array.from(b)); return p; }; }, set = code(kept), jump = code(back);
   for (const n of ['setjmp', '_setjmp', 'sigsetjmp']) data[n] = set; for (const n of ['longjmp', '_longjmp', 'siglongjmp']) data[n] = jump;
+  Object.assign(fns, libz({ guest }));   // libz.so's
   return { fns, data, state: st, stdin: (b) => { fds.set(0, { read: true, data: b, size: b.length, pos: 0 }); } };
 }

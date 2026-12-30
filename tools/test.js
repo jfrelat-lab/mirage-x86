@@ -4222,6 +4222,34 @@ await (async () => { let got;
     got = [files.map((f) => `${f.path}=${new TextDecoder().decode(f.bytes)}`).join(','), layer.map((f) => f.to).join(',')].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('wise: an installer\'s files from its script, without running it', got, '%MAINDIR%\\a.txt=hello,%MAINDIR%\\sub\\b.txt=world!! /hl/a.txt,/hl/sub/b.txt'); })();
+// src/android/libz.js: Android's libz.so for a game's library, against the real zlib (node's): its compress and a
+// z_stream's deflate, given out a few bytes at a time, read back by node's inflate; node's deflate read back by uncompress
+// and by a z_stream's inflate fed 7 bytes at a time into 5 bytes of room; crc32 and adler32; a stream that is not one.
+await (async () => { let got;
+  try { const { libz } = await import('../src/android/libz.js'), z = await import('zlib');
+    const mem = new Uint8Array(1 << 20), dv = new DataView(mem.buffer); let top = 0x80000;
+    const x = { r32: (p) => dv.getUint32(p, true), w32: (p, v) => dv.setUint32(p, v >>> 0, true), bytes: (p, n) => mem.subarray(p, p + n), write: (p, b) => mem.set(b, p) };
+    const f = libz({ guest: { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, copyOut: (p, b) => mem.set(b, p) } }), call = (n, ...a) => f[n][1](x, ...a);
+    const text = Buffer.from('MIRAGE libz: the quick brown fox jumps over the lazy dog. '.repeat(40)), SRC = 0x1000, DST = 0x20000, LEN = 0x100, ZS = 0x200;
+    mem.set(text, SRC); x.w32(LEN, 0x10000);
+    const r1 = call('compress2', DST, LEN, SRC, text.length, 9), packed = Buffer.from(mem.slice(DST, DST + x.r32(LEN))), back1 = z.inflateSync(packed).equals(text);
+    // deflate by parts: all the input at once, out 11 bytes at a time with Z_FINISH until Z_STREAM_END
+    mem.fill(0, ZS, ZS + 56); call('deflateInit_', ZS, 6, 0, 56); x.w32(ZS, SRC); x.w32(ZS + 4, text.length); let outs = [], r, n = 0;
+    do { x.w32(ZS + 12, DST); x.w32(ZS + 16, 11); r = call('deflate', ZS, 4); outs.push(Buffer.from(mem.slice(DST, DST + 11 - x.r32(ZS + 16)))); } while (r === 0 && ++n < 10000);
+    call('deflateEnd', ZS); const back2 = r === 1 && z.inflateSync(Buffer.concat(outs)).equals(text);
+    // node's deflate, read by uncompress and by a z_stream 7 bytes in, 5 bytes of room at a time
+    const theirs = z.deflateSync(text); mem.set(theirs, SRC); x.w32(LEN, 0x10000);
+    const r3 = call('uncompress', DST, LEN, SRC, theirs.length), back3 = Buffer.from(mem.slice(DST, DST + x.r32(LEN))).equals(text);
+    mem.fill(0, ZS, ZS + 56); call('inflateInit_', ZS, 0, 56); let fed = 0; outs = []; n = 0;
+    do { const k = Math.min(7, theirs.length - fed); if (!x.r32(ZS + 4)) { x.w32(ZS, SRC + fed); x.w32(ZS + 4, k); fed += k; } x.w32(ZS + 12, DST); x.w32(ZS + 16, 5); r = call('inflate', ZS, 0); outs.push(Buffer.from(mem.slice(DST, DST + 5 - x.r32(ZS + 16)))); } while (r === 0 && ++n < 100000);
+    const back4 = r === 1 && Buffer.concat(outs).equals(text) && x.r32(ZS + 8) === theirs.length && x.r32(ZS + 20) === text.length; call('inflateEnd', ZS);
+    mem.set(Buffer.from('not a zlib stream'), SRC); mem.fill(0, ZS, ZS + 56); call('inflateInit_', ZS, 0, 56); x.w32(ZS, SRC); x.w32(ZS + 4, 17); x.w32(ZS + 12, DST); x.w32(ZS + 16, 64);
+    const bad = call('inflate', ZS, 0);
+    got = [r1, back1, back2, r3, back3, back4, bad, (call('crc32', 0, SRC, 17) >>> 0) === z.crc32(Buffer.from('not a zlib stream')), call('adler32', 1, 0, 0), call('compressBound', 1000)].join(' ');
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('libz: compress and deflate read by zlib, zlib read by uncompress and inflate by parts, the checksums, a bad stream', got, '0 true true 0 true true -3 true 1 1013');
+})();
+
 // src/didi.js: Epic MegaGames' installer (Jazz Jackrabbit 2's shareware, JAZZ2SWF.EXE) -- after the stub,
 // "DiDi", then a record per file whose blocks (a table of their sizes, each a CRC and deflate bytes) are
 // pieces of ONE zlib stream running across files, a new stream at a group's first file. A synthetic one:
