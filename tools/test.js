@@ -3807,6 +3807,19 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(m
   let line = ''; for (let r = 0; r < 25; r++) { let t = ''; for (let i = 0; i < 80; i++) { const ch = mc.mem.u8[0xb8000 + (r * 80 + i) * 2]; t += ch >= 32 ? String.fromCharCode(ch) : ' '; } if (t.includes('TRAPS=')) line = t.trim(); }
   eq('POPF setting TF traps the instructions after it, as DOSBox-X does', line, 'TRAPS=06 CX=0 0 0 0 0 0'); })();
 
+// ---- EXTENDED OPEN/CREATE (6Ch) and CREATE NEW (5Bh) ---------------------------------------------------------
+// A .COM asks 6Ch to create T.TMP when it is missing (CX=2, created), to create it again only if missing (fails, 80:
+// the file exists), to open it when there (CX=1, opened), then 5Bh to create it new (80 again); each AX, CX, CF in turn.
+// 6Ch was missing and answered success with AX unchanged: DJGPP's gcc closed "handle 6C00h" and aborted.
+await (async () => { const mc = new Machine({ memSize: 1 << 20 }); installBIOS(mc);
+  const vfs = new VFS(), dos = installDOS(mc, vfs), hex = 'be3d01bf4301ba1000e81c00ba1000e81600ba0100e81000b45b89f231c9cd21e80f00b8004ccd21b8006cbb020031c9cd219cab89c8ab58250100abc3542e544d5000000000000000000000000000000000000000000000000000';
+  const img = Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), at = img.length - 24 - 6;   // the name, then the answers
+  dos.load(img, '', 'C:\\X6C.COM');
+  let guard = 0; while (!dos.programDone && guard++ < 200) mc.runSlice(2000);
+  let base = -1; for (let i = 0; i < 0xa0000 && base < 0; i++) if (mc.mem.u8[i] === 0x54 && mc.mem.u8[i + 1] === 0x2e && mc.mem.u8[i + 2] === 0x54 && mc.mem.u8[i + 3] === 0x4d && i > 0x500 && mc.mem.u8[i - at + 0x0] === 0xbe) base = i + 6;
+  const w = []; for (let i = 0; i < 12; i++) w.push(mc.mem.r16(base + 2 * i).toString(16));
+  eq('DOS: extended open/create (6Ch) and create new (5Bh)', `${w.join(',')} ${vfs.readFile('\\T.TMP') ? 'there' : 'missing'}`, '5,2,0,50,0,1,6,1,0,50,0,1 there'); })();
+
 // ---- INT n under TF: no trap after it, none in its handler -------------------------------------------
 // tools/inttrap.asm traces nop / int 60h / nop / mov ah,30h / int 21h / nop and prints the low byte of
 // each trapped IP. DOSBox-X (normal and dynamic): nine traps, none at the INT 60h handler (6D) and none

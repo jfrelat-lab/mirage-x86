@@ -925,6 +925,19 @@ export function installDOS(machine, vfs) {
       case 0x3b: vfs.chdir(asciiz(cpu.base[DS] + (cpu.dx & 0xffff))) ? ok() : err(3); break;   // chdir
       case 0x3c: { const fd = vfs.openFile(asciiz(cpu.base[DS] + (cpu.dx & 0xffff)), { create: true, truncate: true }); fd < 0 ? err(3) : (cpu.ax = fd, ok()); syncSFT(); break; }
       case 0x3d: { const fd = vfs.openFile(asciiz(cpu.base[DS] + (cpu.dx & 0xffff)), { create: false }); fd < 0 ? err(2) : (cpu.ax = fd, ok()); syncSFT(); break; }
+      // CREATE NEW (5Bh, DS:DX) fails on a file that is there; EXTENDED OPEN/CREATE (6Ch, DOS 4: DS:SI the name, DL what to do,
+      // its low nibble when the file is there -- 0 fail, 1 open, 2 replace -- and its high one when not -- 0 fail, 1 create)
+      // answers in CX 1 opened, 2 created, 3 replaced. Both were missing, 6Ch answering success with AX unchanged:
+      // DJGPP's gcc made its temporary file so, closed handle 6C00h and aborted.
+      case 0x5b: case 0x6c: {
+        const path = asciiz(cpu.base[DS] + ((ah === 0x6c ? cpu.si : cpu.dx) & 0xffff)), dev = vfs.constructor.deviceOf(path), { node } = dev ? {} : vfs.resolve(path);
+        if (node && node.type !== 'file') { err(5); break; }
+        const there = !!node || !!dev, how = ah === 0x5b ? (there ? 0 : 1) : there ? cpu.dx & 0x0f : (cpu.dx >> 4) & 0x0f;
+        if (how === 0 || how > 2) { err(there ? 80 : 2); break; }
+        const fd = vfs.openFile(path, { create: !there, truncate: there && how === 2 });
+        if (fd < 0) { err(3); break; }
+        cpu.ax = fd; if (ah === 0x6c) cpu.cx = !there ? 2 : how === 2 ? 3 : 1; ok(); syncSFT(); break;
+      }
       // Closing a standard stream (0-4) must succeed: we do not model the per-process handle table,
       // so there is nothing to free, but reporting "invalid handle" is wrong and FreeDOS's shell
       // does it five times during a boot (tools/dos-oracle.mjs).
