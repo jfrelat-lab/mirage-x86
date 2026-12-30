@@ -12659,6 +12659,9 @@ TLS set up, no network: 1 1 TLS java.net.UnknownHostException
 an alarm set, no place known: android.app.PendingIntent android.app.AlarmManager  0
 a video asked for, not played: ready ended 1 0
 a big number in hex, a looper prepared: 0000000000ABCDEF0123456789ABCDEF
+a seek, a URI matched, navigable, a bitmap made over, text asked: 0 5 1|2|-1 1 1 1|2|5|40 0 0 ALIGN_NORMAL
+a flipper, a switcher, old sensors, a colour as an int: 088 880 088 0 880 2 hi 2 1 ff445566
+a thread that spins lets the others run: 16384
 a DEX loaded later: 1 7`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.

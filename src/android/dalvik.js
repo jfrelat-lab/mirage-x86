@@ -94,8 +94,11 @@ export function dalvik({ log = () => {} } = {}) {
   /** A class code names, which may be one of a later Android its author never lets this one reach: nothing of it is made, and what is called or read says so then. */
   const absent = new Map(), named = (desc) => { if (classes.has(desc) || desc[0] === '[' || dexes.has(desc)) return find(desc); let c = absent.get(desc); if (!c) { c = make(desc, find('Ljava/lang/Object;'), []); classes.delete(desc); c.made = true; c.absent = true; absent.set(desc, c); } return c; };
   const zero = (t) => (isRef(t) ? null : t === 'J' ? 0n : 0);
+  // A constant of an interface the class's interfaces extend is the class's too: Glide's FitCenter reads Key.CHARSET,
+  // Key extended by Transformation, which its superclass implements (2048).
+  const ifaceField = (k, name) => { for (const i of k.interfaces) { const g = i.fields.get(name); if (g) return { c: i, ...g }; const h = ifaceField(i, name); if (h) return h; } return null; };
   const fieldOf = (ref) => {
-    for (let c = find(ref.cls); c; c = c.super) { const f = c.fields.get(ref.name); if (f) return { c, ...f }; for (const i of c.interfaces) { const g = i.fields.get(ref.name); if (g) return { c: i, ...g }; } if (c.own && ref.name in c.own) return { c, prop: ref.name, static: false }; }
+    for (let c = find(ref.cls); c; c = c.super) { const f = c.fields.get(ref.name); if (f) return { c, ...f }; const g = ifaceField(c, ref.name); if (g) return g; if (c.own && ref.name in c.own) return { c, prop: ref.name, static: false }; }
     throw new Error(`mirage-android: the field ${ref.name} of ${ref.cls} is not made here`);
   };
   /** A new object of `c`, its fields at zero, no constructor run. */
@@ -138,7 +141,11 @@ export function dalvik({ log = () => {} } = {}) {
   const classObject = (desc) => { const c = primitive(desc) || named(desc); return (c.object ??= Object.assign(create(find('Ljava/lang/Class;')), { of: c })); };
   const primitive = (d) => (d.length === 1 ? classes.get(d) || Object.assign(make(d, null, []), { name: { Z: 'boolean', B: 'byte', S: 'short', C: 'char', I: 'int', J: 'long', F: 'float', D: 'double', V: 'void' }[d] }) : null);
   const ABSTRACT = 'Ljava/lang/AbstractMethodError;';
-  const J = { twin,
+  let jumps = 0;
+  const J = { twin, TURN: { wait: 0.001 },
+    /** Whether a thread other than the main one has looped long enough to let the others have their turn (every 16384 jumps back):
+     * for a millisecond, so that the screen is drawn and the page breathes too. */
+    late: () => (++jumps & 0x3fff) === 0 && hooks.thread() !== null,
     init, started, isA: instance, imul: Math.imul, fround: Math.fround,
     div: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return (a / b) | 0; }, rem: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return a % b | 0; },
     ldiv: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return BigInt.asIntN(64, a / b); }, lrem: (a, b) => { if (!b) throw raise('Ljava/lang/ArithmeticException;', 'divide by zero'); return a % b; },
@@ -238,10 +245,12 @@ export function dalvik({ log = () => {} } = {}) {
     // Blocks: where a jump lands, after one, and where the exceptions caught change.
     const lead = new Set([0]); for (let q = 0; q < n; q++) { if (insns[q].to !== undefined || insns[q].cases) { for (const t of next[q]) lead.add(t); lead.add(q + 1); } for (const h of handlers[q]) lead.add(h); if (q && handlers[q].join() !== handlers[q - 1].join()) lead.add(q); }
     const flat = lead.size === 1 || ![...insns].some((i, q) => reach[q] && (i.to !== undefined || i.cases || handlers[q].length)), tried = handlers.some((h, q) => h.length && reach[q]);
-    const go = (q) => `{ pc = ${q}; continue; }`, body = [];
+    // A loop of a thread's own lets the others run now and then, as a phone's threads are taken turns at (Doodle Jump's game
+    // thread draws only once the main thread has said its surface is there): only where the method can wait, at a jump back.
+    let here = 0; const go = (q) => (gen && q <= here ? `{ pc = ${q}; if (J.late()) yield J.TURN; continue; }` : `{ pc = ${q}; continue; }`), body = [];
     const ready = (c) => (gen && slowly(c.desc) ? `if (${k_(c)}.state < 2) yield* J.started(${k_(c)});` : `J.init(${k_(c)});`);
     for (let q = 0; q < n; q++) {
-      if (!reach[q]) continue;
+      if (!reach[q]) continue; here = q;
       if (!flat && lead.has(q)) body.push(`case ${q}:${tried ? ` at = ${q};` : ''}`);
       const i = insns[q], o = i.op, u = (r) => { const d = web(q, r); return d < 0 ? 'null' : name(d, r); }, tu = (r) => T(web(q, r)), set = (v) => body.push(`${name(P + q, i.a)} = ${v};`);
       const say = (s) => body.push(s), td = T(P + q);

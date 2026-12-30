@@ -28,6 +28,18 @@ export function uris(vm, { ev, listOf, setOf, disk }) {
   const host = (p) => { if (p.authority === null) return null; const a = p.authority.slice(p.authority.lastIndexOf('@') + 1), c = /:\d*$/.exec(a); return decoded(c ? a.slice(0, c.index) : a); }, port = (p) => { const m = /:(\d+)$/.exec(p.authority || ''); return m ? parseInt(m[1], 10) | 0 : -1; }, user = (p) => { const i = (p.authority || '').lastIndexOf('@'); return i < 0 ? null : p.authority.slice(0, i); };
   const asked = (u, k) => { const p = read(u); if (p.opaque) throw raise('Ljava/lang/UnsupportedOperationException;', "This isn't a hierarchical URI."); if (k === null) throw raise('Ljava/lang/NullPointerException;', 'key'); return (p.query || '').split('&').filter(Boolean).map((e) => { const i = e.indexOf('='); return i < 0 ? [decoded(e), ''] : [decoded(e.slice(0, i)), e.slice(i + 1)]; }); };
   const parcel = 'Landroid/os/Parcelable;', whole = (scheme, ssp, fragment) => `${scheme === null ? '' : `${scheme}:`}${ssp}${fragment === null || fragment === '' ? '' : `#${fragment}`}`, ordered = 'Ljava/lang/Comparable;';
+  // UriMatcher: an address's authority, then its path segments, against those added, in the order added; "#" a number and
+  // "*" any one segment (2048's content provider).
+  define('Landroid/content/UriMatcher;', { fields: { none: -1, rules: null }, methods: {
+    '<init>(I)V': function (n) { this.none = n; this.rules = []; },
+    [`addURI(${S}${S}I)V`]: function (a, path, code) { this.rules.push({ parts: [a, ...(path || '').split('/').filter(Boolean)], code }); },
+    [`match(${U})I`]: function (u) {
+      const p = read(u), got = [p.authority === null ? null : decoded(p.authority), ...segments(p)];
+      for (const r of this.rules) if (r.parts.length === got.length && r.parts.every((x, k) => (x === '#' ? /^\d+$/.test(got[k] || '') : x === '*' ? got[k] !== null : x === got[k]))) return r.code;
+      return this.none;
+    },
+  } });
+  vm.constants('Landroid/content/UriMatcher;', { NO_MATCH: -1 });
   define(U, { implements: [parcel, ordered], fields: { s: '', p: null }, methods: {
     [`static parse(${S})${U}`]: of, [`static fromFile(${F})${U}`]: (f) => of(`file://${encoded(disk.norm(f.path), '/')}`), [`static fromParts(${S}${S}${S})${U}`]: (a, b, c) => { if (a === null || b === null) throw raise('Ljava/lang/NullPointerException;', a === null ? 'scheme' : 'ssp'); return of(whole(a, encoded(b), encoded(c))); },
     [`static encode(${S})${S}`]: (s) => encoded(s), [`static encode(${S}${S})${S}`]: (s, a) => encoded(s, a || ''), [`static decode(${S})${S}`]: (s) => decoded(s),

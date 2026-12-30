@@ -21,7 +21,9 @@ export function drawables({ is, file, picture, path }) {
     const of = (k) => n.children.find((c) => c.name === k), solid = of('solid'), stroke = of('stroke'), corners = of('corners'), size = of('size'), grad = of('gradient'), kind = is.int(n.attrs.shape, 0);
     const all = corners ? is.size(corners.attrs.radius, 0) : 0, r = ['topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius'].map((k) => (corners ? is.size(corners.attrs[k], all) : 0));
     const line = stroke ? is.size(stroke.attrs.width, 0) : 0;
-    return { shape: true, w: size ? is.size(size.attrs.width, -1) : -1, h: size ? is.size(size.attrs.height, -1) : -1, draw(g, x, y, w, h) {
+    // `from`: what a GradientDrawable made of it starts with, for the app to change (a colour, the corners).
+    const from = grad ? null : { kind, corner: r, ink: solid ? is.colour(solid.attrs.color, 0) : 0, line, rim: stroke ? is.colour(stroke.attrs.color, 0) : 0 };
+    return { shape: true, from, w: size ? is.size(size.attrs.width, -1) : -1, h: size ? is.size(size.attrs.height, -1) : -1, draw(g, x, y, w, h) {
       g.beginPath(); const i = line / 2;
       if (kind === 1) g.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2 - i), Math.max(0, h / 2 - i), 0, 0, 2 * Math.PI); else { const most = Math.min(w, h); g.roundRect(x + i, y + i, Math.max(0, w - line), Math.max(0, h - line), r.map((v) => Math.min(v, most))); }
       if (grad) { const a = (is.num(grad.attrs.angle, 0) * Math.PI) / 180, dx = (Math.cos(a) * w) / 2, dy = (-Math.sin(a) * h) / 2, f = g.createLinearGradient(x + w / 2 - dx, y + h / 2 - dy, x + w / 2 + dx, y + h / 2 + dy); f.addColorStop(0, css(is.colour(grad.attrs.startColor, 0))); if (grad.attrs.centerColor) f.addColorStop(0.5, css(is.colour(grad.attrs.centerColor, 0))); f.addColorStop(1, css(is.colour(grad.attrs.endColor, 0))); g.fillStyle = f; g.fill(); }

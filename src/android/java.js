@@ -43,6 +43,7 @@ export function javaApp(host) {
     },
     start({ state, lx, disk, backend, log, call, guest, es }) {
       const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, on = null;   // `on`: the thread that runs
+      state.swap = () => backend.swap();   // for a game that drives EGL itself (its eglSwapBuffers)
       const exit = (n) => { EXIT.exit = n; throw EXIT; }, post = (fn, at = 0, of = null, what = null, on = null) => { tasks.push({ fn, at, of, what, on }); };
       /** Take back what was posted for `of` (a Runnable, a Handler and its message). */
       const unpost = (of, what = null) => { tasks = tasks.filter((t) => !(t.of === of && (what === null || t.what === what))); }, posted = (of, what = null) => tasks.some((t) => t.of === of && (what === null || t.what === what));

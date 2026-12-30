@@ -241,6 +241,39 @@ export function pieces() {
   call(vv, 'setOnPreparedListener', '(Landroid/media/MediaPlayer$OnPreparedListener;)V', watch); call(vv, 'setOnCompletionListener', '(Landroid/media/MediaPlayer$OnCompletionListener;)V', watch); call(vv, 'setVideoPath', `(${S})V`, '/assets/intro.mp4'); until(now() + 0.1);
   call(vv, 'start', '()V'); const during = call(vv, 'isPlaying', '()Z'); until(now() + 0.1); say('a video asked for, not played', seen2.join(' '), during, call(vv, 'isPlaying', '()Z'));
   stat('Landroid/os/Looper;', 'prepare', '()V'); stat('Landroid/os/Looper;', 'loop', '()V'); say('a big number in hex, a looper prepared', fmt);
+  // What 2048 and Doodle Jump count on. A file's place moved; a content URI matched; maps and sets that navigate; a bitmap let go of by
+  // its canvas, then made over; what AppCompat asks a text view through reflection.
+  { const Sg = 'Ljava/lang/String;', B = 'Landroid/graphics/Bitmap;', U = 'Landroid/content/UriMatcher;', cfg = find('Landroid/graphics/Bitmap$Config;').statics.ARGB_8888;
+    const m = make(U, '(I)V', -1); call(m, 'addURI', `(${Sg}${Sg}I)V`, 'a.b', 'items', 1); call(m, 'addURI', `(${Sg}${Sg}I)V`, 'a.b', 'items/#', 2);
+    const uri = (u) => stat('Landroid/net/Uri;', 'parse', `(${Sg})Landroid/net/Uri;`, u), b = stat(B, 'createBitmap', `(IILandroid/graphics/Bitmap$Config;)${B}`, 4, 3, cfg);
+    call(make('Landroid/graphics/Canvas;', `(${B})V`, b), 'setBitmap', `(${B})V`, null); call(b, 'reconfigure', '(IILandroid/graphics/Bitmap$Config;)V', 2, 5, cfg);
+    const tv = make('Landroid/widget/TextView;', `(${C})V`, act);
+    say('a seek, a URI matched, navigable, a bitmap made over, text asked', find('Landroid/system/OsConstants;').statics.SEEK_SET, stat('Landroid/system/Os;', 'lseek', '(Ljava/io/FileDescriptor;JI)J', null, 5n, 0),
+      ['content://a.b/items', 'content://a.b/items/7', 'content://a.b/x'].map((u) => call(m, 'match', '(Landroid/net/Uri;)I', uri(u))).join('|'),
+      vm.isA(make('Ljava/util/TreeMap;', '()V'), 'Ljava/util/NavigableMap;'), vm.isA(make('Ljava/util/TreeSet;', '()V'), 'Ljava/util/NavigableSet;'),
+      [call(b, 'isMutable', '()Z'), call(b, 'getWidth', '()I'), call(b, 'getHeight', '()I'), call(b, 'getByteCount', '()I')].join('|'),
+      call(tv, 'getBreakStrategy', '()I'), call(tv, 'getHorizontallyScrolling', '()Z'), call(call(tv, 'getLayoutAlignment', '()Landroid/text/Layout$Alignment;'), 'name', `()${Sg}`)); }
+  // A flipper shows one child at a time, round; a switcher makes its two views; a listener of Android 1's sensors; a colour asked as an int.
+  { const g = make('Landroid/widget/ViewFlipper;', `(${C})V`, act), vis = () => [0, 1, 2].map((i) => call(call(g, 'getChildAt', `(I)${V}`, i), 'getVisibility', '()I')).join('');
+    for (let i = 0; i < 3; i++) call(g, 'addView', `(${V})V`, make('Landroid/widget/TextView;', `(${C})V`, act));
+    const seen = [vis()]; call(g, 'setDisplayedChild', '(I)V', 2); seen.push(vis()); call(g, 'showNext', '()V'); seen.push(vis(), call(g, 'getDisplayedChild', '()I')); call(g, 'showPrevious', '()V'); seen.push(vis());
+    define('Ltest/Factory;', { implements: ['Landroid/widget/ViewSwitcher$ViewFactory;'], methods: { [`makeView()${V}`]: () => make('Landroid/widget/TextView;', `(${C})V`, act) } });
+    const sw = make('Landroid/widget/TextSwitcher;', `(${C})V`, act); run(vm.call(sw, 'setFactory', '(Landroid/widget/ViewSwitcher$ViewFactory;)V', make('Ltest/Factory;', '()V'))); call(sw, 'setText', `(${CS})V`, 'hi');
+    define('Ltest/OldSensor;', { implements: ['Landroid/hardware/SensorListener;'], methods: { 'onSensorChanged(I[F)V': () => {}, 'onAccuracyChanged(II)V': () => {} } });
+    const sm = call(act, 'getSystemService', `(${S})${O}`, 'sensor'), ta = call(act, 'obtainStyledAttributes', '([I)Landroid/content/res/TypedArray;', Int32Array.of(ACC));
+    say('a flipper, a switcher, old sensors, a colour as an int', seen.join(' '), call(sw, 'getChildCount', '()I'), call(call(call(sw, 'getCurrentView', `()${V}`), 'getText', `()${CS}`), 'toString', `()${S}`),
+      call(sm, 'getSensors', '()I'), call(sm, 'registerListener', '(Landroid/hardware/SensorListener;I)Z', make('Ltest/OldSensor;', '()V'), 2), (call(ta, 'getInt', '(II)I', 0, 7) >>> 0).toString(16)); }
+  // A thread's loop that waits for the main thread is let go of now and then, as a phone's threads take turns (Doodle Jump's game thread
+  // waits so for its surface): it stops counting once the main thread has said so, not at the end.
+  { define('Ltest/Flag;'); vm.constants('Ltest/Flag;', { on: 0 }); define('Ltest/Wait;', { methods: { 'static wait v()V': function* () {} } });
+    const wide = { 0x71: 3, 0x14: 3, 0x39: 2, 0x35: 2, 0x63: 2, 0xd8: 2 }, laid = (code) => { let at = 0; for (const i of code) { i.pc = at; at += wide[i.op] || 1; i.next = at; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc; return code; };
+    const insns = [{ op: 0x71, method: { cls: 'Ltest/Wait;', name: 'v', args: [], ret: 'V', sig: '()V' }, regs: [] }, { op: 0x12, a: 0, lit: 0 }, { op: 0x14, a: 2, lit: 100000 },
+      { op: 0x63, a: 1, field: { cls: 'Ltest/Flag;', type: 'Z', name: 'on' } }, { op: 0x39, a: 1, to: 8 }, { op: 0xd8, a: 0, b: 0, lit: 1 }, { op: 0x35, a: 0, b: 2, to: 8 }, { op: 0x28, to: 3 }, { op: 0x0f, a: 0 }];
+    vm.load([{ desc: 'Ltest/Spin;', access: 1, super: 'Ljava/lang/Object;', interfaces: [], fields: [], methods: [{ cls: 'Ltest/Spin;', name: 'spin', args: [], ret: 'I', sig: '()I', access: 9, static: true, native: false, abstract: false, direct: true, code: { regs: 3, ins: 0, insns: laid(insns), tries: [] } }] }]);
+    let counted = null; define('Ltest/Spinner;', { implements: ['Ljava/lang/Runnable;'], methods: { 'wait run()V': function* () { counted = yield* vm.callStatic(find('Ltest/Spin;'), 'spin', '()I'); } } });
+    define('Ltest/Setter;', { implements: ['Ljava/lang/Runnable;'], methods: { 'run()V': () => { find('Ltest/Flag;').statics.on = 1; } } });
+    call(make('Ljava/lang/Thread;', '(Ljava/lang/Runnable;)V', make('Ltest/Spinner;', '()V')), 'start', '()V'); call(make('Landroid/os/Handler;', '()V'), 'post', '(Ljava/lang/Runnable;)Z', make('Ltest/Setter;', '()V'));
+    until(now() + 1); say('a thread that spins lets the others run', counted); }
   // A DEX loaded later (DexClassLoader's) whose method waits: what was made before and now calls it is made again, a generator.
   define('Ltest/Slow;', { methods: { 'static wait v()I': function* () { return 7; } } });
   const ref = (cls, name, args, ret) => ({ cls, name, args, ret, sig: `(${args.join('')})${ret}` }), placed = (code) => { let at = 0; for (const i of code) { i.pc = at; at += i.op === 0x71 ? 3 : i.op === 0x39 ? 2 : 1; i.next = at; } for (const i of code) if (i.to !== undefined) i.to = code[i.to].pc; return code; };
