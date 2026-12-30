@@ -30,7 +30,7 @@ export function loadSo(lx, bytes, base, resolve) {
   const found = new Map();
   const addressOf = (i) => {
     if (found.has(i)) return found.get(i);
-    const s = sym(i), a = s.undef ? resolve(s.name, s.type !== 1) || 0 : base + s.value;
+    const s = sym(i), a = s.undef ? resolve(s.name, s.type !== 1, needed.map(str)) || 0 : base + s.value;
     if (!a && !s.weak) throw new Error(`mirage-android: ${s.name} is not made here`);
     found.set(i, a); return a;
   };

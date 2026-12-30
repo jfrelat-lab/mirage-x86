@@ -30,7 +30,7 @@ export function paper(width, height) {
 
 /** Start the application of `host`: { lx, mc, run, sheet(), until(seconds) }; `until` throws what it stopped on. */
 export function launch(host, { log = () => {}, stdio } = {}) {
-  const mc = new Machine({ memSize: (Number(process.env.MIRAGE_ANDROID_MB) || 128) << 20, cpu: '686' }); installBIOS(mc);
+  const mc = new Machine({ memSize: (Number(process.env.MIRAGE_ANDROID_MB) || 128) << 20, cpu: 'pentium4' }); installBIOS(mc);   // the Android x86 ABI's SSE2 (src/linuxrun.js)
   const lx = installLinux(mc, {}), backend = traceBackend(); let sheet = null, error = null; mc.onError = (e) => { error = e; };
   const app = javaApp(host), libs = host.lstat('/lib/x86') ? host.list('/lib/x86') : [];
   // The traced backend draws nothing, but a program checks the names it is given for its buffers: count them, as textures are.

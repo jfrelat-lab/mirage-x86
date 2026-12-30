@@ -86,7 +86,9 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   // twice the RAM (a power of two).
   // `machine.x87: "exact"`: the x87 in 80-bit precision (src/fpu-exact.js), as a musl program's arithmetic needs it.
   const x87 = m.x87 === 'exact' ? { x87: 'exact', fpuExact: (await import('./fpu-exact.js')).installFPUExact } : {};
-  const mc = new Machine({ memSize: m.vga === 'cirrus' ? Math.max(ram * 2, 64 << 20) : ram, ramSize: ram, cpu: m.cpu || '686', ...x87 });
+  // An Android game: at least a Pentium 4, as the Android x86 ABI asks (SSE2: Jetpack Joyride's LuaJIT stops without it).
+  const cpu = img.world === 'android' ? 'pentium4' : m.cpu || '686';
+  const mc = new Machine({ memSize: m.vga === 'cirrus' ? Math.max(ram * 2, 64 << 20) : ram, ramSize: ram, cpu, ...x87 });
   const vram = cardFor(img);   // a large framebuffer or Windows desktop: more card (linux.js vramFor)
   installBIOS(mc, { ...(m.vga ? { vga: m.vga } : {}), ...(vram ? { vram } : {}) });   // `machine.vga: "cirrus"`: a CL-GD5446 (src/cirrus.js)
   for (const [prop, file] of [['font', 'vga-rom-8x16.bin'], ['font8x8', 'vga-rom-8x8.bin'], ['font8x14', 'vga-rom-8x14.bin']]) {

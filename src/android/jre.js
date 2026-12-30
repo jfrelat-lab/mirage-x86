@@ -81,6 +81,21 @@ export function jre(vm, { call, post, ev, listOf, items, text, enumOf, strings, 
     }
   };
 
+  // ---- a Scanner: a stream's or a string's text, read whole, cut by its delimiter (Java's expression, \A and \Z as JavaScript's ^ and $) ----
+  const SC = U('Scanner'), scanAll = (i, cs = 'utf-8') => { const b = new Int8Array(8192), parts = []; for (let n; (n = vm.atOnce(i, 'read', '([BII)I', b, 0, b.length)) >= 0;) parts.push(Uint8Array.from(b.subarray(0, n))); const all = new Uint8Array(parts.reduce((k, p) => k + p.length, 0)); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return new TextDecoder(cs || 'utf-8').decode(all); };
+  const scanDelim = (d) => new RegExp(d.replace(/\\A/g, '^').replace(/\\[Zz]/g, '$'), 'gu');
+  const scanSkip = (o) => { const r = new RegExp(o.re.source, 'yu'); r.lastIndex = o.at; const m = r.exec(o.t); if (m && m[0].length) o.at += m[0].length; };
+  const scanAhead = (o) => { const r = o.re; r.lastIndex = o.at; for (let m; (m = r.exec(o.t));) { if (m[0].length || m.index > o.at) return m.index; r.lastIndex++; if (r.lastIndex > o.t.length) break; } return o.t.length; };
+  const scanToken = (o) => { scanSkip(o); if (o.at >= o.t.length) throw raise(U('NoSuchElementException')); const end = scanAhead(o), t = o.t.slice(o.at, end); o.at = end; return t; };
+  define(SC, { implements: ['Ljava/io/Closeable;', U('Iterator')], fields: { t: '', at: 0, re: () => /\s+/gu }, methods: {
+    '<init>(Ljava/io/InputStream;)V': function (i) { this.t = scanAll(i); }, [`<init>(Ljava/io/InputStream;${S})V`]: function (i, cs) { this.t = scanAll(i, cs); }, [`<init>(${S})V`]: function (t) { this.t = t; },
+    [`useDelimiter(${S})${SC}`]: function (d) { this.re = scanDelim(d); return this; }, 'hasNext()Z': function () { scanSkip(this); return this.at < this.t.length ? 1 : 0; }, [`next()${S}`]: function () { return scanToken(this); },
+    'hasNextLine()Z': function () { return this.at < this.t.length ? 1 : 0; }, [`nextLine()${S}`]: function () { if (this.at >= this.t.length) throw raise(U('NoSuchElementException'), 'No line found'); const m = /\r\n|[\n\r\u2028\u2029\u0085]/g; m.lastIndex = this.at; const k = m.exec(this.t), end = k ? k.index : this.t.length, l = this.t.slice(this.at, end); this.at = k ? end + k[0].length : end; return l; },
+    'hasNextInt()Z': function () { const at = this.at; try { return /^[+-]?\d+$/.test(scanToken(this)) ? 1 : 0; } catch { return 0; } finally { this.at = at; } },
+    'nextInt()I': function () { const at = this.at, t = scanToken(this); if (!/^[+-]?\d+$/.test(t)) { this.at = at; throw raise(U('InputMismatchException'), `For input string: "${t}"`); } return Number(t) | 0; },
+    'close()V': () => {} } });
+  define(U('InputMismatchException'), { extends: U('NoSuchElementException') });
+
   // ---- a UUID by its two halves, a random number between two ----
   const UU = U('UUID'), hex = (s) => s.replace(/-/g, ''), half = (u, i) => s64(BigInt(`0x${hex(u.s).slice(16 * i, 16 * i + 16)}`)), joined = (a, b) => { const h = u64(a).toString(16).padStart(16, '0') + u64(b).toString(16).padStart(16, '0'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`; }, high = (u) => half(u, 0) ^ half(u, 1);
   also(UU, { '<init>(JJ)V': function (a, b) { this.s = joined(a, b); }, 'getMostSignificantBits()J': function () { return half(this, 0); }, 'getLeastSignificantBits()J': function () { return half(this, 1); }, [`static fromString(${S})${UU}`]: (s) => { const p = s.split('-'); if (p.length !== 5 || p.some((x) => !/^[0-9a-fA-F]+$/.test(x))) throw raise('Ljava/lang/IllegalArgumentException;', `Invalid UUID string: ${s}`); const [a, b, c, d, e] = p.map((x) => BigInt(`0x${x}`)); return ev(UU, { s: joined((a << 32n) | (b << 16n) | c, (d << 48n) | e) }); }, [`equals(${O})Z`]: function (o) { return !!o && o.cls === this.cls && o.s === this.s; }, 'hashCode()I': function () { const h = high(this); return Number(BigInt.asIntN(32, h >> 32n)) ^ Number(BigInt.asIntN(32, h)); }, [`compareTo(${UU})I`]: function (o) { return plain(half(this, 0), half(o, 0)) || plain(half(this, 1), half(o, 1)); } });

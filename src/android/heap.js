@@ -4,9 +4,41 @@
 
 const PIECE = 4 << 20, SLAB = 1 << 16, SMALL = 1024;
 
+/**
+ * Block sizes by address: a table of its own (open addressing, Int32Arrays), not a Map. A Map that gains and loses
+ * entries at a program's malloc rate, its size steady, rebuilt itself every few dozen calls (0.7 ms each in Chrome:
+ * two thirds of Angry Birds Rio's time). A removal shifts back what follows it, leaving no marker behind: an address
+ * freed and given again at once would otherwise move along a run of markers that only grows. 0 is never a block's.
+ */
+export class Sizes {
+  constructor() { this.make(1024); this.size = 0; }
+  make(cap) { this.cap = cap; this.shift = Math.clz32(cap) + 1; this.keys = new Int32Array(cap); this.vals = new Int32Array(cap); }
+  home(p) { return Math.imul(p, 0x9e3779b1) >>> this.shift; }
+  slot(p) { const m = this.cap - 1; let i = this.home(p); for (;;) { const k = this.keys[i]; if (k === 0 || k === p) return i; i = (i + 1) & m; } }
+  get(p) { p |= 0; const i = this.slot(p); return this.keys[i] === p ? this.vals[i] : undefined; }
+  has(p) { p |= 0; return this.keys[this.slot(p)] === p; }
+  set(p, n) {
+    p |= 0; let i = this.slot(p);
+    if (this.keys[i] !== p) { if ((this.size + 1) * 2 > this.cap) { this.grow(); i = this.slot(p); } this.keys[i] = p; this.size++; }
+    this.vals[i] = n; return this;
+  }
+  delete(p) {
+    p |= 0; const m = this.cap - 1, { keys, vals } = this; let i = this.slot(p); if (keys[i] !== p) return false;
+    for (let j = (i + 1) & m; keys[j] !== 0; j = (j + 1) & m) {
+      const h = this.home(keys[j]);   // an entry may move back to i when i lies between its home and where it is
+      if (j > i ? h <= i || h > j : h <= i && h > j) { keys[i] = keys[j]; vals[i] = vals[j]; i = j; }
+    }
+    keys[i] = 0; this.size--; return true;
+  }
+  grow() {
+    const { keys, vals } = this; this.make(this.cap * 2);
+    for (let i = 0; i < keys.length; i++) if (keys[i] !== 0) { const j = this.slot(keys[i]); this.keys[j] = keys[i]; this.vals[j] = vals[i]; }
+  }
+}
+
 /** `guest` (hle/guest.js) with a malloc, a calloc and a free of this kind. */
 export function together(guest, lx) {
-  const size = new Map(), small = new Map(), edges = new Set(); let holes = [];   // address -> bytes; the free lists of small blocks, by size; [start, end) free, in order; where a piece starts, which joins no other
+  const size = new Sizes(), small = new Map(), edges = new Set(); let holes = [];   // address -> bytes; the free lists of small blocks, by size; [start, end) free, in order; where a piece starts, which joins no other
   const give = (a, b) => {
     let lo = 0, hi = holes.length; while (lo < hi) { const m = (lo + hi) >> 1; if (holes[m][0] < a) lo = m + 1; else hi = m; }
     const p = edges.has(a) ? null : holes[lo - 1], n = edges.has(b) ? null : holes[lo];

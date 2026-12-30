@@ -8,6 +8,7 @@
 //   DOWNLOADS=<dir> keeps the page's downloads (the Record button's video, clicked with EVALS);
 //   SHOT=<file.png> takes a screenshot at the end; SHOTS=20,40 SHOTPREFIX=/tmp/x one at each of those seconds.
 //   DIAG=<js expression> DIAGFROM=<s> prints its value each second.
+//   UNTIL=<js expression> ends the run the second it holds (the EVALS and SHOTS still to come taken then).
 //   KEYS items are separated by '|' when one holds a comma; "12:type=cd \\games\\liquiwar\n" types text;
 //   "100:down=ArrowUp,130:up=ArrowUp" holds a key from one second to another.
 //   WORKER=prism/worker.js profiles the page's Worker whose address holds that (a PRISM program, an HLE node),
@@ -161,6 +162,14 @@ for (let s = 1; s <= SECS; s++) {
       const k = `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}`; self.set(k, (self.get(k) || 0) + d); tot += d; });
     console.log(`-- JS profile, seconds ${PROF_FROM + 1}-${PROF_FROM + PROF_SECS}, self time --`);
     for (const [k, d] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 18)) console.log(`${(100 * d / tot).toFixed(1).padStart(5)}%  ${k}`);
+  }
+  // UNTIL=<js expression>: once it holds (a page's error, a machine that stopped), the run ends now: the EVALS and SHOTS still to
+  // come are taken at once, each under its own second, so that what reads them finds them.
+  if (process.env.UNTIL && s < SECS && await evaluate(`!!(${process.env.UNTIL})`)) {
+    console.log(`until ${s}`);
+    for (const e of (process.env.EVALS || '').split('|').filter(Boolean)) { const i = e.indexOf(':'), at = Number(e.slice(0, i)); if (at > s) { const v = await evaluate(e.slice(i + 1)); if (typeof v === 'string') console.log(`eval ${at} ${v}`); } }
+    for (const at of SHOTS.filter((t) => t > s)) { const r = await send('Page.captureScreenshot', { format: 'png' }); (await import('fs')).writeFileSync(`${process.env.SHOTPREFIX || '/tmp/shot'}-${at}s.png`, Buffer.from(r.result.data, 'base64')); }
+    break;
   }
 }
 // SHOT=<file.png>: the page as Chrome shows it at the end.

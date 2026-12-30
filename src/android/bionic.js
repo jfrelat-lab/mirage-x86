@@ -3,8 +3,9 @@
 // name a library imports and this table has not stops the program, named, when it is called.
 import { cformat, cscan, cfloat, scale } from './format.js';
 import { ctime } from './time.js';
+import { Sizes } from './heap.js';
 
-const E = { ENOENT: 2, EBADF: 9, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
+const E = { ENOENT: 2, EBADF: 9, EAGAIN: 11, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
 // strerror's texts by number, as bionic says them.
 const ERRORS = 'Success|Operation not permitted|No such file or directory|No such process|Interrupted system call|I/O error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Try again|Out of memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Cross-device link|No such device|Not a directory|Is a directory|Invalid argument|File table overflow|Too many open files|Not a typewriter|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Math argument out of domain of func|Math result not representable|Resource deadlock would occur|File name too long|No record locks available|Function not implemented|Directory not empty|Too many symbolic links encountered||No message of desired type|Identifier removed|Channel number out of range|Level 2 not synchronized|Level 3 halted|Level 3 reset|Link number out of range|Protocol driver not attached|No CSI structure available|Level 2 halted|Invalid exchange|Invalid request descriptor|Exchange full|No anode|Invalid request code|Invalid slot||Bad font file format|Device not a stream|No data available|Timer expired|Out of streams resources|Machine is not on the network|Package not installed|Object is remote|Link has been severed|Advertise error|Srmount error|Communication error on send|Protocol error|Multihop attempted|RFS specific error|Not a data message|Value too large for defined data type|Name not unique on network|File descriptor in bad state|Remote address changed|Can not access a needed shared library|Accessing a corrupted shared library|.lib section in a.out corrupted|Attempting to link in too many shared libraries|Cannot exec a shared library directly|Illegal byte sequence|Interrupted system call should be restarted|Streams pipe error|Too many users|Socket operation on non-socket|Destination address required|Message too long|Protocol wrong type for socket|Protocol not available|Protocol not supported|Socket type not supported|Operation not supported on transport endpoint|Protocol family not supported|Address family not supported by protocol|Address already in use|Cannot assign requested address|Network is down|Network is unreachable|Network dropped connection because of reset|Software caused connection abort|Connection reset by peer|No buffer space available|Transport endpoint is already connected|Transport endpoint is not connected|Cannot send after transport endpoint shutdown|Too many references: cannot splice|Connection timed out|Connection refused|Host is down|No route to host|Operation already in progress|Operation now in progress|Stale NFS file handle|Structure needs cleaning|Not a XENIX named type file|No XENIX semaphores available|Is a named type file|Remote I/O error|Quota exceeded|No medium found|Wrong medium type|Operation Canceled|Required key not available|Key has expired|Key has been revoked|Key was rejected by service|Owner died|State not recoverable||'.split('|');
 // What the system says of itself by name: the phone framework.js describes.
@@ -52,7 +53,7 @@ const wcase = (c, how) => { if (c > 0x10ffff) return c; const t = [...String.fro
 export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, host = null, objects = () => [] }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
-  const st = { cwd, at: null, sizes: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
+  const st = { cwd, at: null, sizes: new Sizes(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
   let errnoAt = 0;
   const errno = () => (errnoAt ||= guest.malloc(4));
   const fail = (x, e) => { x.w32(errno(), e); return -1; };
@@ -85,19 +86,25 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   };
   const save = (f) => { if (f.dirty) { disk.write(f.path, f.data.slice(0, f.size)); f.dirty = false; } };
   const readFd = (f, n) => {
+    if (f.socket) return new Uint8Array(0);   // a socket with no connection: nothing comes
+    if (f.pipe) { const q = f.pipe, b = q.data.slice(0, n); q.data = q.data.slice(b.length); return b; }   // a pipe: what was written, in its order
     if (f.random) { const b = new Uint8Array(n); crypto.getRandomValues(b.subarray(0, Math.min(n, 65536))); return b; }   // /dev/urandom: bytes without end
     let b = f.data.subarray(f.pos, Math.min(f.size, f.pos + n)); f.pos += b.length; if (b.length < n) f.eof = true;
     if (f.back !== undefined && b.length) { b = b.slice(); b[0] = f.back; f.back = undefined; }      // ungetc's byte
     return b;
   };
   const writeFd = (f, b) => {
+    if (f.socket) return -1;
+    if (f.pipe) { const q = f.pipe; if (!q.readers) return -1; const d = new Uint8Array(q.data.length + b.length); d.set(q.data); d.set(b, q.data.length); q.data = d; return b.length; }
     if (f.out && out) { out(f.out, b.slice()); return b.length; } if (f.out) { stdio(String.fromCharCode(...b)); return b.length; }       // Android leaves an application's on /dev/null
     if (f.append) f.pos = f.size;
     const end = f.pos + b.length;
     if (end > f.data.length || !f.own) { const d = new Uint8Array(Math.max(end, f.data.length * 2, 256)); d.set(f.data.subarray(0, f.size)); f.data = d; f.own = true; }
     f.data.set(b, f.pos); f.pos = end; f.size = Math.max(f.size, end); f.dirty = true; return b.length;
   };
-  const close = (fd) => { const f = fds.get(fd); if (!f) return -1; save(f); fds.delete(fd); return 0; };
+  const close = (fd) => { const f = fds.get(fd); if (!f) return -1; if (f.pipe) f.pipe[f.write ? 'writers' : 'readers']--; else save(f); fds.delete(fd); return 0; };
+  /** A pipe: its two ends, a reader's and a writer's; an empty pipe answers EAGAIN while a writer is left (it never waits here), then the end of the file. */
+  const pipe = (x, p) => { const q = { data: new Uint8Array(0), readers: 1, writers: 1 }, ends = [{ pipe: q, read: true, write: false }, { pipe: q, read: false, write: true }].map((f) => { let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, f); return fd; }); x.w32(p, ends[0]); x.w32(p + 4, ends[1]); return 0; };
   for (const fd of [1, 2]) fds.set(fd, { out: fd, data: new Uint8Array(0), size: 0, pos: 0 });
   const fdOf = (F) => (st.sF && F >= st.sF && F < st.sF + 3 * FILE ? (F - st.sF) / FILE : files.get(F));
   const fileOf = (F) => fds.get(fdOf(F));
@@ -114,7 +121,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   };
   const { asctime, strftime, seconds } = ctime();
   const varargs = (x, n) => (x.cpu.reg[4] >>> 0) + 4 + 4 * n;  // after `n` named arguments
-  const put = (x, f, b) => { return f && (f.write || f.out) ? writeFd(f, b) : fail(x, E.EBADF); };
+  const put = (x, f, b) => { if (!f || !(f.write || f.out)) return fail(x, E.EBADF); const n = writeFd(f, b); return n < 0 ? fail(x, 32) : n; };   // 32: EPIPE, no reader left
   const print = (x, F, s) => put(x, fileOf(F), latin(s));
   const into = (x, buf, n, s) => { if (n) x.write(buf, latin(s.slice(0, n - 1) + '\0')); return s.length; };
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -196,10 +203,57 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   for (const [n, f] of Object.entries({ fabs: Math.abs, rint, nearbyint: rint, round, exp2: (v) => 2 ** v })) { math[n] = m1(f); math[n + 'f'] = m1f(f); }
   for (const [n, f] of Object.entries({ atan2: Math.atan2, pow, fmod: (a, b) => a % b, hypot: Math.hypot, fmin: pick(Math.min), fmax: pick(Math.max), remainder, copysign: (a, b) => (b < 0 || Object.is(b, -0) ? -Math.abs(a) : Math.abs(a)) })) { math[n] = m2(f); math[n + 'f'] = m2f(f); }
   for (const [n, f] of [['lrint', rint], ['lround', round]]) { math[n] = ['d', (x, v) => f(v) | 0]; math[n + 'f'] = ['f', (x, v) => f(v) | 0]; }
+  // The classifications <math.h>'s macros call: bionic's FP_INFINITE 1, FP_NAN 2, FP_NORMAL 4, FP_SUBNORMAL 8, FP_ZERO 16.
+  const kind = (v, least) => (Number.isNaN(v) ? 2 : !Number.isFinite(v) ? 1 : v === 0 ? 16 : Math.abs(v) < least ? 8 : 4);
+  for (const [t, suffix, least] of [['d', '', 2.2250738585072014e-308], ['f', 'f', 1.1754943508222875e-38]]) {
+    Object.assign(math, { [`__signbit${suffix}`]: [t, (x, v) => (v < 0 || Object.is(v, -0) ? 1 : 0)], [`__isnan${suffix}`]: [t, (x, v) => (Number.isNaN(v) ? 1 : 0)], [`__isinf${suffix}`]: [t, (x, v) => (v === Infinity || v === -Infinity ? 1 : 0)],
+      [`__isfinite${suffix}`]: [t, (x, v) => (Number.isFinite(v) ? 1 : 0)], [`__isnormal${suffix}`]: [t, (x, v) => (kind(v, least) === 4 ? 1 : 0)], [suffix ? '__fpclassifyf' : '__fpclassifyd']: [t, (x, v) => kind(v, least)] });
+  }
   // A function of a path: `f` gets it with what is there, null for nothing.
   const at = (f) => (x, p, ...a) => { const q = path(x, p); return q === null ? -1 : f(x, q, disk.stat(q), ...a); }, there = (f) => at((x, q, s, ...a) => (s ? f(x, q, s, ...a) : fail(x, E.ENOENT)));
   const stat = ['pp', there((x, q, s, b) => putStat(x, b, s))], lower = (s) => s.replace(/[A-Z]+/g, (t) => t.toLowerCase());
   const rmdir = there((x, q, s) => { if (!s.dir) return fail(x, E.ENOTDIR); if (disk.list(q).length) return fail(x, E.ENOTEMPTY); disk.remove(q); return 0; });
+  // A file or directory of a name made from a template, its last six X's (before `tail` characters) replaced in place by letters no file there has.
+  let made = 0;
+  const unique = (x, p, tail, make) => {
+    const t = x.str(p), at = t.length - tail - 6; if (at < 0 || t.slice(at, at + 6) !== 'XXXXXX') return fail(x, E.EINVAL);
+    const L = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    for (let k = 0; k < 1000; k++) { let n = ++made * 7919 + k; for (let i = 0; i < 6; i++) { x.w8(p + at + i, L.charCodeAt(n % 62)); n = Math.floor(n / 62) + i * 13; } const q = path(x, p); if (q === null) return -1; if (!disk.stat(q)) return make(q); }
+    return fail(x, E.EEXIST);
+  };
+  let ntoa = 0;
+  const sock = (fd) => fds.get(fd)?.socket;   // a socket's state, or nothing for any other descriptor (ENOTSOCK 88)
+  const said = new Map(), text = (x, t) => { if (!said.has(t)) { const p = malloc(t.length + 1); putStr(x, p, t); said.set(t, p); } return said.get(t); };   // inet_ntoa's buffer, its own
+  const pathLimit = (x, k) => { const v = [64, 127, 255, 255, 255, 4096, 4096, 1, 4096, null, null, 4096, 4096, -1, 1, 1, 0, -1, -1, -1][k]; return v == null ? fail(x, E.EINVAL) : v; };
+  // ---- addresses as text (arpa/inet.h): IPv4's dotted quads, IPv6's groups ----
+  const quad = (t) => { const p = t.split('.'); if (p.length !== 4 || p.some((v) => !/^\d+$/.test(v) || +v > 255)) return null; return p.map(Number); };
+  const six = (t) => {
+    const dot = t.lastIndexOf(':');   // a dotted quad at the end: its two groups
+    if (t.includes('.')) { const q = quad(t.slice(dot + 1)); if (!q || dot < 0) return null; t = `${t.slice(0, dot + 1)}${((q[0] << 8) | q[1]).toString(16)}:${((q[2] << 8) | q[3]).toString(16)}`; }
+    const halves = t.split('::'); if (halves.length > 2) return null;
+    const groups = (h) => (h === '' ? [] : h.split(':')), a = groups(halves[0]), b = halves.length === 2 ? groups(halves[1]) : [];
+    if ([...a, ...b].some((g) => !/^[0-9a-fA-F]{1,4}$/.test(g))) return null;
+    const n = a.length + b.length; if (halves.length === 1 ? n !== 8 : n > 7) return null;
+    return [...a.map((g) => parseInt(g, 16)), ...Array(8 - n).fill(0), ...b.map((g) => parseInt(g, 16))];
+  };
+  const sixText = (w) => {
+    let best = -1, len = 0; for (let i = 0; i < 8;) { if (w[i]) { i++; continue; } let j = i; while (j < 8 && !w[j]) j++; if (j - i > len && j - i >= 2) { best = i; len = j - i; } i = j; }
+    const v4 = best === 0 && (len === 6 || (len === 7 && w[7] !== 1) || (len === 5 && w[5] === 0xffff));
+    let out = ''; for (let i = 0; i < 8; i++) {
+      if (i === best) { out += i === 0 ? '::' : ':'; i += len - 1; continue; }
+      if (v4 && i === 6) { out += `${w[6] >> 8}.${w[6] & 255}.${w[7] >> 8}.${w[7] & 255}`; break; }
+      out += w[i].toString(16) + (i < 7 ? ':' : '');
+    }
+    return out;
+  };
+  // inet_aton's forms: a, a.b, a.b.c, a.b.c.d, each decimal, octal (0…) or hex (0x…), the last part filling what is left; nothing after.
+  const aton = (t) => {
+    const p = t.split('.'); if (!t || p.length > 4) return null;
+    const v = p.map((s) => (/^0[xX][0-9a-fA-F]*$/.test(s) ? parseInt(s.slice(2) || '0', 16) : /^0[0-7]*$/.test(s) ? parseInt(s, 8) : /^[1-9]\d*$/.test(s) ? Number(s) : NaN));
+    if (v.some((k) => Number.isNaN(k))) return null; const last = v.pop(); if (v.some((k) => k > 255) || last >= 2 ** (8 * (4 - v.length))) return null;
+    return (v.reduce((a, k) => a * 256 + k, 0) * 2 ** (8 * (4 - v.length)) + last) >>> 0;
+  };
+  const putStr = (x, p, t) => x.write(p, Uint8Array.from(t + '\0', (c) => c.charCodeAt(0)));
   const unlink = there((x, q, s) => { if (s.dir) return fail(x, E.EISDIR); disk.remove(q); return 0; });
   const fns = {
     ...math,
@@ -293,9 +347,59 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     fseek: ['pii', (x, F, o, w) => { const f = fileOf(F); return f && seek(f, o, w) >= 0 ? 0 : fail(x, E.EINVAL); }], ftell: ['p', (x, F) => { const f = fileOf(F); return f ? f.pos : -1; }], rewind: ['p', (x, F) => { const f = fileOf(F); if (f) seek(f, 0, 0); return 0; }],
     feof: ['p', (x, F) => (fileOf(F)?.eof ? 1 : 0)], ferror: ok('p'), clearerr: ['p', (x, F) => { const f = fileOf(F); if (f) f.eof = false; return 0; }],
     ungetc: ['ip', (x, c, F) => { const f = fileOf(F); if (!f || c === -1 || !f.pos) return -1; f.pos--; f.back = c & 255; f.eof = false; return c & 255; }], fflush: ['p', (x, F) => { const f = fileOf(F); if (f && !f.out) save(f); return 0; }], fileno: ['p', (x, F) => fdOf(F) ?? -1],
+    mkstemp: ['p', (x, p) => unique(x, p, 0, (q) => open(x, q, { read: true, write: true, create: true, excl: true }))], mkstemps: ['pi', (x, p, n) => unique(x, p, n, (q) => open(x, q, { read: true, write: true, create: true, excl: true }))],
+    mkdtemp: ['p', (x, p) => (unique(x, p, 0, (q) => { disk.mkdir(q); return 0; }) === 0 ? p : 0)],
     open: ['pii', (x, p, fl) => open(x, path(x, p), { read: (fl & 3) !== 1, write: (fl & 3) !== 0, create: !!(fl & 0x40), excl: !!(fl & 0x80), trunc: !!(fl & 0x200), append: !!(fl & 0x400) })],
     close: ['i', (x, fd) => (close(fd) ? fail(x, E.EBADF) : 0)],
-    read: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); if (!f || !f.read) return fail(x, E.EBADF); const got = readFd(f, n); x.write(b, got); return got.length; }],
+    // A file's bytes are on the disk as written: syncing has nothing left to do, for a descriptor that is open.
+    fsync: ['i', (x, fd) => (fd >= 0 && fd <= 2) || fds.has(fd) ? 0 : fail(x, E.EBADF)], fdatasync: ['i', (x, fd) => (fd >= 0 && fd <= 2) || fds.has(fd) ? 0 : fail(x, E.EBADF)], sync: ['', () => {}],
+    // The phone's name, as Android's own: localhost (ENAMETOOLONG for a buffer it does not fit, as bionic's).
+    gethostname: ['pu', (x, p, n) => { if (n < 10) return fail(x, 36); x.write(p, Uint8Array.from('localhost\0', (c) => c.charCodeAt(0))); return 0; }],
+    // poll: each descriptor's state now (POLLIN 1, POLLOUT 4, POLLHUP 0x10, POLLNVAL 0x20); with none ready, the thread sleeps for its timeout
+    // (at most a frame's 16 ms, a negative one too) and answers 0, the caller asking again.
+    // A file's limits as bionic answers them (fpathconf the same for a descriptor): _PC_FILESIZEBITS 0, LINK_MAX 1, MAX_CANON 2, MAX_INPUT 3,
+    // NAME_MAX 4, PATH_MAX 5, PIPE_BUF 6, then the transfer sizes and the yes-or-no ones; EINVAL for 9, 10 and past them.
+    pathconf: ['pi', (x, p, k) => pathLimit(x, k)], fpathconf: ['ii', (x, fd, k) => pathLimit(x, k)],
+    inet_pton: ['ipp', (x, af, t, d) => {
+      if (af === 2) { const q = quad(x.str(t)); if (!q) return 0; x.write(d, Uint8Array.from(q)); return 1; }
+      if (af === 10) { const w = six(x.str(t)); if (!w) return 0; x.write(d, Uint8Array.from(w.flatMap((g) => [g >> 8, g & 255]))); return 1; }
+      return fail(x, 97);   // EAFNOSUPPORT
+    }],
+    inet_ntop: ['ippu', (x, af, s, d, n) => {
+      const b = af === 2 ? x.bytes(s, 4) : af === 10 ? x.bytes(s, 16) : null; if (!b) { fail(x, 97); return 0; }
+      const t = af === 2 ? [...b].join('.') : sixText(Array.from({ length: 8 }, (_, i) => (b[2 * i] << 8) | b[2 * i + 1]));
+      if (t.length + 1 > n) { fail(x, 28); return 0; }   // ENOSPC
+      putStr(x, d, t); return d;
+    }],
+    inet_aton: ['pp', (x, t, d) => { const v = aton(x.str(t)); if (v === null) return 0; if (d) x.write(d, Uint8Array.of(v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255)); return 1; }],
+    inet_addr: ['p', (x, t) => { const v = aton(x.str(t)); return v === null ? -1 : (((v & 255) << 24) | (((v >> 8) & 255) << 16) | (((v >> 16) & 255) << 8) | (v >>> 24)) | 0; }],
+    inet_ntoa: ['u', (x, v) => { const t = [v & 255, (v >> 8) & 255, (v >> 16) & 255, v >>> 24].join('.'), p = (ntoa ||= malloc(16)); putStr(x, p, t); return p; }],
+    // Sockets of a phone with no network: made, set and bound as asked, a connection refused as unreachable (ENETUNREACH 101),
+    // a send without one ENOTCONN (107), nothing to receive (EAGAIN); a name looked up is not found (EAI_NODATA 7, as offline).
+    socket: ['iii', (x, dom, type, proto) => { if (![1, 2, 10].includes(dom)) return fail(x, 97); let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, { socket: { dom, type: type & 15, opts: new Map() }, read: true, write: true }); return fd; }],
+    connect: ['ipu', (x, fd) => (sock(fd) ? fail(x, 101) : fail(x, 88))], bind: ['ipu', (x, fd) => (sock(fd) ? 0 : fail(x, 88))], listen: ['ii', (x, fd) => (sock(fd) ? 0 : fail(x, 88))],
+    accept: ['ipp', (x, fd) => (sock(fd) ? fail(x, E.EAGAIN) : fail(x, 88))], shutdown: ['ii', (x, fd) => (sock(fd) ? fail(x, 107) : fail(x, 88))],
+    setsockopt: ['iiipu', (x, fd, lv, k, v, n) => { const s = sock(fd); if (!s) return fail(x, 88); s.opts.set(`${lv}:${k}`, n >= 4 ? x.r32(v) : 0); return 0; }],
+    getsockopt: ['iiipp', (x, fd, lv, k, v, n) => { const s = sock(fd); if (!s) return fail(x, 88); x.w32(v, lv === 1 && k === 3 ? (s.type === 2 ? 2 : 1) : lv === 1 && k === 4 ? 0 : s.opts.get(`${lv}:${k}`) ?? 0); x.w32(n, 4); return 0; }],
+    send: ['ipui', (x, fd) => (sock(fd) ? fail(x, 107) : fail(x, 88))], sendto: ['ipuipu', (x, fd) => (sock(fd) ? fail(x, 101) : fail(x, 88))],
+    recv: ['ipui', (x, fd) => (sock(fd) ? fail(x, E.EAGAIN) : fail(x, 88))], recvfrom: ['ipuipp', (x, fd) => (sock(fd) ? fail(x, E.EAGAIN) : fail(x, 88))],
+    getsockname: ['ipp', (x, fd, a, n) => { if (!sock(fd)) return fail(x, 88); x.write(a, new Uint8Array(16)); x.w16(a, 2); x.w32(n, 16); return 0; }], getpeername: ['ipp', (x, fd) => (sock(fd) ? fail(x, 107) : fail(x, 88))],
+    getaddrinfo: ['pppp', (x, host, svc, hints, res) => { if (res) x.w32(res, 0); return 7; }], freeaddrinfo: ['p', () => {}], gai_strerror: ['i', (x, e) => text(x, 'No address associated with hostname')],
+    gethostbyname: ['p', () => 0],
+    poll: ['pui', (x, p, n, ms) => {
+      let ready = 0;
+      for (let i = 0; i < n; i++) {
+        const at = p + i * 8, fd = x.r32(at) | 0, want = x.r16(at + 4), f = fds.get(fd); let got = 0;
+        if (fd < 0) got = 0; else if (!f && fd > 2) got = 0x20;
+        else if (f && f.pipe) got = f.read ? (f.pipe.data.length ? 1 : 0) | (f.pipe.writers ? 0 : 0x10) : f.pipe.readers ? 4 : 0x10 | 8;
+        else got = (fd === 0 ? 0 : 4) | (f && f.read ? 1 : 0);
+        got &= want | 0x38; x.w16(at + 6, got); if (got) ready++;
+      }
+      if (!ready && ms) x.sleep(Math.min(ms < 0 ? 16 : ms, 16) / 1000);
+      return ready;
+    }],
+    pipe: ['p', (x, p) => pipe(x, p)], pipe2: ['pi', (x, p) => pipe(x, p)],
+    read: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); if (!f || !f.read) return fail(x, E.EBADF); const got = readFd(f, n); if (f.pipe && !got.length && n && f.pipe.writers) return fail(x, E.EAGAIN); x.write(b, got); return got.length; }],
     write: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); return put(x, f, x.bytes(b, n)); }],
     lseek: ['iii', (x, fd, o, w) => { const f = fds.get(fd); if (!f) return fail(x, E.EBADF); const p = seek(f, o, w); return p < 0 ? fail(x, E.EINVAL) : p; }],
     stat, lstat: stat,
@@ -314,6 +418,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     rewinddir: ['p', (x, D) => { const d = dirs.get(D); if (d) d.i = 0; return 0; }], closedir: ['p', (x, D) => { dirs.delete(D); guest.free(D); return 0; }],
     isatty: ok('i'), umask: ['u', () => 0o22], chmod: ok('pu'), fcntl: ok('iii'), ioctl: ['iup', (x) => fail(x, E.EINVAL)],
     // ---- time ----
+    difftime: ['ii', (x, a, b) => ({ st0: a - b })],
     time: ['p', (x, p) => { const t = Math.floor(lx.now()); if (p) x.w32(p, t); return t; }],
     gettimeofday: ['pp', (x, p) => { const t = lx.now(); x.w32(p, Math.floor(t)); x.w32(p + 4, Math.floor((t % 1) * 1e6)); return 0; }],
     clock: ['', () => Math.floor(lx.mono() * 1e6)], clock_gettime: ['ip', (x, c, p) => { const t = c === 0 || c === 5 || c === 8 ? lx.now() : lx.mono(), sec = Math.floor(t); x.w32(p, sec); x.w32(p + 4, Math.min(999999999, Math.floor((t - sec) * 1e9))); return 0; }],

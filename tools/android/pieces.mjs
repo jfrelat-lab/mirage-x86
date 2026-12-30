@@ -13,16 +13,16 @@ const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', ME = 'Landroid
 
 /** A phone with nothing on it: its Java, its clock (moved by `until`), a screen that notes what is written. */
 export function phone(extra = {}) {
-  let t = 0; const lines = [], tasks = [], say = (what, ...v) => lines.push(`${what}: ${v.join(' ')}`), vm = dalvik({ log() {} }), { define, find, create } = vm;
+  let t = 0, on = null; const lines = [], tasks = [], say = (what, ...v) => lines.push(`${what}: ${v.join(' ')}`), vm = dalvik({ log() {} }), { define, find, create } = vm;
   /** What a method that may wait answers in the end, the clock moved as it asks. */
   const run = (r) => { if (!r || typeof r.next !== 'function' || r.cls) return r; for (;;) { const s = r.next(); if (s.done) return s.value; if (s.value && s.value.wait) { const till = t + s.value.wait; until(till); t = till; } } };
-  const until = (end) => { for (;;) { tasks.sort((a, b) => a.at - b.at); if (!tasks.length || tasks[0].at > end) break; const k = tasks.shift(); t = Math.max(t, k.at); run(k.fn()); } t = Math.max(t, end); };
+  const until = (end) => { for (;;) { tasks.sort((a, b) => a.at - b.at); if (!tasks.length || tasks[0].at > end) break; const k = tasks.shift(); t = Math.max(t, k.at); on = k.on; try { run(k.fn()); } finally { on = null; } } t = Math.max(t, end); };
   const call = (o, n, sig, ...a) => run(vm.call(o, n, sig, ...a)), make = (d, sig, ...a) => create(find(d), sig, ...a), stat = (d, n, sig, ...a) => run(vm.callStatic(find(d), n, sig, ...a));
   // Resources of ours: two themes, the second the first's child, a style each names for its text views.
   const dim = (n) => ({ type: 5, data: (n << 8) | 1 }), ink = (c) => ({ type: 0x1c, data: c }), ref = (n) => ({ type: 1, data: n }), ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002;
   const table = { ...extra.table, 0x7f020000: { bag: new Map([[ACC, ink(0xff112233)], [PAD, dim(8)], [STY, ref(0x7f020002)]]), parent: 0 }, 0x7f020001: { bag: new Map([[ACC, ink(0xff445566)]]), parent: 0x7f020000 }, 0x7f020002: { bag: new Map([[0x01010095, dim(20)], [0x01010098, { type: 2, data: ACC }]]), parent: 0 } };
   const sheet = paper(480, 854), state = { width: 480, height: 854, dpi: 240, held: new Set(), make: paper, es: null, screen: sheet };
-  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 } }, pkg: 'test', version: {}, post: (fn, at = 0, of = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => null });
+  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 } }, pkg: 'test', version: {}, post: (fn, at = 0, of = null, what = null, on = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of, on }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => on });
   const act = make('Landroid/app/Activity;', '()V'); it.stack.push(act); const show = (v) => { act.content = v; it.ui.again(); run(it.ui.draw()); return sheet.said.map(([s, x, y]) => `${s}@${x},${y}`).join(' '); };
   return { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now: () => t, pass: (s) => { t += s; }, dim, ink, ref };
 }
@@ -201,8 +201,10 @@ export function pieces() {
   // A reflected array is of its own kind; an empty list has nothing to take away; a Vector's older names.
   { const ctors = call(vm.classObject('Ljava/lang/String;'), 'getConstructors', '()[Ljava/lang/reflect/Constructor;'), none = stat('Ljava/util/Collections;', 'emptyList', '()Ljava/util/List;');
     let added; try { call(none, 'add', `(${O})Z`, 'x'); added = 'added'; } catch (e) { added = vm.thrown(e).cls.name; }
+    // An empty list seen unmodifiable (Cut the Rope's billing library makes one as it starts): it refuses to grow too.
+    let seen; try { const u = stat('Ljava/util/Collections;', 'unmodifiableList', '(Ljava/util/List;)Ljava/util/List;', none); try { call(u, 'add', `(${O})Z`, 'x'); seen = 'added'; } catch (e) { seen = vm.thrown(e).cls.name; } } catch (e) { seen = String(e.message || e).slice(0, 40); }
     const v = make('Ljava/util/Vector;', '()V'); for (const x of ['a', 'b', 'c']) call(v, 'addElement', `(${O})V`, x); call(v, 'insertElementAt', `(${O}I)V`, 'z', 1); call(v, 'removeElement', `(${O})Z`, 'b'); call(v, 'removeElementAt', '(I)V', 0);
-    say('arrays, empty lists, vectors', ctors.desc, call(none, 'removeAll', '(Ljava/util/Collection;)Z', alist(['x'])), call(none, 'remove', `(${O})Z`, 'x'), added, call(v, 'toString', `()${S}`), call(v, 'indexOf', `(${O}I)I`, 'c', 1)); }
+    say('arrays, empty lists, vectors', ctors.desc, call(none, 'removeAll', '(Ljava/util/Collection;)Z', alist(['x'])), call(none, 'remove', `(${O})Z`, 'x'), added, seen, call(v, 'toString', `()${S}`), call(v, 'indexOf', `(${O}I)I`, 'c', 1)); }
   // A .properties file read; bytes pushed back read again first.
   { const pr = make('Ljava/util/Properties;', '()V'); call(pr, 'load', '(Ljava/io/InputStream;)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.from(new TextEncoder().encode('# c\na=1\nb : two \\\n  lines\nc\\u0041 x\n'))));
     const pb = make('Ljava/io/PushbackInputStream;', '(Ljava/io/InputStream;I)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.of(1, 2, 3)), 2), r1 = call(pb, 'read', '()I'); call(pb, 'unread', '(I)V', 9); let full; try { call(pb, 'unread', '([B)V', Int8Array.of(7, 8)); full = 'kept'; } catch (e) { full = vm.thrown(e).cls.name; }
@@ -213,6 +215,19 @@ export function pieces() {
     const hc = make('Lorg/apache/http/impl/client/DefaultHttpClient;', '()V'), get = make('Lorg/apache/http/client/methods/HttpGet;', `(${S})V`, 'http://example.com/a?b'); let sent; try { call(hc, 'execute', '(Lorg/apache/http/client/methods/HttpUriRequest;)Lorg/apache/http/HttpResponse;', get); sent = 'answered'; } catch (e) { sent = vm.thrown(e).cls.name; }
     const form = make('Lorg/apache/http/client/entity/UrlEncodedFormEntity;', '(Ljava/util/List;)V', alist([make('Lorg/apache/http/message/BasicNameValuePair;', `(${S}${S})V`, 'a b', 'c&d')]));
     say('a track and an HTTP client', min, wrote, call(t, 'getPlayState', '()I'), call(get, 'getMethod', `()${S}`), sent, stat('Lorg/apache/http/util/EntityUtils;', 'toString', `(Lorg/apache/http/HttpEntity;)${S}`, form)); }
+  // What the Angry Birds of OpenGL ES 2 count on. A stream read by a Scanner (a number, a word, lines, all of it at once with \A).
+  { const bytes = (t) => make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.from(new TextEncoder().encode(t))), SC = 'Ljava/util/Scanner;';
+    const sc = make(SC, '(Ljava/io/InputStream;)V', bytes('12 ab rest\nsecond\n')), got = [call(sc, 'nextInt', '()I'), call(sc, 'next', `()${S}`), call(sc, 'nextLine', `()${S}`), call(sc, 'nextLine', `()${S}`), call(sc, 'hasNext', '()Z')];
+    const whole = call(call(make(SC, '(Ljava/io/InputStream;)V', bytes('a\nb')), 'useDelimiter', `(${S})${SC}`, '\\A'), 'next', `()${S}`);
+    say('a scanner', got.join('|'), JSON.stringify(whole)); }
+  // Locale's other constants; what goes through a digest stream is digested; a pool's task runs on a thread of its own, with no looper.
+  { const LC = find('Ljava/util/Locale;').statics, MD = 'Ljava/security/MessageDigest;', md = stat(MD, 'getInstance', `(${S})${MD}`, 'MD5'), sink = make('Ljava/io/ByteArrayOutputStream;', '()V');
+    const dos = make('Ljava/security/DigestOutputStream;', `(Ljava/io/OutputStream;${MD})V`, sink, md); call(dos, 'write', '([BII)V', Int8Array.from([97, 98, 99]), 0, 3);
+    const hex = [...call(md, 'digest', '()[B')].map((v) => (v & 255).toString(16).padStart(2, '0')).join('');
+    const ex = stat('Ljava/util/concurrent/Executors;', 'newSingleThreadExecutor', '()Ljava/util/concurrent/ExecutorService;'), seen = [];
+    define('Ltest/Where;', { implements: ['Ljava/lang/Runnable;'], methods: { 'run()V': () => { seen.push(stat('Ljava/lang/Thread;', 'currentThread', '()Ljava/lang/Thread;').called, stat('Landroid/os/Looper;', 'myLooper', '()Landroid/os/Looper;')); } } });
+    call(ex, 'execute', '(Ljava/lang/Runnable;)V', make('Ltest/Where;', '()V')); until(now() + 0.01);
+    say('locales, a digest stream, a pool thread', [LC.SIMPLIFIED_CHINESE, LC.CANADA_FRENCH, LC.KOREAN].map((l) => call(l, 'toString', `()${S}`)).join(' '), hex, call(sink, 'size', '()I'), seen[0], seen[1] === null, stat('Landroid/os/Looper;', 'myLooper', '()Landroid/os/Looper;') !== null, call(act, 'isTaskRoot', '()Z')); }
   const TMF = 'Ljavax/net/ssl/TrustManagerFactory;', tmf = stat(TMF, 'getInstance', `(${S})${TMF}`, stat(TMF, 'getDefaultAlgorithm', `()${S}`)); call(tmf, 'init', '(Ljava/security/KeyStore;)V', null);
   const tms = call(tmf, 'getTrustManagers', '()[Ljavax/net/ssl/TrustManager;'), ctx = stat('Ljavax/net/ssl/SSLContext;', 'getInstance', `(${S})Ljavax/net/ssl/SSLContext;`, 'TLS'); call(ctx, 'init', '([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V', null, tms, null);
   let sock; try { call(call(ctx, 'getSocketFactory', '()Ljavax/net/ssl/SSLSocketFactory;'), 'createSocket', `(${S}I)Ljava/net/Socket;`, 'example.com', 443); sock = 'connected'; } catch (e) { sock = vm.thrown(e).cls.name; }

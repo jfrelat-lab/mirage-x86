@@ -19,12 +19,21 @@ const CARE = {
 };
 
 /** The application in `host` (an APK's files), as loadAndroid's `app`. */
+// The screen's way up: the launcher's, or, where it says none (Jetpack Joyride's opens the game's, sensorLandscape), the
+// one all the activities that say one agree on, when that is a landscape one.
+const WIDE = [0, 6, 8, 11];
+export function orientation(activities, launcher) {
+  const own = (activities[launcher] || {}).screenOrientation; if (own !== undefined) return own;
+  const said = Object.values(activities).map((a) => a.screenOrientation).filter((o) => o !== undefined);
+  return said.length && said.every((o) => WIDE.includes(o)) ? said[0] : undefined;
+}
+
 export function javaApp(host) {
   const bytes = host.read('/AndroidManifest.xml'), dex = host.read('/classes.dex'), more = []; for (let n = 2, b; host.lstat(`/classes${n}.dex`) && (b = host.read(`/classes${n}.dex`)); n++) more.push(b); if (!bytes || !dex) throw new Error('world "android": an APK\'s AndroidManifest.xml and classes.dex are needed');
-  const { package: pkg, launcher, application, activities, permissions, receivers, providers, meta, version, least } = readManifest(bytes), sdk = Math.max(23, least), data = `/data/data/${pkg}`, dpi = 240, held = (activities[launcher] || {}).screenOrientation;
+  const { package: pkg, launcher, application, activities, permissions, receivers, providers, meta, version, least } = readManifest(bytes), sdk = Math.max(23, least), data = `/data/data/${pkg}`, dpi = 240, held = orientation(activities, launcher);
   return {
     /** Which way the phone is held: as the first activity asks, else upright. */
-    portrait: ![0, 6, 8, 11].includes(held),
+    portrait: !WIDE.includes(held),
     name: pkg, assets: '/\0', data, properties: { 'ro.build.version.sdk': String(sdk) },
     /** The bytes of its libraries, one that another needs before it. */
     libraries() {
@@ -59,7 +68,9 @@ export function javaApp(host) {
         if (ask.wait !== undefined) { tasks.push({ go, at: lx.mono() + ask.wait, on }); return 0; }
         const by = on; return native(ask, (v) => { on = by; return guard(() => go(v)); });
       };
-      const run = (r, then) => guard(() => vm.drive(r, leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
+      // `park(seconds, go)`: a wait spent by whoever started the run (a JNI call: its native thread), not by the task list;
+      // null leaves it to the task list.
+      const run = (r, then, park) => guard(() => vm.drive(r, park ? (ask, go) => { if (ask.wait === undefined) return leave(ask, go); const by = on, r = park(ask.wait, () => { on = by; return guard(() => go()); }); return r === null ? leave(ask, go) : r; } : leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
       return {
         vm, droid, uses: (f) => { native = f; }, run,
         touch: droid.touch, key: droid.key, type: droid.type, typing: () => !!state.ime, tilt: () => (droid.listeners.size ? droid.tilt : null),

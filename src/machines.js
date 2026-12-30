@@ -42,7 +42,7 @@ const MACHINES = [
   { id: 'linux', name: 'Linux', sub: 'system calls in JS · no kernel', spec: 'i686 · 64 MB · tty1 · VGA · ELF and a.out' },
   { id: 'pc', name: 'PC', sub: 'bare metal · BIOS', spec: 'BIOS · VGA/VBE · floppy · IDE · CD-ROM' },
   { id: 'win32', name: 'Windows', sub: 'Win32 API in JS · no Windows', spec: 'i686 · PE · user32 · gdi32 · opengl32 on WebGL2' },
-  { id: 'android', name: 'Android', sub: 'a game\'s package · no Android', spec: 'i686 · DEX to JS · bionic · OpenGL ES 1.1 on WebGL2' },
+  { id: 'android', name: 'Android', sub: 'a game\'s package · no Android', spec: 'i686 with SSE2 · DEX to JS · bionic · OpenGL ES 1.1 and 2.0 on WebGL2' },
 ];
 const mid = MACHINES.some((m) => m.id === params.get('m')) ? params.get('m') : 'dos';
 const machine = MACHINES.find((m) => m.id === mid);

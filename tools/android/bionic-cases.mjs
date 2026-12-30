@@ -63,6 +63,10 @@ for (const n of [0, 1, 2, 3, 5, 9]) { one('i', 'sched_get_priority_max', n); one
 const X = [0, -0, 0.5, -0.5, 1, -1, 1.5, 2, 2.5, -2.5, 3.7, 10, 100, -1000.25, 1e-8, 1e10, 710, 1e300, Infinity, -Infinity, NaN];
 for (const f of ['acos', 'asin', 'atan', 'cos', 'cosh', 'exp', 'log', 'log10', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'ceil', 'floor', 'fabs', 'round', 'trunc', 'rint', 'log2', 'exp2', 'cbrt', 'expm1', 'log1p']) for (const v of X) { one('d', f, D(v)); one('d', f + 'f', F(v)); }
 for (const f of ['atan2', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'copysign', 'remainder']) for (const a of [0, -0, 1, -1, 2.5, -8, 1e200, Infinity, NaN]) for (const b of [0, -0, 1, -1, 0.5, 3, -2, Infinity, -Infinity, NaN]) { one('d', f, D(a), D(b)); if (a !== 1e200) one('d', f + 'f', F(a), F(b)); }
+// The classifications behind signbit, isnan, isinf, isfinite, isnormal and fpclassify: zeros of both signs, subnormals, the infinities, NaN.
+for (const v of [0, -0, 1, -2.5, 1e-310, -1e-40, 1e-45, 3e38, 1e300, Infinity, -Infinity, NaN]) for (const f of ['__signbit', '__isnan', '__isinf', '__isfinite', '__isnormal']) { one('i', f, D(v)); one('i', f + 'f', F(v)); }
+for (const v of [0, -0, 1, -2.5, 1e-310, -1e-40, 1e-45, 3e38, 1e300, Infinity, -Infinity, NaN]) { one('i', '__fpclassifyd', D(v)); one('i', '__fpclassifyf', F(v)); }
+for (const [a, b] of [[0, 0], [10, 3], [3, 10], [-5, 7], [2147483647, -2147483648], [-2147483648, 2147483647]]) one('d', 'difftime', a, b);
 for (const v of [0, 1, -1, 0.75, 1e-310, 1e300, 1 - 2 ** -53, Infinity, NaN]) { one('d', 'frexp', D(v), B(4)); one('d', 'modf', D(v * 1.25), B(8)); for (const n of [0, 1, -1, 1100, -1100]) one('d', 'ldexp', D(v), n); }
 for (const v of [0, 0.5, -0.5, 1.5, 2.5, -2.5, 1e9]) { one('i', 'lrint', D(v)); one('i', 'lround', D(v)); one('i', 'lrintf', F(v)); one('i', 'lroundf', F(v)); }
 
@@ -87,6 +91,23 @@ all(['i', 'open', name('c'), 0o1101, 0o644], ['i', 'write', R(0), 'data', 4], ['
   ['i', 'open', name('none'), 0], ['i', 'open', name('c'), 0o301, 0o644], ['i', 'open', '/w', 1], ['i', 'read', 99, B(4), 4], ['i', 'write', 99, 'x', 1], ['i', 'lseek', 99, 0, 0]);
 all(['i', 'mkdir', name('d'), 0o755], ['i', 'mkdir', name('d'), 0o755], ['i', 'mkdir', name('e/f'), 0o755], ['i', 'access', name('d'), 0], ['i', 'access', name('none'), 0], ['i', 'rename', name('c'), name('d/c')], ['i', 'access', name('c'), 0], ['i', 'access', name('d/c'), 0], ['i', 'rename', name('none'), name('x')], ['i', 'rmdir', name('d')], ['i', 'chdir', name('d')], ['i', 'chdir', name('none')], ['i', 'chdir', name('a')], ['s', 'getcwd', B(32), 32], ['i', 'access', 'c', 0],
   ['h', 'getcwd', B(4), 4], ['s', 'realpath', '../a', 0], ['s', 'realpath', '.././d//c', 0], ['h', 'realpath', 'none', 0], ['i', 'unlink', 'c'], ['i', 'unlink', 'c'], ['i', 'unlink', name('d')], ['i', 'chdir', '/w'], ['i', 'remove', name('d')], ['i', 'access', name('d'), 0], ['i', 'rmdir', name('d')], ['i', 'rmdir', name('a')], ['i', 'unlink', name('a')], ['i', 'unlink', name('b')]);
+// A directory's limits (pathconf, every name up to one past the last).
+all(['i', 'mkdir', name('lim'), 0o755], ...Array.from({ length: 22 }, (_, k) => ['i', 'pathconf', name('lim'), k]));
+
+// ---- addresses as text: inet_pton, inet_ntop, inet_aton, inet_addr, inet_ntoa ----
+for (const t of ['1.2.3.4', '255.255.255.255', '0.0.0.0', '1.2.3', '01.2.3.4', '010.2.3.4', '0001.2.3.4', '256.1.1.1', ' 1.2.3.4', '1.2.3.4 ', '1.2.3.4.5', '', '1..2.3', '0x1.2.3.4']) one('i', 'inet_pton', 2, t, B(4));
+for (const t of ['::', '::1', '1::', '2001:db8::ff00:42:8329', '2001:DB8:0:0:1:0:0:1', '::ffff:1.2.3.4', '::1.2.3.4', '1:2:3:4:5:6:1.2.3.4', '1:2:3:4:5:6:7:8', '1:2:3:4:5:6:7:8:9', '1::2::3', ':::', '12345::', 'fe80::1%eth0', '1.2.3.4', '::ffff:1.2.3', 'a:b:c:d:e:f::'])
+  one('i', 'inet_pton', 10, t, B(16));
+one('i', 'inet_pton', 99, '1.2.3.4', B(16));
+const bytes = (...v) => String.fromCharCode(...v);
+one('s', 'inet_ntop', 2, B(4, bytes(1, 2, 3, 4)), B(16), 16); one('s', 'inet_ntop', 2, B(4, bytes(255, 255, 255, 255)), B(16), 15); one('s', 'inet_ntop', 2, B(4, bytes(10, 0, 0, 1)), B(16), 9);
+for (const w of [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0xffff, 0x102, 0x304], [0, 0, 0, 0, 0, 0, 0x102, 0x304], [0x2001, 0xdb8, 0, 0, 1, 0, 0, 1], [0x2001, 0xdb8, 0, 0, 0, 0, 0, 1],
+  [1, 0, 0, 2, 0, 0, 0, 3], [1, 2, 3, 4, 5, 6, 7, 8], [1, 0, 2, 3, 4, 5, 6, 7], [0xfe80, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0x102], [0, 0, 0, 0, 0, 0xfffe, 0x102, 0x304], [0, 1, 0, 0, 0, 0, 0, 0]])
+  one('s', 'inet_ntop', 10, B(16, bytes(...w.flatMap((g) => [g >> 8, g & 255]))), B(48), 46);
+one('s', 'inet_ntop', 10, B(16, bytes(...Array(16).fill(0x11))), B(48), 10); one('s', 'inet_ntop', 99, B(16), B(48), 46);
+for (const t of ['1.2.3.4', '1', '1.2', '1.2.3', '0x7f.1', '017.0.0.1', '0x100.1', '1.0x10000', '1.2.3.4 tail', '1.2.3.4 ', '1.2.3.4.5', '', 'a', '08', '4294967295', '4294967296', '1.2.3.256'])
+  { one('i', 'inet_aton', t, B(4)); one('i', 'inet_addr', t); }
+for (const v of [0, 0x04030201, 0xffffffff, 0x0100007f]) one('s', 'inet_ntoa', v);
 
 // ---- multibyte text (UTF-8 and wchar_t), and rand()'s series ----
 for (const t of ['A', '\xc3\xa9', '\xe2\x82\xac', '\xf0\x9f\x98\x80', '\xc3', '\xff', '\xe0\x80\x80', '\xed\xa0\x80', '\xf4\x90\x80\x80', '']) { one('i', 'mbtowc', B(4), t, 4); one('i', 'mblen', t, 4); one('u', 'mbrtowc', B(4), t, 4, 0); }

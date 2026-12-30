@@ -42,9 +42,27 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
     ap += slot || (wide ? 8 : 4);
     return t === 'D' || (t === 'F' && !slot) ? x.f64(at) : t === 'F' ? x.f32(at) : t[0] === 'L' || t[0] === '[' ? of(x.r32(at)) : t === 'Z' ? (x.r8(at) ? 1 : 0) : t === 'J' && running ? BigInt.asIntN(64, (BigInt(x.r32(at + 4) >>> 0) << 32n) | BigInt(x.r32(at) >>> 0)) : t === 'B' ? (x.r8(at) << 24) >> 24 : t === 'S' ? (x.r32(at) << 16) >> 16 : t === 'C' ? x.r32(at) & 65535 : x.r32(at) | 0;
   });
+  // A Java method that waits (AudioTrack.write with its buffer full, a lock) holds the native thread that called it, as
+  // on Android: the call is asked again until the method returns, and its waits go on there, on that thread.
+  // Answering at once had Jetpack Joyride's mixer write again and again, 345,000 writes in waiting.
+  const held = new Map();                                     // thread -> { at, go, done, value }: its call that waits
+  const hold = (x, start) => {
+    const k = x.lx.pid; let h = held.get(k);
+    // What it answers once the native side has it back (a call into the library on the way): its later waits are the task list's.
+    const gone = (r) => { if (!h.done && !h.go) { h.gone = true; held.delete(k); } return r; };
+    if (!h) {
+      const o = h = { at: 0, go: null, done: false, value: 0, gone: false };
+      const r = start((v) => { o.done = true; o.value = v; if (held.get(k) === o) held.delete(k); return v; }, (wait, go) => { if (o.gone) return null; o.at = x.lx.mono() + wait; o.go = go; return 0; });
+      if (h.done || !h.go) return gone(r);
+      held.set(k, h);
+    }
+    if (x.lx.mono() < h.at) return x.waitUntil(h.at);
+    const go = h.go; h.go = null; const r = go();
+    return h.go ? x.waitUntil(Math.max(h.at, x.lx.mono() + 0.0005)) : gone(r);   // a wait of 0 still lets the others run
+  };
   const call = (x, m, ap, slot, self = null) => {
     const { method: name, sig, cls } = of(m);
-    if (running) return running.invoke({ cls, name, sig, self }, args(x, sig, ap, slot), (r) => answer(sig, r));
+    if (running) return hold(x, (done, park) => running.invoke({ cls, name, sig, self }, args(x, sig, ap, slot), (r) => done(answer(sig, r)), park));
     const f = java[name];
     if (!f) throw new Error(`mirage-android: the application's Java method ${name}${sig} is not made here`);
     return answer(sig, f(...args(x, sig, ap, slot)));

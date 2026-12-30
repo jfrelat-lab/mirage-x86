@@ -6,7 +6,7 @@ import { loadSo } from './elf.js';
 import { bionic, appDisk } from './bionic.js';
 import { jni } from './jni.js';
 import { together } from './heap.js';
-import { gles1 } from '../../vendor/prism/src/env/gles.js';   // PRISM's OpenGL ES 1.1, over its gl.js
+import { gles1, gles2 } from '../../vendor/prism/src/env/gles.js';   // PRISM's OpenGL ES 1.1 and 2.0, over its gl.js
 import { programs } from './process.js';
 import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
@@ -37,13 +37,17 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   };
   const disk = appDisk(host, app.assets, app.data);
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n) => resolve(n), host, objects: () => libs }), es = gles1(Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
-  const exported = new Map(), resolve = (name) => {
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n) => resolve(n), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
+  // A library that needs libGLESv2.so has OpenGL ES 2.0 (PRISM's gles2: gl.js's programs, shaders and attributes as they are, what ES 2.0 says it is);
+  // one that needs libGLESv1_CM.so, ES 1.1's fixed functions (gles1).
+  const es2 = gles2(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' });
+  const exported = new Map(), resolve = (name, fn, needs = []) => {
     if (c.data[name]) return c.data[name](); if (exported.has(name)) return exported.get(name);
-    if (made.has(name)) return made.get(name);
-    const f = c.fns[name] || es[name];
-    const p = f ? stub(name, f[0], c.fns[name] ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
-    made.set(name, p); return p;
+    const two = needs.includes('libGLESv2.so') && !c.fns[name] && es2[name], key = two ? `es2 ${name}` : name;
+    if (made.has(key)) return made.get(key);
+    const f = two ? es2[name] : c.fns[name] || es[name];
+    const p = f ? stub(name, f[0], c.fns[name] && !two ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
+    made.set(key, p); return p;
   };
   // Its libraries: the image's own, or all of an application's, those another needs before it.
   const libs = [], lib = { exports: exported }, put = (bytes, base) => { const l = loadSo(lx, bytes, base, resolve); libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
@@ -55,7 +59,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   // The application's Java, when it runs: what the library asks of it, its classes named "com/x/Y".
   const vm = game.vm, named = (c) => vm.find(c[0] === '[' ? c : `L${c};`), at_ = (cls, name, self) => { const f = vm.fieldOf({ cls: named(cls).desc, name }); return [f.static ? vm.init(f.c).statics : self, f.prop]; };
   const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: vm && {
-    invoke: ({ cls, name, sig, self }, args, done) => game.run(self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args), done),
+    invoke: ({ cls, name, sig, self }, args, done, park) => game.run(self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args), done, park),
     get: (cls, name, self) => { const [o, p] = at_(cls, name, self); return o[p]; }, set: (cls, name, self, v) => { const [o, p] = at_(cls, name, self); o[p] = v; },
     classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''), superOf: (n) => { const s = named(n).super; return s && s.desc.slice(1, -1); }, isA: (o, n) => vm.instance(o, named(n)), array: vm.array, buffer: (p, n) => game.droid.buffers.at(p, n),
     create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args), () => done(o)); },

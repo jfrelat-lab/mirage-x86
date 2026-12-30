@@ -62,4 +62,13 @@ export function abstracts(vm, { ev, items, text }) {
     'available()I': function () { return this.back.length + atOnce(this.in, 'available', '()I'); }, 'markSupported()Z': () => 0, 'mark(I)V': () => {}, 'reset()V': () => { throw raise('Ljava/io/IOException;', 'mark/reset not supported'); },
     'skip(J)J': function (n) { let k = 0; while (k < n && this.back.length) { this.back.pop(); k++; } return BigInt(k) + (n > k ? atOnce(this.in, 'skip', '(J)J', n - BigInt(k)) : 0n); } } });
   define(FO, { extends: OS, fields: { out: null }, methods: { [`<init>(${OS})V`]: function (s) { this.out = s; }, ...all('write(I)V flush()V'), 'close()V': function () { atOnce(this, 'flush', '()V'); return vm.call(this.out, 'close', '()V'); } } });
+  // Streams that digest what goes through them, while on (on until said otherwise).
+  const MD = 'Ljava/security/MessageDigest;', DOS = 'Ljava/security/DigestOutputStream;', DIS = 'Ljava/security/DigestInputStream;', DOUT = 'Ljava/io/OutputStream;', DIN = 'Ljava/io/InputStream;';
+  const digests = (k) => ({ [`getMessageDigest()${MD}`]: function () { return this.md; }, [`setMessageDigest(${MD})V`]: function (m) { this.md = m; }, 'on(Z)V': function (v) { this.off = !v; }, [`<init>(${k}${MD})V`]: function (s, m) { this[k === DOUT ? 'out' : 'in'] = s; this.md = m; } });
+  define(DOS, { extends: 'Ljava/io/FilterOutputStream;', fields: { md: null, off: false }, methods: { ...digests(DOUT),
+    'write(I)V': function (v) { if (!this.off) vm.atOnce(this.md, 'update', '(B)V', (v << 24) >> 24); vm.atOnce(this.out, 'write', '(I)V', v); },
+    'write([BII)V': function (b, i, n) { if (!this.off) vm.atOnce(this.md, 'update', '([BII)V', b, i, n); vm.atOnce(this.out, 'write', '([BII)V', b, i, n); } } });
+  define(DIS, { extends: 'Ljava/io/FilterInputStream;', fields: { md: null, off: false }, methods: { ...digests(DIN),
+    'read()I': function () { const v = vm.atOnce(this.in, 'read', '()I'); if (v >= 0 && !this.off) vm.atOnce(this.md, 'update', '(B)V', (v << 24) >> 24); return v; },
+    'read([BII)I': function (b, i, n) { const k = vm.atOnce(this.in, 'read', '([BII)I', b, i, n); if (k > 0 && !this.off) vm.atOnce(this.md, 'update', '([BII)V', b, i, k); return k; } } });
 }

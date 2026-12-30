@@ -12429,6 +12429,30 @@ await (async () => {
     fns.pthread_attr_init[1](x, A); x.w32(P, 7); fns.pthread_attr_setschedparam[1](x, A, P); fns.pthread_attr_setschedpolicy[1](x, A, 2); fns.pthread_attr_getschedparam[1](x, A, Q); const got = x.r32(Q); fns.pthread_attr_getschedpolicy[1](x, A, Q);
     eq('Android: a thread\'s scheduling in its attributes', `${got} ${x.r32(Q)} ${x.r32(A + 16)} ${x.r32(A + 20)}`, '7 2 2 7'); }
 
+  // Block sizes in a table of their own: an address freed and given again at once, over and over, leaves the table as it was (a Map of
+  // V8's rebuilt itself every few dozen calls; a table that marks what was removed fills with marks).
+  { const { Sizes } = await import('../src/android/heap.js'), s = new Sizes(), ref = new Map(); let r = 1, same = true;
+    for (let i = 0; i < 300; i++) s.set(0x60000000 + i * 16, i);
+    for (let i = 0; i < 200000; i++) { const p = 0x60000000 + (i % 300) * 16; s.delete(p); s.set(p, i); } const cap = s.cap;
+    for (let i = 0; i < 50000; i++) { r = (Math.imul(r, 1103515245) + 12345) >>> 0; const p = 0x70000000 + (r & 0x3fff0); if (r & 0x100000) { s.set(p, i); ref.set(p, i); } else if (s.delete(p) !== ref.delete(p)) same = false; }
+    for (const [k, v] of ref) if (s.get(k) !== v) same = false;
+    eq('Android: malloc\'s sizes, freed and given again', `${cap} ${s.size === ref.size + 300} ${same}`, '1024 true true'); }
+  // A pipe's two ends, poll, sockets of a phone with no network, files named from a template, the phone's name.
+  { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 16)), files = new Map(); let top = 4096;
+    const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, free() {}, set32: (p, v) => mem.setUint32(p, v, true), copyOut: (p, b) => b.forEach((v, i) => mem.setUint8(p + i, v)), fill: (p, n, v) => { for (let i = 0; i < n; i++) mem.setUint8(p + i, v); } };
+    const disk = { norm: (p) => p, stat: (p) => (p === '/' || p === '/t' ? { dir: true } : files.has(p) ? { size: files.get(p).length } : null), read: (p) => files.get(p), write: (p, b) => files.set(p, b), mkdir: (p) => files.set(p, new Uint8Array(0)), list: () => [] };
+    const bytes = (p, n) => new Uint8Array(mem.buffer, p, n).slice(), str = (p) => { let t = ''; for (let c; (c = mem.getUint8(p++));) t += String.fromCharCode(c); return t; };
+    const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true), r16: (p) => mem.getUint16(p, true), w16: (p, v) => mem.setUint16(p, v, true), w8: (p, v) => mem.setUint8(p, v), bytes, str, write: (p, b) => b.forEach((v, i) => mem.setUint8(p + i, v)), sleep: () => 0 };
+    const { fns } = bionic({ lx: {}, guest, disk, log() {}, stdio() {} }), f = (n, ...a) => fns[n][1](x, ...a), errno = () => x.r32(fns.__errno[1](x)), put = (p, t) => x.write(p, Uint8Array.from(t + '\0', (c) => c.charCodeAt(0)));
+    f('pipe', 100); const [rd, wr] = [x.r32(100), x.r32(104)]; x.write(200, [1, 2, 3]); const wrote = f('write', wr, 200, 3);
+    x.w32(300, rd); x.w16(304, 1); x.w32(308, wr); x.w16(312, 4); const ready = f('poll', 300, 2, 0), ev = [x.r16(306), x.r16(314)];
+    const got = f('read', rd, 400, 8), empty = [f('read', rd, 400, 8), errno()]; f('close', wr); const ended = f('read', rd, 400, 8); f('poll', 300, 1, 0); const hup = x.r16(306);
+    const so = f('socket', 2, 1, 0), conn = [f('connect', so, 500, 16), errno()], addr = f('getaddrinfo', 0, 0, 0, 600);
+    put(700, '/t/aXXXXXX'); put(720, '/t/aXXXXXX'); const one = f('mkstemp', 700), two = f('mkstemp', 720), names = [str(700), str(720)]; f('close', one); f('close', two); put(740, '/t/bad'); const bad = [f('mkstemp', 740), errno()];
+    f('gethostname', 800, 64);
+    eq('Android: a pipe, poll, sockets offline, temporary files, the host\'s name', [wrote, ready, ev.join('/'), got, empty.join('/'), ended, hup, so > 2, conn.join('/'), addr, one > 2 && two > 2, names[0] !== names[1] && /^\/t\/a[A-Za-z0-9]{6}$/.test(names[0]) && files.has(names[1]), bad.join('/'), str(800)].join(' '),
+      '3 2 1/4 3 -1/11 0 16 true -1/101 7 true true -1/22 localhost'); }
+
   // The libc against Android's own, call by call: tools/test-bionic.mjs says which differ.
   const { testBionic } = await import('./test-bionic.mjs'), libc = testBionic();
   eq('Android: the libc answers as bionic does', `${libc.calls > 5000} ${libc.wrong.slice(0, 3).map((w) => `${w.call}: ${w.got}, not ${w.want}`).join('; ')}`, 'true ');
@@ -12461,6 +12485,16 @@ await (async () => {
   { let on = 1; const two = jni({ guest: { malloc: () => 0, set32() {} }, stub: () => 0, thread: () => on });
     const frame = two.enter(); const mine = two.ref('main'); on = 2; const theirs = two.ref('loader'); on = 1; two.leave(frame);
     eq('Android: a thread\'s local JNI references outlive another thread\'s native return', `${two.of(mine)} ${two.of(theirs)}`, 'null loader'); }
+  // A Java method that waits (AudioTrack.write, its buffer full) holds the native thread that called it: the call asked again
+  // until the method returns, its waits on that thread, then its answer.
+  { let t = 0; const seen = [], st = {}; const two = jni({ guest: { malloc: () => 64, set32() {} }, stub: (n, sig, fn) => { st[n] = fn; return 0; },
+      vm: { invoke: (m, a, done, park = () => 0) => { let n = 0; const step = () => (++n < 3 ? park(0.5, () => { seen.push(`on ${t}`); return step(); }) : done(9)); return step(); } } });
+    const x = { lx: { pid: 7, mono: () => t }, waitUntil: (at) => `wait ${at}`, str: (p) => ({ 1: 'C', 2: 'f', 3: '()I' })[p] };
+    const m = st['JNI GetStaticMethodID'](x, 0, st['JNI FindClass'](x, 0, 1), 2, 3), ask = () => st['JNI 130'](x, 0, 0, m, 0), r = [ask()]; t = 0.2; r.push(ask()); t = 0.5; r.push(ask()); t = 1; r.push(ask());
+    eq('Android: a JNI call into Java that waits holds its native thread', `${r.join(' ')} | ${seen.join(' ')}`, 'wait 0.5 wait 0.5 wait 1 9 | on 0.5 on 1'); }
+  // The screen's way up: the launcher's own, else the landscape all the activities that say one agree on (Jetpack Joyride's).
+  { const { orientation } = await import('../src/android/java.js'), A = (o) => (o === undefined ? {} : { screenOrientation: o });
+    eq('Android: the screen\'s way up', [orientation({ L: A(1), G: A(0) }, 'L'), orientation({ L: A(), G: A(6) }, 'L'), orientation({ L: A(), G: A(6), H: A(1) }, 'L'), orientation({ L: A(), G: A() }, 'L')].map(String).join(' '), '1 6 undefined undefined'); }
 
   // Sounds: two mixed, a loop goes round, a volume, a voice stopped and gone on with, one that ends says so.
   const { mixer } = await import('../src/android/sound.js');
@@ -12593,9 +12627,11 @@ a surface of a fixed size: 480x854 100x50 100
 the lock screen and EGL now: android.app.KeyguardManager 0 javax.microedition.khronos.egl.EGLDisplay javax.microedition.khronos.egl.EGLSurface
 a semaphore's permits: 1 0 1 2 0 2 0
 a line logged answers its bytes: 12 6
-arrays, empty lists, vectors: [Ljava/lang/reflect/Constructor; 0 0 java.lang.UnsupportedOperationException [z, c] 1
+arrays, empty lists, vectors: [Ljava/lang/reflect/Constructor; 0 0 java.lang.UnsupportedOperationException java.lang.UnsupportedOperationException [z, c] 1
 properties and pushed-back bytes: 1|two lines|x 1 9 2 java.io.IOException
 a track and an HTTP client: 3528 100 3 GET java.net.UnknownHostException a+b=c%26d
+a scanner: 12|ab| rest|second|0 "a\\nb"
+locales, a digest stream, a pool thread: zh_CN fr_CA ko 900150983cd24fb0d6963f7d28e17f72 3 pool-2-thread-1 true true 1
 TLS set up, no network: 1 1 TLS java.net.UnknownHostException
 an alarm set, no place known: android.app.PendingIntent android.app.AlarmManager  0
 a video asked for, not played: ready ended 1 0
