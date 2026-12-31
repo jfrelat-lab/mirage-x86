@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2026-12-31
 
+- Tux Rider on Android can run with its native library compiled from source by PRISM instead of its x86 build: a new image beside the original.
 - Big games under paging keep more of their translated code when the browser has room for it: Subway Surfers runs two to four times smoother.
 - Subway Surfers plays on Android: Unity games whose Java threads wait on native code, read compressed data from their APK and draw on their own EGL surface run and show their picture.
 
