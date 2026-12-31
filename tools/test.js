@@ -3357,6 +3357,19 @@ await (async () => { let got;
     const keep = rec.heldKeep / M; rec.heldCap = M; rec.heldStop = false; got = [...caps, keep, rec.heldStop, step(1, 0.9, 40)].join(' ');
   } catch (e) { got = `threw: ${e.message}`; }
   eq('recompiler: the bound grows while V8 has room for the code, from what is translated again, and stops at the first sign', got, '26 30 34 34 30 30 20 false 1'); })();
+// A pop from a stack at 0 (a Linux program's) takes ESP for its address, and the value it reads, unsigned already, is
+// written to the register as it is: no second address, no `>>>0` of either.
+await (async () => { let got;
+  try { const mc = new Machine({ memSize: 8 << 20, cpu: '686' }), lx = installLinux(mc), { cpu, rec } = mc;
+    const code = [0x58, 0x5b, 0xf4], at = 0x08048000, elf = new Uint8Array(0x54 + code.length), dv = new DataView(elf.buffer);   // pop eax ; pop ebx ; hlt
+    elf.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1]); dv.setUint16(16, 2, true); dv.setUint16(18, 3, true); dv.setUint32(20, 1, true); dv.setUint32(24, at + 0x54, true); dv.setUint32(28, 0x34, true);
+    dv.setUint16(40, 0x34, true); dv.setUint16(42, 0x20, true); dv.setUint16(44, 1, true);
+    dv.setUint32(0x34, 1, true); dv.setUint32(0x3c, at, true); dv.setUint32(0x40, at, true); dv.setUint32(0x44, elf.length, true); dv.setUint32(0x48, elf.length, true); dv.setUint32(0x4c, 5, true);
+    elf.set(code, 0x54); lx.load(elf, ['/t']); rec.keepSource = true; const esp = cpu.reg[4]; mc.runSlice(50);
+    const blk = rec.blockPages.filter(Boolean).flatMap((p) => [...p]).find((b) => b && b.body && b.count >= 2), body = blk.body;
+    got = [cpu.reg[0], cpu.reg[4] - esp, /var _\d+=\$r4,_\d+=\(/.test(body), (body.match(/\$r[03]=_\d+;/g) || []).length, body.includes('/*u32*/')].join(' '); rec.reset();
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('recompiler: a pop from a stack at 0 has ESP for its address and writes its unsigned value as it is', got, '1 8 true 2 false'); })();
 // What `new Function` compiled stays in V8's compilation cache, its machine code with it, unless the source has a
 // tagged template (UNCACHED): blocks dropped and made again filled Chrome's 256 MB of code. Read in the engine itself.
 await (async () => { const v8 = await import('v8'), { runInNewContext } = await import('vm');

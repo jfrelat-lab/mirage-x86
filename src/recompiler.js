@@ -178,10 +178,11 @@ function unsignedWrites(code) {
     if (depth !== 0 || i === s) { unclean.add(n); continue; }
     const v = code.slice(s, i);
     if (/^\s*\d+\s*$/.test(v) && +v <= 0xffffffff) continue;          // a constant that is one already
+    if (v.endsWith('/*u32*/')) continue;                               // a value the translator knows is one (rW)
     if (low || !/>>>0\s*$/.test(v) || /^\s*-/.test(v)) edits.push([s, i]);
   }
   for (let k = edits.length - 1; k >= 0; k--) { const [s, e] = edits[k]; code = code.slice(0, s) + '(' + code.slice(s, e) + ')>>>0' + code.slice(e); }
-  return code.replace(/\(\$r(\d)>>>0\)/g, (all, n) => (unclean.has(+n) ? all : `$r${n}`))
+  return code.replaceAll('/*u32*/', '').replace(/\(\$r(\d)>>>0\)/g, (all, n) => (unclean.has(+n) ? all : `$r${n}`))
     .replace(/(?<=[^=!<>]=)\(\$r(\d)\)>>>0(?=[,;)])/g, (all, n) => (unclean.has(+n) ? all : `$r${n}`));   // a copy of one
 }
 /** Whether `e` is one parenthesised unsigned value: a number, a register read, or `((...)>>>0)` of a piece. */
@@ -1501,9 +1502,12 @@ export class Recompiler {
     const rR = (i, sz) => sz === 8 ? (i < 4 ? `(r[${i}]&0xff)` : `((r[${i - 4}]>>>8)&0xff)`)
       : sz === 16 ? `(r[${i}]&0xffff)` : `(r[${i}]>>>0)`;
     let curIpStart = 0;
+    // Temporaries known to hold an unsigned 32-bit value (a pop's): written to a register as they are, marked so for
+    // localRegs (unsignedWrites), which takes the mark away.
+    const U32T = new Set();
     const rW = (i, sz, v) => sz === 8
       ? (i < 4 ? `r[${i}]=(r[${i}]&~0xff)|((${v})&0xff);` : `r[${i - 4}]=(r[${i - 4}]&~0xff00)|(((${v})&0xff)<<8);`)
-      : sz === 16 ? `r[${i}]=(r[${i}]&~0xffff)|((${v})&0xffff);` : `r[${i}]=(${v})>>>0;`;
+      : sz === 16 ? `r[${i}]=(r[${i}]&~0xffff)|((${v})&0xffff);` : U32T.has(v) ? `r[${i}]=${v}/*u32*/;` : `r[${i}]=(${v})>>>0;`;
 
     // ---- ModR/M ----
     const lin = (seg, off) => AM(`${SB(seg)}${off}`);
@@ -1619,8 +1623,9 @@ export class Recompiler {
     // The flat stack's push and pop (see inlineStack): a statement, and a statement and its value.
     // "Flat" is a 4 GiB expand-up limit, not a zero base: a DPMI host's ring-0 stack (HDPMI32, under
     // xcom144) has both a base and that limit. The address is SS's base plus ESP; ESP moves alone.
-    const pushS = (v) => { const a = NT(), l = NT(), t = NT(); return `var ${t}=(${v})>>>0,${a}=(r[4]-4)>>>0,${l}=(${SB(SS)}${a})>>>0;${memW(l, 32, t)}r[4]=${a};`; };
-    const popS = () => { const a = NT(), l = NT(), t = NT(); return [`var ${a}=r[4]>>>0,${l}=(${SB(SS)}${a})>>>0,${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;`, t]; };
+    // A stack at 0 (SB gives '') has ESP for its address: no second variable for it. The value popped is unsigned.
+    const pushS = (v) => { const a = NT(), t = NT(), sb = SB(SS), l = sb ? NT() : a; return `var ${t}=(${v})>>>0,${a}=(r[4]-4)>>>0${sb ? `,${l}=(${sb}${a})>>>0` : ''};${memW(l, 32, t)}r[4]=${a};`; };
+    const popS = () => { const a = NT(), t = NT(), sb = SB(SS), l = sb ? NT() : a; U32T.add(t); return [`var ${a}=r[4]${sb ? `,${l}=(${sb}${a})>>>0` : ''},${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;`, t]; };
     // The write-protection check: a store through a segment whose W bit is clear (or through a code
     // segment) is #GP(0). `cpu.segRO` is precomputed at segment-load time, so this is one typed-array
     // load and a predictable branch — not a call. ON BY DEFAULT since the bench said what it costs:
@@ -2610,7 +2615,7 @@ export class Recompiler {
       .replace(/\/\*FIN\*\/0/g, String(fin)).replace(/\/\*SEGEND(\d+):(\d+)\*\/0/g, (_, i, m0) => String(segEnd(+i) - +m0 - (chained ? fin : count)))
       .replace(/\/\*SEG(LO|HI)(\d+)\*\/0/g, (_, w, i) => String(mask(linStart - ip0 + (w === 'LO' ? segIps[+i] : (+i + 1 < segIps.length ? segIps[+i + 1] : ip)))));
     const inner = selfLoop ? `for(;;){\n${code}\n}` : code;
-    const body = pre + '\n' + (localRegs(inner, pfRestart && !!this.cpu.udToGuest) ?? inner);
+    const body = pre + '\n' + (localRegs(inner, pfRestart && !!this.cpu.udToGuest) ?? inner.replaceAll('/*u32*/', ''));
     // The cache is bounded by the source as the block's instructions make it, before localRegs: with
     // registers in variables the same blocks take a fifth more text, and the cap counted them so filled
     // sooner (Quake II's was dropped and rebuilt three guest seconds earlier) for no more of them.
