@@ -3339,6 +3339,16 @@ await (async () => { const mc = new Machine({ memSize: 1 << 20, cpu: '686' }), {
   rec.heldCap = 30 * one; rec.heldKeep = 20 * one; rec._trim();
   eq('recompiler: past its bound, the blocks that ran the longest ago go, from the cache and the memo',
     [held(), rec.blockCount, Math.round(rec.codeBytes / one), Math.round(rec.memoBytes / one), rec.memo.size].join(), '1'.repeat(10) + '0'.repeat(20) + '1'.repeat(10) + ',20,20,20,20'); })();
+// The bound grows while V8 has room for the machine code (HELD_GROW): only when the source translated again is blocks
+// the last trim dropped (not new code loading), while a byte's translation stays near the least it cost; once it costs
+// far more (V8's region filling), it comes down to three quarters of what is held and grows no more. A bound set below
+// the first one (a test's) is left alone.
+await (async () => { let got;
+  try { const { rec } = new Machine({ memSize: 1 << 20, cpu: '686' }), M = 1 << 20, step = (ms, again, total) => { rec.heldMs = ms; rec.heldAgain = again * rec.heldStep; rec._adapt(total * M); return rec.heldCap / M; };
+    const caps = [step(1, 0, 30), step(1, 0.5, 30), step(1.4, 0.5, 34), step(2, 0.5, 40), step(3, 0.5, 40), step(1, 0.9, 40)];
+    const keep = rec.heldKeep / M; rec.heldCap = M; rec.heldStop = false; got = [...caps, keep, rec.heldStop, step(1, 0.9, 40)].join(' ');
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('recompiler: the bound grows while V8 has room for the code, from what is translated again, and stops at the first sign', got, '26 30 34 34 30 30 20 false 1'); })();
 // What `new Function` compiled stays in V8's compilation cache, its machine code with it, unless the source has a
 // tagged template (UNCACHED): blocks dropped and made again filled Chrome's 256 MB of code. Read in the engine itself.
 await (async () => { const v8 = await import('v8'), { runInNewContext } = await import('vm');

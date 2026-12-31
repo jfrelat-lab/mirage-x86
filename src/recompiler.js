@@ -222,6 +222,19 @@ const MEMO_BYTES = 64 << 20;
 // too, each compile then running a whole garbage collection (16 frames a second, then 1). Daggerfall Unity, longer at
 // work, makes eight to ten times: at 44 and at 34 it fell from 25 frames to 2; at 26 the region stays under 240 MB.
 const HELD_BYTES = 26 << 20, HELD_KEEP = 16 << 20, HELD_STEP = 2 << 20;
+// The bound grows from there while V8 has room: what fills the region is the machine code, which neither the page nor a
+// Worker can read, but a full region shows in the time a block takes to translate -- each one then collects the whole
+// heap. Subway Surfers (Unity 5.2), its working set past 26 MiB, translated its blocks again and again at 8 frames a
+// second; at 40 it played at 25 to 40. Held to 120 it filled the region past 60 MiB: a block's translation went from
+// 30 us to 75, then to 1 to 6 ms, and the game stayed at one frame a second after the bound came down again -- so the
+// bound stops at the first sign, before. Looked at every HELD_STEP translated: it grows by HELD_GROW when a quarter
+// (HELD_AGAIN) of that source is blocks the last trim dropped -- a working set past the bound, not new code loading,
+// which grew it to 62 MiB before Subway Surfers played -- while the translation costs, by the byte of source, less than
+// HELD_EASY times the least it has cost, up to HELD_TOP; past HELD_SLOW times, it comes down to three quarters of what
+// is held, never below HELD_BYTES, and grows no more. Subway Surfers so stops at 42 MiB, its translation at twice its
+// least, and plays at 17 to 44 frames a second.
+const HELD_GROW = 4 << 20, HELD_TOP = 128 << 20, HELD_EASY = 1.5, HELD_SLOW = 2.5, HELD_AGAIN = 0.25;
+const now = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now();
 // V8 keeps what `new Function` compiled in its compilation cache, by its source, and never drops there a function that
 // reached its first machine code: a block forgotten here kept its 9 KB for good, until the 256 MB region was full and
 // every compile ran a whole garbage collection. A source with a tagged template is not cached (its strings are one
@@ -439,6 +452,7 @@ export class Recompiler {
     this.memo = new Map();             // key -> [{ snap, tmpl }]
     this.memoBytes = 0; this.memoCap = MEMO_BYTES;   // the source the memo holds, and its bound
     this.heldCap = HELD_BYTES; this.heldKeep = HELD_KEEP; this.heldStep = HELD_STEP; this.fresh = 0;   // see _trim; the source translated since it last looked
+    this.heldMs = 0; this.heldBest = Infinity; this.heldStop = false; this.heldGone = new Set(); this.heldAgain = 0;   // the time that source took to translate, the least by the byte, the bound grown no more (HELD_GROW)
     this.poison = 0;               // tests: the flags of a write left out are set instead (1), or cleared (-1), or none is left out (2) (tools/fuzz-cold.js)
     this.flagLive = !NOFLAGLIVE;   // flags across blocks (translate, FLIVE)
     this.coldHot = NOCOLD ? 0 : COLD_HOT;   // instructions a block is interpreted for before it is compiled (cold.js); 0: compiled at once
@@ -1039,7 +1053,9 @@ export class Recompiler {
     if (blk === null && !warm && this.coldHot > 0) blk = this._cold(lin, ip0);
     if (blk === null) {
       this._udSeen = false;
+      const t0 = this.pagedMode ? now() : 0;
       blk = this.translate(lin, ip0);
+      if (this.pagedMode) { this.heldMs += now() - t0; if (this.heldGone.has(lin)) this.heldAgain += blk.bodyLen || 0; }
       if (memoKey !== null && !blk.vol && !this._udSeen) this._memoPut(memoKey, blk);
       if (this.pagedMode && (this.fresh += blk.bodyLen || 0) >= this.heldStep) this._trim();
     }
@@ -1101,11 +1117,13 @@ export class Recompiler {
     this.epoch++;
     let total = 0;
     for (const h of held.values()) total += h.n;
+    this._adapt(total);
     if (total <= this.heldCap) return;
     this.curBlk = null;                                          // it has run: _evict need not stop it
+    const gone = this.heldGone = new Set();                      // what this trim drops, seen if it is translated again (_adapt)
     for (const h of [...held.values()].sort((a, b) => a.last - b.last)) {
       if (total <= this.heldKeep) break;
-      for (const [b, lin] of h.lins) this._evict(b, lin);
+      for (const [b, lin] of h.lins) { this._evict(b, lin); gone.add(lin); }
       for (const [key, e] of h.keys) {
         const list = this.memo.get(key), i = list.indexOf(e);
         list.splice(i, 1); this.memoBytes -= h.n;
@@ -1114,6 +1132,17 @@ export class Recompiler {
       total -= h.n;
     }
     this.stats.trims = (this.stats.trims || 0) + 1;
+  }
+
+  /** The bound, as V8's room for machine code allows (HELD_GROW): `total` the source held now, past the source of
+   *  HELD_STEP translated in heldMs. A bound set below HELD_BYTES (tests) is left as it is. */
+  _adapt(total) {
+    const rate = this.heldMs / this.heldStep, again = this.heldAgain / this.heldStep; this.heldMs = 0; this.heldAgain = 0;
+    if (this.heldCap < HELD_BYTES || this.heldStop || !(rate > 0)) return;
+    if (rate < this.heldBest) this.heldBest = rate;
+    if (rate > HELD_SLOW * this.heldBest && this.heldCap > HELD_BYTES) {
+      this.heldStop = true; this.heldCap = Math.max(HELD_BYTES, Math.floor(total * 0.75)); this.heldKeep = this.heldCap - (HELD_BYTES - HELD_KEEP);
+    } else if (total > this.heldCap && again >= HELD_AGAIN && rate <= HELD_EASY * this.heldBest && this.heldCap < HELD_TOP) { this.heldCap += HELD_GROW; this.heldKeep += HELD_GROW; }
   }
 
   /** What a translation depends on besides its bytes: where it starts, the code size, real/V86 or
