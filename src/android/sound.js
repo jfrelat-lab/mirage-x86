@@ -2,8 +2,16 @@
 // mixed as a sound card's samples. A voice is what a MediaPlayer or a SoundPool plays; `looping`: always (true), or so many times more.
 const RATE = 44100;
 
-/** `decode(bytes)`: [left, right] at 44100 Hz. Returns { voice(bytes, key) }: the same key, a file's path, is decoded once. */
+/**
+ * `decode(bytes)`: [left, right] at 44100 Hz. Returns { voice(bytes, key) }: the same key, a file's path, is decoded once.
+ * One per machine (`lx`): the framework's sounds and OpenSL ES's players (opensl.js) are mixed together.
+ */
+const mixers = new WeakMap();
 export function mixer({ lx, decode = browserDecode }) {
+  if (!mixers.has(lx)) mixers.set(lx, mixing({ lx, decode }));
+  return mixers.get(lx);
+}
+function mixing({ lx, decode }) {
   const pcm = new Map(), playing = new Set(), streams = new Set(); let start = -1, frames = 0, on = false, drained = -1;
   // A stream nothing plays (no sound card drains it: Node, a page whose sound has not started) is played by the clock, so a
   // game that waits for its AudioTrack's room (FMOD's thread) goes on.

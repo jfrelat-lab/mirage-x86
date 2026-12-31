@@ -94,7 +94,9 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
     GetStringRegion: (x, r, a, n, b) => { const t = String(of(r)); for (let i = 0; i < n; i++) x.w16(b + 2 * i, t.charCodeAt(a + i)); return 0; },
     GetStringUTFRegion: (x, r, a, n, b) => { const u = toUtf(String(of(r)).slice(a, a + n)); x.write(b, Uint8Array.from(u + '\0', (c) => c.charCodeAt(0) & 255)); return 0; },
     GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(toUtf(String(of(r)))); },
-    RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) natives.set(x.str(x.r32(list + 12 * i)), { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }); return 0; },
+    // By its class and name (SDL's SDLActivity, SDLAudioManager and SDLControllerManager each have a nativeSetupJNI), and by
+    // its name alone, as the first class registered it.
+    RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) { const name = x.str(x.r32(list + 12 * i)), m = { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }; natives.set(`${nameOf(c)}.${name}`, m); if (!natives.has(name)) natives.set(name, m); } return 0; },
     GetJavaVM: (x, pp) => { x.w32(pp, vm); return 0; },
     ExceptionOccurred: () => ref(running?.pending?.() ?? null), ExceptionDescribe: () => 0, ExceptionClear: () => { running?.clear?.(); return 0; }, FatalError: (x, m) => { throw new Error(`mirage-android: FatalError from the application: ${m ? x.str(m) : ''}`); }, ExceptionCheck: () => (running?.pending?.() ? 1 : 0), DeleteGlobalRef: (x, r) => drop(r), DeleteLocalRef: (x, r) => { if (r && !(r & GLOBAL)) for (const l of threads.values()) if (l.slot === r >>> SLOT && (r & ((1 << SLOT) - 1)) === l.objects.length - 1 && l.objects.length > 1) l.objects.pop(); return 0; }, ReleaseStringUTFChars: () => 0,
   };

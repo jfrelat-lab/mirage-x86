@@ -12,6 +12,7 @@ import { EGL_NATIVE } from './egl.js';
 import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { pagedGuest } from '../hle/guest.js';
+import { openSL } from './opensl.js';
 
 /** A name as JNI writes it in a function's. */
 const mangled = (s) => s.replace(/[^A-Za-z0-9]/g, (c) => ({ _: '_1', ';': '_2', '[': '_3', '/': '_', '.': '_' }[c] || `_0${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
@@ -38,6 +39,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     lx.wrBytes(p, Uint8Array.of(0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3)); return p;
   };
   const disk = appDisk(host, app.assets, app.data);
+  const sl = openSL({ lx, guest, stub });                    // libOpenSLES.so's
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
   const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n, needs) => resolve(n, null, needs), knows: (n, needs) => !!(late[n] || (needs.includes('libGLESv2.so') ? es2[n] : es[n])), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
   // A library that needs libGLESv2.so has OpenGL ES 2.0 (PRISM's gles2: gl.js's programs, shaders and attributes as they are, what ES 2.0 says it is);
@@ -48,6 +50,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   const told = new Map(), said = (s) => { let p = told.get(s); if (!p) told.set(s, (p = guest.string(s))); return p; };
   const looping = new Map();
   const late = {
+    ...sl.fns,
     ...Object.fromEntries(Object.entries(EGL_NATIVE).map(([n, sig]) => [n, [sig, (x, ...a) => game.egl[n][1](x, ...a)]])),
     eglGetProcAddress: ['p', (x, n) => resolve(x.str(n), null, ['libGLESv2.so'])],
     eglQueryString: ['pi', (x, d, n) => { const s = { 0x3053: 'MIRAGE', 0x3054: '1.4', 0x3055: '', 0x308d: 'OpenGL_ES' }[n]; return s === undefined ? 0 : said(s); }],
@@ -62,7 +65,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     ALooper_pollAll: ['ippp', (x, ms) => { if (ms === 0) { looping.delete(lx.pid); return -3; } const now = lx.mono(), u = looping.get(lx.pid) ?? (ms < 0 ? Infinity : now + ms / 1000); if (now >= u) { looping.delete(lx.pid); return -3; } looping.set(lx.pid, u); return x.waitUntil(Math.min(u, now + 0.016)); }],
   };
   const exported = new Map(), resolve = (name, fn, needs = []) => {
-    if (c.data[name]) return c.data[name](); if (exported.has(name)) return exported.get(name);
+    if (c.data[name]) return c.data[name](); if (sl.data[name]) return sl.data[name](); if (exported.has(name)) return exported.get(name);
     const two = needs.includes('libGLESv2.so') && !c.fns[name] && es2[name], key = two ? `es2 ${name}` : name;
     if (made.has(key)) return made.get(key);
     const own = !two && (c.fns[name] || late[name]), f = two ? es2[name] : own || es[name];
@@ -125,7 +128,9 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }
     const { cls, method: m, self, args } = ask;
     if (plib && plib.natives.has(m.name)) { let v; try { v = plib.call(m.name, self, args, m.sig); } catch (e) { if (!(e && e.cls)) throw e; return then(undefined, e); } return then(v); }
-    const n = env.natives.get(m.name), short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`);
+    // Registered for its class, else exported under its class's name, else registered by another class under its name.
+    const short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, n = env.natives.get(`${cls.name.replace(/\./g, '/')}.${m.name}`);
+    const fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`) || env.natives.get(m.name)?.fn;
     // None: Java gets the UnsatisfiedLinkError Android throws, which an application may catch.
     if (!fn) return then(undefined, vm.raise('Ljava/lang/UnsatisfiedLinkError;', `No implementation found for ${cls.name}.${m.name}${m.sig}`));
     const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });

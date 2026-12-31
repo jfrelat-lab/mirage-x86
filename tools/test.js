@@ -12641,6 +12641,31 @@ await (async () => {
     const x = { lx: { pid: 7, mono: () => t }, waitUntil: (at) => `wait ${at}`, str: (p) => ({ 1: 'C', 2: 'f', 3: '()I' })[p] };
     const m = st['JNI GetStaticMethodID'](x, 0, st['JNI FindClass'](x, 0, 1), 2, 3), ask = () => st['JNI 130'](x, 0, 0, m, 0), r = [ask()]; t = 0.2; r.push(ask()); t = 0.5; r.push(ask()); t = 1; r.push(ask());
     eq('Android: a JNI call into Java that waits holds its native thread', `${r.join(' ')} | ${seen.join(' ')}`, 'wait 0.5 wait 0.5 wait 1 9 | on 0.5 on 1'); }
+  // Natives registered under one name by two classes (SDL 3's nativeSetupJNI: SDLActivity's, SDLAudioManager's): each class's own.
+  { const st = {}, two = jni({ guest: { malloc: () => 64, set32() {} }, stub: (n, sig, fn) => { st[n] = fn; return 0; } }), mem = { 10: 1, 14: 2, 18: 101, 30: 1, 34: 2, 38: 202 };
+    const x = { str: (p) => ({ 1: 'nativeSetupJNI', 2: '()V', 5: 'org/libsdl/app/SDLActivity', 6: 'org/libsdl/app/SDLAudioManager' })[p], r32: (p) => mem[p] };
+    for (const [c, list] of [[5, 10], [6, 30]]) st['JNI RegisterNatives'](x, 0, st['JNI FindClass'](x, 0, c), list, 1);
+    eq('Android: natives of one name registered by two classes', ['org/libsdl/app/SDLActivity.nativeSetupJNI', 'org/libsdl/app/SDLAudioManager.nativeSetupJNI', 'nativeSetupJNI'].map((k) => two.natives.get(k)?.fn).join(' '), '101 202 101'); }
+  // OpenSL ES (opensl.js): an engine, an output mix, a player of 16-bit mono over a buffer queue of two; a third buffer refused,
+  // the first one's end told to the callback on the thread it starts, as the clock plays it; the queue's state after.
+  { const { openSL } = await import('../src/android/opensl.js'), dv = new DataView(new ArrayBuffer(1 << 18)); let top = 0x100, at = 0x80000, t = 0; const stubs = new Map(), told = [], threads = [];
+    const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => dv.setUint32(p, v, true), copyOut: (p, b) => b.forEach((v, i) => dv.setUint8(p + i, v)), callThen: (fn, a, k, then) => { told.push(`${fn.toString(16)}(${a.map((v) => v.toString(16))})`); return then(0); } };
+    const x = { r32: (p) => dv.getUint32(p, true), w32: (p, v) => dv.setUint32(p, v >>> 0, true), r8: (p) => dv.getUint8(p), bytes: (p, n) => new Uint8Array(dv.buffer, p, n), waitUntil: () => 'wait' };
+    const lx = { mono: () => t, spawnThread: (r) => threads.push(r), setSoundSource() {} }, stub = (name, sig, fn) => { stubs.set(at, { name, fn }); return (at += 8) - 8; };
+    const sl = openSL({ lx, guest, stub }), call = (o, i, ...a) => stubs.get(x.r32(x.r32(o) + 4 * i)).fn(x, o, ...a), out = guest.malloc(8), id = (n) => x.r32(sl.data[`SL_IID_${n}`]());
+    const get = (o, n) => { const r = call(o, 3, id(n), out); return r ? `no ${n}` : x.r32(out); };
+    sl.fns.slCreateEngine[1](x, out, 0, 0, 0, 0, 0); const eo = x.r32(out); call(eo, 0, 0); const ei = get(eo, 'ENGINE');
+    call(ei, 7, out, 0, 0, 0); const mix = x.r32(out);
+    const src = guest.malloc(8), loc = guest.malloc(8), fmt = guest.malloc(28), ids = guest.malloc(8), req = guest.malloc(2);
+    [[src, loc], [src + 4, fmt], [loc, 0x800007bd], [loc + 4, 2], [fmt, 2], [fmt + 4, 1], [fmt + 8, 22050000], [fmt + 12, 16], [fmt + 16, 16], [fmt + 20, 4], [fmt + 24, 2], [ids, id('ANDROIDSIMPLEBUFFERQUEUE')], [ids + 4, id('VOLUME')]].forEach(([p, v]) => x.w32(p, v)); dv.setUint16(req, 1, true);
+    const made = call(ei, 2, out, src, mix, 2, ids, req), po = x.r32(out); call(po, 0, 0);
+    const play = get(po, 'PLAY'), q = get(po, 'ANDROIDSIMPLEBUFFERQUEUE'), refused = get(po, 'RECORD');
+    call(q, 3, 0xcb, 0x77); call(play, 0, 3);
+    const buf = guest.malloc(200); for (let i = 0; i < 100; i++) dv.setInt16(buf + 2 * i, 16384, true);
+    const queued = [call(q, 0, buf, 200), call(q, 0, buf, 200), call(q, 0, buf, 200)];
+    const pump = [...stubs.values()].find((s) => s.name === 'OpenSL ES callbacks').fn, ran = [pump(x)]; t = 0.006; ran.push(pump(x), pump(x));
+    call(q, 2, out);
+    eq('Android: OpenSL ES plays a buffer queue and tells its callback each buffer\'s end', `${made} ${refused} ${queued.join()} ${threads.length} ${ran.join()} ${told.join()} ${x.r32(out)}/${x.r32(out + 4)}`, `0 no RECORD 0,0,7 1 wait,0,wait cb(${q.toString(16)},77) 1/1`); }
   // The screen's way up: the launcher's own, else the landscape all the activities that say one agree on (Jetpack Joyride's).
   { const { orientation } = await import('../src/android/java.js'), A = (o) => (o === undefined ? {} : { screenOrientation: o });
     eq('Android: the screen\'s way up', [orientation({ L: A(1), G: A(0) }, 'L'), orientation({ L: A(), G: A(6) }, 'L'), orientation({ L: A(), G: A(6), H: A(1) }, 'L'), orientation({ L: A(), G: A() }, 'L')].map(String).join(' '), '1 6 undefined undefined'); }

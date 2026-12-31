@@ -344,7 +344,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     vsnprintf: ['pupp', (x, b, n, f, ap) => into(x, b, n, cformat(x, x.str(f), ap))], vsprintf: ['ppp', (x, b, f, ap) => into(x, b, Infinity, cformat(x, x.str(f), ap))],
     asprintf: ['pp', (x, pp, f) => { const s = cformat(x, x.str(f), varargs(x, 2)); x.w32(pp, strdup(x, s)); return s.length; }],
     vasprintf: ['ppp', (x, pp, f, ap) => { const s = cformat(x, x.str(f), ap); x.w32(pp, strdup(x, s)); return s.length; }],
-    sscanf: ['pp', (x, s, f) => cscan(x, x.str(s), x.str(f), varargs(x, 2))],
+    sscanf: ['pp', (x, s, f) => cscan(x, x.str(s), x.str(f), varargs(x, 2))], vsscanf: ['ppp', (x, s, f, ap) => cscan(x, x.str(s), x.str(f), ap)],
     puts: ['p', (x, s) => (print(x, st.sF + FILE, x.str(s) + '\n') < 0 ? -1 : 10)], putchar: ['i', (x, c) => (print(x, st.sF + FILE, String.fromCharCode(c & 255)), c & 255)],
     fputc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)], putc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)],
     fputs: ['pp', (x, s, F) => (print(x, F, x.str(s)) < 0 ? -1 : 0)], perror: ['p', (x, s) => { stdio(`${x.str(s)}: ${ERRORS[x.r32(errno())] || 'Unknown error'}\n`); return 0; }],
