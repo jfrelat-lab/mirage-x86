@@ -1,7 +1,8 @@
 // apk.mjs — an Android application (an APK, whole or unpacked) on MIRAGE-ANDROID, headless: what its screens say, and where.
 //
 //   node tools/android/apk.mjs <the APK, or its directory> [guest seconds]
-//   MIRAGE_ANDROID_LIB=<file>: its library replaced by that file's bytes (a PRISM build of it: src/android/prism-lib.js)
+//   MIRAGE_ANDROID_LIB=<file>: its library of that file's name (else its first) replaced by that file's bytes, a PRISM build of it
+//                     (src/android/prism-lib.js), the only one left as an image's `prism` layer leaves it (Anarch RE's libSDL3.so gone)
 //   MIRAGE_ANDROID_TOUCH=2:400,240|2.05:>420,240|2.1:up|3:+e04b|4:-e04b|5:=abc   touches (">" one that moves), keys (scan codes) and letters at those guest seconds
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -65,8 +66,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [dir, secs = '2'] = process.argv.slice(2); if (!dir) { console.error('usage: apk.mjs <APK or directory> [seconds]'); process.exit(2); }
   let host = dir.endsWith('.apk') ? await archive(new Uint8Array(readFileSync(dir))) : folder(dir);
   if (process.env.MIRAGE_ANDROID_LIB) {
-    const own = host, bytes = new Uint8Array(readFileSync(process.env.MIRAGE_ANDROID_LIB)), name = own.list('/lib/x86')[0], at = `/lib/x86/${name}`;
-    host = { ...own, lstat: (p) => (p === at ? { type: 'file', size: bytes.length } : own.lstat(p)), read: (p) => (p === at ? bytes : own.read(p)) };
+    const own = host, file = process.env.MIRAGE_ANDROID_LIB, bytes = new Uint8Array(readFileSync(file)), libs = own.list('/lib/x86'), base = file.split('/').pop();
+    const name = libs.includes(base) ? base : libs[0], at = `/lib/x86/${name}`, gone = (p) => p.startsWith('/lib/x86/') && p !== at;
+    host = { ...own, lstat: (p) => (p === at ? { type: 'file', size: bytes.length } : gone(p) ? null : own.lstat(p)), read: (p) => (p === at ? bytes : gone(p) ? null : own.read(p)), list: (p) => (p === '/lib/x86' ? [name] : own.list(p)) };
   }
   const it = launch(host, { log: (s) => process.stdout.write(s) }); let was = '';
   const show = () => { const s = it.sheet() ? it.sheet().said.map(([t, x, y]) => `${JSON.stringify(t)}@${x},${y}`).join(' ') : ''; if (s !== was) console.log(`${it.lx.mono().toFixed(2)} s: ${was = s}`); };

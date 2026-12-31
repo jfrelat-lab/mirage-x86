@@ -67,23 +67,80 @@ export function diskFs(disk) {
   };
 }
 
+/** Java's answer for a native method that does not return: SDL's nativeRunMain, the program's whole life. */
+export const NEVER = Symbol.for('mirage-android: never returns');
+// Android's key codes, as SDL's Java hands them to onNativeKeyDown, and SDL's scan codes: Back (AC_BACK), the D-pad, Enter,
+// Escape, the space bar, letters and digits.
+const SCAN = { 4: 270, 19: 82, 20: 81, 21: 80, 22: 79, 23: 40, 66: 40, 111: 41, 62: 44, 67: 42, 61: 43, 59: 225, 60: 229, 113: 224, 114: 228, 57: 226, 58: 230,
+  ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => [29 + i, 4 + i])), 7: 39, ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [8 + i, 30 + i])) };
+
+/**
+ * SDL 3's clock (vendor/prism/src/env/clock.js's form) over `seconds`, the guest's: milliseconds from its start, as
+ * SDL_GetTicks counts them. The guest's stands still while the program runs, so each reading moves this one a little
+ * and SDL_Delay by the delay, as virtualClock does: a frame limiter that reads SDL_GetTicks until its time comes had
+ * spun 54 s on one frame (and milliseconds since 1970 overflowed an int).
+ */
+export function sdlClock(seconds) {
+  const t0 = seconds(), guest = () => (seconds() - t0) * 1000; let t = 0;
+  return { virtual: false, now: () => Math.floor(t = Math.max(t + 1 / 1024, guest())), peek: () => Math.floor(Math.max(t, guest())), delay: (n) => { if (n > 0) t = Math.max(t, guest()) + n; } };
+}
+
+/**
+ * A program over SDL 3 compiled by PRISM (its env `sdl3`, vendor/prism/src/env/sdl3.js), in place of an application's
+ * libSDL3.so and libmain.so: SDL's own Java (org.libsdl.app.SDLActivity) runs, and the natives it calls are answered here
+ * from PRISM's SDL -- its surface's size, fingers and keys in, nativeRunMain the program's SDL_main, which returns once
+ * SDL_AppInit has; then `every` frame one turn of SDL's callback loop, its picture to `screen`, its sound to `sound`;
+ * `surface()` makes SDL's Surface the one the picture is on, true once it is.
+ */
+export function sdlJava(program, { size, every, screen, sound, charge, surface }) {
+  const S = program.M.sdl3, [w, h] = size, timed = (f) => { const t0 = performance.now(); try { return f(); } finally { charge(performance.now() - t0); } };
+  let paused = false, shown = -1, running = false, placed = false;
+  const turn = () => {
+    if (!paused && S.result === 0) {
+      timed(() => S.iterate());
+      if (S.frames !== shown) { shown = S.frames; if (!placed) placed = surface(); screen(S.frame, w, h); }
+    }
+    if (sound) { const s = sound(); while (s.pending() < 4410) { const m = timed(() => S.mix(1024)), st = new Float32Array(2048); for (let i = 0; i < 1024; i++) st[2 * i] = st[2 * i + 1] = m[i]; s.write(st); } }
+    return S.result === 0;
+  };
+  const touch = { 0: 'down', 5: 'down', 1: 'up', 6: 'up', 3: 'up', 2: 'move' };
+  const natives = {
+    nativeGetVersion: () => '3.4.8', nativeGetHint: () => null, nativeGetHintBoolean: (name, dflt) => dflt, nativeAllowRecreateActivity: () => false,
+    nativeCheckSDLThreadCounter: () => 0, onNativeSoftReturnKey: () => false,
+    // A finger's id one more than Java's, as SDL's Android_OnTouch makes it: 0 is no finger (Anarch asserts it).
+    onNativeTouch: (dev, finger, action, x, y) => { const k = touch[action]; if (k) S.touch(k, x * w, y * h, finger + 1); },
+    onNativeKeyDown: (k) => { if (SCAN[k]) S.key(SCAN[k], true); }, onNativeKeyUp: (k) => { if (SCAN[k]) S.key(SCAN[k], false); },
+    nativePause: () => { paused = true; }, nativeResume: () => { paused = false; }, nativeSendQuit: () => S.quit(), nativeQuit: () => S.quit(),
+    nativeRunMain: () => { if (!running) { running = true; timed(() => S.start(program, ['app'])); every(turn); } return NEVER; },
+  };
+  return { natives, call: (name, args) => (natives[name] ? natives[name](...args) : undefined) };
+}
+
 /**
  * The library of `bytes` loaded: { program, jni, gl, natives, load(), call(name, self, args, sig) }. `java`: the Java
  * side of jni.js's `vm` (invoke, get, set...); `disk`: the application's files; `cwd`: where it starts; `clock`: the
  * guest's seconds since 1970; `log`: what it prints; `charge(ms)`: the host's time a call took, given to the guest's clock --
  * no x86 instruction counts it, and a game timed by gettimeofday saw a frame go by in no time (Tux Rider: "FPS: 600").
  */
-export function loadPrismLibrary(bytes, { java, disk, cwd = '/', clock, log = () => {}, charge = () => {}, name = 'lib.so' }) {
+export function loadPrismLibrary(bytes, { java, disk, cwd = '/', clock, log = () => {}, charge = () => {}, name = 'lib.so', size = [854, 480], every = null, screen = () => {}, sound = null, surface = () => true }) {
   const { header, snapshot } = readHle(bytes);
   const program = loadSnapshot(snapshot, { shared: false });
   const say = (b) => log(new TextDecoder().decode(b));
   const kernel = fsKernel({ fs: diskFs(disk), cwd, argv: [name], envp: [], stdout: say, stderr: say, ...(clock ? { clock } : {}), sleep: false });
   const gl = { backend: typeof OffscreenCanvas === 'undefined' ? 'soft' : 'webgl', extensions: header.envOptions?.gl?.extensions ?? [] };
-  buildEnv(program.M, header.env, { kernel: { kernel }, wsock: { sockets: false }, gl, android: { vm: java }, ...(header.envOptions?.dl ? { dl: { ...header.envOptions.dl } } : {}) });
+  // SDL 3's: the surface's size, its files' place, its clock.
+  const sdl3 = { width: size[0], height: size[1], clock: sdlClock(clock ?? (() => Date.now() / 1000)), rate: 44100, prefPath: `${cwd.replace(/\/$/, '')}/files/`, log: (t) => log(t) };
+  buildEnv(program.M, header.env, { kernel: { kernel }, wsock: { sockets: false }, gl, android: { vm: java }, sdl3, ...(header.envOptions?.dl ? { dl: { ...header.envOptions.dl } } : {}) });
   bindLateBuiltins(program);
+  if (header.env.includes('sdl3')) {
+    const sdl = sdlJava(program, { size, every, screen, sound, charge, surface });
+    return { program, sdl: true, natives: new Map(Object.keys(sdl.natives).map((n) => [n, {}])), kernel, load() {}, has: () => true,
+      // One not answered here gets Java's zero of its type.
+      call: (method, self, args, sig) => { const r = sdl.call(method, args), t = sig.slice(sig.indexOf(')') + 1); return r !== undefined || t === 'V' ? r : /^[L[]/.test(t) ? null : t === 'Z' ? false : t === 'J' ? 0n : 0; } };
+  }
   const jni = program.M.jni;
   return {
-    program, jni, gl: program.M.gl, natives: jni.natives, kernel,
+    program, jni, gl: program.M.gl, natives: jni.natives, kernel, has: (name) => jni.natives.has(name),
     /** Its C++ initialisers, then JNI_OnLoad, as System.loadLibrary does. */
     load: () => { const t0 = performance.now(); try { return jni.load(program); } finally { charge(performance.now() - t0); } },
     /** A native method it registered, with Java's arguments: objects as references of its own, booleans 0 or 1. */

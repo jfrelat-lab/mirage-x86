@@ -51,6 +51,8 @@ export function egl(vm, { state, only, call, G, lx, again = () => {} }) {
   const viewOf = (s) => s && (s.v || (s.h && s.h.v) || (s.mw !== undefined ? s : null));
   const fits = (x, a) => { let ok = 1; for (let i = 0; a && i < 64; i += 2) { const k = x.r32(a + 4 * i), v = x.r32(a + 4 * i + 4) | 0; if (k === 0x3038) break; if (k >= 0x3020 && k <= 0x3026 && v > HAS[k]) ok = 0; else if (k === 0x3031 && v > 0) ok = 0; } return ok; };
   const native = {
+    /** A Surface drawn on by a program with no EGL (a PRISM one's SDL): its view left open over the picture, as EGL's is. */
+    drawn: (surface) => { const v = viewOf(surface); if (v) { gl(v); placed(v); } return !!v; },
     window: (surface) => handle({ win: viewOf(surface) }), size: (w, k) => { const v = of(w)?.win; return v ? (k ? v.mh : v.mw) : 0; },
     eglGetDisplay: ['p', () => 1], eglInitialize: ['ppp', (x, d, a, b) => { if (a) x.w32(a, 1); if (b) x.w32(b, 4); return 1; }], eglTerminate: ['p', () => 1], eglGetError: ['', () => 0x3000],
     eglBindAPI: ['i', () => 1], eglReleaseThread: ['', () => 1], eglWaitGL: ['', () => 1], eglWaitClient: ['', () => 1], eglWaitNative: ['i', () => 1], eglSwapInterval: ['pi', () => 1],

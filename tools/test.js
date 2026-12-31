@@ -12546,6 +12546,19 @@ await (async () => {
     } catch (e) { got = String(e.message || e).slice(0, 200); }
     eq('Android: a library compiled by PRISM registers its natives and reads and writes the application\'s files', got, 'copy 9 TUX RIDES -1');
   })();
+  // A program over SDL 3 compiled by PRISM in place of libSDL3.so and libmain.so (Anarch RE's): SDL's Java natives answered
+  // by PRISM's SDL -- a finger in the surface's pixels, its id one more than Java's (0 is none); nativeRunMain starts the
+  // program and does not return, its turns run on the frame loop, each frame shown and the sound kept ahead.
+  { const { sdlJava, sdlClock, NEVER } = await import('../src/android/prism-lib.js'), seen = [], turns = [], wrote = [];
+    const S3 = { result: 0, frames: 0, frame: 'pixels', events: [], touch: (k, x, y, f) => seen.push(`${k} ${x},${y} ${f}`), key: (c, d) => seen.push(`key ${c} ${d}`),
+      start: () => seen.push('start'), iterate: () => { S3.frames++; }, mix: (n) => new Float32Array(n).fill(0.5) };
+    let queued = 0; const s = { pending: () => queued, write: (c) => { queued += c.length / 2; wrote.push(c[0]); } };
+    const sdl = sdlJava({ M: { sdl3: S3 } }, { size: [480, 854], every: (f) => turns.push(f), screen: (f, w, h) => seen.push(`shown ${f} ${w}x${h}`), sound: () => s, charge() {}, surface: () => true });
+    sdl.call('onNativeTouch', [0, 0, 0, 0.5, 0.25, 1]); sdl.call('onNativeKeyDown', [4]);
+    const r = sdl.call('nativeRunMain', ['libmain.so', 'SDL_main', null]), again = turns.length && turns[0]();
+    const ms = (() => { let g = 1767225600; const c = sdlClock(() => g), a = [c.now(), c.now()]; c.delay(20); a.push(c.now()); g += 1; a.push(c.now()); return a.map((v) => Math.floor(v)).join(); })();
+    eq('Android: SDL 3\'s Java over a program PRISM compiled', `${seen.join(' | ')} | ${r === NEVER} ${turns.length} ${again} ${queued >= 4410} ${wrote[0]} ${sdl.call('nativeGetVersion', [])} | ${ms}`,
+      'down 240,213.5 1 | key 270 true | start | shown pixels 480x854 | true 1 true true 0.5 3.4.8 | 0,0,20,1000'); }
   // A thread's scheduling kept in its attributes, where bionic's pthread_attr_t has it (policy at 16, priority at 20): what is set is got back.
   { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64;
     const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => mem.setUint32(p, v, true), copyOut() {}, fill: (p, n, v) => { for (let i = 0; i < n; i++) mem.setUint8(p + i, v); } };

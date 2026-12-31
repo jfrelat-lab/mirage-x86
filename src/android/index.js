@@ -13,6 +13,7 @@ import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { pagedGuest } from '../hle/guest.js';
 import { openSL } from './opensl.js';
+import { mixer } from './sound.js';
 
 /** A name as JNI writes it in a function's. */
 const mangled = (s) => s.replace(/[^A-Za-z0-9]/g, (c) => ({ _: '_1', ';': '_2', '[': '_3', '/': '_', '.': '_' }[c] || `_0${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
@@ -75,7 +76,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   // Its libraries: the image's own, or all of an application's, those another needs before it.
   // A library PRISM compiled runs beside the Java with no CPU under it (src/android/prism-lib.js): kept, loaded among the steps.
   const isPrism = (b) => b && b.length > 11 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 11)) === 'hle prism\n';
-  let plib = null;
+  // `NEVER`: a PRISM library's answer for a native that does not return (src/android/prism-lib.js), Java's thread left waiting.
+  let plib = null; const NEVER = Symbol.for('mirage-android: never returns');
   const libs = [], lib = { exports: exported }, put = (bytes, base) => {
     if (isPrism(bytes)) { if (!prism) throw new Error(`mirage-android: ${bytes.soname || 'the library'} is PRISM's, and no PRISM was given to load it`); libs.push({ name: bytes.soname || '', prism: bytes, init: [], exports: new Map(), end: base }); return base; }
     const l = loadSo(lx, bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
@@ -127,7 +129,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   let child = null; if (game.uses) game.uses((ask, then) => {
     if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }
     const { cls, method: m, self, args } = ask;
-    if (plib && plib.natives.has(m.name)) { let v; try { v = plib.call(m.name, self, args, m.sig); } catch (e) { if (!(e && e.cls)) throw e; return then(undefined, e); } return then(v); }
+    if (plib && plib.has(m.name)) { let v; try { v = plib.call(m.name, self, args, m.sig); } catch (e) { if (!(e && e.cls)) throw e; return then(undefined, e); } return v === NEVER ? 0 : then(v); }
     // Registered for its class, else exported under its class's name, else registered by another class under its name.
     const short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, n = env.natives.get(`${cls.name.replace(/\./g, '/')}.${m.name}`);
     const fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`) || env.natives.get(m.name)?.fn;
@@ -141,13 +143,25 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
   const steps = libs.flatMap((l) => l.prism ? [() => {
-    plib = prism(l.prism, { java: javaSide, disk, cwd: app.data || '/', clock: () => lx.now(), log: stdio, name: l.name,
-      charge: (ms) => { if (!lx.realTime) cpu.cycles += Math.ceil(ms / 1000 * (mc.cyclesPerSecond || 1e8)); } }); plib.load(); plib.gl.resize(state.width, state.height); state.prism = plib;   // (its gl for a test's picture)
+    // A program over SDL 3 draws one RGBA frame a turn (`screen`), shown as the page's picture; its turns are posted on
+    // the main loop, a sixtieth of a second apart; its sound is a stream of the machine's mixer.
+    let picture = null, stream = null;
+    const shown = { present() { if (!picture || typeof OffscreenCanvas === 'undefined') return null; const [f, w, h] = picture, c = new OffscreenCanvas(w, h);
+      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(f.buffer, f.byteOffset, w * h * 4), w, h), 0, 0); return c.transferToImageBitmap(); }, resize() {} };
+    plib = prism(l.prism, { java: javaSide, disk, cwd: app.data || '/', clock: () => lx.now(), log: stdio, name: l.name, size: [state.width, state.height],
+      charge: (ms) => { if (!lx.realTime) cpu.cycles += Math.ceil(ms / 1000 * (mc.cyclesPerSecond || 1e8)); },
+      every: (fn) => { const tick = () => { if (fn()) game.post(tick, lx.mono() + 1 / 60); }; game.post(tick, 0); },
+      screen: (f, w, h) => { picture = [f, w, h]; state.frames++; if (backend.swap) backend.swap(); },
+      sound: () => (stream ||= (() => { const t = mixer({ lx }).stream(44100); t.start(); return t; })()),
+      surface: () => { const s = vm.holds('Lorg/libsdl/app/SDLActivity;') && vm.callStatic(vm.find('Lorg/libsdl/app/SDLActivity;'), 'getNativeSurface', '()Landroid/view/Surface;'); return !!s && game.egl.drawn(s); } });
+    state.prism = plib;   // (its gl or its frame for a test's picture)
+    if (plib.sdl) { if (backend.drawnBy) backend.drawnBy(shown); return 0; }
+    plib.load(); plib.gl.resize(state.width, state.height);
     if (backend.drawnBy) backend.drawnBy(plib.gl); return 0;
   }] : [...l.init.map((fn) => () => guest.callThen(fn, [], 'void', () => 0)), () => { const f = l.exports.get('JNI_OnLoad'); return f ? guest.callThen(f, [env.vm, 0], 'i32', () => 0) : 0; }]);
   /** A native method registered by the library, called with its arguments by its signature; `then` gets what it answers. */
   const native = (name, args, then = () => 0) => {
-    if (plib && plib.natives.has(name)) return then(plib.call(name, null, args, plib.natives.get(name).sig));
+    if (plib && plib.has(name)) return then(plib.call(name, null, args, plib.natives.get(name)?.sig ?? '()V'));
     const n = env.natives.get(name); if (!n) throw new Error(`mirage-android: the library registered no ${name}`);
     const types = n.sig.slice(1, n.sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || [];
     return guest.callThen(n.fn, [env.env, env.ref({ class: app.name }), ...args.flatMap((v, i) => (types[i] === 'D' ? f64(v) : types[i] === 'F' ? f32(v) : [typeof v === 'string' ? env.ref(v) : Number(v) >>> 0]))], 'i32', then);
