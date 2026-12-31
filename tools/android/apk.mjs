@@ -1,6 +1,7 @@
 // apk.mjs — an Android application (an APK, whole or unpacked) on MIRAGE-ANDROID, headless: what its screens say, and where.
 //
 //   node tools/android/apk.mjs <the APK, or its directory> [guest seconds]
+//   MIRAGE_ANDROID_LIB=<file>: its library replaced by that file's bytes (a PRISM build of it: src/android/prism-lib.js)
 //   MIRAGE_ANDROID_TOUCH=2:400,240|2.05:>420,240|2.1:up|3:+e04b|4:-e04b|5:=abc   touches (">" one that moves), keys (scan codes) and letters at those guest seconds
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ import { unzip } from '../../src/zip.js';
 import { readManifest } from '../../src/android/manifest.js';
 import { loadAndroid } from '../../src/android/index.js';
 import { javaApp } from '../../src/android/java.js';
+import { loadPrismLibrary } from '../../src/android/prism-lib.js';
 
 /** A 2D canvas that draws nothing and keeps what it is told to write: `said`, [text, x, y] since it was last cleared. */
 export function paper(width, height) {
@@ -41,7 +43,7 @@ export function launch(host, { log = () => {}, stdio } = {}) {
   // Its limits, as a phone's GPU answers them: 0 for the largest texture, Unity's fonts asked for a texture of none and stopped.
   const LIMITS = new Map([[0x0d33, [4096]], [0x84e8, [4096]], [0x851c, [4096]], [0x0d3a, [4096, 4096]], [0x8869, [16]], [0x8872, [16]], [0x8b4d, [32]], [0x8b4c, [16]], [0x8dfb, [256]], [0x8dfc, [15]], [0x8dfd, [224]]]);
   const asked = gl.glGetIntegerv; gl.glGetIntegerv = ['ip', (x, k, p) => { const v = LIMITS.get(k >>> 0); if (!v) return asked[1](x, k, p); v.forEach((n, i) => x.w32(p + 4 * i, n)); return 0; }];
-  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl, backend, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
+  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl, backend, prism: loadPrismLibrary, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
   return { lx, mc, run, backend, sheet: () => sheet, until(s) { while (!lx.done && !error && lx.mono() < s) { mc.runSlice(20000); if (mc.blocked) mc.blocked = false; } if (error) throw error; } };
 }
 
@@ -61,7 +63,12 @@ export async function archive(bytes) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [dir, secs = '2'] = process.argv.slice(2); if (!dir) { console.error('usage: apk.mjs <APK or directory> [seconds]'); process.exit(2); }
-  const it = launch(dir.endsWith('.apk') ? await archive(new Uint8Array(readFileSync(dir))) : folder(dir), { log: (s) => process.stdout.write(s) }); let was = '';
+  let host = dir.endsWith('.apk') ? await archive(new Uint8Array(readFileSync(dir))) : folder(dir);
+  if (process.env.MIRAGE_ANDROID_LIB) {
+    const own = host, bytes = new Uint8Array(readFileSync(process.env.MIRAGE_ANDROID_LIB)), name = own.list('/lib/x86')[0], at = `/lib/x86/${name}`;
+    host = { ...own, lstat: (p) => (p === at ? { type: 'file', size: bytes.length } : own.lstat(p)), read: (p) => (p === at ? bytes : own.read(p)) };
+  }
+  const it = launch(host, { log: (s) => process.stdout.write(s) }); let was = '';
   const show = () => { const s = it.sheet() ? it.sheet().said.map(([t, x, y]) => `${JSON.stringify(t)}@${x},${y}`).join(' ') : ''; if (s !== was) console.log(`${it.lx.mono().toFixed(2)} s: ${was = s}`); };
   const steps = (process.env.MIRAGE_ANDROID_TOUCH || '').split('|').filter(Boolean).map((s) => { const i = s.indexOf(':'); return [Number(s.slice(0, i)), s.slice(i + 1)]; });
   try {

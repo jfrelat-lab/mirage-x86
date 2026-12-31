@@ -64,10 +64,12 @@ export function loadSo(lx, bytes, base, resolve) {
 }
 
 /** Whether the file is a program under a library's name: one with a linker to ask for. */
-export function isProgram(bytes) { const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); return Array.from({ length: f.getUint16(44, true) }, (_, i) => f.getUint32(f.getUint32(28, true) + 32 * i, true)).includes(3); }
+const isElf = (b) => b.length > 52 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46;   // not a PRISM library's bytes (src/android/prism-lib.js)
+export function isProgram(bytes) { if (!isElf(bytes)) return false; const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); return Array.from({ length: f.getUint16(44, true) }, (_, i) => f.getUint32(f.getUint32(28, true) + 32 * i, true)).includes(3); }
 
 /** The names of the libraries one needs, from its file alone. */
 export function needs(bytes) {
+  if (!isElf(bytes)) return [];
   const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), g = (o) => f.getUint32(o, true), ph = Array.from({ length: f.getUint16(44, true) }, (_, i) => g(28) + 32 * i), loads = ph.filter((o) => g(o) === 1), dyn = ph.find((o) => g(o) === 2);
   if (!dyn) return []; const place = (va) => { const o = loads.find((p) => va >= g(p + 8) && va < g(p + 8) + g(p + 16)); return va - g(o + 8) + g(o + 4); }, names = []; let strings = 0;
   for (let o = place(g(dyn + 8)); g(o); o += 8) { if (g(o) === 1) names.push(g(o + 4)); else if (g(o) === 5) strings = place(g(o + 4)); }

@@ -132,9 +132,12 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
     return g;
   };
   let off = null;                                          // the pbuffer drawn on, or the window (null)
+  // Another gl.js whose frames are the picture: a library PRISM compiled draws on its own (src/android/prism-lib.js).
+  let source = null;
   const backend = {
     setVideoMode(w, h) {
       if (gl) { gl.resize(w, h); if (!off) M.rt.glViewport(0, 0, w, h); }
+      if (source) source.resize(w, h);
       size = { w, h };
       if (d3dCanvas) { d3dCanvas.width = w; d3dCanvas.height = h; }
     },
@@ -147,11 +150,13 @@ export async function prismLibraries(lx, mem, names = ['sdl12', 'gl', 'glu', 'as
     },
     swap() {
       if (off && !d3dCanvas) gl.makeCurrent(gl.context, null);         // the window's picture, whatever is drawn on
-      const b = d3dCanvas ? d3dCanvas.transferToImageBitmap() : gl.present();
+      const b = d3dCanvas ? d3dCanvas.transferToImageBitmap() : source ? source.present() : gl.present();
       if (off && !d3dCanvas) gl.makeCurrent(gl.context, off);
       if (b) { if (frame && frame.close) frame.close(); frame = b; shown = false; }
     },
     swapReady() { return shown; },
+    /** The frames of `g` (a gl.js of its own) shown from now on, in place of this one's. */
+    drawnBy(g) { source = g; },
     // A display's gamma (fxMesa's, from Glide's SST_GAMMA): the page applies it to the picture.
     gamma: 1,
     setGamma(g) { backend.gamma = g; },

@@ -12527,6 +12527,25 @@ await (async () => {
   { const { appDisk } = await import('../src/android/bionic.js'), files = { '/data/app/a.b.apk': 7, '/assets/x': 3 };
     const d = appDisk({ lstat: (p) => (p in files ? { type: 'file', size: files[p] } : null), read: () => null }, '/', '/data/data/a.b');
     eq('Android: the APK at /data/app', [d.stat('/data/app/a.b.apk'), d.stat('/data/app'), d.stat('/data/app/none')].map((x) => (x ? `${x.dir ? 'dir' : 'file'} ${x.size}` : 'none')).join(' | '), 'file 7 | dir 0 | none'); }
+  // A native library compiled by PRISM in place of an x86 one (src/android/prism-lib.js): its JNI_OnLoad registers a native
+  // method, which Java calls; the files its C library opens are the application's (appDisk), what Java wrote there
+  // read, what C writes there kept for Java, a relative path from the application's data directory.
+  await (async () => {
+    let got;
+    try {
+      const { buildHleTarget } = await import('../vendor/prism/tools/hle.mjs'), { loadPrismLibrary } = await import('../src/android/prism-lib.js'), { appDisk } = await import('../src/android/bionic.js'), { fileURLToPath } = await import('node:url');
+      const lib = await buildHleTarget({ name: 'jnifiles', dir: fileURLToPath(new URL('./android/samples/', import.meta.url)), units: { list: ['jnifiles.c'] }, env: ['stdio', 'android'], compile: { memory: 16 } });
+      const d = appDisk({ lstat: () => null, read: () => null, list: () => [] }, '/', '/data/data/a.b');
+      for (const p of ['/data', '/data/data', '/data/data/a.b', '/data/data/a.b/files']) if (!d.stat(p)) d.mkdir(p);
+      d.write('/data/data/a.b/files/in.txt', new TextEncoder().encode('tux rides'));
+      const pl = loadPrismLibrary(lib, { java: { invoke() {}, get() {}, set() {} }, disk: d, cwd: '/data/data/a.b', name: 'libjnifiles.so' });
+      pl.load();
+      const sig = '(Ljava/lang/String;Ljava/lang/String;)I', n = pl.call('copy', null, ['/data/data/a.b/files/in.txt', 'files/out.txt'], sig), none = pl.call('copy', null, ['files/none', 'files/x'], sig);
+      const out = d.read('/data/data/a.b/files/out.txt');
+      got = `${[...pl.natives.keys()].join()} ${n} ${out ? new TextDecoder().decode(out) : 'no file'} ${none}`;
+    } catch (e) { got = String(e.message || e).slice(0, 200); }
+    eq('Android: a library compiled by PRISM registers its natives and reads and writes the application\'s files', got, 'copy 9 TUX RIDES -1');
+  })();
   // A thread's scheduling kept in its attributes, where bionic's pthread_attr_t has it (policy at 16, priority at 20): what is set is got back.
   { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64;
     const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => mem.setUint32(p, v, true), copyOut() {}, fill: (p, n, v) => { for (let i = 0; i < n; i++) mem.setUint8(p + i, v); } };

@@ -22,9 +22,10 @@ const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b
  * Start `so` (the library's bytes, null for an application all in Java) as `app` (javaApp of java.js, or an adapter) wants it. `gl`: libGL's entries ({ name: [sig, fn] });
  * `glError(code)`: what glGetError answers next, for what OpenGL ES refuses beyond desktop GL (gl.js's setError).
  * `host`: the image's files; `screen(w, h)`: a canvas for what its views draw; `backend`: prism-gl.js's. Leaves the CPU at the loop that calls the adapter.
+ * `prism`: src/android/prism-lib.js's loadPrismLibrary, for a library PRISM compiled (`\0hle prism\n`) in place of an x86 one.
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
-export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {}, glError = () => {} }) {
+export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {}, glError = () => {} }) {
   const mem = mc.mem, cpu = mc.cpu;
   lx.prepareSpace();
   const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = together(pagedGuest(lx, mem), lx);
@@ -69,7 +70,12 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
     made.set(key, p); return p;
   };
   // Its libraries: the image's own, or all of an application's, those another needs before it.
-  const libs = [], lib = { exports: exported }, put = (bytes, base) => { const l = loadSo(lx, bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
+  // A library PRISM compiled runs beside the Java with no CPU under it (src/android/prism-lib.js): kept, loaded among the steps.
+  const isPrism = (b) => b && b.length > 11 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 11)) === 'hle prism\n';
+  let plib = null;
+  const libs = [], lib = { exports: exported }, put = (bytes, base) => {
+    if (isPrism(bytes)) { if (!prism) throw new Error(`mirage-android: ${bytes.soname || 'the library'} is PRISM's, and no PRISM was given to load it`); libs.push({ name: bytes.soname || '', prism: bytes, init: [], exports: new Map(), end: base }); return base; }
+    const l = loadSo(lx, bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
   if (so && app.libraries) { let base = BASE; for (const b of app.libraries()) base = put(b, base); } else if (so) put(so, BASE);
   const game = app.start({ state, lx, disk, backend, log, guest, es,
     /** A function the library exports, called with no argument; `then` answers what follows. */
@@ -87,13 +93,14 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   // What Java threw into a JNI call: the thread's pending exception (ExceptionOccurred), the call answering null or 0.
   const pending = new Map();
   const caught = function* (go, sig) { try { const r = go(); return r && typeof r.next === 'function' && !r.cls ? yield* r : r; } catch (e) { if (!(e && e.cls)) throw e; pending.set(lx.pid, e); return /[L[]/.test(sig.slice(sig.indexOf(')') + 1)) ? null : 0; } };
-  const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: vm && {
+  const javaSide = vm && {
     invoke: ({ cls, name, sig, self }, given, done, park) => { const args = given.map(asJava); return game.run(caught(() => (self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args)), sig), done, park); },
     pending: () => pending.get(lx.pid) ?? null, clear: () => pending.delete(lx.pid),
     get: (cls, name, self) => { const [o, p] = at_(cls, name, self); return o[p]; }, set: (cls, name, self, v) => { const [o, p] = at_(cls, name, self); o[p] = v; },
     classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''), superOf: (n) => { const s = named(n).super; return s && s.desc.slice(1, -1); }, isA: (o, n) => vm.instance(o, named(n)), array: vm.array, buffer: (p, n) => game.droid.buffers.at(p, n),
     create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args.map(asJava)), () => done(o)); },
-  } });
+  };
+  const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: javaSide });
   // A Java thread of an application with native libraries: a native thread of its own runs its tasks (java.js's own and
   // serve), not the main loop, which native code can hold for long: FMOD's start() waits for its audio thread to end.
   { const jthreads = new Map(); let jt = 0; const le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
@@ -117,6 +124,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   let child = null; if (game.uses) game.uses((ask, then) => {
     if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }
     const { cls, method: m, self, args } = ask;
+    if (plib && plib.natives.has(m.name)) { let v; try { v = plib.call(m.name, self, args, m.sig); } catch (e) { if (!(e && e.cls)) throw e; return then(undefined, e); } return then(v); }
     const n = env.natives.get(m.name), short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`);
     // None: Java gets the UnsatisfiedLinkError Android throws, which an application may catch.
     if (!fn) return then(undefined, vm.raise('Ljava/lang/UnsatisfiedLinkError;', `No implementation found for ${cls.name}.${m.name}${m.sig}`));
@@ -127,9 +135,14 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
-  const steps = libs.flatMap((l) => [...l.init.map((fn) => () => guest.callThen(fn, [], 'void', () => 0)), () => { const f = l.exports.get('JNI_OnLoad'); return f ? guest.callThen(f, [env.vm, 0], 'i32', () => 0) : 0; }]);
+  const steps = libs.flatMap((l) => l.prism ? [() => {
+    plib = prism(l.prism, { java: javaSide, disk, cwd: app.data || '/', clock: () => lx.now(), log: stdio, name: l.name,
+      charge: (ms) => { if (!lx.realTime) cpu.cycles += Math.ceil(ms / 1000 * (mc.cyclesPerSecond || 1e8)); } }); plib.load(); plib.gl.resize(state.width, state.height); state.prism = plib;   // (its gl for a test's picture)
+    if (backend.drawnBy) backend.drawnBy(plib.gl); return 0;
+  }] : [...l.init.map((fn) => () => guest.callThen(fn, [], 'void', () => 0)), () => { const f = l.exports.get('JNI_OnLoad'); return f ? guest.callThen(f, [env.vm, 0], 'i32', () => 0) : 0; }]);
   /** A native method registered by the library, called with its arguments by its signature; `then` gets what it answers. */
   const native = (name, args, then = () => 0) => {
+    if (plib && plib.natives.has(name)) return then(plib.call(name, null, args, plib.natives.get(name).sig));
     const n = env.natives.get(name); if (!n) throw new Error(`mirage-android: the library registered no ${name}`);
     const types = n.sig.slice(1, n.sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || [];
     return guest.callThen(n.fn, [env.env, env.ref({ class: app.name }), ...args.flatMap((v, i) => (types[i] === 'D' ? f64(v) : types[i] === 'F' ? f32(v) : [typeof v === 'string' ? env.ref(v) : Number(v) >>> 0]))], 'i32', then);
