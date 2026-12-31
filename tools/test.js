@@ -1681,6 +1681,14 @@ await (async () => {
   eq('register locals: a helper that throws leaves cpu.reg as it made it', go('r[0]=1;r[5]=3;cpu.boom();r[0]=7;', c3), 'threw boom 2,0,0,0,0,3,0,0');
   eq('register locals: a value read back as the Uint32Array gave it', go('r[0]=-1;r[1]=r[0]===4294967295?1:0;', mk()), '4294967295,1,0,0,0,0,0,0');
   eq('register locals: code that uses cpu.reg another way is left as it was', String(localRegs('var x=cpu.reg;x[0]=1;')), 'null');
+  // The variables hold the registers as the Uint32Array does, made so where they are written, so that a read is the
+  // variable alone: a quarter of the `>>>0` of Subway Surfers' blocks were reads. One written by `+=` or `++` keeps
+  // its reads converted; the values are the array's either way.
+  { const body = (s) => localRegs(s).split('try{\n')[1].split('\n}finally')[0];
+    eq('register locals: written unsigned, read bare; one written by += keeps its reads converted',
+      [go('r[0]=(r[0]&~255)|200;r[0]=(r[0]&~255)|(r[0]|0x80000000);r[1]=r[0]>4000000000?1:0;', mk()), go('r[2]=5;r[2]+=-7;r[3]=r[2]>9?1:0;', mk()),
+        body('r[0]=(r[1]+4)>>>0;r[2]=r[0];r[3]=r[2]-1;'), body('r[2]=5;r[2]+=-7;r[3]=r[2]>9?1:0;')].join(' | '),
+      '2147483848,0,0,0,0,0,0,0 | 0,0,4294967294,1,0,0,0,0 | $r0=($r1+4)>>>0;$r2=$r0;$r3=($r2-1)>>>0; | $r2=5;$r2+=-7;$r3=(($r2>>>0)>9?1:0)>>>0;'); }
 })();
 // The calls localRegs cannot follow, found by a scan backwards from each `(` (callsUnfollowed) where two
 // regular expressions over the whole text found them: the same first reason on random token soups.

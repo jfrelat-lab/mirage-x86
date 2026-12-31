@@ -153,6 +153,51 @@ export function callsUnfollowed(code) {
  * Returns null, the block left as it was, when its code does something this cannot follow: cpu.reg or
  * `r` used otherwise than r[n], a call on an unknown receiver, a catch of its own.
  */
+/**
+ * The registers' variables kept as the Uint32Array keeps them, so that a read is the variable alone: each plain write
+ * `$rN=...` whose value is not already one (a `>>>0` last, nothing of lower precedence beside it) is made one. A
+ * register written another way (`+=`, `++`) or by a write whose value this cannot bound keeps its reads `($rN>>>0)`.
+ * A quarter of the `>>>0` of Subway Surfers' blocks were these reads.
+ */
+function unsignedWrites(code) {
+  const unclean = new Set(), edits = [];
+  for (const mm of code.matchAll(/\$r(\d)\s*(?:[-+*/%&|^]|<<|>>>?)=(?!=)|\$r(\d)\s*(?:\+\+|--)|(?:\+\+|--)\s*\$r(\d)/g)) unclean.add(+(mm[1] ?? mm[2] ?? mm[3]));
+  for (const mm of code.matchAll(/(?<![\w$.])\$r(\d)=(?!=)/g)) {
+    const n = +mm[1]; if (unclean.has(n)) continue;
+    const s = mm.index + mm[0].length; let i = s, depth = 0, asks = 0, low = false;
+    for (; i < code.length; i++) {
+      const c = code[i];
+      if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') { if (depth === 0) break; depth--; }
+      else if (depth === 0) {
+        if (c === ';' || c === ',' || c === '\n') break;
+        if (c === '?') { asks++; low = true; } else if (c === ':') { if (asks === 0) break; asks--; }
+        else if ('|&^=!<'.includes(c) || (c === '>' && code.slice(i, i + 3) !== '>>>' && code[i - 1] !== '>')) low = true;
+      }
+    }
+    if (depth !== 0 || i === s) { unclean.add(n); continue; }
+    const v = code.slice(s, i);
+    if (/^\s*\d+\s*$/.test(v) && +v <= 0xffffffff) continue;          // a constant that is one already
+    if (low || !/>>>0\s*$/.test(v) || /^\s*-/.test(v)) edits.push([s, i]);
+  }
+  for (let k = edits.length - 1; k >= 0; k--) { const [s, e] = edits[k]; code = code.slice(0, s) + '(' + code.slice(s, e) + ')>>>0' + code.slice(e); }
+  return code.replace(/\(\$r(\d)>>>0\)/g, (all, n) => (unclean.has(+n) ? all : `$r${n}`))
+    .replace(/(?<=[^=!<>]=)\(\$r(\d)\)>>>0(?=[,;)])/g, (all, n) => (unclean.has(+n) ? all : `$r${n}`));   // a copy of one
+}
+/** Whether `e` is one parenthesised unsigned value: a number, a register read, or `((...)>>>0)` of a piece. */
+function unsignedGroup(e) {
+  if (/^\((?:\d+|r\[\d\]>>>0)\)$/.test(e)) return true;
+  if (!e.startsWith('((') || !e.endsWith(')>>>0)')) return false;
+  let depth = 0;
+  for (let i = 0; i < e.length; i++) {
+    const c = e[i];
+    if (c === '(') depth++;
+    else if (c === ')') { if (--depth === 0) return i === e.length - 1; }
+    // inside, nothing of lower precedence than the last `>>>` beside it: `(a|b>>>0)` is signed
+    else if (depth === 1 && ('|&^=!<?:,'.includes(c) || (c === '>' && e.slice(i, i + 3) !== '>>>' && e[i - 1] !== '>'))) return false;
+  }
+  return false;
+}
 export function localRegs(code, turns = false) {
   regLocalStats.blocks++;
   const bail = (why) => { regLocalStats.bail[why] = (regLocalStats.bail[why] || 0) + 1; return null; };
@@ -174,6 +219,7 @@ export function localRegs(code, turns = false) {
     .replace(/((?:\+\+|--)\s*)r\[(\d)\]/g, '$1$$r$2')
     .replace(/\(r\[(\d)\]>>>0\)/g, '($$r$1>>>0)')                       // already read as the array gave it
     .replace(/(?<![\w$.])r\[(\d)\]/g, '($$r$1>>>0)');
+  code = unsignedWrites(code);
   const regs = [...used].sort(), flush = [...written].sort().map((n) => `r[${n}]=$r${n}`), reload = regs.map((n) => `$r${n}=r[${n}]`);
   // The calls that may see the registers, from the last back, so that one in another's arguments is done first.
   const calls = [...code.matchAll(/(?<![\w$.])(cpu|M)\.([\w$]+)\s*\(/g)].filter((mm) => !(mm[1] === 'cpu' && REG_PURE.has(mm[2])));
@@ -1211,7 +1257,8 @@ export class Recompiler {
     // a data address is taken whole, and the accessors read FFh and drop the write there, instead
     // of wrapping onto the RAM below. Code fetch keeps the mask (`mask` below).
     const OPEN = !pfRestart && MM > 0xfffff;
-    const AM = (pfRestart || OPEN) ? ((e) => `((${e})>>>0)`) : ((e) => `((${e})&${MM})`);
+    // An address already unsigned (a flat segment's offset, modrm32's) is not made one again.
+    const AM = (pfRestart || OPEN) ? ((e) => (unsignedGroup(e) ? e : `((${e})>>>0)`)) : ((e) => `((${e})&${MM})`);
     const mask = pfRestart ? ((x) => x >>> 0) : ((x) => x & MM);
     { const k = this.recentI; this.recentCs[k] = this.cpu.seg[CS]; this.recentIp[k] = ip0; this.recentI = (k + 1) % 16; }
     // The CPU generation, read once per block. Every use below is a compile-time constant folded
@@ -1489,8 +1536,11 @@ export class Recompiler {
         if (rm === 5) seg = SS;                            // [EBP]
       }
       if (mod === 1) disp += fs8(); else if (mod === 2) disp += f32() | 0;   // SIB is consumed BEFORE the disp
+      // A displacement alone is its unsigned value; a register alone is unsigned already.
+      if (!parts.length) return { seg, off: `(${disp >>> 0})` };
+      if (parts.length === 1 && !disp && parts[0].startsWith('(r[')) return { seg, off: parts[0] };
       if (disp) parts.push(`(${disp | 0})`);
-      return { seg, off: `((${parts.length ? parts.join('+') : '0'})>>>0)` };
+      return { seg, off: `((${parts.join('+')})>>>0)` };
     };
     // MOV to/from CRn and DRn ignore the MOD field entirely: the operand is always a register.
     // Decoding those with modrm() would read a displacement that is not there.
