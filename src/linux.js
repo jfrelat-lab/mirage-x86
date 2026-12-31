@@ -2165,6 +2165,10 @@ export function installLinux(machine, { onOutput, realTime } = {}) {
   };
   /** A handler set by one thread is all its process's: the others' copies follow. */
   const shareHandler = (sig) => { const me = lx.tgid ?? lx.pid; for (const q of lx.procs) if (q.vm === lx.vm && (q.tgid ?? q.pid) === me) { q.sig[sig] = lx.sigHandlers[sig]; q.sigInfo[sig] = lx.sigInfo[sig]; } };
+  // For src/android's bionic (Mono stops its threads with pthread_kill; a handler one sets is everyone's).
+  lx.tkill = tkill; lx.shareHandler = shareHandler;
+  /** sigsuspend from HLE: the mask given until a signal comes (true then; its handler's frame restores the old mask). */
+  lx.suspendOn = (lo) => { if (lx.sigSaved === null) { lx.sigSaved = lx.sigBlocked; lx.sigBlocked = unblockable([lo >>> 0, lx.sigBlocked[1]]); } return deliverable() !== 0; };
   const r0Now = () => cpu.reg[0] >>> 0;
   /** The lowest signal pending that the mask lets through, or 0. */
   const deliverable = () => { let best = 0; for (const s of lx.sigPend) if (!blockedSig(lx.sigBlocked, s) && (!best || s < best)) best = s; return best; };

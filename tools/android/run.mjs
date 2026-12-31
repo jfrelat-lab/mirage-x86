@@ -13,7 +13,7 @@ import { loadAndroid, APPS } from '../../src/android/index.js';
 
 const [name, dir, secs = '5'] = process.argv.slice(2);
 if (!APPS[name] || !dir) { console.error(`usage: run.mjs <${Object.keys(APPS).join('|')}> <directory> [seconds]`); process.exit(2); }
-const app = await APPS[name](), mc = new Machine({ memSize: 128 << 20, cpu: 'pentium4' }); installBIOS(mc);
+const app = await APPS[name](), mc = new Machine({ memSize: 128 << 20, cpu: 'atom' }); installBIOS(mc);
 const lx = installLinux(mc, {}), backend = traceBackend(), at = (p) => join(dir, p);
 const host = { lstat: (p) => { if (!existsSync(at(p))) return null; const s = lstatSync(at(p)); return { type: s.isDirectory() ? 'dir' : 'file', size: s.size }; }, list: (p) => readdirSync(at(p)), read: (p) => new Uint8Array(readFileSync(at(p))) };
 const log = (s) => process.stdout.write(s);

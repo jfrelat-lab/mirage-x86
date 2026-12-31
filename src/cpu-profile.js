@@ -143,6 +143,25 @@ export const PROFILES = {
     sse2: true,
     signature: 0x0f24,
   },
+  // 'pentium4' with SSE3 and SSSE3 (CPUID.1:ECX bits 0 and 9): family 6 model 28, an Atom, the processor of
+  // Android's x86 ABI, which its libraries may assume (src/sse.js has both). Unity's libmain.so refuses a phone
+  // without SSSE3. The Android world runs on it.
+  atom: {
+    name: 'atom',
+    shiftCountMask: 0x1f,
+    pushSPOriginal: true,
+    pushfSetsReserved: false,
+    bcdAdjustsAX: true,
+    cpuid: true,
+    p6: true,
+    mmx: true,
+    sse: true,
+    sse2: true,
+    sse3: true,
+    ssse3: true,
+    vendor: 'GenuineIntel',
+    signature: 0x106c2,
+  },
   // An x86-64 processor: real and protected mode on this core (the feature set of 'pentium4'), long
   // mode on cpu64's SysCPU64 (src/cpu64/pclong.js), which takes over at the far transfer into a
   // 64-bit code segment. CPUID is the 64-bit CPU's (src/cpuid.js) in both: LM, PAE, FXSR,

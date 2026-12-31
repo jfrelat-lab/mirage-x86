@@ -4,9 +4,20 @@ const RATE = 44100;
 
 /** `decode(bytes)`: [left, right] at 44100 Hz. Returns { voice(bytes, key) }: the same key, a file's path, is decoded once. */
 export function mixer({ lx, decode = browserDecode }) {
-  const pcm = new Map(), playing = new Set(), streams = new Set(); let start = -1, frames = 0, on = false;
+  const pcm = new Map(), playing = new Set(), streams = new Set(); let start = -1, frames = 0, on = false, drained = -1;
+  // A stream nothing plays (no sound card drains it: Node, a page whose sound has not started) is played by the clock, so a
+  // game that waits for its AudioTrack's room (FMOD's thread) goes on.
+  const unheard = (t) => {
+    const now = lx.mono(); if ((drained >= 0 && now - drained < 0.25) || !streams.has(t)) { t.vt = -1; return; }
+    if (t.vt < 0) { t.vt = now; return; }
+    let n = Math.floor((now - t.vt) * t.rate * RATE); if (n <= 0) return; t.vt += n / (t.rate * RATE);
+    while (n > 0 && t.chunks.length) {
+      const c = t.chunks[0], rest = c.length / 2 - t.at;
+      if (n >= rest) { n -= rest; t.played += rest; t.queued -= c.length / 2; t.at = 0; t.chunks.shift(); } else { t.at += n; t.played += n; n = 0; }
+    }
+  };
   const drain = () => {
-    const now = lx.mono(); if (start < 0 || now - start - frames / RATE > 1) { start = now; frames = 0; }
+    const now = lx.mono(); drained = now; if (start < 0 || now - start - frames / RATE > 1) { start = now; frames = 0; }
     const n = Math.max(0, Math.floor((now - start) * RATE) - frames), out = new Int16Array(2 * n), sum = new Float32Array(2 * n); frames += n;
     for (const v of [...playing]) {
       const c = pcm.get(v.key); if (!c) { if (c === null) { playing.delete(v); v.ended?.(); } continue; }   // not decoded yet: it starts when it is
@@ -32,7 +43,9 @@ export function mixer({ lx, decode = browserDecode }) {
   return {
     /** Samples written as they are played (`rate` Hz): `write(stereo)` interleaved left, right in -1..1; `queued` frames not played yet, `played` frames. */
     stream(rate) {
-      sounding(); const t = { chunks: [], at: 0, queued: 0, played: 0, rate: rate / RATE, left: 1, right: 1,
+      sounding(); const t = { chunks: [], at: 0, queued: 0, played: 0, rate: rate / RATE, left: 1, right: 1, vt: -1,
+        /** Frames written and not played yet. */
+        pending() { unheard(t); return t.queued - t.at; },
         write(c) { if (c.length) { t.chunks.push(c); t.queued += c.length / 2; } }, flush() { t.chunks = []; t.queued = 0; t.at = 0; },
         start: () => streams.add(t), pause: () => streams.delete(t), playing: () => streams.has(t) };
       return t;

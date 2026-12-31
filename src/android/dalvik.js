@@ -361,6 +361,8 @@ export function dalvik({ log = () => {} } = {}) {
   }
   return { define, also, constants, lent, stack, caught, /** Whether an object's method is not the one of the class `base`. */ owns: (o, name, sig, base) => J.vt(o)[id(name, sig)] !== find(base).proto[id(name, sig)], holds: (d) => classes.has(d), /** Whether a method, by its property, is a generator. */ waits: (p) => waiting.has(p), named: (p) => names.get(p), isA: (o, d) => instance(o, find(d)), set newString(all) { Object.assign(strung, all); }, now: () => 0, hooks, find, init, started, create, born, load, id, drive, natives, raise, instance, classOf, classObject, thrown: J.thrown, vt: J.vt, array: J.array, fieldOf,
     /** Call a method by name on an object, or a static one of a class. */
+    /** The methods a class made here has of its own: { name, sig, static } (for reflection: Unity's looks up Class.forName). */
+    ownMethods: (c) => [...Object.keys(c.statics).map((p) => [p, true]), ...Object.getOwnPropertyNames(c.proto).map((p) => [p, false])].filter(([p]) => names.has(p)).map(([p, s]) => ({ name: names.get(p)[0], sig: names.get(p)[1], static: s })),
     call: (o, name, sig, ...a) => { const m = J.vt(o)[id(name, sig)]; return (m.plain || m).call(o, ...a); }, callStatic: (c, name, sig, ...a) => init(c).statics[id(name, sig)](...a),
     /** The same for what is called where nothing can wait. */
     atOnce: (o, name, sig, ...a) => { const r = J.vt(o)[id(name, sig)].call(o, ...a); if (!asks(r)) return r; const s = r.next(); if (!s.done) throw new Error(`mirage-android: ${classOf(o).name}.${name} waits where nothing can`); return s.value; },

@@ -59,7 +59,7 @@ export function inflate(N) {
       this.wrap = wrap; this.dict = dictionary || null;
       this.in = new Uint8Array(0); this.ip = 0; this.bb = 0; this.bc = 0;
       this.win = new Uint8Array(65536); this.wl = 0; this.emitted = 0;   // the history (32 KiB kept) and what came after it
-      this.stage = wrap ? 'header' : 'blocks'; this.final = false; this.check = wrap === 2 ? 0 : 1; this.total = 0; this.members = 0;
+      this.stage = wrap ? 'header' : 'blocks'; this.cur = null; this.m = null; this.limit = Infinity; this.left = Infinity; this.final = false; this.check = wrap === 2 ? 0 : 1; this.total = 0; this.members = 0;
       if (!wrap && this.dict) this.preset(this.dict);
     }
     preset(d) { this.room(d.length); this.win.set(d, this.wl); this.wl += d.length; this.emitted = this.wl; }
@@ -103,16 +103,44 @@ export function inflate(N) {
         this.check = 0; this.total = 0;
       }
     }
+    // A block, taken up again where its input ran out (as zlib's: what it made until then given): its header read once
+    // (this.cur its tables, or what a stored block has left), a place to come back to (this.m) after each symbol.
+    // It stops too when it has made `limit` bytes in the run (zlib's full avail_out), its input left unread and `full` true.
     block() {
+      if (!this.cur) this.cur = this.head();
+      const c = this.cur;
+      if (c.stored !== undefined) {
+        const n = Math.min(c.stored, this.in.length - this.ip, Math.max(0, this.left - (this.wl - this.emitted)));
+        this.room(n); this.win.set(this.in.subarray(this.ip, this.ip + n), this.wl); this.wl += n; this.ip += n; c.stored -= n; this.m = this.mark();
+        if (c.stored) { if (this.in.length > this.ip) this.full = true; throw NEED; }
+        this.cur = null; return;
+      }
+      const { lit, dist } = c;
+      for (;;) {
+        if (this.wl - this.emitted >= this.left) { this.full = true; throw NEED; }
+        const s = this.sym(lit, 'invalid literal/length code');
+        if (s < 256) { if (this.wl >= this.win.length) this.room(1); this.win[this.wl++] = s; this.m = this.mark(); continue; }
+        if (s === 256) { this.cur = null; return; }
+        if (s > 285) throw zerr('invalid literal/length code');
+        const len = LBASE[s - 257] + this.bits(LEXT[s - 257]);
+        const ds = this.sym(dist, 'invalid distance code');
+        if (ds > 29) throw zerr('invalid distance code');
+        const d = DBASE[ds] + this.bits(DEXT[ds]);
+        if (d > this.wl) throw zerr('invalid distance too far back');
+        this.room(len);
+        const w = this.win; let at = this.wl;
+        for (let i = 0; i < len; i++, at++) w[at] = w[at - d];
+        this.wl = at; this.m = this.mark();
+      }
+    }
+    head() {
       this.final = !!this.bits(1);
       const type = this.bits(2);
       if (type === 0) {
         this.byteAlign();
         const len = this.byte() | (this.byte() << 8), nlen = this.byte() | (this.byte() << 8);
         if ((len ^ 0xffff) !== nlen) throw zerr('invalid stored block lengths');
-        if (this.in.length - this.ip < len) throw NEED;
-        this.room(len); this.win.set(this.in.subarray(this.ip, this.ip + len), this.wl); this.wl += len; this.ip += len;
-        return;
+        this.m = this.mark(); return { stored: len };
       }
       if (type === 3) throw zerr('invalid block type');
       let lit, dist;
@@ -136,21 +164,7 @@ export function inflate(N) {
         lit = table(lens.subarray(0, hlit), hlit, 'invalid literal/lengths set');
         dist = table(lens.subarray(hlit), hdist, 'invalid distances set');
       }
-      for (;;) {
-        const s = this.sym(lit, 'invalid literal/length code');
-        if (s < 256) { if (this.wl >= this.win.length) this.room(1); this.win[this.wl++] = s; continue; }
-        if (s === 256) return;
-        if (s > 285) throw zerr('invalid literal/length code');
-        const len = LBASE[s - 257] + this.bits(LEXT[s - 257]);
-        const ds = this.sym(dist, 'invalid distance code');
-        if (ds > 29) throw zerr('invalid distance code');
-        const d = DBASE[ds] + this.bits(DEXT[ds]);
-        if (d > this.wl) throw zerr('invalid distance too far back');
-        this.room(len);
-        const w = this.win; let at = this.wl;
-        for (let i = 0; i < len; i++, at++) w[at] = w[at - d];
-        this.wl = at;
-      }
+      this.m = this.mark(); return { lit, dist };
     }
     trailer() {
       this.byteAlign();
@@ -170,20 +184,22 @@ export function inflate(N) {
       return out;
     }
     run(finish) {
-      const outs = [];
+      const outs = []; this.left = this.limit; this.full = false;
       for (;;) {
         if (this.stage === 'done') break;
-        const m = this.mark();
+        if (this.stage === 'blocks' && this.left <= 0) { this.full = true; break; }
+        this.m = this.mark();
         try {
           if (this.stage === 'header') { this.header(); this.stage = 'blocks'; }
-          else if (this.stage === 'blocks') { this.block(); outs.push(this.take()); if (this.final) this.stage = this.wrap ? 'trailer' : 'done'; }
+          else if (this.stage === 'blocks') { this.block(); const o = this.take(); outs.push(o); this.left -= o.length; if (this.final) this.stage = this.wrap ? 'trailer' : 'done'; }
           else if (this.stage === 'trailer') {
             this.trailer(); this.members++;
             this.stage = this.wrap === 2 && this.ip < this.in.length ? 'header' : 'done';
           }
         } catch (e) {
           if (e !== NEED) throw e;
-          this.back(m);
+          this.back(this.m);
+          if (this.stage === 'blocks') outs.push(this.take());
           if (finish) throw zerr('unexpected end of file', 'Z_BUF_ERROR');
           break;
         }

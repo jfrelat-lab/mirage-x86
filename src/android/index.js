@@ -8,6 +8,7 @@ import { jni } from './jni.js';
 import { together } from './heap.js';
 import { gles1, gles2 } from '../../vendor/prism/src/env/gles.js';   // PRISM's OpenGL ES 1.1 and 2.0, over its gl.js
 import { programs } from './process.js';
+import { EGL_NATIVE } from './egl.js';
 import { hleDispatch } from '../hle/index.js';
 import { HLE_BASE } from '../hle/elfso.js';
 import { pagedGuest } from '../hle/guest.js';
@@ -37,33 +38,81 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, size = app.por
   };
   const disk = appDisk(host, app.assets, app.data);
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n) => resolve(n), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
+  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n, needs) => resolve(n, null, needs), knows: (n, needs) => !!(late[n] || (needs.includes('libGLESv2.so') ? es2[n] : es[n])), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
   // A library that needs libGLESv2.so has OpenGL ES 2.0 (PRISM's gles2: gl.js's programs, shaders and attributes as they are, what ES 2.0 says it is);
   // one that needs libGLESv1_CM.so, ES 1.1's fixed functions (gles1).
   const es2 = gles2(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' });
+  // What the application's Java side answers, once it runs: EGL's C functions on its Surfaces (egl.js), a Surface as a
+  // native window, the addresses eglGetProcAddress gives (OpenGL ES 2.0's).
+  const told = new Map(), said = (s) => { let p = told.get(s); if (!p) told.set(s, (p = guest.string(s))); return p; };
+  const looping = new Map();
+  const late = {
+    ...Object.fromEntries(Object.entries(EGL_NATIVE).map(([n, sig]) => [n, [sig, (x, ...a) => game.egl[n][1](x, ...a)]])),
+    eglGetProcAddress: ['p', (x, n) => resolve(x.str(n), null, ['libGLESv2.so'])],
+    eglQueryString: ['pi', (x, d, n) => { const s = { 0x3053: 'MIRAGE', 0x3054: '1.4', 0x3055: '', 0x308d: 'OpenGL_ES' }[n]; return s === undefined ? 0 : said(s); }],
+    ANativeWindow_fromSurface: ['pp', (x, e, s) => game.egl.window(env.of(s))], ANativeWindow_acquire: ['p', () => 0], ANativeWindow_release: ['p', () => 0],
+    ANativeWindow_getWidth: ['p', (x, w) => game.egl.size(w, 0)], ANativeWindow_getHeight: ['p', (x, w) => game.egl.size(w, 1)], ANativeWindow_getFormat: ['p', () => 1], ANativeWindow_setBuffersGeometry: ['piii', () => 0],
+    // The NDK's sensors: a manager with none (no accelerometer, no gyroscope), its event queue never has one.
+    ASensorManager_getInstance: ['', () => 0x6f000], ASensorManager_getSensorList: ['pp', (x, m, l) => { if (l) x.w32(l, 0); return 0; }], ASensorManager_getDefaultSensor: ['pi', () => 0],
+    ASensorManager_createEventQueue: ['ppipp', () => 0x6f010], ASensorManager_destroyEventQueue: ['pp', () => 0], ASensorEventQueue_enableSensor: ['pp', () => -1], ASensorEventQueue_disableSensor: ['pp', () => 0],
+    ASensorEventQueue_setEventRate: ['ppi', () => 0], ASensorEventQueue_hasEvents: ['p', () => 0], ASensorEventQueue_getEvents: ['ppu', () => 0],
+    // The NDK's loopers: one per thread, with nothing to wake it; pollAll waits for its timeout (ALOOPER_POLL_TIMEOUT, -3).
+    ALooper_prepare: ['i', () => 0x6f020], ALooper_forThread: ['', () => 0x6f020],
+    ALooper_pollAll: ['ippp', (x, ms) => { if (ms === 0) { looping.delete(lx.pid); return -3; } const now = lx.mono(), u = looping.get(lx.pid) ?? (ms < 0 ? Infinity : now + ms / 1000); if (now >= u) { looping.delete(lx.pid); return -3; } looping.set(lx.pid, u); return x.waitUntil(Math.min(u, now + 0.016)); }],
+  };
   const exported = new Map(), resolve = (name, fn, needs = []) => {
     if (c.data[name]) return c.data[name](); if (exported.has(name)) return exported.get(name);
     const two = needs.includes('libGLESv2.so') && !c.fns[name] && es2[name], key = two ? `es2 ${name}` : name;
     if (made.has(key)) return made.get(key);
-    const f = two ? es2[name] : c.fns[name] || es[name];
-    const p = f ? stub(name, f[0], c.fns[name] && !two ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
+    const own = !two && (c.fns[name] || late[name]), f = two ? es2[name] : own || es[name];
+    const p = f ? stub(name, f[0], own ? f[1] : (_, ...a) => f[1](...a)) : stub(name, '', () => { throw new Error(`mirage-android: ${name} is called and not made yet`); });
     made.set(key, p); return p;
   };
   // Its libraries: the image's own, or all of an application's, those another needs before it.
-  const libs = [], lib = { exports: exported }, put = (bytes, base) => { const l = loadSo(lx, bytes, base, resolve); libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
+  const libs = [], lib = { exports: exported }, put = (bytes, base) => { const l = loadSo(lx, bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
   if (so && app.libraries) { let base = BASE; for (const b of app.libraries()) base = put(b, base); } else if (so) put(so, BASE);
   const game = app.start({ state, lx, disk, backend, log, guest, es,
     /** A function the library exports, called with no argument; `then` answers what follows. */
     call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
   const f64 = (v) => [...new Uint32Array(new Float64Array([v]).buffer)], f32 = (v) => [new Uint32Array(new Float32Array([v]).buffer)[0]];
   // The application's Java, when it runs: what the library asks of it, its classes named "com/x/Y".
-  const vm = game.vm, named = (c) => vm.find(c[0] === '[' ? c : `L${c};`), at_ = (cls, name, self) => { const f = vm.fieldOf({ cls: named(cls).desc, name }); return [f.static ? vm.init(f.c).statics : self, f.prop]; };
+  const vm = game.vm, named = (c) => vm.find(c[0] === '[' ? c : `L${c};`), at_ = (cls, name, self) => {
+    // An object's field, named by a class above its own that is not made here (Unity's PackageItemInfo.metaData on an
+    // ApplicationInfo): found from the object's class.
+    let f; try { f = vm.fieldOf({ cls: named(cls).desc, name }); } catch (e) { if (self === null || self === undefined) throw e; f = vm.fieldOf({ cls: vm.classOf(self).desc, name }); }
+    return [f.static ? vm.init(f.c).statics : self, f.prop];
+  };
+  // A class the library found (FindClass, a jclass) given to Java is its java.lang.Class (Unity's JNIBridge proxies one).
+  const asJava = (a) => (a && a.forever && typeof a.class === 'string' && vm ? vm.classObject(a.class[0] === '[' ? a.class : `L${a.class};`) : a);
+  // What Java threw into a JNI call: the thread's pending exception (ExceptionOccurred), the call answering null or 0.
+  const pending = new Map();
+  const caught = function* (go, sig) { try { const r = go(); return r && typeof r.next === 'function' && !r.cls ? yield* r : r; } catch (e) { if (!(e && e.cls)) throw e; pending.set(lx.pid, e); return /[L[]/.test(sig.slice(sig.indexOf(')') + 1)) ? null : 0; } };
   const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: vm && {
-    invoke: ({ cls, name, sig, self }, args, done, park) => game.run(self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args), done, park),
+    invoke: ({ cls, name, sig, self }, given, done, park) => { const args = given.map(asJava); return game.run(caught(() => (self !== null && name !== '<init>' ? vm.call(self, name, sig, ...args) : vm.callStatic(named(cls), name, sig, ...args)), sig), done, park); },
+    pending: () => pending.get(lx.pid) ?? null, clear: () => pending.delete(lx.pid),
     get: (cls, name, self) => { const [o, p] = at_(cls, name, self); return o[p]; }, set: (cls, name, self, v) => { const [o, p] = at_(cls, name, self); o[p] = v; },
     classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''), superOf: (n) => { const s = named(n).super; return s && s.desc.slice(1, -1); }, isA: (o, n) => vm.instance(o, named(n)), array: vm.array, buffer: (p, n) => game.droid.buffers.at(p, n),
-    create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args), () => done(o)); },
+    create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args.map(asJava)), () => done(o)); },
   } });
+  // A Java thread of an application with native libraries: a native thread of its own runs its tasks (java.js's own and
+  // serve), not the main loop, which native code can hold for long: FMOD's start() waits for its audio thread to end.
+  { const jthreads = new Map(); let jt = 0; const le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+    // 1 when the thread has nothing left to run; 0 after a task's turn (called again); a wait meanwhile.
+    late.__mirage_java_thread = ['u', (x, k) => {
+      const j = jthreads.get(k); if (!j.owned) { j.owned = true; game.own(j.body, j.thread); }
+      const r = game.serve(x); if (r === null) { jthreads.delete(k); return 1; } return r;
+    }];
+    state.javaThread = (thread, body) => {
+      if (!libs.length) return false;
+      const k = ++jt, tid = guest.malloc(4), code = guest.malloc(32), fn = resolve('__mirage_java_thread'), exit = resolve('pthread_exit');
+      // again: push k ; mov eax, fn ; call eax ; add esp, 4 ; test eax, eax ; jz again ; push 0 ; mov eax, pthread_exit ; call eax
+      x.write(code, Uint8Array.of(0x68, ...le(k), 0xb8, ...le(fn), 0xff, 0xd0, 0x83, 0xc4, 0x04, 0x85, 0xc0, 0x74, 0xed, 0x6a, 0x00, 0xb8, ...le(exit), 0xff, 0xd0));
+      jthreads.set(k, { thread, body, owned: false });
+      c.fns.pthread_create[1](x, tid, 0, code, 0); return true;   // bionic's: its stack known to pthread_getattr_np (Mono checks it)
+    };
+  }
+
+
   // A native method Java calls: registered by the library, or exported by its name.
   let child = null; if (game.uses) game.uses((ask, then) => {
     if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }

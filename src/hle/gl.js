@@ -90,6 +90,10 @@ export function gl() {
   for (const arb of ['', 'ARB']) for (const n of [1, 2, 3, 4]) { put(`glVertexAttrib${n}f${arb}`, 'u' + 'f'.repeat(n)); put(`glVertexAttrib${n}fv${arb}`, 'up'); }
   put('glCompressedTexImage2D', 'uiuiiiip'); put('glCompressedTexSubImage2D', 'uiiiiiuip');
   put('glUniformMatrix3fv', 'iiup'); put('glUniformMatrix4fv', 'iiup'); put('glUniformMatrix4fvARB', 'iiup');
+  // OpenGL ES 2.0's two-sided stencil and its queries (Unity asks libGLESv2.so for each): PRISM answers through the pointers.
+  put('glUniformMatrix2fv', 'iiup'); put('glStencilFuncSeparate', 'uuiu'); put('glStencilOpSeparate', 'uuuu'); put('glStencilMaskSeparate', 'uu');
+  put('glGetUniformfv', 'uip'); put('glGetUniformiv', 'uip'); put('glGetVertexAttribfv', 'uup'); put('glGetVertexAttribiv', 'uup'); put('glGetVertexAttribPointerv', 'uup');
+  put('glGetFramebufferAttachmentParameteriv', 'uuup');
   put('glGetIntegerv', 'up');
   put('glListBase', 'u'); put('glCallLists', 'iup'); put('glGetFloatv', 'up'); put('glGetDoublev', 'up'); put('glGetBooleanv', 'up');
   // Vertex arrays (D-Four): PRISM reads the arrays at the draw.

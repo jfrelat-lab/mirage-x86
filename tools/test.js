@@ -4249,6 +4249,29 @@ await (async () => { let got;
   } catch (e) { got = `threw: ${e.message}`; }
   eq('libz: compress and deflate read by zlib, zlib read by uncompress and inflate by parts, the checksums, a bad stream', got, '0 true true 0 true true -3 true 1 1013');
 })();
+// src/android/libz.js's inflate as zlib's, the way Unity reads a compressed APK entry: 8 KiB in, 4 KiB of room. Each call
+// makes all the output the input read so far holds (node's zlib on the same bytes, a symbol's bits aside) -- not only at a
+// block's end -- and leaves unread what it did not need; once the input is all given, calls with room alone reach the end.
+await (async () => { let got;
+  try { const { libz } = await import('../src/android/libz.js'), z = await import('zlib');
+    const mem = new Uint8Array(1 << 20), dv = new DataView(mem.buffer); let top = 0xc0000;
+    const x = { r32: (p) => dv.getUint32(p, true), w32: (p, v) => dv.setUint32(p, v >>> 0, true), bytes: (p, n) => mem.subarray(p, p + n), write: (p, b) => mem.set(b, p) };
+    const f = libz({ guest: { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, copyOut: (p, b) => mem.set(b, p) } }), call = (n, ...a) => f[n][1](x, ...a);
+    let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) >>> 16, words = ['subway', 'unity', 'mono', 'shader', 'asset', 'bundle', 'MIRAGE', 'zlib'];
+    const text = Buffer.from(Array.from({ length: 30000 }, () => words[rnd() & 7] + (rnd() % 100)).join(' ')), packed = z.deflateSync(text, { level: 6 });
+    const SRC = 0x40000, DST = 0x20000, ZS = 0x200, IN = 8192, ROOM = 4096; mem.set(packed, SRC);
+    mem.fill(0, ZS, ZS + 56); call('inflateInit_', ZS, 0, 56);
+    let fed = 0, r = 0, n = 0, behind = 0, unread = 0; const outs = [];
+    do {
+      if (!x.r32(ZS + 4) && fed < packed.length) { const k = Math.min(IN, packed.length - fed); x.w32(ZS, SRC + fed); x.w32(ZS + 4, k); fed += k; }
+      x.w32(ZS + 12, DST); x.w32(ZS + 16, ROOM); r = call('inflate', ZS, 0); outs.push(Buffer.from(mem.slice(DST, DST + ROOM - x.r32(ZS + 16))));
+      if (x.r32(ZS + 16) && x.r32(ZS + 4)) unread++;
+      if (x.r32(ZS + 16) && r === 0) { const owed = z.inflateSync(packed.subarray(0, x.r32(ZS + 8)), { finishFlush: z.constants.Z_SYNC_FLUSH }).length; if (x.r32(ZS + 20) + 300 < owed) behind++; }
+    } while (r === 0 && ++n < 10000);
+    got = [r, Buffer.concat(outs).equals(text), x.r32(ZS + 8) === packed.length, behind, unread].join(' '); call('inflateEnd', ZS);
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('libz: inflate by 8 KiB in and 4 KiB of room makes what the input read holds, leaves the rest unread, ends with room alone', got, '1 true true 0 0');
+})();
 
 // src/didi.js: Epic MegaGames' installer (Jazz Jackrabbit 2's shareware, JAZZ2SWF.EXE) -- after the stub,
 // "DiDi", then a record per file whose blocks (a table of their sizes, each a CRC and deflate bytes) are
@@ -12479,6 +12502,22 @@ await (async () => {
     const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true) }, { fns } = bionic({ lx: {}, guest, disk: {}, log() {}, stdio() {} }), A = 2048, P = 2560, Q = 2600;
     fns.pthread_attr_init[1](x, A); x.w32(P, 7); fns.pthread_attr_setschedparam[1](x, A, P); fns.pthread_attr_setschedpolicy[1](x, A, 2); fns.pthread_attr_getschedparam[1](x, A, Q); const got = x.r32(Q); fns.pthread_attr_getschedpolicy[1](x, A, Q);
     eq('Android: a thread\'s scheduling in its attributes', `${got} ${x.r32(Q)} ${x.r32(A + 16)} ${x.r32(A + 20)}`, '7 2 2 7'); }
+  // pthread_once as bionic's: the first caller runs the function; another, while it runs, waits (it found 2 and went on,
+  // before the function was done: Unity's Mono); done, the word is 1. gettid is the calling thread's, raise is to it.
+  { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64, then = null, killed = '';
+    const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => mem.setUint32(p, v, true), copyOut() {}, fill() {}, callThen: (fn, a, t, k) => { then = k; return 'ran'; } };
+    const lx = { pid: 33, mono: () => 5, tkill: (t, s) => { killed += `${t}:${s}`; return 0; } };
+    const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true), waitUntil: () => 'wait' }, { fns } = bionic({ lx, guest, disk: {}, log() {}, stdio() {} }), O = 2048;
+    let got; try { const first = fns.pthread_once[1](x, O, 0x1234), other = fns.pthread_once[1](x, O, 0x1234), done = then(), after = fns.pthread_once[1](x, O, 0x1234);
+    got = [first, other, done, x.r32(O), after, fns.syscall[1](x, 224), fns.syscall[1](x, 20), fns.raise[1](x, 6), killed].join(' '); } catch (e) { got = `threw: ${e.message}`; }
+    eq('Android: pthread_once waits for the first caller; gettid, raise', got, 'ran wait 0 1 0 33 1000 0 33:6'); }
+  // An AudioTrack's stream that no sound card plays (Node, a page whose sound has not started) is played by the clock, so a
+  // game waiting for room in it goes on (FMOD's thread); one a card drains is the card's.
+  { const { mixer } = await import('../src/android/sound.js'); let now = 0, drain = null;
+    const mix = mixer({ lx: { mono: () => now, setSoundSource: (d) => { drain = d; } }, decode: async () => [new Float32Array(1), new Float32Array(1)] });
+    let got; try { const t = mix.stream(44100); t.write(new Float32Array(2000)); t.start(); const p = [t.pending()]; now = 0.01; p.push(t.pending()); now = 0.02; p.push(t.pending());
+    drain(); const d = t.pending(); now = 0.03; p.push(t.pending() === d); got = p.join(' '); } catch (e) { got = `threw: ${e.message}`; }
+    eq('Android: an AudioTrack nothing plays is played by the clock', got, '1000 559 118 true'); }
 
   // Block sizes in a table of their own: an address freed and given again at once, over and over, leaves the table as it was (a Map of
   // V8's rebuilt itself every few dozen calls; a table that marks what was removed fills with marks).
@@ -12590,6 +12629,24 @@ await (async () => {
     const K = 'Ljavax/microedition/khronos/egl/', E = vm.find(`${K}EGL10;`), egl10 = vm.create(E), cfgs = [null], n = new Int32Array(1), choose = (...w) => { cfgs[0] = null; c(egl10, 'eglChooseConfig', `(${K}EGLDisplay;[I[${K}EGLConfig;I[I)Z`, null, Int32Array.of(...w, 0x3038), cfgs, 1, n); return `${n[0]}${!!cfgs[0]}`; };
     eq('Android: EGL\'s configurations and contexts', [choose(0x3024, 5, 0x3025, 16), choose(0x3031, 4), choose(0x3025, 32), c(egl10, 'eglCreateContext', `(${K}EGLDisplay;${K}EGLConfig;${K}EGLContext;[I)${K}EGLContext;`, null, null, null, Int32Array.of(0x3098, 2, 0x3038)).version].join(' '), '1true 0false 0false 2'); }
 
+  // A view that becomes EGL's window (Unity's SurfaceView) has the views drawn again: drawn before, its place was black over
+  // the GL picture, and nothing drew it again (Subway Surfers played behind a black screen). Once is enough.
+  { const { egl } = await import('../src/android/egl.js'); let got;
+    try { const vm = dvm(); vm.define('Ljava/lang/Object;'); vm.define('Ljavax/microedition/khronos/egl/EGL;'); vm.define('Landroid/opengl/GLSurfaceView;'); let redrawn = 0; const G = {}, v = { mw: 4, mh: 3, l: 0, t: 0 };
+      const { native } = egl(vm, { state: { width: 4, height: 3 }, only() {}, call() {}, G, lx: { mono: () => 0 }, again: () => { redrawn++; } }), w = native.window(v);
+      native.eglCreateWindowSurface[1]({}, 1, 1, w); native.eglCreateWindowSurface[1]({}, 1, 1, w); got = [redrawn, v.gl, G.view === v].join(' '); } catch (e) { got = `threw: ${e.message}`; }
+    eq('Android: a view made EGL\'s window is drawn again', got, '1 true true'); }
+  // A Java thread started in an application with native libraries runs on a native thread of its own (src/android/index.js's
+  // state.javaThread), not as a task of the main loop, which native code can hold for long (FMOD's start() waits for its audio
+  // thread to end); without one, a task as before. WindowManager.LayoutParams has its flags (Unity reads FLAG_KEEP_SCREEN_ON).
+  { const { framework: fw } = await import('../src/android/framework.js'), { appDisk } = await import('../src/android/bionic.js'); let got;
+    try { const vm = dvm(), given = [], d = appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'); let posted = 0;
+      const st = { width: 2, height: 1, held: new Set(), make: () => ({}), es: 1, javaThread: (t, body) => { given.push(typeof body); return true; } };
+      fw(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: st, disk: d, host: {}, pkg: 'test', post() { posted++; }, exit() {} });
+      const T = 'Ljava/lang/Thread;', start = () => { const p = posted; vm.call(vm.create(vm.find(T), '()V'), 'start', '()V'); return posted - p; };
+      const mine = start(); st.javaThread = () => false; const theirs = start(), W = vm.find('Landroid/view/WindowManager$LayoutParams;').statics;
+      got = [given.join(), mine, theirs, Object.entries(W).filter(([k]) => /FLAG_KEEP_SCREEN_ON|FLAG_FULLSCREEN\b/.test(k)).map(([, v]) => v).join()].join(' '); } catch (e) { got = `threw: ${e.message}`; }
+    eq('Android: a Java thread on a native thread of its own; the window\'s flags', got, 'function 0 1 128,1024'); }
   { const { manifest: made } = await import('./android/app/demo.mjs'), { readManifest } = await import('../src/android/manifest.js'), of = (o) => JSON.stringify(readManifest(made(['manifest', { package: 'a.b', ...o }])).version); eq('Android: the version a manifest says', `${of({ versionName: '4.0.4', versionCode: 937 })} ${of({})}`, '{"name":"4.0.4","code":937} {"name":"1.0","code":1}'); }
   // What an application lays over its window, links, pages, ticked rows, colours, addresses (tools/android/windows.mjs).
   { const { windows } = await import('./android/windows.mjs'); eq('Android: windows over a window', windows().join('\n'), `a menu: under@0,21 inside@10,66 / tap inside, gone 0 / under@0,21

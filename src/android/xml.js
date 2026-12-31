@@ -41,4 +41,27 @@ export function xml(vm, { opened, drained }) {
   const flags = Object.fromEntries(['NamespaceAware', 'Validating', 'IgnoringComments', 'IgnoringElementContentWhitespace', 'Coalescing', 'ExpandEntityReferences'].map((k) => [`set${k}(Z)V`, none]));
   const SRC = 'Lorg/xml/sax/InputSource;'; define(SRC, { fields: { bytes: null }, methods: { '<init>(Ljava/io/InputStream;)V': function (s) { this.bytes = drained(s); }, '<init>(Ljava/io/Reader;)V': function (r) { this.bytes = new TextEncoder().encode(r.s.slice(r.at).replace(/^\s*<\?xml[\s\S]*?\?>/, '')); } } });
   define(BF, { methods: { '<init>()V': none, [`static newInstance()${BF}`]: () => ev(BF), [`newDocumentBuilder()${DB}`]: () => ev(DB), ...flags, 'isNamespaceAware()Z': zero } }); define(DB, { methods: { '<init>()V': none, 'setErrorHandler(Lorg/xml/sax/ErrorHandler;)V': none, 'setEntityResolver(Lorg/xml/sax/EntityResolver;)V': none, [`parse(Ljava/io/InputStream;)${DOC}`]: (s) => parsed(drained(s)), [`parse(Ljava/io/File;)${DOC}`]: (f) => parsed(opened(f)), [`parse(${SRC})${DOC}`]: (s) => parsed(s.bytes), 'isNamespaceAware()Z': zero, 'reset()V': none } });
+  // org.xmlpull's parser over the same tree, its events laid out once at setInput: START_DOCUMENT 0, END_DOCUMENT 1,
+  // START_TAG 2, END_TAG 3, TEXT 4 (Unity reads its assets/bin/Data/settings.xml so).
+  const XPF = 'Lorg/xmlpull/v1/XmlPullParserFactory;', XP = 'Lorg/xmlpull/v1/XmlPullParser;', PP = 'Lmirage/PullParser;';
+  const events = (doc) => { const out = []; const walk = (n, depth) => { for (const c of n.children) { if (c.type === 1) { out.push({ type: 2, n: c, depth: depth + 1 }); walk(c, depth + 1); out.push({ type: 3, n: c, depth: depth + 1 }); } else if (c.type === 3 || c.type === 4) out.push({ type: 4, text: c.value, depth }); } }; walk(doc, 0); out.push({ type: 1, depth: 0 }); return out; };
+  define(XPF, { methods: { '<init>()V': none, [`static newInstance()${XPF}`]: () => ev(XPF), [`newPullParser()${XP}`]: () => ev(PP), 'setNamespaceAware(Z)V': none, 'setValidating(Z)V': none, 'isNamespaceAware()Z': zero, [`setFeature(${S}Z)V`]: none } });
+  const at = (p) => p.all[p.i] || { type: 0, depth: 0 }, attrs = (p) => { const e = at(p); return e.type === 2 ? [...e.n.attrs] : []; };
+  define(PP, { implements: [XP], fields: { all: () => [], i: -1 }, methods: {
+    [`setInput(Ljava/io/InputStream;${S})V`]: function (st) { this.all = events(parsed(drained(st)).n); this.i = -1; },
+    'setInput(Ljava/io/Reader;)V': function (r) { this.all = events(parsed(new TextEncoder().encode(r.s.slice(r.at))).n); this.i = -1; },
+    [`setFeature(${S}Z)V`]: none, 'getEventType()I': function () { return at(this).type; },
+    'next()I': function () { if (this.i < this.all.length - 1) this.i++; return at(this).type; },
+    'nextToken()I': function () { if (this.i < this.all.length - 1) this.i++; return at(this).type; },
+    'nextTag()I': function () { do { if (this.i < this.all.length - 1) this.i++; } while (at(this).type === 4 && !at(this).text.trim()); return at(this).type; },
+    [`nextText()${S}`]: function () { let t = ''; if (at(this).type === 2) { this.i++; if (at(this).type === 4) { t = at(this).text; this.i++; } } return t; },
+    [`getName()${S}`]: function () { const e = at(this); return e.n ? e.n.name : null; }, [`getText()${S}`]: function () { const e = at(this); return e.type === 4 ? e.text : null; },
+    'isWhitespace()Z': function () { const e = at(this); return e.type === 4 && !e.text.trim() ? 1 : 0; }, 'getDepth()I': function () { return at(this).depth; },
+    'isEmptyElementTag()Z': function () { const e = at(this); return e.type === 2 && !e.n.children.length ? 1 : 0; },
+    'getLineNumber()I': () => -1, 'getColumnNumber()I': () => -1, [`getNamespace()${S}`]: () => '', [`getPrefix()${S}`]: () => null, [`getPositionDescription()${S}`]: function () { return `event ${this.i}`; },
+    'getAttributeCount()I': function () { return at(this).type === 2 ? at(this).n.attrs.size : -1; },
+    [`getAttributeName(I)${S}`]: function (k) { return attrs(this)[k]?.[0] ?? null; }, [`getAttributeValue(I)${S}`]: function (k) { return attrs(this)[k]?.[1] ?? null; },
+    [`getAttributeNamespace(I)${S}`]: () => '', [`getAttributeValue(${S}${S})${S}`]: function (ns, k) { const e = at(this); return e.type === 2 ? e.n.attrs.get(k) ?? null : null; },
+    [`require(I${S}${S})V`]: none,
+  } });
 }

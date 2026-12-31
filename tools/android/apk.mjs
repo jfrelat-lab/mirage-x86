@@ -10,7 +10,9 @@ import { installBIOS } from '../../src/bios.js';
 import { installLinux } from '../../src/linux.js';
 import { gl as glTable } from '../../src/hle/gl.js';
 import { traceBackend } from '../../src/hle/trace.js';
+import { GL_MORE } from '../../src/hle/x11-more.js';
 import { unzip } from '../../src/zip.js';
+import { readManifest } from '../../src/android/manifest.js';
 import { loadAndroid } from '../../src/android/index.js';
 import { javaApp } from '../../src/android/java.js';
 
@@ -30,11 +32,12 @@ export function paper(width, height) {
 
 /** Start the application of `host`: { lx, mc, run, sheet(), until(seconds) }; `until` throws what it stopped on. */
 export function launch(host, { log = () => {}, stdio } = {}) {
-  const mc = new Machine({ memSize: (Number(process.env.MIRAGE_ANDROID_MB) || 128) << 20, cpu: 'pentium4' }); installBIOS(mc);   // the Android x86 ABI's SSE2 (src/linuxrun.js)
+  const mc = new Machine({ memSize: (Number(process.env.MIRAGE_ANDROID_MB) || 128) << 20, cpu: 'atom' }); installBIOS(mc);   // the Android x86 ABI's SSE2 (src/linuxrun.js)
   const lx = installLinux(mc, {}), backend = traceBackend(); let sheet = null, error = null; mc.onError = (e) => { error = e; };
   const app = javaApp(host), libs = host.lstat('/lib/x86') ? host.list('/lib/x86') : [];
   // The traced backend draws nothing, but a program checks the names it is given for its buffers: count them, as textures are.
-  const gl = glTable().fns; for (const n of ['glGenBuffers', 'glGenFramebuffers', 'glGenRenderbuffers', 'glGenVertexArrays']) { let named = 1; gl[n] = ['ip', (x, k, p) => { x.backend.gl(n, [k, p]); for (let i = 0; i < k; i++) x.w32(p + 4 * i, named++); return 0; }]; }
+  // OpenGL 1.x's other entry points (glTexParameteriv: Unity asks libGLESv2.so for it), recorded as the page's x11-more.js has them.
+  const gl = glTable().fns; for (const [n, sig] of Object.entries(GL_MORE)) gl[n] ||= [sig, (x, ...a) => x.backend.gl(n, a)]; for (const n of ['glGenBuffers', 'glGenFramebuffers', 'glGenRenderbuffers', 'glGenVertexArrays']) { let named = 1; gl[n] = ['ip', (x, k, p) => { x.backend.gl(n, [k, p]); for (let i = 0; i < k; i++) x.w32(p + 4 * i, named++); return 0; }]; }
   const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl, backend, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
   return { lx, mc, run, backend, sheet: () => sheet, until(s) { while (!lx.done && !error && lx.mono() < s) { mc.runSlice(20000); if (mc.blocked) mc.blocked = false; } if (error) throw error; } };
 }
@@ -42,9 +45,13 @@ export function launch(host, { log = () => {}, stdio } = {}) {
 /** The files under `dir`, as the image's. */
 export const folder = (dir) => { const at = (p) => join(dir, p); return { lstat: (p) => { if (!existsSync(at(p))) return null; const s = lstatSync(at(p)); return { type: s.isDirectory() ? 'dir' : 'file', size: s.size }; }, list: (p) => readdirSync(at(p)), read: (p) => (existsSync(at(p)) ? new Uint8Array(readFileSync(at(p))) : null) }; };
 
-/** The files of an APK as they are in it: a Mac's disk takes "nP.xml" and "NP.xml", which one APK holds, for one file. */
+/**
+ * The files of an APK as they are in it: a Mac's disk takes "nP.xml" and "NP.xml", which one APK holds, for one file. The
+ * APK itself at /data/app/<package>.apk, as the image has it (Unity's data dir: getPackageCodePath).
+ */
 export async function archive(bytes) {
   const all = new Map((await unzip(bytes)).map((f) => [`/${f.path}`, f.bytes])), dirs = new Map([['/', new Set()]]);
+  const manifest = all.get('/AndroidManifest.xml'); if (manifest) all.set(`/data/app/${readManifest(manifest).package}.apk`, bytes);
   for (const p of all.keys()) { const parts = p.slice(1).split('/'); for (let i = 0, at = ''; i < parts.length; i++) { (dirs.get(at || '/') || dirs.set(at, new Set()).get(at)).add(parts[i]); at += `/${parts[i]}`; } }
   const at = (p) => join('/', p).replace(/(.)\/$/, '$1'); return { lstat: (p) => { p = at(p); return dirs.has(p) ? { type: 'dir', size: 0 } : all.has(p) ? { type: 'file', size: all.get(p).length } : null; }, list: (p) => [...(dirs.get(at(p)) || [])], read: (p) => all.get(at(p)) || null };
 }

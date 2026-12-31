@@ -262,6 +262,23 @@ define(URL, { fields: { s: '' }, methods: { [`<init>(${S})V`]: function (s) { if
   const inflated = (b, at) => { const r = inflateAt(b, at); if (!r) throw bad('ZipException', 'invalid stored block lengths'); return r; };
   const gunzip = (b) => { const parts = []; for (let at = 0; b[at] === 0x1f && b[at + 1] === 0x8b;) { const f = b[at + 3]; at += 10; if (f & 4) at += 2 + b[at] + (b[at + 1] << 8); for (const k of [8, 16]) if (f & k) { while (b[at]) at++; at++; } if (f & 2) at += 2; const r = inflated(b, at); parts.push(r.bytes); at = r.end + 8; } if (!parts.length) throw bad('ZipException', 'Not in GZIP format'); const o = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let n = 0; for (const p of parts) { o.set(p, n); n += p.length; } return o; };
   for (const [n, f] of [['GZIPInputStream', gunzip], ['InflaterInputStream', (b) => inflated(b, 2).bytes]]) define(`Ljava/util/zip/${n};`, { extends: BI, methods: { [`<init>(${IS})V`]: function (s) { this.bytes = f(whole(s)); }, [`<init>(${IS}I)V`]: function (s) { this.bytes = f(whole(s)); } } });
+  // A zip read entry by entry: the whole stream taken at once, its entries from the central directory (sizes a
+  // data descriptor would give after the data are known there), each entry's bytes read as the stream's own.
+  const ZE = 'Ljava/util/zip/ZipEntry;', ZI = 'Ljava/util/zip/ZipInputStream;';
+  define(ZE, { fields: { name: '', size: -1, csize: -1, crc: -1, method: -1, time: 0 }, methods: { [`<init>(${S})V`]: function (n) { this.name = n; }, [`getName()${S}`]: function () { return this.name; }, [`toString()${S}`]: function () { return this.name; },
+    'getSize()J': function () { return BigInt(this.size); }, 'getCompressedSize()J': function () { return BigInt(this.csize); }, 'getCrc()J': function () { return BigInt(this.crc); }, 'getMethod()I': function () { return this.method; }, 'getTime()J': function () { return BigInt(this.time); },
+    'isDirectory()Z': function () { return this.name.endsWith('/') ? 1 : 0; }, 'setSize(J)V': function (n) { this.size = Number(n); }, 'setTime(J)V': function (t) { this.time = Number(t); }, 'setMethod(I)V': function (m) { this.method = m; } } });
+  const entries = (b) => {
+    const u16 = (o) => b[o] | (b[o + 1] << 8), u32 = (o) => (u16(o) | (u16(o + 2) << 16)) >>> 0; let end = b.length - 22; while (end >= 0 && u32(end) !== 0x06054b50) end--; if (end < 0) return [];
+    const out = []; for (let at = u32(end + 16), n = u16(end + 10); n-- > 0 && u32(at) === 0x02014b50; at += 46 + u16(at + 28) + u16(at + 30) + u16(at + 32)) {
+      const lh = u32(at + 42); out.push({ name: new TextDecoder().decode(b.subarray(at + 46, at + 46 + u16(at + 28))), method: u16(at + 10), crc: u32(at + 16), csize: u32(at + 20), size: u32(at + 24), data: lh + 30 + u16(lh + 26) + u16(lh + 28) });
+    }
+    return out;
+  };
+  define(ZI, { extends: BI, fields: { src: null, list: () => [], next: 0 }, methods: { [`<init>(${IS})V`]: function (s) { this.src = whole(s); this.list = entries(this.src); this.bytes = new Uint8Array(0); this.at = 0; },
+    [`getNextEntry()${ZE}`]: function () { const e = this.list[this.next++]; if (!e) { this.bytes = new Uint8Array(0); this.at = 0; return null; }
+      this.bytes = e.method === 8 ? inflated(this.src, e.data).bytes : this.src.slice(e.data, e.data + e.csize); this.at = 0; return Object.assign(create(find(ZE)), { name: e.name, size: e.size, csize: e.csize, crc: e.crc, method: e.method }); },
+    'closeEntry()V': function () { this.bytes = new Uint8Array(0); this.at = 0; } } });
   const sum = function (b, i, n) { this.c = crc32(new Uint8Array(b.buffer, b.byteOffset + i, n), this.c); };
   define('Ljava/util/zip/CRC32;', { implements: ['Ljava/util/zip/Checksum;'], fields: { c: 0 }, methods: { '<init>()V': none, 'update([BII)V': sum, 'update([B)V': function (b) { sum.call(this, b, 0, b.length); }, 'update(I)V': function (b) { sum.call(this, Int8Array.of(b), 0, 1); }, 'getValue()J': function () { return BigInt(this.c >>> 0); }, 'reset()V': function () { this.c = 0; } } });
 

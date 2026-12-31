@@ -38,11 +38,13 @@ export function javaApp(host) {
     /** The bytes of its libraries, one that another needs before it. */
     libraries() {
       const dir = '/lib/x86', at = new Map(host.list(dir).filter((n) => n.endsWith('.so')).sort().map((n) => [n, host.read(`${dir}/${n}`)])), out = [], seen = new Set();
-      const add = (n) => { if (seen.has(n)) return; seen.add(n); const b = at.get(n); if (!b || isProgram(b)) return; for (const k of needs(b)) add(k); out.push(b); };
+      const add = (n) => { if (seen.has(n)) return; seen.add(n); const b = at.get(n); if (!b || isProgram(b)) return; for (const k of needs(b)) add(k); b.soname = n; out.push(b); };
       for (const n of at.keys()) add(n); return out;
     },
     start({ state, lx, disk, backend, log, call, guest, es }) {
       const EXIT = { exit: 0 }; let tasks = [], native = null, next = 0, viewsAt = -1, on = null;   // `on`: the thread that runs
+      // The native threads that run a Java thread of their own (src/android/index.js): the tasks they own (`pid`) are theirs, not the main loop's.
+      const owners = new Set();
       // A native thread of the library's that calls Java (JNI) is a Thread of its own there, as AttachCurrentThread makes it
       // on Android, not the main one: the first thread (the process's) is the main one.
       const first = lx.pid, natives = new Map(), attached = () => { const t = lx.pid; if (t === first) return null; let o = natives.get(t); if (!o) { o = Object.assign(vm.create(vm.find('Ljava/lang/Thread;')), { called: `Thread-${t}`, alive: true }); natives.set(t, o); } return o; };
@@ -69,24 +71,36 @@ export function javaApp(host) {
         }
       };
       const leave = (ask, go) => {
-        if (ask.wait !== undefined) { tasks.push({ go, at: lx.mono() + ask.wait, on }); return 0; }
+        if (ask.wait !== undefined) { tasks.push({ go, at: lx.mono() + ask.wait, on, pid: owners.has(lx.pid) ? lx.pid : undefined }); return 0; }
         const by = on; return native(ask, (v, error) => { on = by; return guard(() => go(v, error)); });
       };
       // `park(seconds, go)`: a wait spent by whoever started the run (a JNI call: its native thread), not by the task list;
       // null leaves it to the task list.
       const run = (r, then, park) => guard(() => vm.drive(r, park ? (ask, go) => { if (ask.wait === undefined) return leave(ask, go); const by = on, r = park(ask.wait, () => { on = by; return guard(() => go()); }); return r === null ? leave(ask, go) : r; } : leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
       return {
-        vm, droid, uses: (f) => { native = f; }, run,
+        vm, droid, egl: droid.egl, uses: (f) => { native = f; }, run,
         touch: droid.touch, key: droid.key, type: droid.type, typing: () => !!state.ime, tilt: () => (droid.listeners.size ? droid.tilt : null),
+        /**
+         * A Java thread's own native thread: `own(fn, thread)` makes this one its owner and posts its run; `serve(x)` runs a
+         * task of its own that is due (what that answers), or waits for the next (null when it has none left).
+         */
+        own(fn, thread) { owners.add(lx.pid); tasks.push({ fn, at: 0, of: null, what: null, on: thread, pid: lx.pid }); },
+        serve(x) {
+          const me = lx.pid, now = lx.mono(); let i = -1, later = Infinity;
+          tasks.forEach((t, k) => { if (t.pid !== me) return; if (t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; later = Math.min(later, t.at); });
+          if (i >= 0) { const [t] = tasks.splice(i, 1); on = t.on; return t.go ? guard(() => t.go()) : guard(() => vm.drive(t.fn(), leave, () => 0)); }
+          if (later === Infinity) { owners.delete(me); return null; }
+          return x.waitUntil(Math.min(later, now + 0.1));
+        },
         /** One task, or one frame, or a wait. */
         turn(x, show) {
-          const now = lx.mono(); let i = -1; tasks.forEach((t, k) => { if (t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; });   // the earliest due, first posted first
+          const now = lx.mono(); let i = -1; tasks.forEach((t, k) => { if (t.pid === undefined && t.at <= now && (i < 0 || t.at < tasks[i].at)) i = k; });   // the earliest due, first posted first (the main loop's)
           if (i >= 0) { const [t] = tasks.splice(i, 1); on = t.on; return t.go ? guard(() => t.go()) : guard(() => vm.drive(t.fn(), leave, () => 0)); }
           on = null;                                               // what is drawn is the first thread's
           // The views are drawn once a frame at most: with a GL renderer that wants frames, the frame below advances `next`,
           // so a view marked again at each drawing does not take every turn and starve the renderer.
           const wants = droid.wants(), stale = droid.ui.dirty; if (stale && now >= next && viewsAt !== next) { viewsAt = next; if (!wants) next = Math.max(next + 1 / 60, now - 1 / 60); return run(droid.ui.draw(), () => { state.frames++; return 0; }); }
-          const later = Math.min(wants || stale || droid.listeners.size ? next : Infinity, ...tasks.map((t) => t.at));
+          const later = Math.min(wants || stale || droid.listeners.size ? next : Infinity, ...tasks.filter((t) => t.pid === undefined).map((t) => t.at));
           if (now < later) return x.waitUntil(Math.min(later, now + 0.1));
           if (wants && backend.swapReady && !backend.swapReady()) return x.waitUntil(now + 0.001);
           next = Math.max(next + 1 / 60, now - 1 / 60);

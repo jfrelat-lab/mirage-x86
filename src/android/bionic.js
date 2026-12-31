@@ -6,7 +6,7 @@ import { ctime } from './time.js';
 import { Sizes } from './heap.js';
 import { libz } from './libz.js';
 
-const E = { ENOENT: 2, EBADF: 9, EAGAIN: 11, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
+const E = { ENOENT: 2, EINTR: 4, EBADF: 9, ECHILD: 10, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ERANGE: 34, ENOSYS: 38, ENOTEMPTY: 39 };
 // strerror's texts by number, as bionic says them.
 const ERRORS = 'Success|Operation not permitted|No such file or directory|No such process|Interrupted system call|I/O error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Try again|Out of memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Cross-device link|No such device|Not a directory|Is a directory|Invalid argument|File table overflow|Too many open files|Not a typewriter|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Math argument out of domain of func|Math result not representable|Resource deadlock would occur|File name too long|No record locks available|Function not implemented|Directory not empty|Too many symbolic links encountered||No message of desired type|Identifier removed|Channel number out of range|Level 2 not synchronized|Level 3 halted|Level 3 reset|Link number out of range|Protocol driver not attached|No CSI structure available|Level 2 halted|Invalid exchange|Invalid request descriptor|Exchange full|No anode|Invalid request code|Invalid slot||Bad font file format|Device not a stream|No data available|Timer expired|Out of streams resources|Machine is not on the network|Package not installed|Object is remote|Link has been severed|Advertise error|Srmount error|Communication error on send|Protocol error|Multihop attempted|RFS specific error|Not a data message|Value too large for defined data type|Name not unique on network|File descriptor in bad state|Remote address changed|Can not access a needed shared library|Accessing a corrupted shared library|.lib section in a.out corrupted|Attempting to link in too many shared libraries|Cannot exec a shared library directly|Illegal byte sequence|Interrupted system call should be restarted|Streams pipe error|Too many users|Socket operation on non-socket|Destination address required|Message too long|Protocol wrong type for socket|Protocol not available|Protocol not supported|Socket type not supported|Operation not supported on transport endpoint|Protocol family not supported|Address family not supported by protocol|Address already in use|Cannot assign requested address|Network is down|Network is unreachable|Network dropped connection because of reset|Software caused connection abort|Connection reset by peer|No buffer space available|Transport endpoint is already connected|Transport endpoint is not connected|Cannot send after transport endpoint shutdown|Too many references: cannot splice|Connection timed out|Connection refused|Host is down|No route to host|Operation already in progress|Operation now in progress|Stale NFS file handle|Structure needs cleaning|Not a XENIX named type file|No XENIX semaphores available|Is a named type file|Remote I/O error|Quota exceeded|No medium found|Wrong medium type|Operation Canceled|Required key not available|Key has expired|Key has been revoked|Key was rejected by service|Owner died|State not recoverable||'.split('|');
 // What the system says of itself by name: the phone framework.js describes.
@@ -51,10 +51,10 @@ const wclass = (k, c) => c <= 0x10ffff && WRE[k].test(String.fromCodePoint(c));
 /** `c`'s other case, ICU's simple mapping: one character for one, else `c` (ß stays ß); İ's lower case is i, the dot dropped. */
 const wcase = (c, how) => { if (c > 0x10ffff) return c; const t = [...String.fromCodePoint(c)[how]()]; return t.length === 1 || (how === 'toLowerCase' && c === 0x130) ? t[0].codePointAt(0) : c; };
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, host = null, objects = () => [] }) {
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, knows = () => false, host = null, objects = () => [] }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
-  const st = { cwd, at: null, sizes: new Sizes(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
+  const st = { cwd, at: null, sizes: new Sizes(), maps: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
   let errnoAt = 0;
   const errno = () => (errnoAt ||= guest.malloc(4));
   const fail = (x, e) => { x.w32(errno(), e); return -1; };
@@ -62,10 +62,12 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const path = (x, p) => {
     const s = x.str(p); if (!s) { fail(x, E.ENOENT); return null; }
     const q = disk.norm(s, st.cwd);
-    if (q === '/dev/urandom' || q === '/dev/random') return q;
-    for (let i = q.indexOf('/', 1); i > 0; i = q.indexOf('/', i + 1)) { const d = disk.stat(q.slice(0, i)); if (!d || !d.dir) { fail(x, d ? E.ENOTDIR : E.ENOENT); return null; } }
+    if (q === '/dev/urandom' || q === '/dev/random' || q in KERNEL) return q;
+    for (let i = q.indexOf('/', 1); i > 0; i = q.indexOf('/', i + 1)) { const d = known(q.slice(0, i)); if (!d || !d.dir) { fail(x, d ? E.ENOTDIR : E.ENOENT); return null; } }
     return q;
   };
+  // A mapping's bytes from its file (MAP_ANONYMOUS, 0x20, has none).
+  const fill = (x, p, len, flags, fd, off) => { if (!(flags & 0x20) && fd >= 0) { const f = fds.get(fd); if (!f) { fail(x, E.EBADF); return -1; } x.write(p, f.data.subarray(Math.min(off >>> 0, f.size), Math.min((off >>> 0) + len, f.size))); } return p; };
   const malloc = (n) => { const p = guest.malloc(n); st.sizes.set(p, n); return p; };
   const free = (p) => { if (!p || !st.sizes.delete(p)) return; const u = st.under && st.under.get(p); if (u === undefined) guest.free(p); else { st.under.delete(p); guest.free(u); } };
   /** `n` bytes at a multiple of `a`: more taken, the block it is in freed with it. */
@@ -74,8 +76,19 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const strdup = (x, s) => { const p = malloc(s.length + 1); x.write(p, latin(s + '\0')); return p; };
 
   // ---- descriptors: a file's bytes, where it is read, whether it is written back ----
+  const KERNEL = {
+    '/proc/cpuinfo': 'processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 28\nmodel name\t: MIRAGE i686\nstepping\t: 10\ncpu MHz\t\t: 1600.000\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat clflush mmx fxsr sse sse2 pni ssse3\nbogomips\t: 3200.00\n\n',
+    // The process's own: its stack starting at 0x2fffff00 (field 28, Mono's garbage collector scans from there).
+    '/proc/self/stat': '1000 (app_process) R 1 1000 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 4294967295 1610612736 1610612736 805306112 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n', '/proc/1000/stat': '1000 (app_process) R 1 1000 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 4294967295 1610612736 1610612736 805306112 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n', '/proc/self/maps': '2ff00000-30000000 rw-p 00000000 00:00 0          [stack]\n', '/proc/1000/maps': '2ff00000-30000000 rw-p 00000000 00:00 0          [stack]\n',
+    '/proc/stat': 'cpu  100 0 100 1000 0 0 0 0 0 0\ncpu0 100 0 100 1000 0 0 0 0 0 0\nbtime 0\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n',
+    '/sys/devices/system/cpu/present': '0\n', '/sys/devices/system/cpu/possible': '0\n', '/sys/devices/system/cpu/online': '0\n',
+  };
+  /** A path's stat: the kernel's files above and their directories (/proc, /proc/self...), else the disk's. */
+  const known = (q) => (q in KERNEL ? { size: KERNEL[q].length } : Object.keys(KERNEL).some((k) => k.startsWith(q + '/')) ? { dir: true, size: 0 } : disk.stat(q));
   const open = (x, p, { read = true, write = false, create = false, trunc = false, append = false, excl = false } = {}) => {
     if (p === null) return -1;
+    // The kernel's files a library reads to know the phone: one i686 core (Android's cpufeatures, Unity's libmain.so).
+    const made = KERNEL[p]; if (made !== undefined && !write) { const data = new TextEncoder().encode(made); let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, { path: p, data, size: data.length, pos: 0, read: true, write: false, eof: false, own: false }); return fd; }
     if (p === '/dev/urandom' || p === '/dev/random') { let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, { path: p, data: new Uint8Array(0), size: 0, pos: 0, read: true, write: false, random: true, eof: false, own: false }); return fd; }
     const s = disk.stat(p);
     if (!s && !create) return fail(x, E.ENOENT);
@@ -179,6 +192,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const m1 = (f) => ['d', (x, a) => ({ st0: f(a) })], m1f = (f) => ['f', (x, a) => ({ st0: Math.fround(f(a)) })];
   const is = (re) => ['i', (x, c) => (c >= 0 && c < 256 && re.test(String.fromCharCode(c)) ? 1 : 0)];
   const ok = (sig) => [sig, () => 0];
+  const GLOBAL = 0xfffff000, SYSTEM = /^lib(c|m|dl|log|z|android|EGL|GLESv1_CM|GLESv2|GLESv3|OpenSLES|jnigraphics|stdc\+\+|c\+\+)\.so$/; let dlFailed = null;
   const logged = (x, p, t, m) => { console.debug(`${'??VDIWEFS'[p] || '?'}/${t ? x.str(t) : ''}: ${m.replace(/\n$/, '')}`); return 1; };
   let rs = null, ri = 0;
   const seeded = (n) => { const r = new Int32Array(34); r[0] = n | 0; for (let i = 1; i < 31; i++) { const hi = Math.trunc(r[i - 1] / 127773), lo = r[i - 1] % 127773; let w = 16807 * lo - 2836 * hi; if (w <= 0) w += 2147483647; r[i] = w; } for (let i = 31; i < 34; i++) r[i] = r[i - 31]; rs = r; ri = 0; for (let i = 0; i < 310; i++) step(); };
@@ -192,6 +206,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const locks = new Map(), conds = new Map(), waiting = new Map(), le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
   const take = (m) => { const o = locks.get(m); if (!o) { locks.set(m, { owner: lx.pid, count: 1 }); return true; } if (o.owner === lx.pid) { o.count++; return true; } return false; };
   const give = (m) => { const o = locks.get(m); if (!o || o.owner !== lx.pid) return 1; if (!--o.count) locks.delete(m); return 0; };
+  const stacks = new Map();   // a thread's stack: [lowest address, size]
+  const cleanups = new Map();   // a thread's last pthread_cleanup_push record
   const polling = new Map();   // a thread in poll: when its timeout ends (lx.mono)
   const condWait = (x, c, m, until) => {
     const k = lx.pid; let w = waiting.get(k);
@@ -212,8 +228,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     Object.assign(math, { [`__signbit${suffix}`]: [t, (x, v) => (v < 0 || Object.is(v, -0) ? 1 : 0)], [`__isnan${suffix}`]: [t, (x, v) => (Number.isNaN(v) ? 1 : 0)], [`__isinf${suffix}`]: [t, (x, v) => (v === Infinity || v === -Infinity ? 1 : 0)],
       [`__isfinite${suffix}`]: [t, (x, v) => (Number.isFinite(v) ? 1 : 0)], [`__isnormal${suffix}`]: [t, (x, v) => (kind(v, least) === 4 ? 1 : 0)], [suffix ? '__fpclassifyf' : '__fpclassifyd']: [t, (x, v) => kind(v, least)] });
   }
+  // The older names libm still exports (isnan, isinf, finite and their float forms), as their double-underscore twins.
+  for (const [n, t] of [['isnan', '__isnan'], ['isinf', '__isinf'], ['finite', '__isfinite']]) { math[n] = math[t]; math[n + 'f'] = math[t + 'f']; }
   // A function of a path: `f` gets it with what is there, null for nothing.
-  const at = (f) => (x, p, ...a) => { const q = path(x, p); return q === null ? -1 : f(x, q, disk.stat(q), ...a); }, there = (f) => at((x, q, s, ...a) => (s ? f(x, q, s, ...a) : fail(x, E.ENOENT)));
+  const at = (f) => (x, p, ...a) => { const q = path(x, p); return q === null ? -1 : f(x, q, known(q), ...a); }, there = (f) => at((x, q, s, ...a) => (s ? f(x, q, s, ...a) : fail(x, E.ENOENT)));
   const stat = ['pp', there((x, q, s, b) => putStat(x, b, s))], lower = (s) => s.replace(/[A-Z]+/g, (t) => t.toLowerCase());
   const rmdir = there((x, q, s) => { if (!s.dir) return fail(x, E.ENOTDIR); if (disk.list(q).length) return fail(x, E.ENOTEMPTY); disk.remove(q); return 0; });
   // A file or directory of a name made from a template, its last six X's (before `tail` characters) replaced in place by letters no file there has.
@@ -349,6 +367,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     fgets: ['pip', (x, b, n, F) => { const f = fileOf(F); if (!f || f.pos >= f.size) { if (f) f.eof = true; return 0; } let e = f.data.subarray(0, f.size).indexOf(10, f.pos); if (e < 0 && f.size - f.pos < n - 1) f.eof = true; e = Math.min(e < 0 ? f.size : e + 1, f.pos + n - 1); x.write(b, f.data.subarray(f.pos, e)); x.w8(b + e - f.pos, 0); f.pos = e; return b; }],
     fgetc: ['p', (x, F) => { const f = fileOf(F), b = f && readFd(f, 1); return b && b.length ? b[0] : -1; }], getc: ['p', (x, F) => { const f = fileOf(F), b = f && readFd(f, 1); return b && b.length ? b[0] : -1; }],
     fseek: ['pii', (x, F, o, w) => { const f = fileOf(F); return f && seek(f, o, w) >= 0 ? 0 : fail(x, E.EINVAL); }], ftell: ['p', (x, F) => { const f = fileOf(F); return f ? f.pos : -1; }], rewind: ['p', (x, F) => { const f = fileOf(F); if (f) seek(f, 0, 0); return 0; }],
+    // A 32-bit Android's off_t is 32 bits: fseeko and ftello are fseek and ftell there.
+    fseeko: ['pii', (x, F, o, w) => { const f = fileOf(F); return f && seek(f, o, w) >= 0 ? 0 : fail(x, E.EINVAL); }], ftello: ['p', (x, F) => { const f = fileOf(F); return f ? f.pos : -1; }],
     feof: ['p', (x, F) => (fileOf(F)?.eof ? 1 : 0)], ferror: ok('p'), clearerr: ['p', (x, F) => { const f = fileOf(F); if (f) f.eof = false; return 0; }],
     ungetc: ['ip', (x, c, F) => { const f = fileOf(F); if (!f || c === -1 || !f.pos) return -1; f.pos--; f.back = c & 255; f.eof = false; return c & 255; }], fflush: ['p', (x, F) => { const f = fileOf(F); if (f && !f.out) save(f); return 0; }], fileno: ['p', (x, F) => fdOf(F) ?? -1],
     mkstemp: ['p', (x, p) => unique(x, p, 0, (q) => open(x, q, { read: true, write: true, create: true, excl: true }))], mkstemps: ['pi', (x, p, n) => unique(x, p, n, (q) => open(x, q, { read: true, write: true, create: true, excl: true }))],
@@ -405,6 +425,24 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
       if (polling.size) polling.delete(lx.pid);
       return ready;
     }],
+    // Memory a library maps (Mono's assemblies and the code its JIT writes): pages from the heap, zeroed, a file's bytes
+    // copied in at its offset; the protections taken as asked (memory here is all readable, writable, runnable).
+    // MAP_FIXED over a mapping of ours is the same pages again.
+    mmap: ['ppiiii', (x, addr, n, prot, flags, fd, off) => {
+      const len = (n + 0xfff) & ~0xfff; if (!n) { fail(x, E.EINVAL); return -1; }
+      if (flags & 0x10) { const m = [...st.maps].find(([b, l]) => addr >= b && addr + len <= b + l); if (!m) { fail(x, E.ENOMEM); return -1; } x.write(addr, new Uint8Array(len)); return fill(x, addr, len, flags, fd, off); }
+      const p = memalign(0x1000, len); if (!p) { fail(x, E.ENOMEM); return -1; } st.maps.set(p, len); x.write(p, new Uint8Array(len)); return fill(x, p, len, flags, fd, off);
+    }],
+    munmap: ['pu', (x, p, n) => { if (st.maps.delete(p)) free(p); return 0; }],
+    mremap: ['puui', (x, p, was, n, flags) => {
+      const len = (n + 0xfff) & ~0xfff, had = st.maps.get(p); if (had === undefined) { fail(x, E.EINVAL); return -1; } if (len <= had) return p; if (!(flags & 1)) { fail(x, E.ENOMEM); return -1; }
+      const q = memalign(0x1000, len); x.write(q, new Uint8Array(len)); x.write(q, x.bytes(p, had)); st.maps.delete(p); free(p); st.maps.set(q, len); return q;
+    }],
+    // pthread_cleanup_push and _pop (bionic's macros): the record { prev, routine, arg } is the caller's, kept by thread;
+    // popped with `execute`, its routine is called.
+    __pthread_cleanup_push: ['ppp', (x, c, fn, arg) => { const k = lx.pid; x.w32(c, cleanups.get(k) || 0); x.w32(c + 4, fn); x.w32(c + 8, arg); cleanups.set(k, c); return 0; }],
+    __pthread_cleanup_pop: ['pi', (x, c, run) => { cleanups.set(lx.pid, x.r32(c)); return run ? guest.callThen(x.r32(c + 4), [x.r32(c + 8)], 'void', () => 0) : 0; }],
+    mprotect: ['pui', () => 0], madvise: ['pui', () => 0], msync: ['pui', () => 0], mlock: ['pu', () => 0], munlock: ['pu', () => 0],
     pipe: ['p', (x, p) => pipe(x, p)], pipe2: ['pi', (x, p) => pipe(x, p)],
     read: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); if (!f || !f.read) return fail(x, E.EBADF); const got = readFd(f, n); if (f.pipe && !got.length && n && f.pipe.writers) return fail(x, E.EAGAIN); x.write(b, got); return got.length; }],
     write: ['ipu', (x, fd, b, n) => { const f = fds.get(fd); return put(x, f, x.bytes(b, n)); }],
@@ -440,7 +478,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     setenv: ['ppi', (x, n, v, over) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); if (over || env[k] === undefined) env[k] = x.str(v); return 0; }],
     unsetenv: ['p', (x, n) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); delete env[k]; return 0; }],
     // syscall(2) by its i386 number: the few a library asks so (getpid, gettid, getrandom).
-    syscall: ['iiii', (x, n, a, b) => { if (n === 20 || n === 224) return 1000; if (n === 355) { for (let i = 0; i < b; i++) x.w8(a + i, (Math.random() * 256) | 0); return b; } throw new Error(`mirage-android: syscall ${n} is called and not made yet`); }],
+    // getpid and gettid; sched_setaffinity (241) taken, sched_getaffinity (242) one core in the mask; getrandom (355).
+    syscall: ['iiiii', (x, n, a, b, c) => { if (n === 20) return 1000; if (n === 224) return lx.pid; if (n === 241) return 0; if (n === 242) { if (c && b >= 4) { x.write(c, new Uint8Array(b)); x.w32(c, 1); } return Math.min(b, 4); } if (n === 355) { for (let i = 0; i < b; i++) x.w8(a + i, (Math.random() * 256) | 0); return b; } throw new Error(`mirage-android: syscall ${n} is called and not made yet`); }],
     // Multibyte text as bionic's: UTF-8 whatever the locale (surrogates written, not read; codes past 0x10ffff both), a wchar_t of 4 bytes;
     // a conversion's state is not kept (no partial characters).
     mbtowc: ['ppu', (x, w, p, n) => { if (!p) return 0; const [c, k] = utf8(x, p, n); if (k < 0) { if (k === -1) fail(x, 84); return -1; } if (w) x.w32(w, c); return c ? k : 0; }],
@@ -462,26 +501,52 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     __register_frame_info: ok('pp'), __register_frame_info_bases: ok('pppp'), __deregister_frame_info: ok('p'), __deregister_frame_info_bases: ok('p'), __google_potentially_blocking_region_begin: ok(''), __google_potentially_blocking_region_end: ok(''),
     pthread_atfork: ok('ppp'), bsd_signal: ok('ip'), // A handler for the machine's signals (src/linux.js's, as its old sigaction: bionic's i386 struct is { handler, mask, flags, restorer }).
     sigaction: ['ipp', (x, n, a, o) => { const h = lx.sigHandlers, i = (lx.sigInfo && lx.sigInfo[n]) || { flags: 0, mask: [0, 0], restorer: 0 }; if (o) { x.w32(o, (h && h[n]) || 0); x.w32(o + 4, i.mask[0]); x.w32(o + 8, i.flags); x.w32(o + 12, i.restorer); }
-      if (a && h) { h[n] = x.r32(a); lx.sigInfo[n] = { mask: [x.r32(a + 4), 0], flags: x.r32(a + 8), restorer: x.r32(a + 12) }; } return 0; }], sigemptyset: ['p', (x, p) => { x.w32(p, 0); return 0; }], sigfillset: ['p', (x, p) => { x.w32(p, 0xffffffff); return 0; }],
+      if (a && h) { h[n] = x.r32(a); lx.sigInfo[n] = { mask: [x.r32(a + 4), 0], flags: x.r32(a + 8), restorer: x.r32(a + 12) }; lx.shareHandler(n); } return 0; }], sigemptyset: ['p', (x, p) => { x.w32(p, 0); return 0; }], sigfillset: ['p', (x, p) => { x.w32(p, 0xffffffff); return 0; }],
     sigaddset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) | (1 << ((n - 1) & 31))); return 0; }], sigdelset: ['pi', (x, p, n) => { x.w32(p, x.r32(p) & ~(1 << ((n - 1) & 31))); return 0; }], sigprocmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], pthread_sigmask: ['ipp', (x, h, a, o) => { if (o) x.w32(o, 0); return 0; }], dl_iterate_phdr: ['pp', (x, fn, arg) => {
       // Each library loaded, its dl_phdr_info (address, name, program headers, their count, then 64-bit adds and subs: 32 bytes) to `fn`, until it answers non-zero.
       const all = objects().filter((o) => o.phdr), info = (st.phdrInfo ||= guest.malloc(32)), name = (st.phdrName ||= guest.string(''));
       const each = (i) => { if (i >= all.length) return 0; const o = all[i]; x.write(info, new Uint8Array(32)); x.w32(info, o.base); x.w32(info + 4, name); x.w32(info + 8, o.phdr); x.w8(info + 12, o.phnum & 255); x.w8(info + 13, o.phnum >> 8); x.w32(info + 16, all.length);
         return guest.callThen(fn, [info, 32, arg], 'i32', (v) => (v ? v : each(i + 1))); };
       return each(0);
-    }], dlopen: ok('pi'), dlclose: ok('p'), dlsym: ok('pp'), dlerror: ['', () => guest.string('not found')],
+    }],
+    // The libraries are all loaded at the start (lib/x86's, in the order they need each other): dlopen finds one by its
+    // file's name, wherever the path says it is (Unity's libmain.so opens libmono.so and libunity.so in nativeLibraryDir);
+    // the system's (libc, libGLESv2...) and a null name are the process's whole namespace, whose symbols are any library's
+    // or this file's. A handle is the library's base address; dlerror answers once for each failure, then null.
+    dlopen: ['pi', (x, p) => {
+      if (!p) return GLOBAL; const n = x.str(p).split('/').pop(), l = objects().find((o) => o.name === n);
+      if (l) return l.base; if (n === 'libGLESv2.so' || n === 'libGLESv3.so') return GLOBAL + 16; if (n === 'libGLESv1_CM.so') return GLOBAL + 32; if (SYSTEM.test(n)) return GLOBAL; dlFailed = `dlopen failed: library "${x.str(p)}" not found`; return 0;
+    }],
+    dlclose: ok('p'),
+    dlsym: ['pp', (x, h, p) => {
+      const n = x.str(p), sys = h >= GLOBAL && h < GLOBAL + 48, l = !sys && h !== 0 && h !== 0xffffffff ? objects().find((o) => o.base === h) : null;
+      // The system's libraries: OpenGL ES 2.0's functions from libGLESv2.so's handle, ES 1.1's from libGLESv1_CM.so's, else libc's and EGL's.
+      const needs = h === GLOBAL + 16 ? ['libGLESv2.so'] : h === GLOBAL + 32 ? ['libGLESv1_CM.so'] : [];
+      const at = l ? l.exports.get(n) : (objects().find((o) => o.exports.has(n))?.exports.get(n) ?? (entry && (fns[n] || knows(n, needs)) ? entry(n, needs) : 0));
+      if (!at) dlFailed = `undefined symbol: ${n}`; return at || 0;
+    }],
+    dlerror: ['', () => { if (!dlFailed) return 0; const s = guest.string(dlFailed); dlFailed = null; return s; }],
     // ---- threads: src/linux.js's, each its own turn; what they share kept here by address, a wait its call made again ----
     pthread_create: ['pppp', (x, t, attr, fn, arg) => {
       const size = (attr && x.r32(attr + 8)) || 0x100000, stack = guest.malloc(size), code = guest.malloc(24), exit = entry ? entry('pthread_exit') : 0;
       // push arg ; mov eax, fn ; call eax ; push eax ; push eax ; mov eax, pthread_exit ; call eax
       x.write(code, Uint8Array.of(0x68, ...le(arg), 0xb8, ...le(fn), 0xff, 0xd0, 0x50, 0x50, 0xb8, ...le(exit), 0xff, 0xd0));
-      const tid = lx.spawnThread({ eip: code, esp: stack + size - 16 }); x.w32(t, tid); return 0;
+      const tid = lx.spawnThread({ eip: code, esp: stack + size - 16 }); stacks.set(tid, [stack, size]); x.w32(t, tid); return 0;
     }],
     pthread_exit: ['p', (x, v) => { lx.exitThread(v); return 0; }],
+    // A thread's attributes as it runs: its stack (the main one's below 0x30000000; Mono's collector scans it whole).
+    pthread_getattr_np: ['pp', (x, t, a) => { const [b, n] = stacks.get(t) || [0x2ff00000, 0x100000]; x.write(a, new Uint8Array(24)); x.w32(a + 4, b); x.w32(a + 8, n); x.w32(a + 12, 0x1000); return 0; }],
+    pthread_attr_getstack: ['ppp', (x, a, b, n) => { x.w32(b, x.r32(a + 4)); x.w32(n, x.r32(a + 8) || 0x100000); return 0; }],
+    pthread_attr_setstack: ['ppu', (x, a, b, n) => { x.w32(a + 4, b); x.w32(a + 8, n); return 0; }],
+    pthread_attr_getguardsize: ['pp', (x, a, n) => { x.w32(n, x.r32(a + 12)); return 0; }], getdtablesize: ['', () => 1024],
+    // No child processes of the application's own: a wait finds none (Mono's SIGCHLD thread asks).
+    waitpid: ['ipi', (x) => fail(x, E.ECHILD)], wait: ['p', (x) => fail(x, E.ECHILD)], wait4: ['ipip', (x) => fail(x, E.ECHILD)],
     pthread_join: ['pp', (x, t, r) => { if (!lx.threadExits.has(t)) return x.waitUntil(lx.mono() + 0.001); if (r) x.w32(r, lx.threadExits.get(t)); return 0; }],
-    pthread_detach: ok('p'), pthread_self: ['', () => lx.pid], pthread_equal: ['pp', (x, a, b) => (a === b ? 1 : 0)], pthread_kill: ok('pi'), gettid: ['', () => lx.pid],
+    pthread_detach: ok('p'), pthread_self: ['', () => lx.pid], pthread_equal: ['pp', (x, a, b) => (a === b ? 1 : 0)], pthread_kill: ['pi', (x, t, s) => { const r = lx.tkill(t, s); return r < 0 ? -r : 0; }], tkill: ['ii', (x, t, s) => { const r = lx.tkill(t, s); return r < 0 ? fail(x, -r) : 0; }],
+    sigsuspend: ['p', (x, m) => (lx.suspendOn(m ? x.r32(m) : 0) ? fail(x, E.EINTR) : x.waitUntil(lx.mono() + 0.002))],
+    tgkill: ['iii', (x, g, t, s) => { const r = lx.tkill(t, s); return r < 0 ? fail(x, -r) : 0; }], raise: ['i', (x, s) => { const r = lx.tkill(lx.pid, s); return r < 0 ? fail(x, -r) : 0; }], gettid: ['', () => lx.pid],
     pthread_attr_init: ['p', (x, a) => { guest.fill(a, 24, 0); return 0; }], pthread_attr_destroy: ok('p'), pthread_attr_setstacksize: ['pu', (x, a, n) => { x.w32(a + 8, n); return 0; }], pthread_attr_getstacksize: ['pp', (x, a, n) => { x.w32(n, x.r32(a + 8) || 0x100000); return 0; }],
-    pthread_attr_setdetachstate: ok('pi'), // A thread's scheduling in its attributes, where bionic's pthread_attr_t keeps it: the policy at 16, the priority at 20.
+    pthread_attr_setdetachstate: ['pi', (x, a, d) => { x.w32(a, (x.r32(a) & ~1) | (d & 1)); return 0; }], pthread_attr_getdetachstate: ['pp', (x, a, d) => { x.w32(d, x.r32(a) & 1); return 0; }], // A thread's scheduling in its attributes, where bionic's pthread_attr_t keeps it: the policy at 16, the priority at 20.
     pthread_attr_setschedparam: ['pp', (x, a, p) => { x.w32(a + 20, x.r32(p)); return 0; }], pthread_attr_getschedparam: ['pp', (x, a, p) => { x.w32(p, x.r32(a + 20)); return 0; }],
     pthread_attr_setschedpolicy: ['pi', (x, a, n) => { x.w32(a + 16, n); return 0; }], pthread_attr_getschedpolicy: ['pp', (x, a, p) => { x.w32(p, x.r32(a + 16)); return 0; }],
     sched_get_priority_max: ['i', (x, n) => (n === 1 || n === 2 ? 99 : n === 0 || n === 3 || n === 5 ? 0 : (fail(x, E.EINVAL), -1))], sched_get_priority_min: ['i', (x, n) => (n === 1 || n === 2 ? 1 : n === 0 || n === 3 || n === 5 ? 0 : (fail(x, E.EINVAL), -1))],
@@ -509,7 +574,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     // A key's value is each thread's own.
     pthread_key_create: ['pp', (x, k) => { x.w32(k, st.nextKey++); return 0; }], pthread_key_delete: ['u', (x, k) => { st.keys.delete(k); return 0; }],
     pthread_getspecific: ['u', (x, k) => (st.keys.get(k) && st.keys.get(k).get(lx.pid)) || 0], pthread_setspecific: ['up', (x, k, v) => { if (!st.keys.has(k)) st.keys.set(k, new Map()); st.keys.get(k).set(lx.pid, v); return 0; }],
-    pthread_once: ['pp', (x, once, fn) => { if (x.r32(once)) return 0; x.w32(once, 2); return guest.callThen(fn, [], 'void', () => 0); }],
+    // Once: the first caller runs the function (the word 2 meanwhile, then 1); the others wait for it to be done.
+    pthread_once: ['pp', (x, once, fn) => { const v = x.r32(once); if (v === 1) return 0; if (v === 2) return x.waitUntil(lx.mono() + 0.0005); x.w32(once, 2); return guest.callThen(fn, [], 'void', () => { x.w32(once, 1); return 0; }); }],
   };
   // libandroid's assets: the APK's assets/ (an AAsset its bytes and where it is; a directory its names), as the Java AssetManager reads them.
   { const assets = new Map(), dirs = new Map(), at = (p) => `/assets/${String(p).replace(/^\/+/, '')}`.replace(/\/+$/, '');

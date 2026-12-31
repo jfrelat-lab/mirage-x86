@@ -26,25 +26,29 @@ export function libz({ guest }) {
     while (s.out.length && n < room) { const b = s.out[0], k = Math.min(b.length, room - n); x.write(x.r32(z + 12) + n, b.subarray(0, k)); n += k; if (k === b.length) s.out.shift(); else s.out[0] = b.subarray(k); }
     x.w32(z + 12, x.r32(z + 12) + n); x.w32(z + 16, room - n); x.w32(z + 20, x.r32(z + 20) + n); return n;
   };
-  /** All of next_in, taken. */
-  const take = (x, z) => { const n = x.r32(z + 4), b = n ? x.bytes(x.r32(z), n).slice() : new Uint8Array(0); x.w32(z, x.r32(z) + n); x.w32(z + 4, 0); x.w32(z + 8, x.r32(z + 8) + n); return b; };
+  /** Up to n bytes of next_in, taken. */
+  const take = (x, z, n = x.r32(z + 4)) => { n = Math.min(n, x.r32(z + 4)); const b = n ? x.bytes(x.r32(z), n).slice() : new Uint8Array(0); x.w32(z, x.r32(z) + n); x.w32(z + 4, x.r32(z + 4) - n); x.w32(z + 8, x.r32(z + 8) + n); return b; };
   const fail = (x, z, code, why) => { x.w32(z + 24, text(why || MESSAGES[code])); return code; };
 
   const inflateInit = (x, z, w) => { if (!z) return STREAM; streams.set(z, { inflate: true, wrap: wrapOf(w, true), eng: new Inflater(wrapOf(w, true)), out: [] }); for (const o of [8, 20, 24, 48]) x.w32(z + o, 0); return OK; };
   const deflateInit = (x, z, level, w, strategy = 0) => { if (!z) return STREAM; const wrap = wrapOf(w, false); streams.set(z, { inflate: false, level, wrap, strategy, eng: new Deflater(level, strategy, wrap), out: [], done: false }); for (const o of [8, 20, 24, 48]) x.w32(z + o, 0); return OK; };
 
+  // As zlib's: as much made as avail_out has room for, and the input not read for it left in avail_in (a caller that
+  // stops when avail_in is 0 at the end of its file has had all the output: Unity's reader of a compressed APK entry).
   const inflate_ = (x, z, flush) => {
     const s = streams.get(z); if (!s || !s.inflate) return STREAM;
-    const had = x.r32(z + 4), more = take(x, z); let made = 0;
-    if (s.eng.stage !== 'done') {
-      s.eng.push(more);
+    let made = 0, took = 0, gave = give(x, z, s);
+    if (s.eng.stage !== 'done' && !s.out.length && x.r32(z + 16)) {
+      const more = take(x, z); took = more.length;
+      s.eng.push(more); s.eng.limit = x.r32(z + 16);
       try { for (const b of s.eng.run(false)) if (b.length) { s.out.push(b); made += b.length; } } catch (e) { return fail(x, z, DATA, e.message); }
-      if (s.eng.stage === 'done') { const left = Math.min(had, s.eng.in.length - s.eng.ip); if (left) { x.w32(z, x.r32(z) - left); x.w32(z + 4, left); x.w32(z + 8, x.r32(z + 8) - left); } }
-    } else if (had) { x.w32(z, x.r32(z) - had); x.w32(z + 4, had); x.w32(z + 8, x.r32(z + 8) - had); }
+      const left = s.eng.full || s.eng.stage === 'done' ? Math.min(took, s.eng.in.length - s.eng.ip) : 0;
+      if (left) { s.eng.in = s.eng.in.subarray(0, s.eng.in.length - left); x.w32(z, x.r32(z) - left); x.w32(z + 4, x.r32(z + 4) + left); x.w32(z + 8, x.r32(z + 8) - left); took -= left; }
+      gave += give(x, z, s);
+    }
     if (s.wrap === 1) x.w32(z + 48, s.eng.check >>> 0);
-    const gave = give(x, z, s);
     if (s.eng.stage === 'done' && !s.out.length) return END;
-    if (!gave && !(had && s.eng.stage !== 'done') && !made) return BUF;
+    if (!gave && !took && !made) return BUF;
     return flush === FINISH ? BUF : OK;   // zlib's: a Z_FINISH that did not end the stream
   };
   const deflate_ = (x, z, flush) => {

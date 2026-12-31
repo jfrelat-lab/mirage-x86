@@ -3,6 +3,10 @@
 What changed in MIRAGE, as [OASIS](https://oasis-images.pages.dev) runs it, newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2026-12-31
+
+- Subway Surfers plays on Android: Unity games whose Java threads wait on native code, read compressed data from their APK and draw on their own EGL surface run and show their picture.
+
 ## 2026-12-30
 
 - Angry Birds plays its first level on Android: threads that wait on their pipes no longer spin and starve its loading.
