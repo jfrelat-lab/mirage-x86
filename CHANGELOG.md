@@ -3,6 +3,12 @@
 What changed in MIRAGE, as [OASIS](https://oasis-images.pages.dev) runs it, newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2027-01-01
+
+- Anarch RE plays on Android, as F-Droid built it and compiled from source by PRISM: two new images.
+- Android games built on SDL 3 run their own code over an SDL made in JavaScript, faster than the one they carry.
+- 32-bit programs under paging run faster where a short branch was taken at nearly every pass: Anarch RE draws its levels a fifth faster.
+
 ## 2026-12-31
 
 - Tux Rider on Android can run with its native library compiled from source by PRISM instead of its x86 build: a new image beside the original.

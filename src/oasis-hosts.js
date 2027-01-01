@@ -52,6 +52,8 @@ export const OASIS_HOSTS = ['archive.debian.org', 'ftp.fu-berlin.de', 'busybox.n
   'download-mirror.savannah.gnu.org/releases/freetype/', 'www.ferzkopp.net/Software/SDL2_gfx/', 'www.chiark.greenend.org.uk/~sgtatham/puzzles/',
   // Tux Rider (GPL), the Android package F-Droid builds from its source (linux/tuxrider).
   'f-droid.org/repo/com.drodin.tuxrider_',
+  // Anarch RE (drummyfish's Anarch, CC0, code and data), the Android package F-Droid builds from its source (android/anarch).
+  'f-droid.org/repo/dev.serwin.AnarchRE_',
   // Jump 'n Bump (Brainchild Design, 1998), which its authors let anyone put on a site; theirs no longer answers.
   'classicdosgames.com/files/games/brainchild/'];
 
