@@ -12484,6 +12484,32 @@ await (async () => {
     got = `${(A - B).toString(16)} ${(T - B).toString(16)} ${(g(T) - B).toString(16)} ${g(T + 8) - T} ${g(T + 16).toString(16)} ${g(T + 24).toString(16)} [${asked}] ${so.init.map((a) => (a - B).toString(16))} ${mem[A].toString(16)}`;
   } catch (e) { got = `threw: ${e.message}`; }
   eq('Android: an x86-64 library loaded', got, '2a0 278 1234 5 7700 7700 [imp true libc.so] 2a6 b8'); }
+// x86-64 (src/hle/call64.js): a library function made in JavaScript calls the program's functions back, with System V's
+// integer and floating arguments, one after the other from its continuation (what the first returned, a double in XMM0; the
+// second, a 64-bit integer in RAX, kept past the return stub's own number); the program goes on after its own trap with the
+// last answer, RBX as it left it.
+{ let got;
+  try {
+    const { Machine } = await import('../src/machine.js'), { installLinux } = await import('../src/linux.js'), { enableLinux64 } = await import('../src/cpu64/linux64.js');
+    const { calls64 } = await import('../src/hle/call64.js'), { HLE_BASE } = await import('../src/hle/elfso.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc); enableLinux64(lx, mc, { engine: 'rec' });
+    const table = [], said = [], trap = (id) => { const v = HLE_BASE + id; return [0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0x0f, 0x05]; };
+    lx.hle64 = (id) => table[id]();
+    const code = [...trap(0), 0x48, 0x89, 0xc3, ...trap(1), 0xf4, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, ...Buffer.from('488d04bf4801c04801f0f2480f2ac8f20f58c148c7c1ffffffff49c7c0ffffffff49c7c3ffffffffc34889f848c1e0214829f0c3', 'hex')];
+    const ENTRY = 0x400078, F = ENTRY + 32, G = F + 41;
+    let callThen;
+    table.push(() => callThen(F, [4, 2], [0.5], 'f64', (v) => { said.push(v); return callThen(G, [3n, 5], [], 'i64', (w) => { said.push(w); return 77; }); }));
+    table.push(() => { said.push(lx.x64.cpu.get64(3)); lx.exit(0); return 0; });
+    callThen = calls64(lx, { register: (name, fn) => table.push(fn) - 1, place: (bytes) => { const p = lx.alloc(0x1000); lx.wrBytes(p, Uint8Array.from(bytes)); return p; } });
+    const b = new Uint8Array(0x78 + code.length), dv = new DataView(b.buffer), u = (o, v) => dv.setUint32(o, v, true);
+    b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]); dv.setUint16(16, 2, true); dv.setUint16(18, 62, true); u(20, 1); u(24, ENTRY); u(32, 64);
+    dv.setUint16(52, 64, true); dv.setUint16(54, 56, true); dv.setUint16(56, 1, true);
+    u(64, 1); u(68, 5); u(80, 0x400000); u(88, 0x400000); u(96, b.length); u(104, b.length); u(112, 0x1000); b.set(code, 0x78);
+    lx.load(b, ['/t'], []);
+    for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(10000);
+    got = said.map(String).join(' ');
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('x86-64: a library calls the program back', got, `42.5 ${(3n << 33n) - 5n} 77`); }
 // MIRAGE-ANDROID (src/android): a library made for it (tools/android/testso.asm) loaded, its constructor and JNI_OnLoad
 // run, its native method called at each turn; and the formats and the sounds.
 await (async () => {
