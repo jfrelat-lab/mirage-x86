@@ -1,6 +1,7 @@
 // bionic.js — Android's libc and libm (bionic, i386) in JavaScript, for an application's native library: the functions a
 // game calls, on the application's own files (`disk`). Each entry is [signature, fn], as src/hle/index.js reads them; a
 // name a library imports and this table has not stops the program, named, when it is called.
+import { ABI32 } from './abi.js';
 import { cformat, cscan, cfloat, scale } from './format.js';
 import { ctime } from './time.js';
 import { Sizes } from './heap.js';
@@ -51,7 +52,7 @@ const wclass = (k, c) => c <= 0x10ffff && WRE[k].test(String.fromCodePoint(c));
 /** `c`'s other case, ICU's simple mapping: one character for one, else `c` (ß stays ß); İ's lower case is i, the dot dropped. */
 const wcase = (c, how) => { if (c > 0x10ffff) return c; const t = [...String.fromCodePoint(c)[how]()]; return t.length === 1 || (how === 'toLowerCase' && c === 0x130) ? t[0].codePointAt(0) : c; };
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, knows = () => false, host = null, objects = () => [] }) {
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, knows = () => false, host = null, objects = () => [], abi = ABI32 }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Sizes(), maps: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
@@ -124,34 +125,42 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const fdOf = (F) => (st.sF && F >= st.sF && F < st.sF + 3 * FILE ? (F - st.sF) / FILE : files.get(F));
   const fileOf = (F) => fds.get(fdOf(F));
   const seek = (f, off, whence) => { const p = whence === 0 ? off : whence === 1 ? f.pos + off : whence === 2 ? f.size + off : -1; if (p < 0) return -1; f.pos = p; f.eof = false; f.back = undefined; return p; };
-  const putStat = (x, p, s) => {                              // struct stat, the kernel's stat64
-    x.write(p, new Uint8Array(96));
-    x.w32(p + 16, s.dir ? 0o40755 : 0o100644); x.w32(p + 20, 1); x.w32(p + 44, s.size); x.w32(p + 52, 4096); x.w32(p + 56, Math.ceil(s.size / 512));
-    for (const o of [64, 72, 80]) x.w32(p + o, Math.floor(lx.now()));
+  // What differs on x86-64 (abi.js's ABI64): a double answered in XMM0 (a float too, as one), not on the x87 stack; a
+  // pointer, a long, a time_t eight bytes (addresses are below 4 GiB, their high half 0); a long long whole in RAX.
+  const L = abi.word === 8;
+  const real = (v) => (L ? { xmm: v } : { st0: v }), realf = (v) => (L ? { xmmf: v } : { st0: v });
+  const ptr = (x, p, v) => { x.w32(p, v); if (L) x.w32(p + 4, v < 0 ? -1 : 0); };
+  const putStat = (x, p, s) => {                              // struct stat, the kernel's stat64 (x86-64's stat: 144 bytes, its fields eight)
+    const [size, mode, nlink, length, blksize, blocks, times] = L ? [144, 24, 16, 48, 56, 64, [72, 88, 104]] : [96, 16, 20, 44, 52, 56, [64, 72, 80]];
+    x.write(p, new Uint8Array(size));
+    x.w32(p + mode, s.dir ? 0o40755 : 0o100644); x.w32(p + nlink, 1); x.w32(p + length, s.size); x.w32(p + blksize, 4096); x.w32(p + blocks, Math.ceil(s.size / 512));
+    for (const o of times) x.w32(p + o, Math.floor(lx.now()));
     return 0;
   };
   const tm = (x, p, d, zone = 'UTC') => {
     const f = [d.getUTCSeconds(), d.getUTCMinutes(), d.getUTCHours(), d.getUTCDate(), d.getUTCMonth(), d.getUTCFullYear() - 1900, d.getUTCDay(), Math.floor((d - Date.UTC(d.getUTCFullYear(), 0, 1)) / 864e5), 0, 0, guest.string(zone)];
-    f.forEach((v, i) => x.w32(p + 4 * i, v)); return p;
+    // tm_gmtoff, a long, and tm_zone, a pointer, after the nine ints: at 36 and 40, or 40 and 48 on x86-64.
+    f.slice(0, 9).forEach((v, i) => x.w32(p + 4 * i, v)); ptr(x, p + (L ? 40 : 36), f[9]); ptr(x, p + (L ? 48 : 40), f[10]); return p;
   };
   const { asctime, strftime, seconds } = ctime();
-  const varargs = (x, n) => (x.cpu.reg[4] >>> 0) + 4 + 4 * n;  // after `n` named arguments
+  // The arguments after `n` named ones, and a va_list's: i386's addresses, or x86-64's cursors (abi.js), as format.js reads them.
+  const varargs = (x, n) => (abi.word === 4 ? (x.cpu.reg[4] >>> 0) + 4 + 4 * n : abi.rest(x, n)), va = (x, ap) => (abi.word === 4 ? ap : abi.list(x, ap));
   const put = (x, f, b) => { if (!f || !(f.write || f.out)) return fail(x, E.EBADF); const n = writeFd(f, b); return n < 0 ? fail(x, 32) : n; };   // 32: EPIPE, no reader left
   const print = (x, F, s) => put(x, fileOf(F), latin(s));
   const into = (x, buf, n, s) => { if (n) x.write(buf, latin(s.slice(0, n - 1) + '\0')); return s.length; };
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const strtol = (x, p, end, base, signed, bits = 32) => {
-    if (base < 0 || base === 1 || base > 36) { if (end) x.w32(end, p); fail(x, E.EINVAL); return 0; }
+    if (base < 0 || base === 1 || base > 36) { if (end) ptr(x, end, p); fail(x, E.EINVAL); return 0; }
     const s = x.str(p, 256), m = /^\s*([-+]?)(0[xX](?=[\da-fA-F]))?/.exec(s); let i = m[0].length, v = 0n;
     if (m[2] && base !== 0 && base !== 16) i -= 2;
     if (!base) base = m[2] ? 16 : s[i] === '0' ? 8 : 10;
     const from = i; for (; i < s.length; i++) { const d = parseInt(s[i], 36); if (!(d < base)) break; v = v * BigInt(base) + BigInt(d); }
-    if (end) x.w32(end, p + (i > from ? i : 0));
+    if (end) ptr(x, end, p + (i > from ? i : 0));
     if (m[1] === '-') v = -v;
     const top = 1n << BigInt(bits - 1);
     if (signed ? v >= top || v < -top : v >= 2n * top || v <= -2n * top) { x.w32(errno(), E.ERANGE); v = !signed ? 2n * top - 1n : v > 0n ? top - 1n : -top; }
     const at = (n) => Number(BigInt.asUintN(32, v >> n));
-    return bits === 64 ? { eax: at(0n), edx: at(32n) } : at(0n);
+    return bits === 64 ? (L ? BigInt.asIntN(64, v) : { eax: at(0n), edx: at(32n) }) : at(0n);
   };
   // qsort: a merge sort whose comparisons are the program's function, one entered after the other.
   const qsort = (x, base, n, size, fn) => {
@@ -173,9 +182,9 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     return step();
   };
   const strtod = (x, s, end, narrow = (v) => v) => {
-    const n = cfloat(x.str(s, 512)), v = n ? narrow(n.value) : 0; if (end) x.w32(end, s + (n ? n.text.length : 0));
+    const n = cfloat(x.str(s, 512)), v = n ? narrow(n.value) : 0; if (end) ptr(x, end, s + (n ? n.text.length : 0));
     if (n && (n.range || (!Number.isFinite(v) && Number.isFinite(n.value)))) x.w32(errno(), E.ERANGE);
-    return { st0: v };
+    return narrow === Math.fround ? realf(v) : real(v);
   };
   const bsearch = (x, key, base, n, size, fn) => {              // the comparisons one after the other, as qsort's
     let lo = 0, hi = n;
@@ -189,8 +198,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const remainder = (a, b) => { const p = Math.abs(b); let r = Math.abs(a) % (p <= 8.9e307 ? 2 * p : p); if (r + r > p) { r -= p; if (r + r >= p) r -= p; } return a < 0 || Object.is(a, -0) ? -r : r; };
   const pow = (a, b) => (a === 1 || (a === -1 && Math.abs(b) === Infinity) ? 1 : a ** b);
   const pick = (f) => (a, b) => (Number.isNaN(a) ? b : Number.isNaN(b) ? a : f(a, b));
-  const m2 = (f) => ['dd', (x, a, b) => ({ st0: f(a, b) })], m2f = (f) => ['ff', (x, a, b) => ({ st0: Math.fround(f(a, b)) })];
-  const m1 = (f) => ['d', (x, a) => ({ st0: f(a) })], m1f = (f) => ['f', (x, a) => ({ st0: Math.fround(f(a)) })];
+  const m2 = (f) => ['dd', (x, a, b) => real(f(a, b))], m2f = (f) => ['ff', (x, a, b) => realf(Math.fround(f(a, b)))];
+  const m1 = (f) => ['d', (x, a) => real(f(a))], m1f = (f) => ['f', (x, a) => realf(Math.fround(f(a)))];
   const is = (re) => ['i', (x, c) => (c >= 0 && c < 256 && re.test(String.fromCharCode(c)) ? 1 : 0)];
   const ok = (sig) => [sig, () => 0];
   const GLOBAL = 0xfffff000, SYSTEM = /^lib(c|m|dl|log|z|android|EGL|GLESv1_CM|GLESv2|GLESv3|OpenSLES|jnigraphics|stdc\+\+|c\+\+)\.so$/; let dlFailed = null;
@@ -279,13 +288,13 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const unlink = there((x, q, s) => { if (s.dir) return fail(x, E.EISDIR); disk.remove(q); return 0; });
   const fns = {
     ...math,
-    ldexp: ['di', (x, a, n) => ({ st0: scale(a, n) })], abs: ['i', (x, v) => Math.abs(v) | 0], labs: ['i', (x, v) => Math.abs(v) | 0],
-    frexp: ['dp', (x, v, p) => { let e = 0, a = Math.abs(v); if (a && Number.isFinite(a)) { e = Math.floor(Math.log2(a)) + 1; let m = v / 2 ** e; while (Math.abs(m) >= 1) { m /= 2; e++; } while (Math.abs(m) < 0.5) { m *= 2; e--; } v = m; } x.w32(p, e); return { st0: v }; }],
+    ldexp: ['di', (x, a, n) => real(scale(a, n))], abs: ['i', (x, v) => Math.abs(v) | 0], labs: ['i', (x, v) => Math.abs(v) | 0],
+    frexp: ['dp', (x, v, p) => { let e = 0, a = Math.abs(v); if (a && Number.isFinite(a)) { e = Math.floor(Math.log2(a)) + 1; let m = v / 2 ** e; while (Math.abs(m) >= 1) { m /= 2; e++; } while (Math.abs(m) < 0.5) { m *= 2; e--; } v = m; } x.w32(p, e); return real(v); }],
     sincos: ['dpp', (x, v, s, c) => { guest.setf64(s, Math.sin(v)); guest.setf64(c, Math.cos(v)); }], sincosf: ['fpp', (x, v, s, c) => { guest.setf32(s, Math.sin(v)); guest.setf32(c, Math.cos(v)); }],
-    modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? v - i || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
-    modff: ['fp', (x, v, p) => { const i = Math.trunc(v); guest.setf32(p, i); return { st0: Number.isNaN(v) ? v : Number.isFinite(v) ? Math.fround(v - i) || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0 }; }],
+    modf: ['dp', (x, v, p) => { const i = Math.trunc(v); guest.setf64(p, i); return real(Number.isNaN(v) ? v : Number.isFinite(v) ? v - i || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0); }],
+    modff: ['fp', (x, v, p) => { const i = Math.trunc(v); guest.setf32(p, i); return realf(Number.isNaN(v) ? v : Number.isFinite(v) ? Math.fround(v - i) || (v < 0 || Object.is(v, -0) ? -0 : 0) : v < 0 ? -0 : 0); }],
     // ---- memory ----
-    malloc: ['u', (x, n) => malloc(n)], memalign: ['uu', (x, a, n) => memalign(a, n)], aligned_alloc: ['uu', (x, a, n) => memalign(a, n)], valloc: ['u', (x, n) => memalign(4096, n)], posix_memalign: ['puu', (x, pp, a, n) => { x.w32(pp, memalign(a, n)); return 0; }], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
+    malloc: ['u', (x, n) => malloc(n)], memalign: ['uu', (x, a, n) => memalign(a, n)], aligned_alloc: ['uu', (x, a, n) => memalign(a, n)], valloc: ['u', (x, n) => memalign(4096, n)], posix_memalign: ['puu', (x, pp, a, n) => { ptr(x, pp, memalign(a, n)); return 0; }], calloc: ['uu', (x, n, s) => malloc(n * s)], realloc: ['pu', realloc], free: ['p', (x, p) => { free(p); return 0; }],
     // C++'s new and delete, and what a call of a method no class made reaches.
     _Znwj: ['u', (x, n) => malloc(n || 1)], _Znaj: ['u', (x, n) => malloc(n || 1)], _ZdlPv: ['p', (x, p) => { free(p); return 0; }], _ZdaPv: ['p', (x, p) => { free(p); return 0; }], __cxa_pure_virtual: ['', () => { throw new Error('mirage-android: a pure virtual function was called'); }],
     // A function's static, made once (Android's libstdc++): 1 when the caller is to make it, its guard's first byte set once made.
@@ -317,7 +326,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     }],
     strdup: ['p', (x, s) => strdup(x, x.str(s))], strndup: ['pu', (x, s, n) => strdup(x, x.str(s, n))], strerror: ['i', (x, e) => guest.string(ERRORS[e] || `Unknown error ${e}`)], strerror_r: ['ipu', (x, e, b, n) => { const t = ERRORS[e] || `Unknown error ${e}`, cut = t.length >= n; if (n) x.write(b, Uint8Array.from(`${t.slice(0, n - 1)}\0`, (c) => c.charCodeAt(0) & 255)); return cut ? fail(x, 34) : 0; }],   // too short: what fits, ERANGE
     atoi: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atol: ['p', (x, s) => strtol(x, s, 0, 10, true) | 0], atof: ['p', (x, s) => strtod(x, s, 0)],
-    strtol: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true)], strtoul: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false)],
+    strtol: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true, 8 * abi.word)], strtoul: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false, 8 * abi.word)],
     strtoll: ['ppi', (x, s, e, b) => strtol(x, s, e, b, true, 64)], strtoull: ['ppi', (x, s, e, b) => strtol(x, s, e, b, false, 64)], strtof: ['pp', (x, s, e) => strtod(x, s, e, Math.fround)],
     strtod: ['pp', (x, s, e) => strtod(x, s, e)],
     isalpha: is(/[A-Za-z]/), islower: is(/[a-z]/), isupper: is(/[A-Z]/), isspace: is(/[ \t-\r]/), isxdigit: is(/[\da-fA-F]/), isdigit: is(/\d/), isalnum: is(/[A-Za-z\d]/), ispunct: is(/[!-/:-@[-`{-~]/), isprint: is(/[ -~]/), isgraph: is(/[!-~]/), iscntrl: is(/[\0-\x1f\x7f]/),
@@ -333,19 +342,19 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     arc4random: ['', () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 0],
     arc4random_uniform: ['u', (x, n) => { if (n < 2) return 0; const min = (0x100000000 % n) >>> 0; for (;;) { const r = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0; if (r >= min) return r % n; } }],
     arc4random_buf: ['pu', (x, p, n) => { for (let i = 0; i < n; i += 65536) { const b = crypto.getRandomValues(new Uint8Array(Math.min(65536, n - i))); b.forEach((v, j) => x.w8(p + i + j, v)); } }],
-    lrand48: ['', () => Number(rand48() >> 17n)], mrand48: ['', () => Number(rand48() >> 16n) | 0], drand48: ['', () => ({ st0: Number(rand48()) / 2 ** 48 })],
+    lrand48: ['', () => Number(rand48() >> 17n)], mrand48: ['', () => Number(rand48() >> 16n) | 0], drand48: ['', () => real(Number(rand48()) / 2 ** 48)],
     // ---- text out and in ----
     // liblog: a line to the log as android.util.Log's (priority 2 verbose to 7 assert, 8 silent).
     __android_log_write: ['ipp', (x, p, t, m) => logged(x, p, t, m ? x.str(m) : '')], __android_log_print: ['ipp', (x, p, t, f) => logged(x, p, t, cformat(x, x.str(f), varargs(x, 3)))],
-    __android_log_vprint: ['ippp', (x, p, t, f, ap) => logged(x, p, t, cformat(x, x.str(f), ap))], __android_log_buf_write: ['iipp', (x, b, p, t, m) => logged(x, p, t, m ? x.str(m) : '')],
+    __android_log_vprint: ['ippp', (x, p, t, f, ap) => logged(x, p, t, cformat(x, x.str(f), va(x, ap)))], __android_log_buf_write: ['iipp', (x, b, p, t, m) => logged(x, p, t, m ? x.str(m) : '')],
     __android_log_assert: ['ppp', (x, c, t, f) => { logged(x, 7, t, f ? cformat(x, x.str(f), varargs(x, 3)) : `assertion failed: ${c ? x.str(c) : ''}`); return over(134); }], __android_log_is_loggable: ['ipi', () => 1],
     printf: ['p', (x, f) => print(x, st.sF + FILE, cformat(x, x.str(f), varargs(x, 1)))], fprintf: ['pp', (x, F, f) => print(x, F, cformat(x, x.str(f), varargs(x, 2)))],
-    vprintf: ['pp', (x, f, ap) => print(x, st.sF + FILE, cformat(x, x.str(f), ap))], vfprintf: ['ppp', (x, F, f, ap) => print(x, F, cformat(x, x.str(f), ap))],
+    vprintf: ['pp', (x, f, ap) => print(x, st.sF + FILE, cformat(x, x.str(f), va(x, ap)))], vfprintf: ['ppp', (x, F, f, ap) => print(x, F, cformat(x, x.str(f), va(x, ap)))],
     sprintf: ['pp', (x, b, f) => into(x, b, Infinity, cformat(x, x.str(f), varargs(x, 2)))], snprintf: ['pup', (x, b, n, f) => into(x, b, n, cformat(x, x.str(f), varargs(x, 3)))],
-    vsnprintf: ['pupp', (x, b, n, f, ap) => into(x, b, n, cformat(x, x.str(f), ap))], vsprintf: ['ppp', (x, b, f, ap) => into(x, b, Infinity, cformat(x, x.str(f), ap))],
-    asprintf: ['pp', (x, pp, f) => { const s = cformat(x, x.str(f), varargs(x, 2)); x.w32(pp, strdup(x, s)); return s.length; }],
-    vasprintf: ['ppp', (x, pp, f, ap) => { const s = cformat(x, x.str(f), ap); x.w32(pp, strdup(x, s)); return s.length; }],
-    sscanf: ['pp', (x, s, f) => cscan(x, x.str(s), x.str(f), varargs(x, 2))], vsscanf: ['ppp', (x, s, f, ap) => cscan(x, x.str(s), x.str(f), ap)],
+    vsnprintf: ['pupp', (x, b, n, f, ap) => into(x, b, n, cformat(x, x.str(f), va(x, ap)))], vsprintf: ['ppp', (x, b, f, ap) => into(x, b, Infinity, cformat(x, x.str(f), va(x, ap)))],
+    asprintf: ['pp', (x, pp, f) => { const s = cformat(x, x.str(f), varargs(x, 2)); ptr(x, pp, strdup(x, s)); return s.length; }],
+    vasprintf: ['ppp', (x, pp, f, ap) => { const s = cformat(x, x.str(f), va(x, ap)); ptr(x, pp, strdup(x, s)); return s.length; }],
+    sscanf: ['pp', (x, s, f) => cscan(x, x.str(s), x.str(f), varargs(x, 2))], vsscanf: ['ppp', (x, s, f, ap) => cscan(x, x.str(s), x.str(f), va(x, ap))],
     puts: ['p', (x, s) => (print(x, st.sF + FILE, x.str(s) + '\n') < 0 ? -1 : 10)], putchar: ['i', (x, c) => (print(x, st.sF + FILE, String.fromCharCode(c & 255)), c & 255)],
     fputc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)], putc: ['ip', (x, c, F) => (print(x, F, String.fromCharCode(c & 255)), c & 255)],
     fputs: ['pp', (x, s, F) => (print(x, F, x.str(s)) < 0 ? -1 : 0)], perror: ['p', (x, s) => { stdio(`${x.str(s)}: ${ERRORS[x.r32(errno())] || 'Unknown error'}\n`); return 0; }],
@@ -464,15 +473,15 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     rewinddir: ['p', (x, D) => { const d = dirs.get(D); if (d) d.i = 0; return 0; }], closedir: ['p', (x, D) => { dirs.delete(D); guest.free(D); return 0; }],
     isatty: ok('i'), umask: ['u', () => 0o22], chmod: ok('pu'), fcntl: ok('iii'), ioctl: ['iup', (x) => fail(x, E.EINVAL)],
     // ---- time ----
-    difftime: ['ii', (x, a, b) => ({ st0: a - b })],
-    time: ['p', (x, p) => { const t = Math.floor(lx.now()); if (p) x.w32(p, t); return t; }],
+    difftime: ['ii', (x, a, b) => real(a - b)],
+    time: ['p', (x, p) => { const t = Math.floor(lx.now()); if (p) ptr(x, p, t); return t; }],
     gettimeofday: ['pp', (x, p) => { const t = lx.now(); x.w32(p, Math.floor(t)); x.w32(p + 4, Math.floor((t % 1) * 1e6)); return 0; }],
     clock: ['', () => Math.floor(lx.mono() * 1e6)], clock_gettime: ['ip', (x, c, p) => { const t = c === 0 || c === 5 || c === 8 ? lx.now() : lx.mono(), sec = Math.floor(t); x.w32(p, sec); x.w32(p + 4, Math.min(999999999, Math.floor((t - sec) * 1e9))); return 0; }],
     clock_getres: ['ip', (x, c, p) => { if (p) { x.w32(p, 0); x.w32(p + 4, 1); } return 0; }], tzset: ok(''),
     localtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000))], gmtime_r: ['pp', (x, t, p) => tm(x, p, new Date((x.r32(t) | 0) * 1000), 'GMT')],
     asctime: ['p', (x, t) => { x.write(st.asc ||= guest.malloc(32), latin(asctime(x, t) + '\0')); return st.asc; }], mktime: ['p', (x, t) => { const s = seconds(x, t); tm(x, t, new Date(s * 1000)); return s; }],
     strftime: ['pupp', (x, b, n, f, t) => { const s = strftime(x, x.str(f), t); if (s.length >= n) return 0; x.write(b, latin(s + '\0')); return s.length; }],
-    localtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000))], gmtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000), 'GMT')],
+    localtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(56), new Date((x.r32(t) | 0) * 1000))], gmtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(56), new Date((x.r32(t) | 0) * 1000), 'GMT')],
     // ---- the process ----
     zlibVersion: ['', () => guest.string('1.2.11')],
     __errno: ['', () => errno()], __get_h_errno: ['', () => hErrno()], __system_property_get: ['pp', (x, n, v) => { const s = { ...PROPERTIES, ...properties }[x.str(n)] ?? ''; x.write(v, latin(s + '\0')); return s.length; }], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
@@ -605,8 +614,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   // open's fortified: no mode (O_CREAT asks for one, so it is not given here).
   fns.__open_2 = ['pi', (x, p, f) => fns.open[1](x, p, f, 0)]; if (fns.openat) fns.__openat_2 = ['ipi', (x, d, p, f) => fns.openat[1](x, d, p, f, 0)]; fortified('read', 'u', (x, d, b, n, cap) => room(n, cap, 'read')); fortified('fgets', 'u', (x, b, n, F, cap) => room(n, cap, 'fgets'));
   const formatted = (x, b, cap, s, name) => { room(s.length + 1, cap, name); return into(x, b, Infinity, s); };
-  Object.assign(fns, { __vsprintf_chk: ['piupp', (x, b, how, cap, f, ap) => formatted(x, b, cap, cformat(x, x.str(f), ap), 'vsprintf')], __sprintf_chk: ['piup', (x, b, how, cap, f) => formatted(x, b, cap, cformat(x, x.str(f), varargs(x, 4)), 'sprintf')],
-    __vsnprintf_chk: ['puiupp', (x, b, n, how, cap, f, ap) => { room(n, cap, 'vsnprintf'); return into(x, b, n, cformat(x, x.str(f), ap)); }], __snprintf_chk: ['puiup', (x, b, n, how, cap, f) => { room(n, cap, 'snprintf'); return into(x, b, n, cformat(x, x.str(f), varargs(x, 5))); }] });
+  Object.assign(fns, { __vsprintf_chk: ['piupp', (x, b, how, cap, f, ap) => formatted(x, b, cap, cformat(x, x.str(f), va(x, ap)), 'vsprintf')], __sprintf_chk: ['piup', (x, b, how, cap, f) => formatted(x, b, cap, cformat(x, x.str(f), varargs(x, 4)), 'sprintf')],
+    __vsnprintf_chk: ['puiupp', (x, b, n, how, cap, f, ap) => { room(n, cap, 'vsnprintf'); return into(x, b, n, cformat(x, x.str(f), va(x, ap))); }], __snprintf_chk: ['puiup', (x, b, n, how, cap, f) => { room(n, cap, 'snprintf'); return into(x, b, n, cformat(x, x.str(f), varargs(x, 5))); }] });
   /** A case table, `turn` of each byte, behind a pointer to it: where the pointer is. */
   const cases = (turn) => { const t = new Int16Array(257); t[0] = -1; for (let c = 0; c < 256; c++) t[c + 1] = turn(c); const p = guest.malloc(4 + 514); guest.copyOut(p + 4, new Uint8Array(t.buffer)); guest.set32(p, p + 4); return p; };
   /** The variables a library imports: name -> address. */

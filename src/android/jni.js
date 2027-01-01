@@ -3,6 +3,9 @@
 // src/android/apps) answers a call to one, its arguments decoded by the signature. RegisterNatives gives `natives`,
 // the library's functions Java would call.
 
+import { ABI32, ABI64, jvalues } from './abi.js';
+export { ABI32, ABI64 };
+
 /** JNI functions by their place in the table (jni.h), with the letters of their arguments after `env`. */
 const TABLE = {
   4: ['GetVersion', ''], 6: ['FindClass', 'p'], 7: ['FromReflectedMethod', 'p'], 8: ['FromReflectedField', 'p'], 15: ['ExceptionOccurred', ''], 16: ['ExceptionDescribe', ''], 17: ['ExceptionClear', ''], 18: ['FatalError', 'p'], 21: ['NewGlobalRef', 'p'], 22: ['DeleteGlobalRef', 'p'],
@@ -19,50 +22,6 @@ export const fromUtf = (s) => s.replace(/[\xc0-\xdf][\x80-\xbf]|[\xe0-\xef][\x80
 const KINDS = ['Object', 'Boolean', 'Byte', 'Char', 'Short', 'Int', 'Long', 'Float', 'Double'];
 /** A primitive array's bytes. */
 const raw = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
-const long64 = (x, p) => BigInt.asIntN(64, (BigInt(x.r32(p + 4) >>> 0) << 32n) | BigInt(x.r32(p) >>> 0));
-/** An array of jvalue, eight bytes each, the A forms' on both ABIs: a cursor whose i, l, d and f read the next one as an int, a jlong, a double, a float. */
-const jvalues = (x, p) => { const at = () => (p += 8) - 8; return { i: () => x.r32(at()) | 0, l: () => long64(x, at()), d: () => x.f64(at()), f: () => x.f32(at()) }; };
-
-/**
- * How the library's processor passes what JNI does not fix. i386: the `...` forms' arguments on the stack after the three
- * fixed ones, a va_list a pointer to them, each int four bytes, a jlong or a double (a float made one) eight; a double
- * answered on the x87 stack, a jlong in EDX:EAX; the tables' entries four bytes.
- */
-export const ABI32 = {
-  word: 4,
-  rest: (x) => ABI32.list(x, (x.cpu.reg[4] >>> 0) + 16),
-  list: (x, p) => { const at = (n) => (p += n) - n; return { i: () => x.r32(at(4)) | 0, l: () => long64(x, at(8)), d: () => x.f64(at(8)), f: () => x.f64(at(8)) }; },
-  real: (t, r) => ({ st0: r }),
-  long: (r) => { const v = BigInt(r); return { eax: Number(BigInt.asUintN(32, v)), edx: Number(BigInt.asIntN(64, v) >> 32n) }; },
-  J: ['pi', (v, hi) => (BigInt(hi) << 32n) | BigInt(v)],       // a jlong argument: its two halves
-};
-const INT = [7, 6, 2, 10, 8, 9];                              // RDI RSI RDX R10 (the caller's RCX: the stub moves it) R8 R9
-/**
- * x86-64 (System V AMD64): the `...` forms' arguments in the registers the three fixed ones leave (RCX R8 R9, a double in
- * XMM0-7), then the stack's 8-byte slots; a va_list the structure va_start fills (gp_offset, fp_offset, overflow_arg_area,
- * reg_save_area), read as va_arg does and left where it reads next; a double or a float answered in XMM0, a jlong in RAX
- * (a BigInt, elfso64's installHLE64 puts it whole); the tables' entries eight bytes. Addresses are below 4 GiB (linux64).
- */
-export const ABI64 = {
-  word: 8,
-  rest: (x) => {
-    const c = x.cpu64; let gi = 3, fi = 0, sp = c.get64(4) + 8;
-    const stack = () => (sp += 8) - 8, reg = () => INT[gi++];
-    return { i: () => (gi < 6 ? c.rl[reg()] : x.r32(stack())) | 0, l: () => { if (gi >= 6) return long64(x, stack()); const r = reg(); return BigInt.asIntN(64, (BigInt(c.rh[r] >>> 0) << 32n) | BigInt(c.rl[r] >>> 0)); }, d: () => (fi < 8 ? c.xf64[2 * fi++] : x.f64(stack())), get f() { return this.d; } };
-  },
-  list: (x, p) => {
-    const next = (gp) => {
-      const off = x.r32(p + (gp ? 0 : 4)), end = gp ? 48 : 176;
-      if (off < end) { x.w32(p + (gp ? 0 : 4), off + (gp ? 8 : 16)); return x.r32(p + 16) + off; }
-      const o = x.r32(p + 8); x.w32(p + 8, o + 8); return o;
-    };
-    return { i: () => x.r32(next(true)) | 0, l: () => long64(x, next(true)), d: () => x.f64(next(false)), get f() { return this.d; } };
-  },
-  real: (t, r) => (t === 'F' ? { xmmf: r } : { xmm: r }),
-  long: (r) => BigInt.asIntN(64, BigInt(r)),
-  J: ['q', (v) => v],
-};
-
 /**
  * `java`: the application's methods by name, `fields` its fields; or `vm`: a Java that runs (dalvik.js), with
  * vm.invoke({ cls, name, sig, self }, args, done), vm.get(cls, name, self), vm.set(cls, name, self, value), vm.create(cls, sig, args), vm.classOf(object).
@@ -152,7 +111,7 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
   [...KINDS, 'Void'].forEach((k, i) => { for (const [first, isStatic] of [[34, false], [114, true]]) {
     const at = first + 3 * i;
     const on = (o) => (isStatic ? null : of(o));
-    calls.set(at, ['ppp', (x, e, o, m) => call(x, m, abi.rest(x), on(o))]);
+    calls.set(at, ['ppp', (x, e, o, m) => call(x, m, abi.rest(x, 3), on(o))]);
     calls.set(at + 1, ['pppp', (x, e, o, m, ap) => call(x, m, abi.list(x, ap), on(o))]);
     calls.set(at + 2, ['pppp', (x, e, o, m, a) => call(x, m, jvalues(x, a), on(o))]);
   } });
@@ -170,7 +129,7 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
   });
   // NewObject and its V and A forms.
   const born = (x, c, m, cur) => running.create(nameOf(c), of(m).sig, args(x, of(m).sig, cur), (o) => ref(o));
-  calls.set(28, ['ppp', (x, e, c, m) => born(x, c, m, abi.rest(x))]); calls.set(29, ['pppp', (x, e, c, m, ap) => born(x, c, m, abi.list(x, ap))]); calls.set(30, ['pppp', (x, e, c, m, a) => born(x, c, m, jvalues(x, a))]);
+  calls.set(28, ['ppp', (x, e, c, m) => born(x, c, m, abi.rest(x, 3))]); calls.set(29, ['pppp', (x, e, c, m, ap) => born(x, c, m, abi.list(x, ap))]); calls.set(30, ['pppp', (x, e, c, m, a) => born(x, c, m, jvalues(x, a))]);
   env = table(233, (i) => {
     if (calls.has(i)) return stub(`JNI ${i}`, ...calls.get(i));
     const t = TABLE[i];

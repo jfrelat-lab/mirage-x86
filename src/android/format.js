@@ -1,5 +1,6 @@
 // format.js — C's printf and scanf formats for the libc made in JavaScript (bionic.js): the arguments read from a
-// va_list in guest memory, as the i386 convention lays them out (4 bytes each, 8 for a double or a long long).
+// va_list in guest memory, as the i386 convention lays them out (4 bytes each, 8 for a double or a long long); or, for an
+// x86-64 library, from a cursor (abi.js's ABI64.rest or list) as LP64 sizes them: a long, a size_t, a pointer 8 bytes.
 
 /** The number at the start of `s` as C reads it: { text, value, range } (range: past what a double holds), or null. */
 export function cfloat(s) {
@@ -25,15 +26,17 @@ function hexFloat(n, q) {
   return `0x${bits >> 52n}${digits && '.' + digits}p${e < 0 ? '-' : '+'}${Math.abs(e)}`;
 }
 
-/** The text `fmt` makes of the arguments at `ap`. */
+/** The text `fmt` makes of the arguments at `ap`: an address (i386), or a cursor (LP64). */
 export function cformat(x, fmt, ap) {
-  let out = '', a = ap >>> 0;
-  const u = () => { a += 4; return x.r32(a - 4); }, d = () => { a += 8; return x.f64(a - 8); };
-  const u64 = () => { const lo = u(), hi = u(); return (BigInt(hi) << 32n) | BigInt(lo); };
-  const re = /%(?:(\d+)\$)?([-+ #0]*)(\*|\d+)?(?:\.(\*|-?\d+)?)?(hh|h|ll|l|L|q|j|z|t)?([diouxXcsfFeEgGaApn%])/g, long = (size, c) => size === 'll' || size === 'q' || size === 'j' || 'fFeEgGaA'.includes(c);
+  const cur = typeof ap === 'object' ? ap : null;            // (`c` below is the conversion's letter)
+  let out = '', a = cur ? 0 : ap >>> 0;
+  const u = cur ? () => cur.i() >>> 0 : () => { a += 4; return x.r32(a - 4); }, d = cur ? () => cur.d() : () => { a += 8; return x.f64(a - 8); };
+  const u64 = cur ? () => BigInt.asUintN(64, cur.l()) : () => { const lo = u(), hi = u(); return (BigInt(hi) << 32n) | BigInt(lo); };
+  const re = /%(?:(\d+)\$)?([-+ #0]*)(\*|\d+)?(?:\.(\*|-?\d+)?)?(hh|h|ll|l|L|q|j|z|t)?([diouxXcsfFeEgGaApn%])/g;
+  const long = (size, k) => size === 'll' || size === 'q' || size === 'j' || (cur && (size === 'l' || size === 'z' || size === 't')) || 'fFeEgGaA'.includes(k);
   // Arguments taken by number (%2$s): where each is depends on the size of those before it.
   const size = [], where = (n) => { let p = ap >>> 0; for (let i = 1; i < n; i++) p += size[i] || 4; return p; };
-  if (/%\d+\$/.test(fmt)) for (const [, n, , , , sz, c] of fmt.matchAll(re)) if (n) size[n] = long(sz, c) ? 8 : 4;
+  if (/%\d+\$/.test(fmt)) { if (cur) throw new Error('mirage-android: printf\'s numbered arguments (%n$) are not made for x86-64 yet'); for (const [, n, , , , sz, k] of fmt.matchAll(re)) if (n) size[n] = long(sz, k) ? 8 : 4; }
   let at = 0, m;
   while ((m = re.exec(fmt))) {
     out += fmt.slice(at, m.index); at = re.lastIndex;
@@ -56,7 +59,7 @@ export function cformat(x, fmt, ap) {
       body = v.toString(c === 'o' ? 8 : c === 'u' ? 10 : 16); if (c === 'X') body = body.toUpperCase();
       body = digits(body);
       if (flags.includes('#') && v) { if (c === 'o') body = '0' + body; else if (c !== 'u') sign = '0' + c; }
-    } else if (c === 'p') body = '0x' + u().toString(16);
+    } else if (c === 'p') body = '0x' + (cur ? u64() : u()).toString(16);
     else if (c === 'c') { body = String.fromCharCode(u() & 255); zero = false; }
     else if (c === 's') { const q = u(); body = q ? x.str(q, p >= 0 ? p : 1 << 20) : '(null)'.slice(0, p < 0 ? undefined : p); }
     else if (c === '%') { body = '%'; zero = false; }
@@ -97,15 +100,16 @@ const expo = (n, q) => {
 
 /** sscanf: what `fmt` finds in `s`, written where the va_list at `ap` points; the count, -1 at the end of the text; `end.at`: how far it read. */
 export function cscan(x, s, fmt, ap, end = {}) {
-  let i = 0, n = 0, a = ap >>> 0;
+  const lp64 = typeof ap === 'object';
+  let i = 0, n = 0, a = lp64 ? 0 : ap >>> 0;
   try {
-  const arg = () => { a += 4; return x.r32(a - 4); }, space = () => { while (/\s/.test(s[i] || '')) i++; };
+  const arg = lp64 ? () => ap.i() >>> 0 : () => { a += 4; return x.r32(a - 4); }, space = () => { while (/\s/.test(s[i] || '')) i++; };
   const tmp = new DataView(new ArrayBuffer(8));
   for (let f = 0; f < fmt.length;) {
     const c = fmt[f];
     if (/\s/.test(c)) { space(); f++; continue; }
     if (c !== '%') { if (s[i] !== c) return n || (i >= s.length ? -1 : 0); i++; f++; continue; }
-    const m = /^%(\*)?(\d+)?(hh|h|ll|l|L|q)?(\[\^?\]?[^\]]*\]|[a-zA-Z%])/.exec(fmt.slice(f));
+    const m = /^%(\*)?(\d+)?(hh|h|ll|l|L|q|j|z|t)?(\[\^?\]?[^\]]*\]|[a-zA-Z%])/.exec(fmt.slice(f));
     if (!m) return n;
     f += m[0].length;
     const [, skip, width, size, conv] = m, k = conv[0];
@@ -137,7 +141,7 @@ export function cscan(x, s, fmt, ap, end = {}) {
     const v = BigInt(k === 'x' || k === 'X' || k === 'p' ? (/^0x/i.test(u) ? u : '0x' + u) : k === 'o' || (k === 'i' && /^0\d/.test(u)) ? '0o' + u.replace(/^0+(?=\d)/, '') : u), w = neg ? -v : v;
     const lo = Number(BigInt.asUintN(32, w));
     if (size === 'hh') x.w8(p, lo & 255); else if (size === 'h') x.w16(p, lo & 0xffff); else x.w32(p, lo);
-    if (size === 'll' || size === 'q') x.w32(p + 4, Number(BigInt.asUintN(32, w >> 32n)));
+    if (size === 'll' || size === 'q' || size === 'j' || (lp64 && (size === 'l' || size === 'z' || size === 't'))) x.w32(p + 4, Number(BigInt.asUintN(32, w >> 32n)));
   }
   return n;
   } finally { end.at = i; }

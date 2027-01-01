@@ -12510,6 +12510,20 @@ await (async () => {
     got = said.map(String).join(' ');
   } catch (e) { got = `threw: ${e.message}`; }
   eq('x86-64: a library calls the program back', got, `42.5 ${(3n << 33n) - 5n} 77`); }
+// printf and scanf for an x86-64 library (src/android/format.js over abi.js's ABI64.list): a va_list's arguments, two
+// integers and a double left in its save area, the rest on the stack; %ld, %zu and %p eight bytes, and scanf's %ld and %zu.
+{ const { cformat, cscan } = await import('../src/android/format.js'), { ABI64 } = await import('../src/android/abi.js');
+  const mem = new DataView(new ArrayBuffer(0x1000)), q = (p, v) => mem.setBigUint64(p, BigInt.asUintN(64, BigInt(v)), true);
+  const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true), f64: (p) => mem.getFloat64(p, true), w8: (p, v) => mem.setUint8(p, v), w16: (p, v) => mem.setUint16(p, v, true),
+    str: (p) => { let s = ''; while (mem.getUint8(p)) s += String.fromCharCode(mem.getUint8(p++)); return s; }, write: (p, b) => b.forEach((v, i) => mem.setUint8(p + i, v)) };
+  const va = (gp, fp) => { x.w32(0x100, gp); x.w32(0x104, fp); q(0x108, 0x400); q(0x110, 0x200); return ABI64.list(x, 0x100); };
+  x.write(0x800, [104, 105, 0]); q(0x200 + 32, -7); q(0x200 + 40, 0x123456789abcn); mem.setFloat64(0x200 + 160, 2.5, true);
+  q(0x400, 0x800); q(0x400 + 8, 0xdeadbeef00n); mem.setFloat64(0x400 + 16, -0.125, true); q(0x400 + 24, 42);
+  const a = cformat(x, '%d %lx %.1f %s %p %g %zu', va(32, 160));
+  q(0x200 + 32, 0x900); q(0x200 + 40, 0x910); q(0x400, 0x920); q(0x400 + 8, 0x930); q(0x900, -1);
+  const n = cscan(x, '-5 7 1.5 99', '%ld %d %lf %zu', va(32, 176));
+  eq('Android: printf and scanf for an x86-64 library', [a, n, mem.getBigInt64(0x900, true), mem.getInt32(0x910, true), mem.getFloat64(0x920, true), mem.getBigUint64(0x930, true), x.r32(0x100), x.r32(0x104), x.r32(0x108).toString(16)].join(' '),
+    '-7 123456789abc 2.5 hi 0xdeadbeef00 -0.125 42 4 -5 7 1.5 99 48 176 410'); }
 // JNI as an x86-64 library calls it (tools/android/testjni64.asm): the `...` form's arguments in registers then on the
 // stack, a va_list half in its save area, an array of jvalue, a float and a double in XMM0, a jlong whole both ways,
 // RegisterNatives' 24-byte entries, GetJavaVM's and GetEnv's 8-byte words.
