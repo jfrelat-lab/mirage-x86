@@ -35,7 +35,9 @@ export function util(vm, { call, text, post, iface, thread }) {
     'wait forEach(Ljava/util/function/Consumer;)V': function* (c) { for (const o of [...this.list]) { const r = each(c, o); if (r) yield* r; } } };
   define('Ljava/util/AbstractList;', { extends: 'Ljava/util/AbstractCollection;', implements: [LIST], fields: { modCount: 0 }, methods: { '<init>()V': none, [`iterator()${IT}`]: function () { const n = ask(this, 'size', '()I'), l = []; for (let i = 0; i < n; i++) l.push(ask(this, 'get', `(I)${O}`, i)); return iterator(l); } } });
   define('Ljava/util/ArrayList;', { implements: [LIST, COL, 'Ljava/util/RandomAccess;', 'Ljava/lang/Cloneable;'], fields: { list: () => [] }, methods: listed });
-  define('Ljava/util/concurrent/CopyOnWriteArrayList;', { extends: 'Ljava/util/ArrayList;', methods: { ...listed, [`iterator()${IT}`]: function () { return iterator(this.list); } } });
+  define('Ljava/util/concurrent/CopyOnWriteArrayList;', { extends: 'Ljava/util/ArrayList;', methods: { ...listed, [`iterator()${IT}`]: function () { return iterator(this.list); },
+    // Added unless it is there already (equals, as contains answers).
+    'addIfAbsent(Ljava/lang/Object;)Z': function (o) { if (vm.call(this, 'contains', '(Ljava/lang/Object;)Z', o)) return 0; vm.call(this, 'add', '(Ljava/lang/Object;)Z', o); return 1; } } });
   define('Ljava/util/Vector;', { extends: 'Ljava/util/ArrayList;', methods: { ...listed, [`addElement(${O})V`]: function (o) { this.list.push(o); }, [`elementAt(I)${O}`]: function (i) { return this.list[within(this.list, i)]; }, 'removeAllElements()V': function () { this.list.length = 0; },
     // Vector's own older names, by List's methods
     [`removeElement(${O})Z`]: function (o) { return vm.call(this, 'remove', `(${O})Z`, o); }, 'removeElementAt(I)V': function (i) { this.list.splice(within(this.list, i), 1); },

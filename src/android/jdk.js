@@ -185,6 +185,10 @@ define(URL, { fields: { s: '' }, methods: { [`<init>(${S})V`]: function (s) { if
   // No security manager: a privileged action is the action, run.
   { const PA = 'Ljava/security/PrivilegedAction;', PEA = 'Ljava/security/PrivilegedExceptionAction;', AC = 'Ljava/security/AccessControlContext;', O = 'Ljava/lang/Object;'; for (const d of [PA, PEA]) define(d).access = 0x200; define(AC);
     const run = function* (a) { return yield* call(a, 'run', `()${O}`); };
+    // Permissions as objects (a security manager's questions): named, never refused, Android having no SecurityManager.
+    define('Ljava/security/Permission;', { fields: { name: null }, methods: { [`<init>(${S})V`]: function (n) { this.name = n; }, [`getName()${S}`]: function () { return this.name; }, [`getActions()${S}`]: () => '' } });
+    define('Ljava/security/BasicPermission;', { extends: 'Ljava/security/Permission;', methods: { [`<init>(${S})V`]: function (n) { this.name = n; }, [`<init>(${S}${S})V`]: function (n) { this.name = n; } } });
+    define('Ljava/lang/RuntimePermission;', { extends: 'Ljava/security/BasicPermission;', methods: { [`<init>(${S})V`]: function (n) { this.name = n; }, [`<init>(${S}${S})V`]: function (n) { this.name = n; } } });
     define('Ljava/security/AccessController;', { methods: { [`static wait doPrivileged(${PA})${O}`]: run, [`static wait doPrivileged(${PEA})${O}`]: run, [`static wait doPrivileged(${PA}${AC})${O}`]: run, [`static wait doPrivileged(${PEA}${AC})${O}`]: run, [`static getContext()${AC}`]: () => create(find(AC)), [`static checkPermission(Ljava/security/Permission;)V`]: () => {} } }); }
   const LOADER = create(find('Ljava/lang/ClassLoader;')); define('Ljava/net/URLEncoder;', { methods: { [`static encode(${S}${S})${S}`]: (s) => encodeURIComponent(s).replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/%20/g, '+'), [`static encode(${S})${S}`]: (s) => vm.callStatic(find('Ljava/net/URLEncoder;'), 'encode', `(${S}${S})${S}`, s, 'UTF-8') } });
 

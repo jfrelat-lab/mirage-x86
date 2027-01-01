@@ -3,12 +3,19 @@ import { params, MATCH, WRAP } from './layout.js';
 
 const O = 'Ljava/lang/Object;', AV = 'Landroid/widget/AdapterView;', AD = 'Landroid/widget/Adapter;', LA = 'Landroid/widget/ListAdapter;', BA = 'Landroid/widget/BaseAdapter;', C = 'Landroid/content/Context;', V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', DO = 'Landroid/database/DataSetObserver;', L = 'Ljava/util/List;', W = (n) => `Landroid/widget/${n};`;
 const ON = (n) => `Landroid/widget/AdapterView$OnItem${n}Listener;`;
-export const LIST_INTERFACES = ['Adapter', 'ListAdapter', 'SpinnerAdapter', 'Filterable', 'AdapterView$OnItemClickListener', 'AdapterView$OnItemLongClickListener', 'AdapterView$OnItemSelectedListener', 'AbsListView$OnScrollListener'].map((n) => `android.widget.${n}`);
+export const LIST_INTERFACES = ['Adapter', 'ListAdapter', 'SpinnerAdapter', 'Filterable', 'Filter$FilterListener', 'AdapterView$OnItemClickListener', 'AdapterView$OnItemLongClickListener', 'AdapterView$OnItemSelectedListener', 'AbsListView$OnScrollListener'].map((n) => `android.widget.${n}`);
 
 /** `kit`: what views.js shares: { call, text, items, listOf, inflate, ctors, mk, is, relay, dp, look, dialog }. */
 export function lists(vm, kit) {
   const { define, create, find } = vm, { call, text, items, listOf, inflate, ctors, mk, is, relay, dp } = kit, none = () => {}, one = () => 1, zero = () => 0;
   define(DO, { methods: { '<init>()V': none, 'onChanged()V': none, 'onInvalidated()V': none } });
+  // Filter: the application's performFiltering, then its publishResults, at once on the calling thread (Android runs
+  // the first on a worker and posts the second), then the listener with the count.
+  { const FI = 'Landroid/widget/Filter;', FR = 'Landroid/widget/Filter$FilterResults;', CS = 'Ljava/lang/CharSequence;', FL = 'Landroid/widget/Filter$FilterListener;';
+    define(FR, { fields: { values: null, count: 0 }, methods: { '<init>()V': none } });
+    function* run(f, cs, l) { const r = yield* call(f, 'performFiltering', `(${CS})${FR}`, cs); yield* call(f, 'publishResults', `(${CS}${FR})V`, cs, r); if (l) yield* call(l, 'onFilterComplete', '(I)V', r ? r.count : 0); }
+    define(FI, { methods: { '<init>()V': none, [`wait filter(${CS})V`]: function* (cs) { yield* run(this, cs, null); }, [`wait filter(${CS}${FL})V`]: function* (cs, l) { yield* run(this, cs, l); },
+      [`convertResultToString(Ljava/lang/Object;)${CS}`]: (o) => (o === null ? '' : String(vm.call(o, 'toString', '()Ljava/lang/String;'))) } }); }
   const changed = (a) => { for (const v of a.seen) { v.stale = true; } relay(); return [...a.watch]; };
   define(BA, { implements: [LA, W('SpinnerAdapter')], fields: { seen: () => new Set(), watch: () => new Set() }, methods: { '<init>()V': none, 'notifyDataSetChanged()V': function () { for (const o of changed(this)) vm.atOnce(o, 'onChanged', '()V'); }, 'notifyDataSetInvalidated()V': function () { changed(this); }, [`registerDataSetObserver(${DO})V`]: function (o) { this.watch.add(o); }, [`unregisterDataSetObserver(${DO})V`]: function (o) { this.watch.delete(o); }, 'areAllItemsEnabled()Z': one, 'isEnabled(I)Z': one, 'hasStableIds()Z': zero, 'getItemViewType(I)I': zero, 'getViewTypeCount()I': one, 'isEmpty()Z': function () { return !vm.atOnce(this, 'getCount', '()I'); }, [`getDropDownView(I${V}${VG})${V}`]: function (i, v, p) { return vm.call(this, 'getView', `(I${V}${VG})${V}`, i, v, p); } } });
   // ArrayAdapter: a row's file, 0x0109.... being Android's own, and the text in it.

@@ -12959,7 +12959,7 @@ a dialog theme: 1 Theme.Material.Dialog.Alert
 the application by name: test.App -1 test
 a zero two ways: 2 2 1
 a fragment its layout names: test.Part part of hello in android.widget.FrameLayout true
-a view inflated by View: android.widget.TextView inflated
+a view inflated by View: android.widget.TextView inflated cols:3
 a grid of two columns: 0,0 10x20 10,0 30x10 0,20 5x5
 a row shared by weights: 0,0 120x10 120,0 360x10
 a centred child, a group its size: 0,0 480x18 220,0 40x18
@@ -12997,6 +12997,8 @@ a flipper, a switcher, old sensors, a colour as an int: 088 880 088 0 880 2 hi 2
 a thread that spins lets the others run: 16384
 no other package, a boxed int, a zone named, gravity, a type, a handler thread: NameNotFoundException NameNotFoundException 1 UTC 0 17 text/plain 1 1
 a child that fills a relative layout, AES: 11 11 7649abac8119b246cee98e9b12e9197d 16 6869
+SAX, a decoder fed a stream, params, a factory's query: +a(k=1) +b hi -b +c -c -a | +a(k=1) +b hi -b +c -c -a 1 | UNDERFLOW:aé:3 OVERFLOW:a:1 UNDERFLOW:aé�:4 | android.widget.RelativeLayout$LayoutParams | android.database.sqlite.SQLiteCursor 1 two
+and smaller pieces: 25,0,75,100 10 exitVM true 1 abc:3 alpha 1 1 1 true true
 a DEX loaded later: 1 7`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.

@@ -1,7 +1,7 @@
 // xml.js — XML as a tree: a parser of its own (a page's Worker has none) and the classes of org.w3c.dom and
 // javax.xml.parsers over what it reads.
 const S = 'Ljava/lang/String;', N = 'Lorg/w3c/dom/Node;', EL = 'Lorg/w3c/dom/Element;', DOC = 'Lorg/w3c/dom/Document;', NL = 'Lorg/w3c/dom/NodeList;', NM = 'Lorg/w3c/dom/NamedNodeMap;', AT = 'Lorg/w3c/dom/Attr;';
-export const XML_INTERFACES = ['org.w3c.dom.Node', 'org.w3c.dom.NodeList', 'org.w3c.dom.NamedNodeMap', 'org.xml.sax.ErrorHandler', 'org.xml.sax.EntityResolver'];
+export const XML_INTERFACES = ['org.w3c.dom.Node', 'org.w3c.dom.NodeList', 'org.w3c.dom.NamedNodeMap', 'org.xml.sax.ErrorHandler', 'org.xml.sax.EntityResolver', 'org.xml.sax.XMLReader', 'org.xml.sax.ContentHandler', 'org.xml.sax.DTDHandler', 'org.xml.sax.Attributes', 'org.xml.sax.Locator'];
 
 const ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
 /** A document's tree: { type, name, value, attrs: Map, children }, types as the DOM numbers them; throws a string where it is not well formed. */
@@ -21,8 +21,8 @@ export function readXml(s) {
   if (on !== top) throw `the element "${on.name}" is not closed`; if (!top.children.some((c) => c.type === 1)) throw 'no root element'; return top;
 }
 
-/** `kit`: { opened, drained }: a File's bytes, an InputStream's. */
-export function xml(vm, { opened, drained }) {
+/** `kit`: { opened, drained, call }: a File's bytes, an InputStream's; call(o, name, sig, ...a), a Java method, waited for. */
+export function xml(vm, { opened, drained, call }) {
   const { define, create, find, raise } = vm, none = () => {}, zero = () => 0, ev = (d, o = {}) => Object.assign(create(find(d)), o), CD = 'Lorg/w3c/dom/CharacterData;', TX = 'Lorg/w3c/dom/Text;', BF = 'Ljavax/xml/parsers/DocumentBuilderFactory;', DB = 'Ljavax/xml/parsers/DocumentBuilder;';
   for (const [d, up] of [[EL, N], [DOC, N], [AT, N], [CD, N], [TX, CD]]) define(d, { implements: [up] }).access = 0x200;
   const made = new WeakMap(), of = (n) => { if (!n) return null; let o = made.get(n); if (!o) { o = ev({ 1: 'Lmirage/Element;', 9: 'Lmirage/Document;', 2: 'Lmirage/Attr;' }[n.type] || 'Lmirage/Text;', { n }); made.set(n, o); } return o; }, list = (all) => ev('Lmirage/NodeList;', { all });
@@ -39,8 +39,47 @@ export function xml(vm, { opened, drained }) {
   define('Lmirage/Text;', { extends: 'Lmirage/Node;', implements: [TX], methods: { [`getData()${S}`]: function () { return this.n.value; }, 'getLength()I': function () { return this.n.value.length; }, [`getWholeText()${S}`]: function () { return this.n.value; } } });
   const parsed = (bytes) => { const head = new TextDecoder('latin1').decode(bytes.subarray(0, 200)), enc = /^\s*<\?xml[^>]*encoding=["']([\w-]+)/.exec(head); let s; try { s = new TextDecoder(bytes[0] === 0xff || bytes[0] === 0xfe ? 'utf-16' : enc ? enc[1] : 'utf-8').decode(bytes); } catch { throw raise('Ljava/io/UnsupportedEncodingException;', enc[1]); } try { return of(readXml(s)); } catch (e) { if (typeof e !== 'string') throw e; throw raise('Lorg/xml/sax/SAXException;', e); } };
   const flags = Object.fromEntries(['NamespaceAware', 'Validating', 'IgnoringComments', 'IgnoringElementContentWhitespace', 'Coalescing', 'ExpandEntityReferences'].map((k) => [`set${k}(Z)V`, none]));
-  const SRC = 'Lorg/xml/sax/InputSource;'; define(SRC, { fields: { bytes: null }, methods: { '<init>(Ljava/io/InputStream;)V': function (s) { this.bytes = drained(s); }, '<init>(Ljava/io/Reader;)V': function (r) { this.bytes = new TextEncoder().encode(r.s.slice(r.at).replace(/^\s*<\?xml[\s\S]*?\?>/, '')); } } });
+  const SRC = 'Lorg/xml/sax/InputSource;'; define(SRC, { fields: { bytes: null }, methods: { '<init>(Ljava/io/InputStream;)V': function (s) { this.bytes = drained(s); }, '<init>(Ljava/lang/String;)V': function (uri) { this.bytes = opened({ path: String(uri).replace(/^file:(\/\/)?/, '') }); },   // a system id: a file's name or file: URI
+    '<init>(Ljava/io/Reader;)V': function (r) { this.bytes = new TextEncoder().encode(r.s.slice(r.at).replace(/^\s*<\?xml[\s\S]*?\?>/, '')); },
+    '<init>()V': none, [`setSystemId(${S})V`]: function (uri) { if (!this.bytes) this.bytes = opened({ path: String(uri).replace(/^file:(\/\/)?/, '') }); }, [`setEncoding(${S})V`]: none,
+    'setByteStream(Ljava/io/InputStream;)V': function (st) { this.bytes = drained(st); },
+    'setCharacterStream(Ljava/io/Reader;)V': function (r) { this.bytes = new TextEncoder().encode(r.s.slice(r.at).replace(/^\s*<\?xml[\s\S]*?\?>/, '')); } } });
   define(BF, { methods: { '<init>()V': none, [`static newInstance()${BF}`]: () => ev(BF), [`newDocumentBuilder()${DB}`]: () => ev(DB), ...flags, 'isNamespaceAware()Z': zero } }); define(DB, { methods: { '<init>()V': none, 'setErrorHandler(Lorg/xml/sax/ErrorHandler;)V': none, 'setEntityResolver(Lorg/xml/sax/EntityResolver;)V': none, [`parse(Ljava/io/InputStream;)${DOC}`]: (s) => parsed(drained(s)), [`parse(Ljava/io/File;)${DOC}`]: (f) => parsed(opened(f)), [`parse(${SRC})${DOC}`]: (s) => parsed(s.bytes), 'isNamespaceAware()Z': zero, 'reset()V': none } });
+
+  // SAX over the same tree: the handler's methods called in the document's order, an element's text as one characters().
+  const CH = 'Lorg/xml/sax/ContentHandler;', DH = 'Lorg/xml/sax/helpers/DefaultHandler;', AS = 'Lorg/xml/sax/Attributes;', XR = 'Lorg/xml/sax/XMLReader;', RD = 'Lmirage/SaxReader;';
+  const SPF = 'Ljavax/xml/parsers/SAXParserFactory;', SP = 'Ljavax/xml/parsers/SAXParser;', QN = `(${S}${S}${S}`;
+  define('Lmirage/Attributes;', { implements: [AS], fields: { all: () => [] }, methods: { 'getLength()I': function () { return this.all.length; },
+    [`getQName(I)${S}`]: function (i) { return this.all[i]?.[0] ?? null; }, [`getLocalName(I)${S}`]: function (i) { return this.all[i]?.[0] ?? null; }, [`getURI(I)${S}`]: () => '', [`getType(I)${S}`]: () => 'CDATA',
+    [`getValue(I)${S}`]: function (i) { return this.all[i]?.[1] ?? null; }, [`getValue(${S})${S}`]: function (k) { return this.all.find(([n]) => n === k)?.[1] ?? null; },
+    [`getValue(${S}${S})${S}`]: function (u, k) { return this.all.find(([n]) => n === k)?.[1] ?? null; }, [`getIndex(${S})I`]: function (k) { return this.all.findIndex(([n]) => n === k); } } });
+  define('Lorg/xml/sax/helpers/AttributesImpl;', { extends: 'Lmirage/Attributes;', methods: { '<init>()V': none,
+    [`<init>(${AS})V`]: function (a) { const n = vm.call(a, 'getLength', '()I'); this.all = Array.from({ length: n }, (_, i) => [vm.call(a, 'getQName', `(I)${S}`, i), vm.call(a, 'getValue', `(I)${S}`, i)]); },
+    [`addAttribute(${S}${S}${S}${S}${S})V`]: function (u, l, q, t, v) { this.all.push([q || l, v]); }, 'clear()V': function () { this.all = []; } } });
+  const handler = Object.fromEntries(['startDocument()V', 'endDocument()V', `startElement${QN}${AS})V`, `endElement${QN})V`, 'characters([CII)V', 'ignorableWhitespace([CII)V',
+    `startPrefixMapping(${S}${S})V`, `endPrefixMapping(${S})V`, `processingInstruction(${S}${S})V`, 'setDocumentLocator(Lorg/xml/sax/Locator;)V', `skippedEntity(${S})V`,
+    'warning(Lorg/xml/sax/SAXParseException;)V', 'error(Lorg/xml/sax/SAXParseException;)V'].map((k) => [k, none]));
+  define(DH, { implements: [CH, 'Lorg/xml/sax/ErrorHandler;', 'Lorg/xml/sax/EntityResolver;', 'Lorg/xml/sax/DTDHandler;'], methods: { '<init>()V': none, ...handler } });
+  const chars = (t) => { const a = new Uint16Array(t.length); for (let i = 0; i < t.length; i++) a[i] = t.charCodeAt(i); return a; };
+  function* walk(h, n) {
+    for (const c of n.children) {
+      if (c.type === 1) { yield* call(h, 'startElement', `${QN}${AS})V`, '', c.name, c.name, ev('Lmirage/Attributes;', { all: [...c.attrs] })); yield* walk(h, c); yield* call(h, 'endElement', `${QN})V`, '', c.name, c.name); }
+      else if ((c.type === 3 || c.type === 4) && c.value) yield* call(h, 'characters', '([CII)V', chars(c.value), 0, c.value.length);
+    }
+  }
+  function* sax(h, bytes) { if (!h) return; const doc = parsed(bytes).n; yield* call(h, 'startDocument', '()V'); yield* walk(h, doc); yield* call(h, 'endDocument', '()V'); }
+  define(RD, { implements: [XR], fields: { handler: null }, methods: { [`setContentHandler(${CH})V`]: function (h) { this.handler = h; }, [`getContentHandler()${CH}`]: function () { return this.handler; },
+    'setErrorHandler(Lorg/xml/sax/ErrorHandler;)V': none, 'setEntityResolver(Lorg/xml/sax/EntityResolver;)V': none, 'setDTDHandler(Lorg/xml/sax/DTDHandler;)V': none, [`setFeature(${S}Z)V`]: none, [`getFeature(${S})Z`]: zero,
+    'wait parse(Lorg/xml/sax/InputSource;)V': function* (src) { yield* sax(this.handler, src.bytes); }, [`wait parse(${S})V`]: function* (uri) { yield* sax(this.handler, opened({ path: String(uri).replace(/^file:(\/\/)?/, '') })); } } });
+  // Where the parse is: no lines nor columns kept (-1, as SAX says for unknown).
+  const LC = 'Lorg/xml/sax/Locator;', where = { 'getLineNumber()I': () => -1, 'getColumnNumber()I': () => -1, [`getSystemId()${S}`]: () => null, [`getPublicId()${S}`]: () => null };
+  define('Lorg/xml/sax/helpers/LocatorImpl;', { implements: [LC], methods: { '<init>()V': none, [`<init>(${LC})V`]: none, ...where, 'setLineNumber(I)V': none, 'setColumnNumber(I)V': none, [`setSystemId(${S})V`]: none, [`setPublicId(${S})V`]: none } });
+  define('Lorg/xmlpull/v1/sax2/Driver;', { extends: RD, methods: { '<init>()V': none } });   // SAX over XmlPull, as Android has it
+  define('Lorg/xml/sax/helpers/XMLReaderFactory;', { methods: { [`static createXMLReader()${XR}`]: () => ev(RD), [`static createXMLReader(${S})${XR}`]: () => ev(RD) } });
+  define(SPF, { methods: { '<init>()V': none, [`static newInstance()${SPF}`]: () => ev(SPF), [`newSAXParser()${SP}`]: () => ev(SP), 'setNamespaceAware(Z)V': none, 'setValidating(Z)V': none, [`setFeature(${S}Z)V`]: none, 'isNamespaceAware()Z': zero } });
+  define(SP, { methods: { [`getXMLReader()${XR}`]: () => ev(RD),
+    [`wait parse(Ljava/io/InputStream;${DH})V`]: function* (st, h) { yield* sax(h, drained(st)); }, [`wait parse(Lorg/xml/sax/InputSource;${DH})V`]: function* (src, h) { yield* sax(h, src.bytes); },
+    [`wait parse(Ljava/io/File;${DH})V`]: function* (f, h) { yield* sax(h, opened(f)); } } });
   // org.xmlpull's parser over the same tree, its events laid out once at setInput: START_DOCUMENT 0, END_DOCUMENT 1,
   // START_TAG 2, END_TAG 3, TEXT 4 (Unity reads its assets/bin/Data/settings.xml so).
   const XPF = 'Lorg/xmlpull/v1/XmlPullParserFactory;', XP = 'Lorg/xmlpull/v1/XmlPullParser;', PP = 'Lmirage/PullParser;';
