@@ -12510,6 +12510,31 @@ await (async () => {
     got = said.map(String).join(' ');
   } catch (e) { got = `threw: ${e.message}`; }
   eq('x86-64: a library calls the program back', got, `42.5 ${(3n << 33n) - 5n} 77`); }
+// JNI as an x86-64 library calls it (tools/android/testjni64.asm): the `...` form's arguments in registers then on the
+// stack, a va_list half in its save area, an array of jvalue, a float and a double in XMM0, a jlong whole both ways,
+// RegisterNatives' 24-byte entries, GetJavaVM's and GetEnv's 8-byte words.
+{ let got;
+  try {
+    const { Machine } = await import('../src/machine.js'), { installLinux } = await import('../src/linux.js'), { enableLinux64 } = await import('../src/cpu64/linux64.js');
+    const { installHLE64 } = await import('../src/hle/index.js'), { pagedGuest } = await import('../src/hle/guest.js'), { jni, ABI64 } = await import('../src/android/jni.js');
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc); enableLinux64(lx, mc, { engine: 'rec' });
+    const { x, table } = installHLE64(lx, mc.mem, [], {}), said = []; let env = null;
+    const stub = (name, sig, fn) => x.entries(table.push({ name, sig, fn }) - 1), fields = new Map();
+    const vm = { invoke: ({ cls, name }, a, done) => { said.push(`${cls}.${name}(${a.join(',')})`); return done({ f: () => a[1] + 1n, g: () => a[0] * Number(a[1]), h: () => undefined, k: () => 0.375 }[name]()); }, get: (c, n) => fields.get(n), set: (c, n, o, v) => fields.set(n, v) };
+    table.push({ name: 'start', sig: '', fn: () => { env = jni({ guest: pagedGuest(lx, mc.mem), vm, stub, abi: ABI64 }); return env.env; } });
+    table.push({ name: 'int', sig: 'q', fn: (x, v) => { said.push(v === BigInt(env.env) ? 'env' : v === BigInt(env.vm) ? 'vm' : String(v)); return 0; } });
+    table.push({ name: 'dbl', sig: 'd', fn: (x, v) => { said.push(v); return 0; } }, { name: 'flt', sig: 'f', fn: (x, v) => { said.push(v); return 0; } });
+    table.push({ name: 'end', sig: '', fn: () => { const n = env.natives; said.push(`${n.get('a/B.f').sig}@${n.get('a/B.f').fn.toString(16)} ${n.get('g').fn.toString(16)}`); lx.exit(0); return 0; } });
+    const code = Buffer.from('b8000000480f054989c44c8b28488d350c0300004c89e741ff55304989c64c89f6488d15fc020000488d0df70200004c89e741ff95880300004989c74883ec1048c70424630000004c89f64c89fab90700000049b89a7856341200000049c7c1fdfffffff20f100574010000b0014c89e741ff95200400004883c4104889c7b8010000480f054c89f6488d159f020000488d0d9a0200004c89e741ff95880300004c89f64889c2488d0d3a0100004c89e741ff9560040000b8020000480f054c89f6488d156f020000488d0d6a0200004c89e741ff95880300004c89f64889c2488d0d190100004c89e741ff95700400004c89f6488d1548020000488d0d430200004c89e741ff95880300004c89f64889c24c89e741ff9538040000b8030000480f054c89f6488d151c020000488d0d170200004c89e741ff95800400004889c34c89f64889da48b9f0debc9a785634124c89e741ff95000500004c89f64889da4c89e741ff95b80400004889c7b8010000480f054c89f6488d1561010000b9020000004c89e741ff95b8060000488d357b0100004c89e741ff95d8060000488b3d6a010000488d356b010000ba06000100488b07ff5030488b3d59010000b8010000480f05488b3d43010000b8010000480f05b8040000480f05f40000000000000000000004400000c03f00000000feffffffffffffff010000000000000028000000a000000040034000000000009002400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d03f00000000000000000c00000000000000000000000000e83ffbffffffffffffff9c034000000000009e034000000000003412000000000000a703400000000000a9034000000000007856000000000000ffffffffffffffffffffffffffffffff612f4200660028494a494449294a00670028464a5a294400680028494944444a2956006b00282946006e004a00', 'hex');
+    const ENTRY = 0x400078, b = new Uint8Array(0x78 + code.length), dv = new DataView(b.buffer), u = (o, v) => dv.setUint32(o, v, true);
+    b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]); dv.setUint16(16, 2, true); dv.setUint16(18, 62, true); u(20, 1); u(24, ENTRY); u(32, 64);
+    dv.setUint16(52, 64, true); dv.setUint16(54, 56, true); dv.setUint16(56, 1, true);
+    u(64, 1); u(68, 7); u(80, 0x400000); u(88, 0x400000); u(96, b.length); u(104, b.length); u(112, 0x1000); b.set(code, 0x78);
+    lx.load(b, ['/t'], []);
+    for (let i = 0; i < 100 && !lx.done; i++) mc.runSlice(10000);
+    got = said.map(String).join(' '); mc.rec.reset();
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('Android: JNI for an x86-64 library', got, 'a/B.f(7,78187493530,-3,2.5,99) 78187493531 a/B.g(1.5,-2,1) -3 a/B.h(11,12,0.25,0.75,-5) a/B.k() 0.375 1311768467463790320 env vm (IJIDI)J@1234 5678'); }
 // MIRAGE-ANDROID (src/android): a library made for it (tools/android/testso.asm) loaded, its constructor and JNI_OnLoad
 // run, its native method called at each turn; and the formats and the sounds.
 await (async () => {

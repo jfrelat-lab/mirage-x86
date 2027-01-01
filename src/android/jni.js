@@ -19,12 +19,55 @@ export const fromUtf = (s) => s.replace(/[\xc0-\xdf][\x80-\xbf]|[\xe0-\xef][\x80
 const KINDS = ['Object', 'Boolean', 'Byte', 'Char', 'Short', 'Int', 'Long', 'Float', 'Double'];
 /** A primitive array's bytes. */
 const raw = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+const long64 = (x, p) => BigInt.asIntN(64, (BigInt(x.r32(p + 4) >>> 0) << 32n) | BigInt(x.r32(p) >>> 0));
+/** An array of jvalue, eight bytes each, the A forms' on both ABIs: a cursor whose i, l, d and f read the next one as an int, a jlong, a double, a float. */
+const jvalues = (x, p) => { const at = () => (p += 8) - 8; return { i: () => x.r32(at()) | 0, l: () => long64(x, at()), d: () => x.f64(at()), f: () => x.f32(at()) }; };
+
+/**
+ * How the library's processor passes what JNI does not fix. i386: the `...` forms' arguments on the stack after the three
+ * fixed ones, a va_list a pointer to them, each int four bytes, a jlong or a double (a float made one) eight; a double
+ * answered on the x87 stack, a jlong in EDX:EAX; the tables' entries four bytes.
+ */
+export const ABI32 = {
+  word: 4,
+  rest: (x) => ABI32.list(x, (x.cpu.reg[4] >>> 0) + 16),
+  list: (x, p) => { const at = (n) => (p += n) - n; return { i: () => x.r32(at(4)) | 0, l: () => long64(x, at(8)), d: () => x.f64(at(8)), f: () => x.f64(at(8)) }; },
+  real: (t, r) => ({ st0: r }),
+  long: (r) => { const v = BigInt(r); return { eax: Number(BigInt.asUintN(32, v)), edx: Number(BigInt.asIntN(64, v) >> 32n) }; },
+  J: ['pi', (v, hi) => (BigInt(hi) << 32n) | BigInt(v)],       // a jlong argument: its two halves
+};
+const INT = [7, 6, 2, 10, 8, 9];                              // RDI RSI RDX R10 (the caller's RCX: the stub moves it) R8 R9
+/**
+ * x86-64 (System V AMD64): the `...` forms' arguments in the registers the three fixed ones leave (RCX R8 R9, a double in
+ * XMM0-7), then the stack's 8-byte slots; a va_list the structure va_start fills (gp_offset, fp_offset, overflow_arg_area,
+ * reg_save_area), read as va_arg does and left where it reads next; a double or a float answered in XMM0, a jlong in RAX
+ * (a BigInt, elfso64's installHLE64 puts it whole); the tables' entries eight bytes. Addresses are below 4 GiB (linux64).
+ */
+export const ABI64 = {
+  word: 8,
+  rest: (x) => {
+    const c = x.cpu64; let gi = 3, fi = 0, sp = c.get64(4) + 8;
+    const stack = () => (sp += 8) - 8, reg = () => INT[gi++];
+    return { i: () => (gi < 6 ? c.rl[reg()] : x.r32(stack())) | 0, l: () => { if (gi >= 6) return long64(x, stack()); const r = reg(); return BigInt.asIntN(64, (BigInt(c.rh[r] >>> 0) << 32n) | BigInt(c.rl[r] >>> 0)); }, d: () => (fi < 8 ? c.xf64[2 * fi++] : x.f64(stack())), get f() { return this.d; } };
+  },
+  list: (x, p) => {
+    const next = (gp) => {
+      const off = x.r32(p + (gp ? 0 : 4)), end = gp ? 48 : 176;
+      if (off < end) { x.w32(p + (gp ? 0 : 4), off + (gp ? 8 : 16)); return x.r32(p + 16) + off; }
+      const o = x.r32(p + 8); x.w32(p + 8, o + 8); return o;
+    };
+    return { i: () => x.r32(next(true)) | 0, l: () => long64(x, next(true)), d: () => x.f64(next(false)), get f() { return this.d; } };
+  },
+  real: (t, r) => (t === 'F' ? { xmmf: r } : { xmm: r }),
+  long: (r) => BigInt.asIntN(64, BigInt(r)),
+  J: ['q', (v) => v],
+};
 
 /**
  * `java`: the application's methods by name, `fields` its fields; or `vm`: a Java that runs (dalvik.js), with
  * vm.invoke({ cls, name, sig, self }, args, done), vm.get(cls, name, self), vm.set(cls, name, self, value), vm.create(cls, sig, args), vm.classOf(object).
  */
-export function jni({ guest, java, fields = {}, vm: running = null, stub, thread = () => 0 }) {
+export function jni({ guest, java, fields = {}, vm: running = null, stub, thread = () => 0, abi = ABI32 }) {
   // Local references go when the native method that Java called returns; classes, methods, fields and global ones stay.
   // Each thread has its own (its number in the reference's top bits): one thread's return does not take another's.
   const kept = [null], free = [], classes = new Map(), members = new Map(), natives = new Map(), GLOBAL = 0x40000000, SLOT = 22, threads = new Map(); let env = 0, vm = 0;
@@ -38,12 +81,16 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
   const once = (map, key, make) => { if (!map.has(key)) map.set(key, keep({ ...make(), forever: true })); return map.get(key); }, classRef = (n) => once(classes, n, () => ({ class: n }));
   const enter = () => { const l = local(); l.depth++; return l; }, leave = (l = local()) => { if (!--l.depth) l.objects.length = 1; };
   const method = (x, c, n, s) => once(members, `${nameOf(c)} ${x.str(n)}${x.str(s)}`, () => ({ method: x.str(n), sig: x.str(s), cls: nameOf(c) ?? '' }));
-  /** The arguments of `sig` at the va_list `ap`; `slot` 8: an array of jvalue. */
-  const args = (x, sig, ap, slot) => (sig.slice(1, sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || []).map((t) => {
-    const at = ap, wide = t === 'J' || t === 'D' || (t === 'F' && !slot);
-    ap += slot || (wide ? 8 : 4);
-    return t === 'D' || (t === 'F' && !slot) ? x.f64(at) : t === 'F' ? x.f32(at) : t[0] === 'L' || t[0] === '[' ? of(x.r32(at)) : t === 'Z' ? (x.r8(at) ? 1 : 0) : t === 'J' && running ? BigInt.asIntN(64, (BigInt(x.r32(at + 4) >>> 0) << 32n) | BigInt(x.r32(at) >>> 0)) : t === 'B' ? (x.r8(at) << 24) >> 24 : t === 'S' ? (x.r32(at) << 16) >> 16 : t === 'C' ? x.r32(at) & 65535 : x.r32(at) | 0;
+  /** The arguments of `sig`, each read from the cursor `c` (abi.rest's, abi.list's, jvalues'). */
+  const args = (x, sig, c) => (sig.slice(1, sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || []).map((t) => {
+    if (t === 'D') return c.d();
+    if (t === 'F') return c.f();
+    if (t === 'J') { const v = c.l(); return running ? v : Number(BigInt.asIntN(32, v)); }
+    const v = c.i();
+    return t[0] === 'L' || t[0] === '[' ? of(v >>> 0) : t === 'Z' ? (v & 255 ? 1 : 0) : t === 'B' ? (v << 24) >> 24 : t === 'S' ? (v << 16) >> 16 : t === 'C' ? v & 65535 : v;
   });
+  /** A pointer's word at `p`: four bytes, or eight. */
+  const put = (x, p, v) => { x.w32(p, v); if (abi.word === 8) x.w32(p + 4, 0); };
   // A Java method that waits (AudioTrack.write with its buffer full, a lock) holds the native thread that called it, as
   // on Android: the call is asked again until the method returns, and its waits go on there, on that thread.
   // Answering at once had Jetpack Joyride's mixer write again and again, 345,000 writes in waiting.
@@ -62,17 +109,17 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
     const go = h.go; h.go = null; const r = go();
     return h.go ? x.waitUntil(Math.max(h.at, x.lx.mono() + 0.0005)) : gone(r);   // a wait of 0 still lets the others run
   };
-  const call = (x, m, ap, slot, self = null) => {
+  const call = (x, m, c, self = null) => {
     const { method: name, sig, cls } = of(m);
-    if (running) return hold(x, (done, park) => running.invoke({ cls, name, sig, self }, args(x, sig, ap, slot), (r) => done(answer(sig, r)), park));
+    if (running) return hold(x, (done, park) => running.invoke({ cls, name, sig, self }, args(x, sig, c), (r) => done(answer(sig, r)), park));
     const f = java[name];
     if (!f) throw new Error(`mirage-android: the application's Java method ${name}${sig} is not made here`);
-    return answer(sig, f(...args(x, sig, ap, slot)));
+    return answer(sig, f(...args(x, sig, c)));
   };
   /** What a Java method answers, where the library looks for it. */
   const answer = (sig, r) => {
     const t = sig.slice(sig.indexOf(')') + 1);
-    return t === 'V' ? undefined : t === 'F' || t === 'D' ? { st0: r } : t[0] === 'L' || t[0] === '[' ? ref(r) : t === 'J' ? { eax: Number(BigInt.asUintN(32, BigInt(r))), edx: Number(BigInt.asIntN(64, BigInt(r)) >> 32n) } : Number(r);
+    return t === 'V' ? undefined : t === 'F' || t === 'D' ? abi.real(t, r) : t[0] === 'L' || t[0] === '[' ? ref(r) : t === 'J' ? abi.long(r) : Number(r);
   };
   const field = (f, self = null) => { const { field: n, cls } = of(f); if (running) return running.get(cls, n, self); if (!(n in fields)) throw new Error(`mirage-android: the application's field ${n} is not made here`); return fields[n]; };
   const does = {
@@ -80,7 +127,7 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
     MonitorEnter: () => 0, MonitorExit: () => 0, PushLocalFrame: () => 0, PopLocalFrame: (x, r) => r, EnsureLocalCapacity: () => 0, IsSameObject: (x, a, b) => (of(a) === of(b) ? 1 : 0), IsInstanceOf: (x, o, c) => (of(o) === null || running.isA(of(o), nameOf(c)) ? 1 : 0), GetSuperclass: (x, c) => { const s = running.superOf(nameOf(c)); return s ? classRef(s) : 0; },
     GetArrayLength: (x, a) => of(a).length, NewObjectArray: (x, n, c, first) => ref(running.array(`[${nameOf(c)[0] === '[' ? nameOf(c) : `L${nameOf(c)};`}`, n).fill(of(first))), GetObjectArrayElement: (x, a, i) => ref(of(a)[i]), SetObjectArrayElement: (x, a, i, o) => { of(a)[i] = of(o); return 0; },
     GetPrimitiveArrayCritical: (x, a, copied) => { const b = raw(of(a)), p = guest.malloc(b.length || 4); guest.copyOut(p, b); if (copied) x.w8(copied, 1); return p; }, ReleasePrimitiveArrayCritical: (x, a, p, mode) => { const b = raw(of(a)); if (mode !== 2) b.set(guest.copyIn(p, b.length)); if (mode !== 1) guest.free(p); return 0; },
-    NewDirectByteBuffer: (x, p, n) => ref(running.buffer(p, Number(n))), GetDirectBufferAddress: (x, b) => { const o = of(b); return o && o.ptr ? o.ptr : 0; }, GetDirectBufferCapacity: (x, b) => { const n = of(b).cap; return { eax: n, edx: 0 }; },
+    NewDirectByteBuffer: (x, p, n) => ref(running.buffer(p, Number(n))), GetDirectBufferAddress: (x, b) => { const o = of(b); return o && o.ptr ? o.ptr : 0; }, GetDirectBufferCapacity: (x, b) => abi.long(of(b).cap),
     // A java.lang.reflect.Method (or Constructor, Field) of src/android/util.js's reflection: its class, name and signature.
     FromReflectedMethod: (x, m) => { const o = of(m); if (!o) return 0; const cls = o.of.desc.slice(1, -1), name = o.name || '<init>'; return once(members, `${cls} ${name}${o.sig}`, () => ({ method: name, sig: o.sig, cls })); },
     FromReflectedField: (x, r) => { const o = of(r); if (!o) return 0; const cls = o.c.desc.slice(1, -1), sig = o.f.type || ''; return once(members, `${cls}.${o.n} ${sig}`, () => ({ field: o.n, sig, cls })); },
@@ -96,24 +143,24 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
     GetStringUTFChars: (x, r, copied) => { if (copied) x.w8(copied, 0); return guest.string(toUtf(String(of(r)))); },
     // By its class and name (SDL's SDLActivity, SDLAudioManager and SDLControllerManager each have a nativeSetupJNI), and by
     // its name alone, as the first class registered it.
-    RegisterNatives: (x, c, list, n) => { for (let i = 0; i < n; i++) { const name = x.str(x.r32(list + 12 * i)), m = { sig: x.str(x.r32(list + 12 * i + 4)), fn: x.r32(list + 12 * i + 8) }; natives.set(`${nameOf(c)}.${name}`, m); if (!natives.has(name)) natives.set(name, m); } return 0; },
-    GetJavaVM: (x, pp) => { x.w32(pp, vm); return 0; },
+    RegisterNatives: (x, c, list, n) => { const w = abi.word; for (let i = 0; i < n; i++) { const e = list + 3 * w * i, name = x.str(x.r32(e)), m = { sig: x.str(x.r32(e + w)), fn: x.r32(e + 2 * w) }; natives.set(`${nameOf(c)}.${name}`, m); if (!natives.has(name)) natives.set(name, m); } return 0; },
+    GetJavaVM: (x, pp) => { put(x, pp, vm); return 0; },
     ExceptionOccurred: () => ref(running?.pending?.() ?? null), ExceptionDescribe: () => 0, ExceptionClear: () => { running?.clear?.(); return 0; }, FatalError: (x, m) => { throw new Error(`mirage-android: FatalError from the application: ${m ? x.str(m) : ''}`); }, ExceptionCheck: () => (running?.pending?.() ? 1 : 0), DeleteGlobalRef: (x, r) => drop(r), DeleteLocalRef: (x, r) => { if (r && !(r & GLOBAL)) for (const l of threads.values()) if (l.slot === r >>> SLOT && (r & ((1 << SLOT) - 1)) === l.objects.length - 1 && l.objects.length > 1) l.objects.pop(); return 0; }, ReleaseStringUTFChars: () => 0,
   };
-  const table = (n, entry) => { const t = guest.malloc(4 * n), p = guest.malloc(4); for (let i = 0; i < n; i++) guest.set32(t + 4 * i, entry(i)); guest.set32(p, t); return p; };
+  const table = (n, entry) => { const w = abi.word, t = guest.malloc(w * n), p = guest.malloc(w); for (let i = 0; i < n; i++) { guest.set32(t + w * i, entry(i)); if (w === 8) guest.set32(t + w * i + 4, 0); } guest.set32(p, t); if (w === 8) guest.set32(p + 4, 0); return p; };
   const calls = new Map();                                    // place -> { sig, fn }: Call<kind>Method and CallStatic<kind>Method, their V and A forms
   [...KINDS, 'Void'].forEach((k, i) => { for (const [first, isStatic] of [[34, false], [114, true]]) {
     const at = first + 3 * i;
     const on = (o) => (isStatic ? null : of(o));
-    calls.set(at, ['ppp', (x, e, o, m) => call(x, m, (x.cpu.reg[4] >>> 0) + 16, 0, on(o))]);
-    calls.set(at + 1, ['pppp', (x, e, o, m, ap) => call(x, m, ap, 0, on(o))]);
-    calls.set(at + 2, ['pppp', (x, e, o, m, a) => call(x, m, a, 8, on(o))]);
+    calls.set(at, ['ppp', (x, e, o, m) => call(x, m, abi.rest(x), on(o))]);
+    calls.set(at + 1, ['pppp', (x, e, o, m, ap) => call(x, m, abi.list(x, ap), on(o))]);
+    calls.set(at + 2, ['pppp', (x, e, o, m, a) => call(x, m, jvalues(x, a), on(o))]);
   } });
   // Get<kind>Field, Set<kind>Field and their static ones.
   KINDS.forEach((k, i) => { for (const [get, set, isStatic] of [[95, 104, false], [145, 154, true]]) {
     const on = (o) => (isStatic ? null : of(o)), t = 'LZBCSIJFD'[i];
     calls.set(get + i, ['ppp', (x, e, o, f) => answer(`()${t}`, field(f, on(o)))]);
-    calls.set(set + i, [`ppp${{ L: 'p', F: 'f', D: 'd', J: 'pi' }[t] || 'i'}`, (x, e, o, f, v, hi) => { const { field: n, cls } = of(f); if (!running) throw new Error(`mirage-android: the application's field ${n} is not made here`); running.set(cls, n, on(o), t === 'L' ? of(v) : t === 'J' ? (BigInt(hi) << 32n) | BigInt(v) : t === 'Z' ? v & 1 : t === 'B' ? (v << 24) >> 24 : t === 'S' ? (v << 16) >> 16 : t === 'C' ? v & 65535 : v); return 0; }]);
+    calls.set(set + i, [`ppp${{ L: 'p', F: 'f', D: 'd', J: abi.J[0] }[t] || 'i'}`, (x, e, o, f, v, hi) => { const { field: n, cls } = of(f); if (!running) throw new Error(`mirage-android: the application's field ${n} is not made here`); running.set(cls, n, on(o), t === 'L' ? of(v) : t === 'J' ? abi.J[1](v, hi) : t === 'Z' ? v & 1 : t === 'B' ? (v << 24) >> 24 : t === 'S' ? (v << 16) >> 16 : t === 'C' ? v & 65535 : v); return 0; }]);
   } });
   // Arrays of numbers: New<kind>Array, Get and Release<kind>ArrayElements, Get and Set<kind>ArrayRegion.
   KINDS.slice(1).forEach((k, i) => {
@@ -122,14 +169,14 @@ export function jni({ guest, java, fields = {}, vm: running = null, stub, thread
     calls.set(199 + i, ['ppiip', (x, e, a, at, n, p) => { guest.copyOut(p, part(a, at, n)); return 0; }]); calls.set(207 + i, ['ppiip', (x, e, a, at, n, p) => { part(a, at, n).set(guest.copyIn(p, n * of(a).BYTES_PER_ELEMENT)); return 0; }]);
   });
   // NewObject and its V and A forms.
-  const born = (x, c, m, ap, slot) => running.create(nameOf(c), of(m).sig, args(x, of(m).sig, ap, slot), (o) => ref(o));
-  calls.set(28, ['ppp', (x, e, c, m) => born(x, c, m, (x.cpu.reg[4] >>> 0) + 16, 0)]); calls.set(29, ['pppp', (x, e, c, m, ap) => born(x, c, m, ap, 0)]); calls.set(30, ['pppp', (x, e, c, m, a) => born(x, c, m, a, 8)]);
+  const born = (x, c, m, cur) => running.create(nameOf(c), of(m).sig, args(x, of(m).sig, cur), (o) => ref(o));
+  calls.set(28, ['ppp', (x, e, c, m) => born(x, c, m, abi.rest(x))]); calls.set(29, ['pppp', (x, e, c, m, ap) => born(x, c, m, abi.list(x, ap))]); calls.set(30, ['pppp', (x, e, c, m, a) => born(x, c, m, jvalues(x, a))]);
   env = table(233, (i) => {
     if (calls.has(i)) return stub(`JNI ${i}`, ...calls.get(i));
     const t = TABLE[i];
     if (t && does[t[0]]) return stub(`JNI ${t[0]}`, 'p' + t[1], (x, e, ...a) => does[t[0]](x, ...a));
     return stub(`JNI ${i}`, '', () => { throw new Error(`mirage-android: JNI function ${t ? t[0] : `number ${i}`} is called and not made yet`); });
   });
-  vm = table(8, (i) => stub(`JavaVM ${i}`, 'pp', (x, v, pp) => { if (i === 6 || i === 4 || i === 7) x.w32(pp, env); return 0; }));   // GetEnv, AttachCurrentThread
+  vm = table(8, (i) => stub(`JavaVM ${i}`, 'pp', (x, v, pp) => { if (i === 6 || i === 4 || i === 7) put(x, pp, env); return 0; }));   // GetEnv, AttachCurrentThread
   return { env, vm, natives, ref, of, enter, leave };
 }

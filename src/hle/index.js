@@ -145,9 +145,10 @@ function hleContext(lx, mem, cpu, table, backend, m) {
  * and their traps answered through lx.hle64 (linux64's SYSCALL; lx.x64, its `k`, may come later: the page
  * enables linux64 at the first ELF64 program). The same library tables as i386's, the
  * same signature letters, read as the System V AMD64 convention passes them: i, u, p in RDI RSI RDX RCX(R10)
- * R8 R9 then the stack, f and d in XMM0-7 then the stack, each stack argument an 8-byte slot in order.
- * A result: a number in RAX (a negative one sign-extended), `{ xmm: v }` a double in XMM0, `{ xmmf: v }` a
- * float; undefined leaves RAX as the stub set it, as on i386. x.cpu64 is the running CPU64, x.k linux64's.
+ * R8 R9 then the stack, f and d in XMM0-7 then the stack, each stack argument an 8-byte slot in order; q, a
+ * whole 64-bit integer as a BigInt (JNI's jlong). A result: a number in RAX (a negative one sign-extended), a
+ * BigInt all 64 bits of it, `{ xmm: v }` a double in XMM0, `{ xmmf: v }` a float; undefined leaves RAX as the
+ * stub set it, as on i386. x.cpu64 is the running CPU64, x.k linux64's.
  * glXGetProcAddress's entry points (x.entries) are stubs made in the process's memory, one per function asked.
  */
 export function installHLE64(lx, mem, libs, backend, { dir = '/usr/lib' } = {}) {
@@ -173,6 +174,10 @@ export function installHLE64(lx, mem, libs, backend, { dir = '/usr/lib' } = {}) 
       if (t === 'f' || t === 'd') {
         if (fi < 8) { args.push(t === 'f' ? c.xf32[4 * fi] : c.xf64[2 * fi]); fi++; } else { args.push(t === 'f' ? m.f32(sp) : m.f64(sp)); sp += 8; }
       } else {
+        if (t === 'q') {
+          const lo = gi < 6 ? c.rl[INT[gi]] : m.r32(sp), hi = gi < 6 ? c.rh[INT[gi++]] : m.r32((sp += 8) - 4);
+          args.push(BigInt.asIntN(64, (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0))); continue;
+        }
         const v = gi < 6 ? c.rl[INT[gi++]] : m.r32((sp += 8) - 8);
         args.push(t === 'i' ? v | 0 : v >>> 0);
       }
@@ -180,6 +185,7 @@ export function installHLE64(lx, mem, libs, backend, { dir = '/usr/lib' } = {}) 
     if (backend.trace) backend.trace(f.name, args);
     const r = f.fn(x, ...args);
     if (r === undefined) return HLE_BASE + id;
+    if (typeof r === 'bigint') { const v = BigInt.asUintN(64, r); c.rl[0] = Number(v & 0xffffffffn); c.rh[0] = Number(v >> 32n); return k.KEEP; }
     if (typeof r === 'object' && r !== null && ('xmm' in r || 'xmmf' in r)) {
       if ('xmm' in r) c.xf64[0] = r.xmm; else { c.xf32[0] = r.xmmf; c.x32[1] = 0; }
       c.x32[2] = 0; c.x32[3] = 0;
