@@ -37,12 +37,16 @@ export function readAxml(bytes, typed = false, texts = false) {
  * what the manifest says of each activity: { label, theme, screenOrientation... }.
  */
 export function readManifest(bytes) {
-  const typed = readAxml(bytes, true), all = readAxml(bytes).map((e, i) => ({ ...e, typed: typed[i].attrs })), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}, providers = [], meta = [], permissions = [], receivers = []; let receiver = null; let activity = null, main = false, launcher = null, app = {}, least = 1;
+  const typed = readAxml(bytes, true), all = readAxml(bytes).map((e, i) => ({ ...e, typed: typed[i].attrs })), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}, providers = [], meta = [], components = {}, permissions = [], receivers = []; let receiver = null, part = null; let activity = null, main = false, launcher = null, app = {}, least = 1;
   const whole = (n) => (n[0] === '.' ? pkg + n : n.includes('.') ? n : `${pkg}.${n}`);
   for (const e of all) {
     if (e.name === 'activity' || e.name === 'activity-alias') activity = whole(e.attrs.targetActivity || e.attrs.name);
     if (e.name === 'application') app = e.attrs;
     if (e.name === 'meta-data' && e.depth === 2) meta.push({ name: String(e.attrs.name), value: e.typed.value ?? null, resource: e.attrs.resource ?? null });   // the application's own, its value typed
+    // A component's own <meta-data> (a service's: PackageManager.getServiceInfo with GET_META_DATA), by its whole name.
+    if (e.depth === 2) part = ['activity', 'activity-alias', 'service', 'provider', 'receiver'].includes(e.name) && e.attrs.name ? whole(String(e.attrs.name)) : null;
+    if (e.depth === 2 && part) components[part] ||= [];
+    if (e.name === 'meta-data' && e.depth === 3 && part) (components[part] ||= []).push({ name: String(e.attrs.name), value: e.typed.value ?? null, resource: e.attrs.resource ?? null });
     // A receiver: its name, the permission a sender needs, the actions its filters hear.
     if (['activity', 'activity-alias', 'service', 'provider', 'receiver'].includes(e.name)) receiver = e.name === 'receiver' ? { name: whole(String(e.attrs.name)), permission: e.attrs.permission ? String(e.attrs.permission) : null, exported: e.attrs.exported !== false && e.attrs.exported !== 'false', actions: [] } : null;
     if (receiver && e.name === 'receiver') receivers.push(receiver);
@@ -55,5 +59,5 @@ export function readManifest(bytes) {
     if (e.name === 'action' && e.attrs.name === 'android.intent.action.MAIN') main = true;
     if (e.name === 'category' && e.attrs.name === 'android.intent.category.LAUNCHER' && main) launcher ??= activity;
   }
-  return { package: pkg, least, launcher, application: app.name ? whole(app.name) : null, activities, permissions, receivers, providers: providers.sort((a, b) => b.order - a.order), meta, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
+  return { package: pkg, least, launcher, application: app.name ? whole(app.name) : null, activities, permissions, receivers, providers: providers.sort((a, b) => b.order - a.order), meta, components, version: { name: String(top.versionName ?? '1.0'), code: Number(top.versionCode ?? 1) } };
 }

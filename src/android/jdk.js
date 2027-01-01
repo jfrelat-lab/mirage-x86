@@ -280,6 +280,9 @@ define(URL, { fields: { s: '' }, methods: { [`<init>(${S})V`]: function (s) { if
       this.bytes = e.method === 8 ? inflated(this.src, e.data).bytes : this.src.slice(e.data, e.data + e.csize); this.at = 0; return Object.assign(create(find(ZE)), { name: e.name, size: e.size, csize: e.csize, crc: e.crc, method: e.method }); },
     'closeEntry()V': function () { this.bytes = new Uint8Array(0); this.at = 0; } } });
   const sum = function (b, i, n) { this.c = crc32(new Uint8Array(b.buffer, b.byteOffset + i, n), this.c); };
+  // Adler-32 (RFC 1950): Google's DataTransport makes its job's number with it.
+  const adler = function (b, i, n) { let a = this.c & 0xffff, d = this.c >>> 16; for (let k = 0; k < n; k++) { a = (a + (b[i + k] & 255)) % 65521; d = (d + a) % 65521; } this.c = ((d << 16) | a) >>> 0; };
+  define('Ljava/util/zip/Adler32;', { implements: ['Ljava/util/zip/Checksum;'], fields: { c: 1 }, methods: { '<init>()V': none, 'update([BII)V': adler, 'update([B)V': function (b) { adler.call(this, b, 0, b.length); }, 'update(I)V': function (b) { adler.call(this, [b], 0, 1); }, 'getValue()J': function () { return BigInt(this.c >>> 0); }, 'reset()V': function () { this.c = 1; } } });
   define('Ljava/util/zip/CRC32;', { implements: ['Ljava/util/zip/Checksum;'], fields: { c: 0 }, methods: { '<init>()V': none, 'update([BII)V': sum, 'update([B)V': function (b) { sum.call(this, b, 0, b.length); }, 'update(I)V': function (b) { sum.call(this, Int8Array.of(b), 0, 1); }, 'getValue()J': function () { return BigInt(this.c >>> 0); }, 'reset()V': function () { this.c = 0; } } });
 
   // Compressed as it is closed or finished: node's own compressor.

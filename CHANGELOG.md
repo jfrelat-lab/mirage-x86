@@ -5,6 +5,8 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2027-01-01
 
+- Android games start faster when they post many small tasks at once: Cut the Rope's start is about four times quicker.
+- Android games that use Google's billing or telemetry libraries no longer log errors where a phone would simply have no Play Store.
 - Anarch RE plays on Android, as F-Droid built it and compiled from source by PRISM: two new images.
 - Android games built on SDL 3 run their own code over an SDL made in JavaScript, faster than the one they carry.
 - 32-bit programs under paging run faster where a short branch was taken at nearly every pass: Anarch RE draws its levels a fifth faster.

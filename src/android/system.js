@@ -5,7 +5,7 @@ const S = 'Ljava/lang/String;', O = 'Ljava/lang/Object;', CL = 'Ljava/lang/Class
 export const SYSTEM_INTERFACES = ['java.io.FileFilter', 'java.io.FilenameFilter', 'android.view.Choreographer$FrameCallback', 'android.view.ViewTreeObserver$OnGlobalLayoutListener', 'android.view.ViewTreeObserver$OnPreDrawListener', 'android.view.View$OnApplyWindowInsetsListener', 'android.view.View$OnSystemUiVisibilityChangeListener', 'android.hardware.input.InputManager$InputDeviceListener', 'android.text.InputFilter'];
 
 /** `kit`: { call, text, strings, listOf, only, post, unpost, disk, file, data, pkg, lx, services, state, stack, log }. */
-export function system(vm, { ui, call, text, strings, listOf, enumOf, only, post, disk, file, data, pkg, lx, services, state, stack, log, meta = [] }) {
+export function system(vm, { ui, call, text, strings, listOf, enumOf, only, post, disk, file, data, pkg, lx, services, state, stack, log, meta = [], components = {} }) {
   const { define, also, create, find, raise } = vm, none = () => {}, zero = () => 0, one = () => 1, nil = () => null, self = function () { return this; }, ev = (d, o = {}) => Object.assign(create(find(d)), o);
 
   // ---- files ----
@@ -26,12 +26,32 @@ export function system(vm, { ui, call, text, strings, listOf, enumOf, only, post
   // The manifest's <meta-data> of the application, as a Bundle keeps them: a string, a boolean (1 or 0), a number, a resource's value, a resource's number.
   const referred = (n) => { try { const r = vm.atOnce(only('Landroid/content/Context;'), 'getResources', '()Landroid/content/res/Resources;'), kind = vm.atOnce(r, 'getResourceTypeName', `(I)${S}`, n);
     if (kind === 'integer') return vm.atOnce(r, 'getInteger', '(I)I', n) | 0; if (kind === 'bool') return vm.atOnce(r, 'getBoolean', '(I)Z', n) ? 1 : 0; return vm.atOnce(r, 'getString', `(I)${S}`, n); } catch { return n | 0; } };
-  let metaBundle; const metaData = () => metaBundle ??= (() => { const b = vm.create(vm.find('Landroid/os/Bundle;')), m = b.map; for (const { name, value: v, resource } of meta) {
+  const bundleOf = (list) => { const b = vm.create(vm.find('Landroid/os/Bundle;')), m = b.map; for (const { name, value: v, resource } of list) {
     if (!v) { if (resource !== null) m.set(name, resource); continue; }
-    const t = v.type; m.set(name, t === 3 ? v.text : t === 0x12 ? (v.data !== 0 ? 1 : 0) : t === 4 ? new Float32Array(new Uint32Array([v.data]).buffer)[0] : t === 1 ? referred(v.data) : v.data | 0); } return b; })();
+    const t = v.type; m.set(name, t === 3 ? v.text : t === 0x12 ? (v.data !== 0 ? 1 : 0) : t === 4 ? new Float32Array(new Uint32Array([v.data]).buffer)[0] : t === 1 ? referred(v.data) : v.data | 0); } return b; };
+  let metaBundle; const metaData = () => metaBundle ??= bundleOf(meta);
   const INFO = 'Landroid/content/pm/ApplicationInfo;'; define(INFO, { fields: { name: () => state.application ?? null, className: () => state.application ?? null, theme: 0, logo: 0, banner: 0, descriptionRes: 0, category: -1, splitSourceDirs: null, sharedLibraryFiles: null, deviceProtectedDataDir: data, flags: 0, enabled: true, minSdkVersion: 16, compileSdkVersion: 33, sourceDir: `/data/app/${pkg}.apk`, publicSourceDir: `/data/app/${pkg}.apk`, dataDir: data, nativeLibraryDir: `${data}/lib`, packageName: pkg, nonLocalizedLabel: null, labelRes: 0, icon: 0, targetSdkVersion: 23, metaData: null, uid: 10000, processName: pkg } });
   also(C, { [`getExternalFilesDir(${S})${F}`]: (n) => dir(`${data}/sdcard/Android/data/${pkg}/files${n ? `/${n}` : ''}`), [`getExternalCacheDir()${F}`]: () => dir(`${data}/sdcard/Android/data/${pkg}/cache`), [`getCodeCacheDir()${F}`]: () => dir(`${data}/code_cache`), [`getNoBackupFilesDir()${F}`]: () => dir(`${data}/no_backup`), [`getObbDir()${F}`]: () => dir(`${data}/sdcard/Android/obb/${pkg}`), [`getApplicationInfo()${INFO}`]: () => ev(INFO, { metaData: metaData() }), [`createDeviceProtectedStorageContext()${C}`]: self });
-  const PM = 'Landroid/content/pm/PackageManager;', RI = 'Landroid/content/pm/ResolveInfo;'; define(RI, { fields: { activityInfo: null, serviceInfo: null, providerInfo: null, priority: 0, preferredOrder: 0, match: 0, isDefault: false, labelRes: 0, nonLocalizedLabel: null, icon: 0, resolvePackageName: null } });
+  // JobScheduler: a job is kept and never runs (what it would do is send, and there is no network); its JobInfo as built.
+  { const JI = 'Landroid/app/job/JobInfo;', JB = 'Landroid/app/job/JobInfo$Builder;', PB = 'Landroid/os/PersistableBundle;', JS = 'Landroid/app/job/JobScheduler;', jobs = new Map();
+    define(PB, { extends: 'Landroid/os/Bundle;' });
+    define(JI, { fields: { id: 0, extras: null, service: null }, methods: { 'getId()I': function () { return this.id; }, [`getExtras()${PB}`]: function () { return this.extras; }, 'getService()Landroid/content/ComponentName;': function () { return this.service; } } });
+    const keep = function () { return this; };
+    define(JB, { fields: { id: 0, extras: null, service: null }, methods: { '<init>(ILandroid/content/ComponentName;)V': function (n, c) { this.id = n; this.service = c; },
+      [`setExtras(${PB})${JB}`]: function (b) { this.extras = b; return this; }, [`build()${JI}`]: function () { return ev(JI, { id: this.id, extras: this.extras, service: this.service }); },
+      ...Object.fromEntries(['setMinimumLatency(J)', 'setOverrideDeadline(J)', 'setRequiredNetworkType(I)', 'setRequiresCharging(Z)', 'setRequiresDeviceIdle(Z)', 'setRequiresBatteryNotLow(Z)', 'setRequiresStorageNotLow(Z)',
+        'setBackoffCriteria(JI)', 'setPersisted(Z)', 'setPeriodic(J)', 'setPeriodic(JJ)', 'setImportantWhileForeground(Z)', 'setPrefetch(Z)', 'setTransientExtras(Landroid/os/Bundle;)'].map((m) => [`${m}${JB}`, keep])) } });
+    define(JS, { methods: { [`schedule(${JI})I`]: (j) => { jobs.set(j.id, j); return 1; }, [`enqueue(${JI}Landroid/app/job/JobWorkItem;)I`]: (j) => { jobs.set(j.id, j); return 1; }, 'cancel(I)V': (n) => { jobs.delete(n); }, 'cancelAll()V': () => jobs.clear(),
+      'getAllPendingJobs()Ljava/util/List;': () => listOf([...jobs.values()]), [`getPendingJob(I)${JI}`]: (n) => jobs.get(n) ?? null } });
+    vm.constants(JI, { NETWORK_TYPE_NONE: 0, NETWORK_TYPE_ANY: 1, NETWORK_TYPE_UNMETERED: 2, BACKOFF_POLICY_LINEAR: 0, BACKOFF_POLICY_EXPONENTIAL: 1 });
+    vm.constants(JS, { RESULT_FAILURE: 0, RESULT_SUCCESS: 1 });
+    services.jobscheduler = JS; }
+  const PM = 'Landroid/content/pm/PackageManager;', RI = 'Landroid/content/pm/ResolveInfo;', SI = 'Landroid/content/pm/ServiceInfo;';
+  // A service of the manifest, with its own <meta-data> (Google's DataTransport finds its backends so: "cct"); another, not there.
+  define(SI, { fields: { name: '', packageName: pkg, exported: false, enabled: true, metaData: null, applicationInfo: null, permission: null, processName: pkg, flags: 0, labelRes: 0, icon: 0, nonLocalizedLabel: null } });
+  vm.also(PM, { [`getServiceInfo(Landroid/content/ComponentName;I)${SI}`]: (c) => { const list = components[c.n];
+    if (!list) throw vm.raise('Landroid/content/pm/PackageManager$NameNotFoundException;', c.n);
+    return ev(SI, { name: c.n, metaData: list.length ? bundleOf(list) : null }); } }); define(RI, { fields: { activityInfo: null, serviceInfo: null, providerInfo: null, priority: 0, preferredOrder: 0, match: 0, isDefault: false, labelRes: 0, nonLocalizedLabel: null, icon: 0, resolvePackageName: null } });
   // The application's label: its own, else the manifest's (a string or a resource), else its package.
   const label = (i) => { const l = (i && i.nonLocalizedLabel) || state.label; return l ? (typeof l === 'string' ? l : typeof l === 'number' ? ui.string(l) : text(l)) : pkg; };
   also(INFO, { [`loadLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;`]: function () { return label(this); } });

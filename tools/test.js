@@ -12767,6 +12767,31 @@ await (async () => {
       const mine = start(); st.javaThread = () => false; const theirs = start(), W = vm.find('Landroid/view/WindowManager$LayoutParams;').statics;
       got = [given.join(), mine, theirs, Object.entries(W).filter(([k]) => /FLAG_KEEP_SCREEN_ON|FLAG_FULLSCREEN\b/.test(k)).map(([, v]) => v).join()].join(' '); } catch (e) { got = `threw: ${e.message}`; }
     eq('Android: a Java thread on a native thread of its own; the window\'s flags', got, 'function 0 1 128,1024'); }
+  // What Google's libraries ask of Android as an application starts (Cut the Rope's Play Billing and DataTransport): protobuf-lite's
+  // Android memory accessor (libcore.io.Memory there, a field's byte read as the int at its place & ~3), a service's own <meta-data>,
+  // SQLite's page size and count, Adler-32, a JobScheduler that keeps the job.
+  { const { framework: fw } = await import('../src/android/framework.js'), { appDisk } = await import('../src/android/bionic.js'), { axml } = await import('./android/compiled.mjs');
+    const { readManifest } = await import('../src/android/manifest.js'), { Database } = await import('../src/android/sql.js'); let got;
+    try { const vm = dvm(), d = appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d');
+      const man = readManifest(axml({ name: 'manifest', attrs: { package: 'test' }, children: [{ name: 'application', attrs: {}, children: [{ name: 'service', attrs: { name: '.Finder' }, children: [{ name: 'meta-data', attrs: { name: 'backend:x.Cct', value: 'cct' } }] }, { name: 'service', attrs: { name: 'a.Bare' } }] }] }));
+      fw(vm, { lx: { mono: () => 0, epoch: 0, setSoundSource() {} }, state: { width: 2, height: 1, held: new Set(), make: () => ({}), es: 1 }, disk: d, host: {}, pkg: 'test', components: man.components, post() {}, exit() {} });
+      const U = vm.find('Lsun/misc/Unsafe;'), un = U.statics.theUnsafe, FD = '(Ljava/lang/reflect/Field;)J', o = { x: 5, y: 1 };
+      const [ox, oy] = ['x', 'y'].map((p) => vm.call(un, 'objectFieldOffset', FD, { f: { prop: p } }));
+      let mem; try { vm.callStatic(vm.find('Llibcore/io/Memory;'), 'peekLong', '(JZ)J', 0n, 0); mem = 'read'; } catch (e) { mem = /raw address/.test(e.message) ? 'there' : 'missing'; }
+      const pm = vm.create(vm.find('Landroid/content/pm/PackageManager;'));
+      const CN = (n) => { const c = vm.create(vm.find('Landroid/content/ComponentName;')); c.p = 'test'; c.n = n; return c; }, SI = '(Landroid/content/ComponentName;I)Landroid/content/pm/ServiceInfo;';
+      const si = vm.call(pm, 'getServiceInfo', SI, CN('test.Finder'), 128), bare = vm.call(pm, 'getServiceInfo', SI, CN('a.Bare'), 128);
+      let none = 'found'; try { vm.call(pm, 'getServiceInfo', SI, CN('no.Such'), 128); } catch (e) { none = e.cls ? e.cls.name.split('$').pop() : String(e); }
+      const db = new Database(), q = (sql) => db.run(sql, []).rows.map((r) => String(r[0])).join();
+      db.run('CREATE TABLE t (a)', []);
+      const ad = vm.create(vm.find('Ljava/util/zip/Adler32;')); vm.call(ad, '<init>', '()V'); vm.call(ad, 'update', '([B)V', Int8Array.from('Wikipedia', (c) => c.charCodeAt(0)));
+      const JB = 'Landroid/app/job/JobInfo$Builder;', b = vm.create(vm.find(JB)); vm.call(b, '<init>', '(ILandroid/content/ComponentName;)V', 7, CN('test.Finder'));
+      vm.call(b, 'setMinimumLatency', `(J)${JB}`, 10n); const job = vm.call(b, 'build', '()Landroid/app/job/JobInfo;');
+      const js = vm.create(vm.find('Landroid/app/job/JobScheduler;'));
+      const sched = vm.call(js, 'schedule', '(Landroid/app/job/JobInfo;)I', job), pending = vm.call(vm.call(js, 'getAllPendingJobs', '()Ljava/util/List;'), 'size', '()I');
+      got = [Number(oy - ox), vm.call(un, 'getInt', '(Ljava/lang/Object;J)I', o, oy & ~3n), mem, si.metaData.map.get('backend:x.Cct'), String(bare.metaData), none, q('PRAGMA page_size'), q('PRAGMA page_count'),
+        vm.call(ad, 'getValue', '()J').toString(16), sched, pending].join(' '); } catch (e) { got = `threw: ${e.message}`; }
+    eq('Android: what Google\'s libraries ask as an application starts', got, '4 1 there cct null NameNotFoundException 4096 2 11e60398 1 1'); }
   { const { manifest: made } = await import('./android/app/demo.mjs'), { readManifest } = await import('../src/android/manifest.js'), of = (o) => JSON.stringify(readManifest(made(['manifest', { package: 'a.b', ...o }])).version); eq('Android: the version a manifest says', `${of({ versionName: '4.0.4', versionCode: 937 })} ${of({})}`, '{"name":"4.0.4","code":937} {"name":"1.0","code":1}'); }
   // What an application lays over its window, links, pages, ticked rows, colours, addresses (tools/android/windows.mjs).
   { const { windows } = await import('./android/windows.mjs'); eq('Android: windows over a window', windows().join('\n'), `a menu: under@0,21 inside@10,66 / tap inside, gone 0 / under@0,21
