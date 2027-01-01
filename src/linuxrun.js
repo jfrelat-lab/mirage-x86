@@ -148,7 +148,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
       mc.runSlice = (blocks = 20000) => { mc.blocked = false; w32loaded.run(blocks * 10); };
     } else w32loaded = win32Mod.loadPE(lx, mc.mem, mc.cpu, new Uint8Array(exe), { path: w32path, args: w32args, apis, backend: hle.backend });
   } else if (img.world === 'android') {
-    // world "android": a game (src/android), the image an APK's files, entry.run its lib/x86/*.so,
+    // world "android": a game (src/android), the image an APK's files, entry.run its lib/x86/*.so (or lib/x86_64's),
     // or its classes.dex when it is all Java. What its library prints
     // on stdout and stderr a phone throws away: here it is in the browser's console (its "verbose" level).
     const [{ prismLibraries }, android, { javaApp }] = await Promise.all([import('./hle/prism-gl.js'), import('./android/index.js'), import('./android/java.js')]);
@@ -157,8 +157,13 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     hle = await prismLibraries(lx, mc.mem, ['gl']);
     // A library PRISM compiled (an image's `prism` layer over lib/x86/*.so): PRISM's runtime loads it (src/android/prism-lib.js).
     const prism = so && so[0] === 0 && String.fromCharCode(...so.subarray(1, 11)) === 'hle prism\n' ? (await import('./android/prism-lib.js')).loadPrismLibrary : null;
-    // An application's libSDL3.so made here (src/android/sdl3.js): PRISM's SDL 3 over its own x86 code, machine.realSdl keeping the APK's.
-    const replace = !prism && !m.realSdl && host.lstat('/lib/x86/libSDL3.so') ? { 'libSDL3.so': (await import('./android/sdl3.js')).sdl3Library } : {};
+    // An application's SDL made here beside its library (src/android/sdl3.js, sdl2.js): PRISM's SDL 3 or SDL 2 over its own
+    // x86 code, machine.realSdl keeping the APK's.
+    const dir = so ? run.replace(/\/[^/]*$/, '') : '/lib/x86', replace = {};
+    if (!prism && !m.realSdl) {
+      if (host.lstat(`${dir}/libSDL3.so`)) replace['libSDL3.so'] = (await import('./android/sdl3.js')).sdl3Library;
+      if (host.lstat(`${dir}/libSDL2.so`)) { const { sdl2Library, sdl2ImageLibrary } = await import('./android/sdl2.js'); replace['libSDL2.so'] = sdl2Library; replace['libSDL2_image.so'] = sdl2ImageLibrary; }
+    }
     lx.epoch = Math.floor(Date.now() / 1000);
     hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
     droid = android.loadAndroid(lx, mc, so, { app, host, prism, replace, gl: hle.libs[0].fns, backend: hle.backend, glError: (e) => hle.gl.setError(e), size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });

@@ -8,10 +8,10 @@ export const NEVER = Symbol.for('mirage-android: never returns');
 
 // Android's key codes, as SDL's Java hands them to onNativeKeyDown, and SDL's scan codes: Back (AC_BACK), the D-pad, Enter,
 // Escape, the space bar, letters and digits.
-const SCAN = { 4: 270, 19: 82, 20: 81, 21: 80, 22: 79, 23: 40, 66: 40, 111: 41, 62: 44, 67: 42, 61: 43, 59: 225, 60: 229, 113: 224, 114: 228, 57: 226, 58: 230,
+export const SCAN = { 4: 270, 19: 82, 20: 81, 21: 80, 22: 79, 23: 40, 66: 40, 111: 41, 62: 44, 67: 42, 61: 43, 59: 225, 60: 229, 113: 224, 114: 228, 57: 226, 58: 230,
   ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => [29 + i, 4 + i])), 7: 39, ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [8 + i, 30 + i])) };
 // MotionEvent's actions: down and pointer down, up, pointer up and cancel, move.
-const TOUCH = { 0: 'down', 5: 'down', 1: 'up', 6: 'up', 3: 'up', 2: 'move' };
+export const TOUCH = { 0: 'down', 5: 'down', 1: 'up', 6: 'up', 3: 'up', 2: 'move' };
 
 /**
  * SDL 3's clock (vendor/prism/src/env/clock.js's form) over `seconds`, the guest's: milliseconds from its start, as

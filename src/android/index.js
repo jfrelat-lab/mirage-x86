@@ -71,7 +71,9 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   // their functions are the stubs the others link to, their Java natives answered as a PRISM library's are.
   const hles = state.replaced = [];   // (a test's picture: their state)
   const libs = [], lib = { exports: exported }, put = (bytes, base) => {
-    if (replace[bytes.soname]) { const h = replace[bytes.soname]({ lx, guest, abi: arch.abi, size: [state.width, state.height], log: stdio, prefPath: `${app.data || '/data/data/app'}/files/`, assets: (n) => disk.read(disk.norm(n, app.assets)) }); hles.push(h);
+    if (replace[bytes.soname]) { const h = replace[bytes.soname]({ lx, guest, abi: arch.abi, size: [state.width, state.height], log: stdio, prefPath: `${app.data || '/data/data/app'}/files/`, assets: (n) => (host && host.lstat(`/assets/${n}`) ? host.read(`/assets/${n}`) : null),   // the APK's, as AssetManager reads them
+      files: { read: (p) => disk.read(disk.norm(p)), write: (p, b) => disk.write(disk.norm(p), b) },   // the application's disk, by absolute names
+      mkdir: (d) => { let at = ''; for (const part of d.split('/').filter(Boolean)) { at += `/${part}`; if (!disk.stat(at)) disk.mkdir(at); } } }); hles.push(h);
       for (const [n, [sig, f]] of Object.entries(h.fns)) exported.set(n, stub(n, sig, f)); libs.push({ name: bytes.soname, hle: h, init: [], exports: new Map(), end: base }); return base; }
     if (isPrism(bytes)) { if (!prism) throw new Error(`mirage-android: ${bytes.soname || 'the library'} is PRISM's, and no PRISM was given to load it`); libs.push({ name: bytes.soname || '', prism: bytes, init: [], exports: new Map(), end: base }); return base; }
     const l = arch.loadSo(bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
@@ -150,9 +152,12 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   const steps = libs.flatMap((l) => l.hle ? [() => {
     // A library made here: its turns tasks of the main loop that enter the program, SDL_main entered with `argv`.
     l.hle.attach({ ...sdlHost, later: (go, at) => game.later(go, at), env: () => env.env,
+      // The version SDLActivity's Java was built with (its SDL_MAJOR/MINOR/MICRO_VERSION), which it checks the library's against.
+      version: () => { const c = vm.find('Lorg/libsdl/app/SDLActivity;'), v = ['MAJOR', 'MINOR', 'MICRO'].map((n) => { const f = c.fields.get(`SDL_${n}_VERSION`); return f && c.statics[f.prop]; });
+        return v.every((n) => typeof n === 'number') ? v.join('.') : null; },
       activity: () => env.ref(vm.callStatic(vm.find('Lorg/libsdl/app/SDLActivity;'), 'getContext', '()Landroid/content/Context;')),
       main: (argv) => { const f = lib.exports.get('SDL_main'); if (!f) throw new Error('mirage-android: no SDL_main in the application\'s libraries');
-        const w = arch.word, vec = guest.malloc(w * (argv.length + 1)); argv.forEach((a, i) => guest.set32(vec + w * i, guest.string(a)));
+        const w = arch.word, vec = guest.malloc(w * (argv.length + 1)); guest.fill(vec, w * (argv.length + 1), 0); argv.forEach((a, i) => guest.set32(vec + w * i, guest.string(a)));
         return guest.callThen(f, [argv.length, vec], 'i32', () => 0); } });
     if (backend.drawnBy) backend.drawnBy(shown); return 0;
   }] : l.prism ? [() => {

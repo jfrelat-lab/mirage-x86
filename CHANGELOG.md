@@ -5,6 +5,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
 ## 2027-01-01
 
+- Android games built for 64-bit x86 only, and those built on SDL 2, now run: Brogue CE plays from its own APK.
 - Android swiping games can be played with the arrow keys, for the images that ask for it (Subway Surfers).
 - Android games start faster when they post many small tasks at once: Cut the Rope's start is about four times quicker.
 - Android games that use Google's billing or telemetry libraries no longer log errors where a phone would simply have no Play Store.

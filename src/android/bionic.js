@@ -13,7 +13,7 @@ const ERRORS = 'Success|Operation not permitted|No such file or directory|No suc
 // What the system says of itself by name: the phone framework.js describes.
 const PROPERTIES = { 'ro.build.version.sdk': '23', 'ro.build.version.release': '6.0', 'ro.product.cpu.abi': 'x86', 'ro.product.cpu.abilist': 'x86', 'ro.product.model': 'MIRAGE', 'ro.product.manufacturer': 'MIRAGE', 'ro.build.version.codename': 'REL', 'ro.hardware': 'mirage' };
 const latin = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
-const FILE = 84;                                              // bionic's struct __sFILE on i386: &__sF[1] is stdout
+const FILES = { 4: 84, 8: 152 };                              // bionic's struct __sFILE on i386: &__sF[1] is stdout
 
 /**
  * The application's files: `host`'s (lstat, list, read: a directory of the image) below `from`, seen at `at` (its libraries in `lib`), and those
@@ -54,6 +54,7 @@ const wcase = (c, how) => { if (c > 0x10ffff) return c; const t = [...String.fro
 
 export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, knows = () => false, host = null, objects = () => [], abi = ABI32, spawn = null }) {
   const fds = new Map();
+  const FILE = FILES[abi.word];                               // sizeof(struct __sFILE): i386's or LP64's
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Sizes(), maps: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
   let errnoAt = 0;
@@ -489,7 +490,8 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     unsetenv: ['p', (x, n) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); delete env[k]; return 0; }],
     // syscall(2) by its i386 number: the few a library asks so (getpid, gettid, getrandom).
     // getpid and gettid; sched_setaffinity (241) taken, sched_getaffinity (242) one core in the mask; getrandom (355).
-    syscall: ['iiiii', (x, n, a, b, c) => { if (n === 20) return 1000; if (n === 224) return lx.pid; if (n === 241) return 0; if (n === 242) { if (c && b >= 4) { x.write(c, new Uint8Array(b)); x.w32(c, 1); } return Math.min(b, 4); } if (n === 355) { for (let i = 0; i < b; i++) x.w8(a + i, (Math.random() * 256) | 0); return b; } throw new Error(`mirage-android: syscall ${n} is called and not made yet`); }],
+    // syscall(2)'s numbers: i386's, or x86-64's for an LP64 library: getpid, gettid, sched_setaffinity, sched_getaffinity, getrandom.
+    syscall: ['iiiii', (x, n, a, b, c) => { n = abi.word === 8 ? ({ 39: 20, 186: 224, 203: 241, 204: 242, 318: 355 })[n] ?? -n : n; if (n === 20) return 1000; if (n === 224) return lx.pid; if (n === 241) return 0; if (n === 242) { if (c && b >= 4) { x.write(c, new Uint8Array(b)); x.w32(c, 1); } return Math.min(b, 4); } if (n === 355) { for (let i = 0; i < b; i++) x.w8(a + i, (Math.random() * 256) | 0); return b; } throw new Error(`mirage-android: syscall ${Math.abs(n)} is called and not made yet`); }],
     // Multibyte text as bionic's: UTF-8 whatever the locale (surrogates written, not read; codes past 0x10ffff both), a wchar_t of 4 bytes;
     // a conversion's state is not kept (no partial characters).
     mbtowc: ['ppu', (x, w, p, n) => { if (!p) return 0; const [c, k] = utf8(x, p, n); if (k < 0) { if (k === -1) fail(x, 84); return -1; } if (w) x.w32(w, c); return c ? k : 0; }],
@@ -617,13 +619,19 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   // open's fortified: no mode (O_CREAT asks for one, so it is not given here).
   fns.__open_2 = ['pi', (x, p, f) => fns.open[1](x, p, f, 0)]; if (fns.openat) fns.__openat_2 = ['ipi', (x, d, p, f) => fns.openat[1](x, d, p, f, 0)]; fortified('read', 'u', (x, d, b, n, cap) => room(n, cap, 'read')); fortified('fgets', 'u', (x, b, n, F, cap) => room(n, cap, 'fgets'));
   const formatted = (x, b, cap, s, name) => { room(s.length + 1, cap, name); return into(x, b, Infinity, s); };
+  // strncpy with _FORTIFY_SOURCE: the destination's size known (and _chk2 the source's), bionic's abort when `n` is past it.
+  const strncpyChk = (x, d, s, n, cap) => { if (room(n, cap, 'strncpy')) return 0; return fns.strncpy[1](x, d, s, n); };
+  if (!fns.__strncpy_chk) fns.__strncpy_chk = ['ppuu', strncpyChk];
+  fns.__strncpy_chk2 = ['ppuuu', (x, d, s, n, cap) => strncpyChk(x, d, s, n, cap)];
   Object.assign(fns, { __vsprintf_chk: ['piupp', (x, b, how, cap, f, ap) => formatted(x, b, cap, cformat(x, x.str(f), va(x, ap)), 'vsprintf')], __sprintf_chk: ['piup', (x, b, how, cap, f) => formatted(x, b, cap, cformat(x, x.str(f), varargs(x, 4)), 'sprintf')],
     __vsnprintf_chk: ['puiupp', (x, b, n, how, cap, f, ap) => { room(n, cap, 'vsnprintf'); return into(x, b, n, cformat(x, x.str(f), va(x, ap))); }], __snprintf_chk: ['puiup', (x, b, n, how, cap, f) => { room(n, cap, 'snprintf'); return into(x, b, n, cformat(x, x.str(f), varargs(x, 5))); }] });
   /** A case table, `turn` of each byte, behind a pointer to it: where the pointer is. */
   const cases = (turn) => { const t = new Int16Array(257); t[0] = -1; for (let c = 0; c < 256; c++) t[c + 1] = turn(c); const p = guest.malloc(4 + 514); guest.copyOut(p + 4, new Uint8Array(t.buffer)); guest.set32(p, p + 4); return p; };
   /** The variables a library imports: name -> address. */
   const data = {
-    __sF: () => (st.sF ||= guest.malloc(3 * FILE)), environ: () => (st.environ ||= (() => { const l = Object.entries(env).map(([k, v]) => guest.string(`${k}=${v}`)), p = guest.malloc(4 * l.length + 8); guest.set32(p, p + 4); l.forEach((q, i) => guest.set32(p + 4 + 4 * i, q)); return p; })()),
+    __sF: () => (st.sF ||= guest.malloc(3 * FILE)),
+    // `FILE *stdin, *stdout, *stderr`: bionic's since Android 6, pointers to __sF's three (an x86-64 library's, API 23 and after).
+    ...Object.fromEntries(['stdin', 'stdout', 'stderr'].map((n, i) => [n, () => (st[n] ||= (() => { const p = guest.malloc(8); guest.fill(p, 8, 0); guest.set32(p, data.__sF() + i * FILE); return p; })())])), environ: () => (st.environ ||= (() => { const l = Object.entries(env).map(([k, v]) => guest.string(`${k}=${v}`)), p = guest.malloc(4 * l.length + 8); guest.set32(p, p + 4); l.forEach((q, i) => guest.set32(p + 4 + 4 * i, q)); return p; })()),
     // `const char *_ctype_`: the table <ctype.h>'s macros read, by the character plus one (EOF first): bionic's, OpenBSD's ctype_.c.
     _ctype_: () => (st.ctype ||= (() => { const U = 1, L = 2, N = 4, SP = 8, P = 16, C = 32, X = 64, B = 128, t = new Uint8Array(257);
       for (let c = 0; c < 128; c++) t[c + 1] = c < 32 || c === 127 ? C | (c >= 9 && c <= 13 ? SP : 0) : c === 32 ? SP | B : c >= 48 && c <= 57 ? N : c >= 65 && c <= 90 ? U | (c <= 70 ? X : 0) : c >= 97 && c <= 122 ? L | (c <= 102 ? X : 0) : P;

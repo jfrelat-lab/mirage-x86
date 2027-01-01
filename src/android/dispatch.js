@@ -71,6 +71,8 @@ export function dispatch(vm, kit) {
     const r = yield* call(v, 'dispatchTouchEvent', TOUCH, e); Object.assign(e, { x, y, ox, oy }); return r;
   };
   const under = (g, v, e) => { const [x, y] = inside(v, e.x + g.rx, e.y + g.ry + (g.kind === 'scroll' ? g.scroll : 0)); return x >= 0 && y >= 0 && x < v.mw && y < v.mh; }, itself = vm.find(V).proto[vm.id('dispatchTouchEvent', TOUCH)];
+  // The view with the focus, as isFocused answers it.
+  also('Landroid/app/Activity;', { 'getCurrentFocus()Landroid/view/View;': () => state.focus ?? null });
   also(VG, { [`wait dispatchTouchEvent${TOUCH}`]: function* (e) {
     const a = e.action & 255; if (a === DOWN) { this.target = null; this.refuse = false; }
     const keep = a === DOWN || this.target ? !this.refuse && !!(yield* call(this, 'onInterceptTouchEvent', TOUCH, e)) : true;
@@ -80,6 +82,8 @@ export function dispatch(vm, kit) {
     if (a === UP || a === CANCEL) this.target = null; return yield* send(v, e, this); },
   [`onInterceptTouchEvent${TOUCH}`]: function (e) { if (this.kind !== 'scroll') return 0; const a = e.action & 255; if (a === DOWN) this.from = [e.y, this.scroll]; return a === MOVE && !!this.from && Math.abs(e.y - this.from[0]) > SLOP; },
   [`wait onTouchEvent${TOUCH}`]: function* (e) { if (this.kind !== 'scroll') return yield* pressed(this, e); const a = e.action & 255; if (a === DOWN) this.from = [e.y, this.scroll]; else if (a === MOVE) { this.from ||= [e.y, this.scroll]; kit.slide(this, this.from[1] + this.from[0] - e.y); } else this.from = null; return 1; },
+  // A SurfaceView's hole in what is drawn above it: every surface here is drawn whole.
+  'requestTransparentRegion(Landroid/view/View;)V': () => {},
   'requestDisallowInterceptTouchEvent(Z)V': function (v) { for (let g = this; g; g = g.parent) g.refuse = !!v; } });
 
   gestures(vm, kit);
