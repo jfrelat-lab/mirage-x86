@@ -27,7 +27,7 @@ const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b
  * `prism`: src/android/prism-lib.js's loadPrismLibrary, for a library PRISM compiled (`\0hle prism\n`) in place of an x86 one.
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
-export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {}, glError = () => {} }) {
+export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, replace = {}, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {}, glError = () => {} }) {
   const mem = mc.mem, cpu = mc.cpu;
   lx.prepareSpace();
   const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = together(pagedGuest(lx, mem), lx);
@@ -78,7 +78,12 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   const isPrism = (b) => b && b.length > 11 && b[0] === 0 && String.fromCharCode(...b.subarray(1, 11)) === 'hle prism\n';
   // `NEVER`: a PRISM library's answer for a native that does not return (src/android/prism-lib.js), Java's thread left waiting.
   let plib = null; const NEVER = Symbol.for('mirage-android: never returns');
+  // `replace`: libraries made here in place of the ones an application carries, by their names (sdl3.js's libSDL3.so):
+  // their functions are the stubs the others link to, their Java natives answered as a PRISM library's are.
+  const hles = state.replaced = [];   // (a test's picture: their state)
   const libs = [], lib = { exports: exported }, put = (bytes, base) => {
+    if (replace[bytes.soname]) { const h = replace[bytes.soname]({ lx, guest, size: [state.width, state.height], log: stdio, prefPath: `${app.data || '/data/data/app'}/files/` }); hles.push(h);
+      for (const [n, [sig, f]] of Object.entries(h.fns)) exported.set(n, stub(n, sig, f)); libs.push({ name: bytes.soname, hle: h, init: [], exports: new Map(), end: base }); return base; }
     if (isPrism(bytes)) { if (!prism) throw new Error(`mirage-android: ${bytes.soname || 'the library'} is PRISM's, and no PRISM was given to load it`); libs.push({ name: bytes.soname || '', prism: bytes, init: [], exports: new Map(), end: base }); return base; }
     const l = loadSo(lx, bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
   if (so && app.libraries) { let base = BASE; for (const b of app.libraries()) base = put(b, base); } else if (so) put(so, BASE);
@@ -129,7 +134,10 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   let child = null; if (game.uses) game.uses((ask, then) => {
     if (ask.program) { child ||= programs({ lx, cpu, guest, disk, stub, log, properties: app.properties, base: (Math.max(BASE, ...libs.map((l) => l.end)) + 0x1ffff) & ~0xffff }); return child(ask, then); }
     const { cls, method: m, self, args } = ask;
-    if (plib && plib.has(m.name)) { let v; try { v = plib.call(m.name, self, args, m.sig); } catch (e) { if (!(e && e.cls)) throw e; return then(undefined, e); } return v === NEVER ? 0 : then(v); }
+    // A PRISM library's or a library made here: its answer, or nothing for a native that does not return, or a function
+    // given `then` that enters the program first.
+    const by = plib && plib.has(m.name) ? plib : hles.find((h) => h.has(m.name, cls.name));
+    if (by) { let v; try { v = by.call(m.name, self, args, m.sig); } catch (e) { if (!(e && e.cls)) throw e; return then(undefined, e); } return v === NEVER ? 0 : typeof v === 'function' ? v(then) : then(v); }
     // Registered for its class, else exported under its class's name, else registered by another class under its name.
     const short = `Java_${mangled(cls.name)}_${mangled(m.name)}`, n = env.natives.get(`${cls.name.replace(/\./g, '/')}.${m.name}`);
     const fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`) || env.natives.get(m.name)?.fn;
@@ -142,18 +150,29 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
-  const steps = libs.flatMap((l) => l.prism ? [() => {
-    // A program over SDL 3 draws one RGBA frame a turn (`screen`), shown as the page's picture; its turns are posted on
-    // the main loop, a sixtieth of a second apart; its sound is a stream of the machine's mixer.
-    let picture = null, stream = null;
-    const shown = { present() { if (!picture || typeof OffscreenCanvas === 'undefined') return null; const [f, w, h] = picture, c = new OffscreenCanvas(w, h);
-      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(f.buffer, f.byteOffset, w * h * 4), w, h), 0, 0); return c.transferToImageBitmap(); }, resize() {} };
+  // A program over SDL 3 (PRISM's, or the application's own over libSDL3.so made here) draws one RGBA frame a turn
+  // (`screen`), shown as the page's picture over SDL's Surface; its sound is a stream of the machine's mixer.
+  let picture = null, stream = null;
+  const shown = { present() { if (!picture || typeof OffscreenCanvas === 'undefined') return null; const [f, w, h] = picture, c = new OffscreenCanvas(w, h);
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(f.buffer, f.byteOffset, w * h * 4), w, h), 0, 0); return c.transferToImageBitmap(); }, resize() {} };
+  const sdlHost = {
+    screen: (f, w, h) => { picture = [f, w, h]; state.frames++; if (backend.swap) backend.swap(); },
+    sound: () => (stream ||= (() => { const t = mixer({ lx }).stream(44100); t.start(); return t; })()),
+    surface: () => { const s = vm.holds('Lorg/libsdl/app/SDLActivity;') && vm.callStatic(vm.find('Lorg/libsdl/app/SDLActivity;'), 'getNativeSurface', '()Landroid/view/Surface;'); return !!s && game.egl.drawn(s); },
+  };
+  const steps = libs.flatMap((l) => l.hle ? [() => {
+    // A library made here: its turns tasks of the main loop that enter the program, SDL_main entered with `argv`.
+    l.hle.attach({ ...sdlHost, later: (go, at) => game.later(go, at),
+      main: (argv) => { const f = lib.exports.get('SDL_main'); if (!f) throw new Error('mirage-android: no SDL_main in the application\'s libraries');
+        const vec = guest.malloc(4 * (argv.length + 1)); argv.forEach((a, i) => guest.set32(vec + 4 * i, guest.string(a))); guest.set32(vec + 4 * argv.length, 0);
+        return guest.callThen(f, [argv.length, vec], 'i32', () => 0); } });
+    if (backend.drawnBy) backend.drawnBy(shown); return 0;
+  }] : l.prism ? [() => {
+    // Its turns are posted on the main loop, a sixtieth of a second apart.
     plib = prism(l.prism, { java: javaSide, disk, cwd: app.data || '/', clock: () => lx.now(), log: stdio, name: l.name, size: [state.width, state.height],
       charge: (ms) => { if (!lx.realTime) cpu.cycles += Math.ceil(ms / 1000 * (mc.cyclesPerSecond || 1e8)); },
       every: (fn) => { const tick = () => { if (fn()) game.post(tick, lx.mono() + 1 / 60); }; game.post(tick, 0); },
-      screen: (f, w, h) => { picture = [f, w, h]; state.frames++; if (backend.swap) backend.swap(); },
-      sound: () => (stream ||= (() => { const t = mixer({ lx }).stream(44100); t.start(); return t; })()),
-      surface: () => { const s = vm.holds('Lorg/libsdl/app/SDLActivity;') && vm.callStatic(vm.find('Lorg/libsdl/app/SDLActivity;'), 'getNativeSurface', '()Landroid/view/Surface;'); return !!s && game.egl.drawn(s); } });
+      ...sdlHost });
     state.prism = plib;   // (its gl or its frame for a test's picture)
     if (plib.sdl) { if (backend.drawnBy) backend.drawnBy(shown); return 0; }
     plib.load(); plib.gl.resize(state.width, state.height);

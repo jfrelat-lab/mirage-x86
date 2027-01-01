@@ -10,6 +10,9 @@ import { readHle } from '../../vendor/prism/src/hle.js';
 import { loadSnapshot, bindLateBuiltins } from '../../vendor/prism/src/compile.js';
 import { buildEnv } from '../../vendor/prism/src/env/registry.js';
 import { fsKernel } from '../../vendor/prism/src/host/fs-kernel.js';
+import { NEVER, sdlClock, sdlNatives, fill } from './sdl-java.js';
+
+export { NEVER, sdlClock };
 
 const bad = (code) => Object.assign(new Error(code), { code });
 const S_IFDIR = 0o040000, S_IFREG = 0o100000;
@@ -67,24 +70,6 @@ export function diskFs(disk) {
   };
 }
 
-/** Java's answer for a native method that does not return: SDL's nativeRunMain, the program's whole life. */
-export const NEVER = Symbol.for('mirage-android: never returns');
-// Android's key codes, as SDL's Java hands them to onNativeKeyDown, and SDL's scan codes: Back (AC_BACK), the D-pad, Enter,
-// Escape, the space bar, letters and digits.
-const SCAN = { 4: 270, 19: 82, 20: 81, 21: 80, 22: 79, 23: 40, 66: 40, 111: 41, 62: 44, 67: 42, 61: 43, 59: 225, 60: 229, 113: 224, 114: 228, 57: 226, 58: 230,
-  ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => [29 + i, 4 + i])), 7: 39, ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [8 + i, 30 + i])) };
-
-/**
- * SDL 3's clock (vendor/prism/src/env/clock.js's form) over `seconds`, the guest's: milliseconds from its start, as
- * SDL_GetTicks counts them. The guest's stands still while the program runs, so each reading moves this one a little
- * and SDL_Delay by the delay, as virtualClock does: a frame limiter that reads SDL_GetTicks until its time comes had
- * spun 54 s on one frame (and milliseconds since 1970 overflowed an int).
- */
-export function sdlClock(seconds) {
-  const t0 = seconds(), guest = () => (seconds() - t0) * 1000; let t = 0;
-  return { virtual: false, now: () => Math.floor(t = Math.max(t + 1 / 1024, guest())), peek: () => Math.floor(Math.max(t, guest())), delay: (n) => { if (n > 0) t = Math.max(t, guest()) + n; } };
-}
-
 /**
  * A program over SDL 3 compiled by PRISM (its env `sdl3`, vendor/prism/src/env/sdl3.js), in place of an application's
  * libSDL3.so and libmain.so: SDL's own Java (org.libsdl.app.SDLActivity) runs, and the natives it calls are answered here
@@ -94,25 +79,16 @@ export function sdlClock(seconds) {
  */
 export function sdlJava(program, { size, every, screen, sound, charge, surface }) {
   const S = program.M.sdl3, [w, h] = size, timed = (f) => { const t0 = performance.now(); try { return f(); } finally { charge(performance.now() - t0); } };
-  let paused = false, shown = -1, running = false, placed = false;
+  let paused = false, shown = -1, placed = false;
   const turn = () => {
     if (!paused && S.result === 0) {
       timed(() => S.iterate());
       if (S.frames !== shown) { shown = S.frames; if (!placed) placed = surface(); screen(S.frame, w, h); }
     }
-    if (sound) { const s = sound(); while (s.pending() < 4410) { const m = timed(() => S.mix(1024)), st = new Float32Array(2048); for (let i = 0; i < 1024; i++) st[2 * i] = st[2 * i + 1] = m[i]; s.write(st); } }
+    if (sound) fill(sound(), (n) => timed(() => S.mix(n)));
     return S.result === 0;
   };
-  const touch = { 0: 'down', 5: 'down', 1: 'up', 6: 'up', 3: 'up', 2: 'move' };
-  const natives = {
-    nativeGetVersion: () => '3.4.8', nativeGetHint: () => null, nativeGetHintBoolean: (name, dflt) => dflt, nativeAllowRecreateActivity: () => false,
-    nativeCheckSDLThreadCounter: () => 0, onNativeSoftReturnKey: () => false,
-    // A finger's id one more than Java's, as SDL's Android_OnTouch makes it: 0 is no finger (Anarch asserts it).
-    onNativeTouch: (dev, finger, action, x, y) => { const k = touch[action]; if (k) S.touch(k, x * w, y * h, finger + 1); },
-    onNativeKeyDown: (k) => { if (SCAN[k]) S.key(SCAN[k], true); }, onNativeKeyUp: (k) => { if (SCAN[k]) S.key(SCAN[k], false); },
-    nativePause: () => { paused = true; }, nativeResume: () => { paused = false; }, nativeSendQuit: () => S.quit(), nativeQuit: () => S.quit(),
-    nativeRunMain: () => { if (!running) { running = true; timed(() => S.start(program, ['app'])); every(turn); } return NEVER; },
-  };
+  const natives = sdlNatives(S, { size, paused: (p) => { paused = p; }, run: () => { timed(() => S.start(program, ['app'])); every(turn); return NEVER; } });
   return { natives, call: (name, args) => (natives[name] ? natives[name](...args) : undefined) };
 }
 

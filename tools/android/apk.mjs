@@ -18,6 +18,7 @@ import { readManifest } from '../../src/android/manifest.js';
 import { loadAndroid } from '../../src/android/index.js';
 import { javaApp } from '../../src/android/java.js';
 import { loadPrismLibrary } from '../../src/android/prism-lib.js';
+import { sdl3Library } from '../../src/android/sdl3.js';
 
 /** A 2D canvas that draws nothing and keeps what it is told to write: `said`, [text, x, y] since it was last cleared. */
 export function paper(width, height) {
@@ -44,7 +45,7 @@ export function launch(host, { log = () => {}, stdio } = {}) {
   // Its limits, as a phone's GPU answers them: 0 for the largest texture, Unity's fonts asked for a texture of none and stopped.
   const LIMITS = new Map([[0x0d33, [4096]], [0x84e8, [4096]], [0x851c, [4096]], [0x0d3a, [4096, 4096]], [0x8869, [16]], [0x8872, [16]], [0x8b4d, [32]], [0x8b4c, [16]], [0x8dfb, [256]], [0x8dfc, [15]], [0x8dfd, [224]]]);
   const asked = gl.glGetIntegerv; gl.glGetIntegerv = ['ip', (x, k, p) => { const v = LIMITS.get(k >>> 0); if (!v) return asked[1](x, k, p); v.forEach((n, i) => x.w32(p + 4 * i, n)); return 0; }];
-  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl, backend, prism: loadPrismLibrary, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
+  const run = loadAndroid(lx, mc, libs.length ? host.read(`/lib/x86/${libs[0]}`) : null, { app, host, gl, backend, prism: loadPrismLibrary, replace: !process.env.MIRAGE_ANDROID_REAL_SDL && host.lstat('/lib/x86/libSDL3.so') ? { 'libSDL3.so': sdl3Library } : {}, log, stdio, screen: (w, h) => { const p = paper(w, h); sheet ||= p; return p; } });
   return { lx, mc, run, backend, sheet: () => sheet, until(s) { while (!lx.done && !error && lx.mono() < s) { mc.runSlice(20000); if (mc.blocked) mc.blocked = false; } if (error) throw error; } };
 }
 

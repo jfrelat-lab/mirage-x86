@@ -12559,6 +12559,25 @@ await (async () => {
     const ms = (() => { let g = 1767225600; const c = sdlClock(() => g), a = [c.now(), c.now()]; c.delay(20); a.push(c.now()); g += 1; a.push(c.now()); return a.map((v) => Math.floor(v)).join(); })();
     eq('Android: SDL 3\'s Java over a program PRISM compiled', `${seen.join(' | ')} | ${r === NEVER} ${turns.length} ${again} ${queued >= 4410} ${wrote[0]} ${sdl.call('nativeGetVersion', [])} | ${ms}`,
       'down 240,213.5 1 | key 270 true | start | shown pixels 480x854 | true 1 true true 0.5 3.4.8 | 0,0,20,1000'); }
+  // An application's own libSDL3.so made here (src/android/sdl3.js), for any game over SDL 3: PRISM's SDL and its
+  // declarations as the caller's stack (a 64-bit result in EDX:EAX, a float on the x87 stack, a char masked), SDL_AppInit
+  // entered from SDL_EnterAppMainCallbacks, then each turn a task that hands the queued finger to SDL_AppEvent and calls
+  // SDL_AppIterate; the frame it presents is shown; SDL's Java classes alone are its, nativeRunMain enters SDL_main.
+  { const { sdl3Library } = await import('../src/android/sdl3.js'), { makeGuest } = await import('../vendor/prism/src/runtime/guest.js');
+    const u8 = new Uint8Array(1 << 20), dv = new DataView(u8.buffer), seen = []; let top = 0x1000;
+    const F = { 0x10: (box) => { dv.setUint32(box, 77, true); return 0; }, 0x20: (st) => { seen.push(`iterate ${st}`); lib.fns.SDL_RenderPresent[1](null, 0); return 0; },
+      0x30: (st, e) => { seen.push(`event ${st} ${dv.getUint32(e, true).toString(16)} finger ${dv.getUint32(e + 24, true)}`); return 0; } };
+    const malloc = (n) => { const p = top; top += (n + 15) & ~15; return p; };
+    const M = { mod: { u8, dv, intern: (b) => { const p = malloc(b.length); u8.set(b, p); return p; } }, rt: { malloc, free() {} }, icall: (fn, a) => F[fn](...a) };
+    const lx = { now: () => 1767225600, mono: () => 0 }, tasks = [];
+    const lib = sdl3Library({ lx, guest: makeGuest(M), size: [480, 854] });
+    lib.attach({ later: (go) => tasks.push(go), screen: (f, w, h) => seen.push(`shown ${w}x${h}`), surface: () => true, main: (argv) => seen.push(`main ${argv}`) });
+    const f = lib.fns, t = f.SDL_GetTicks[1](null), q = f.SDL_sqrtf[1](null, 6.25);
+    const r = f.SDL_EnterAppMainCallbacks[1](null, 1, 0, 0x10, 0x20, 0x30, 0x40);
+    lib.call('onNativeTouch', null, [0, 1, 0, 0.5, 0.5, 1]); tasks.shift()();
+    const run = lib.call('nativeRunMain', null, ['libmain.so', 'SDL_main', null]); run(() => seen.push('returned'));
+    eq('Android: libSDL3.so made here over the application\'s own code', `${f.SDL_GetTicks[0]}|${f.SDL_SetRenderDrawColor[0]}|${f.SDL_RenderTextureRotated[0]} ${typeof t.eax} ${t.edx} ${q.st0} ${r} ${lib.state.appstate} | ${seen.join(' | ')} | ${lib.has('nativeRunMain', 'org.libsdl.app.SDLActivity')} ${lib.has('nativeInit', 'com.example.Game')} ${tasks.length}`,
+      '|puuuu|ppppdpi number 0 2.5 0 77 | event 77 700 finger 2 | iterate 77 | shown 480x854 | main app | true false 1'); }
   // A thread's scheduling kept in its attributes, where bionic's pthread_attr_t has it (policy at 16, priority at 20): what is set is got back.
   { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64;
     const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, set32: (p, v) => mem.setUint32(p, v, true), copyOut() {}, fill: (p, n, v) => { for (let i = 0; i < n; i++) mem.setUint8(p + i, v); } };

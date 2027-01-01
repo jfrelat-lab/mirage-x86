@@ -78,7 +78,7 @@ export function javaApp(host) {
       // null leaves it to the task list.
       const run = (r, then, park) => guard(() => vm.drive(r, park ? (ask, go) => { if (ask.wait === undefined) return leave(ask, go); const by = on, r = park(ask.wait, () => { on = by; return guard(() => go()); }); return r === null ? leave(ask, go) : r; } : leave, then)), care = CARE[pkg] && CARE[pkg]({ vm, call });
       return {
-        vm, droid, egl: droid.egl, uses: (f) => { native = f; }, run, post: (fn, at) => post(fn, at),
+        vm, droid, egl: droid.egl, uses: (f) => { native = f; }, run, post: (fn, at) => post(fn, at), later: (go, at) => { tasks.push({ go, at, of: null, what: null, on: null }); },
         touch: droid.touch, key: droid.key, type: droid.type, typing: () => !!state.ime, tilt: () => (droid.listeners.size ? droid.tilt : null),
         /**
          * A Java thread's own native thread: `own(fn, thread)` makes this one its owner and posts its run; `serve(x)` runs a
