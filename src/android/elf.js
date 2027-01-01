@@ -1,4 +1,4 @@
-// elf.js — an Android application's library (lib/x86/*.so, an ELF32 i386 shared object) put into a MIRAGE-LINUX address
+// elf.js — an Android application's library (lib/x86/*.so, an ELF32 i386 shared object; lib/x86_64/*.so, loadSo64) put into a MIRAGE-LINUX address
 // space, as bionic's dynamic linker does: its segments at `base`, its relocations applied, its undefined symbols
 // looked for by `resolve`. Its constructors are the caller's to run (`init`).
 
@@ -61,6 +61,68 @@ export function loadSo(lx, bytes, base, resolve) {
   const own = ph.find((p) => p.type === 6), holds = ph.find((p) => p.type === 1 && p.off <= phoff && phoff + 32 * phnum <= p.off + p.filesz);
   const phdr = own ? base + own.va : holds ? base + holds.va + (phoff - holds.off) : 0;
   return { exports, init, end, base, phdr, phnum, needed: needed.map(str), entry: base + f.getUint32(24, true), written: ph.filter((p) => p.type === 1 && p.flags & 2).map((p) => [base + p.va, p.memsz]) };
+}
+
+const R64 = { 64: 1, GLOB_DAT: 6, JUMP_SLOT: 7, RELATIVE: 8 };
+
+/**
+ * An x86-64 library (lib/x86_64/*.so, an ELF64 shared object) put into the address space as bionic's linker does, as loadSo
+ * does an i386 one: its RELA relocations (RELATIVE, GLOB_DAT, JUMP_SLOT, 64) applied, its undefined symbols found by
+ * `resolve(name, isFunction, needed)`. Returns what loadSo does; its constructors are the caller's to run (`init`).
+ */
+export function loadSo64(lx, bytes, base, resolve) {
+  const f = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), q = (o) => Number(f.getBigUint64(o, true));
+  if (f.getUint32(0, false) !== 0x7f454c46 || bytes[4] !== 2 || f.getUint16(18, true) !== 62 || f.getUint16(16, true) !== 3) throw new Error('mirage-android: not an x86-64 shared object');
+  const phoff = q(32), phnum = f.getUint16(56, true);
+  const ph = Array.from({ length: phnum }, (_, i) => { const o = phoff + 56 * i; return { type: f.getUint32(o, true), flags: f.getUint32(o + 4, true), off: q(o + 8), va: q(o + 16), filesz: q(o + 32), memsz: q(o + 40) }; });
+  let end = base;
+  for (const p of ph) if (p.type === 1) {
+    const a = base + p.va; end = Math.max(end, a + p.memsz);
+    lx.mapRange(a - (a % 4096), a + p.memsz, true);
+    lx.wrBytes(a, bytes.subarray(p.off, p.off + p.filesz));
+  }
+  // Its own tables are read from the file (where the segments that hold them put them), its words written in memory.
+  const file = (va) => { const p = ph.find((s) => s.type === 1 && va >= s.va && va < s.va + s.filesz); if (!p) throw new Error(`mirage-android: 0x${va.toString(16)} is in no segment`); return va - p.va + p.off; };
+  const w64 = (va, v) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt.asUintN(64, BigInt(v)), true); lx.wrBytes(va, b); };
+  const d = ph.find((p) => p.type === 2);
+  if (!d) throw new Error('mirage-android: no dynamic section');
+  const dyn = new Map(), needed = [];
+  for (let o = file(d.va); ; o += 16) { const t = q(o), v = q(o + 8); if (!t) break; if (t === 1) needed.push(v); else dyn.set(t, v); }
+  const strtab = file(dyn.get(5)), symtab = file(dyn.get(6));
+  const str = (o) => { let s = ''; for (let i = strtab + o; bytes[i]; i++) s += String.fromCharCode(bytes[i]); return s; };
+  const sym = (i) => { const o = symtab + 24 * i; return { name: str(f.getUint32(o, true)), type: bytes[o + 4] & 15, weak: bytes[o + 4] >> 4 === 2, undef: f.getUint16(o + 6, true) === 0, value: q(o + 8) }; };
+  const found = new Map();
+  const addressOf = (i) => {
+    if (found.has(i)) return found.get(i);
+    const s = sym(i), a = s.undef ? resolve(s.name, s.type !== 1, needed.map(str)) || 0 : base + s.value;
+    if (!a && !s.weak) throw new Error(`mirage-android: ${s.name} is not made here`);
+    found.set(i, a); return a;
+  };
+  const relocate = (at, size) => {
+    for (let o = file(at), e = o + size; o < e; o += 24) {
+      const p = base + q(o), type = f.getUint32(o + 8, true), i = f.getUint32(o + 12, true), add = Number(f.getBigInt64(o + 16, true));
+      if (type === R64.RELATIVE) w64(p, base + add);
+      else if (type === R64.GLOB_DAT || type === R64.JUMP_SLOT) w64(p, addressOf(i));
+      else if (type === R64[64]) w64(p, addressOf(i) + add);
+      else if (type) throw new Error(`mirage-android: relocation ${type}`);
+    }
+  };
+  if (dyn.has(7)) relocate(dyn.get(7), dyn.get(8));                     // DT_RELA
+  if (dyn.has(23)) relocate(dyn.get(23), dyn.get(2));                   // DT_JMPREL
+  if (dyn.has(0x6000000f) || dyn.has(0x6fffe000) || dyn.has(36)) throw new Error('mirage-android: packed relocations are not read yet');
+  const init = [];
+  if (dyn.get(12)) init.push(base + dyn.get(12));                       // DT_INIT
+  const r64 = (va) => { const b = lx.rdBytes(va, 8); return Number(new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true)); };
+  if (dyn.has(25)) for (let k = 0; k < dyn.get(27); k += 8) { const a = r64(base + dyn.get(25) + k); if (a && a !== 2 ** 64 - 1) init.push(a); }   // DT_INIT_ARRAY, as relocated (RELA keeps its words in the addends)
+  const exports = new Map(), shoff = q(40), shnum = f.getUint16(60, true);
+  for (let i = 0; i < shnum; i++) {
+    const o = shoff + 64 * i;
+    if (f.getUint32(o + 4, true) !== 11) continue;
+    for (let k = 1; k < q(o + 32) / 24; k++) { const s = sym(k); if (!s.undef && s.value) exports.set(s.name, base + s.value); }
+  }
+  const own = ph.find((p) => p.type === 6), holds = ph.find((p) => p.type === 1 && p.off <= phoff && phoff + 56 * phnum <= p.off + p.filesz);
+  const phdr = own ? base + own.va : holds ? base + holds.va + (phoff - holds.off) : 0;
+  return { exports, init, end, base, phdr, phnum, needed: needed.map(str), entry: base + q(24), written: ph.filter((p) => p.type === 1 && p.flags & 2).map((p) => [base + p.va, p.memsz]), x64: true };
 }
 
 /** Whether the file is a program under a library's name: one with a linker to ask for. */

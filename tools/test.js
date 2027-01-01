@@ -12474,6 +12474,16 @@ await (async () => {
   }
   eq('div32, idiv32: the quotient, the remainder and #DE, as BigInt has them', bad, '');
 })();
+// An x86-64 library (tools/android/testso64.asm) loaded as bionic's linker does: what it exports, its import asked for once
+// (by GLOB_DAT and JUMP_SLOT both), its four kinds of RELA relocation, and its constructor, whose word a RELATIVE one makes.
+{ let got;
+  try { const { loadSo64 } = await import('../src/android/elf.js'), bytes = new Uint8Array(Buffer.from('f0VMRgIBAQAAAAAAAAAAAAMAPgABAAAAAAAAAAAAAABAAAAAAAAAAMgCAAAAAAAAAAAAAEAAOAACAEAABAADAAEAAAAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAyAMAAAAAAADIAwAAAAAAAAAQAAAAAAAAAgAAAAYAAACwAAAAAAAAALAAAAAAAAAAsAAAAAAAAADQAAAAAAAAANAAAAAAAAAACAAAAAAAAAABAAAAAAAAAAEAAAAAAAAABQAAAAAAAACAAQAAAAAAAAYAAAAAAAAAoAEAAAAAAAAKAAAAAAAAABoAAAAAAAAACwAAAAAAAAAYAAAAAAAAAAcAAAAAAAAAAAIAAAAAAAAIAAAAAAAAAGAAAAAAAAAACQAAAAAAAAAYAAAAAAAAABcAAAAAAAAAYAIAAAAAAAACAAAAAAAAABgAAAAAAAAAGQAAAAAAAACYAgAAAAAAABsAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGxpYmMuc28AYW5zd2VyAHRhYmxlAGltcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJAAAAEgABAKACAAAAAAAAAAAAAAAAAAAQAAAAEQABAHgCAAAAAAAAEAAAAAAAAAAWAAAAEgAAAAAAAAAAAAAAAAAAAAAAAAB4AgAAAAAAAAgAAAAAAAAANBIAAAAAAACAAgAAAAAAAAEAAAACAAAABQAAAAAAAACIAgAAAAAAAAYAAAADAAAAAAAAAAAAAACYAgAAAAAAAAgAAAAAAAAApgIAAAAAAACQAgAAAAAAAAcAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAuCoAAADDwwAuZHluc3ltAC5keW5zdHIALnNoc3RydGFiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAACwAAAAIAAAAAAAAAoAEAAAAAAACgAQAAAAAAAGAAAAAAAAAAAgAAAAEAAAAIAAAAAAAAABgAAAAAAAAACQAAAAMAAAACAAAAAAAAAIABAAAAAAAAgAEAAAAAAAAaAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAABEAAAADAAAAAAAAAAAAAACnAgAAAAAAAKcCAAAAAAAAIQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAA=', 'base64'));
+    const mem = new Uint8Array(1 << 16), dv = new DataView(mem.buffer), B = 0x4000, asked = [];
+    const so = loadSo64({ mapRange() {}, wrBytes: (a, v) => mem.set(v, a), rdBytes: (a, n) => mem.subarray(a, a + n) }, bytes, B, (n, fn, needed) => { asked.push(`${n} ${fn} ${needed}`); return 0x7700; });
+    const g = (a) => Number(dv.getBigUint64(a, true)), T = so.exports.get('table'), A = so.exports.get('answer');
+    got = `${(A - B).toString(16)} ${(T - B).toString(16)} ${(g(T) - B).toString(16)} ${g(T + 8) - T} ${g(T + 16).toString(16)} ${g(T + 24).toString(16)} [${asked}] ${so.init.map((a) => (a - B).toString(16))} ${mem[A].toString(16)}`;
+  } catch (e) { got = `threw: ${e.message}`; }
+  eq('Android: an x86-64 library loaded', got, '2a0 278 1234 5 7700 7700 [imp true libc.so] 2a6 b8'); }
 // MIRAGE-ANDROID (src/android): a library made for it (tools/android/testso.asm) loaded, its constructor and JNI_OnLoad
 // run, its native method called at each turn; and the formats and the sounds.
 await (async () => {
