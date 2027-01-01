@@ -1707,7 +1707,13 @@ export class Recompiler {
       hi = Math.max(hi, ip); ip = t; away = true;
       return true;
     };
-    const endJmp = (target) => { if (follow(+target)) return; term = { k: 'jmp', t: +target }; ended = true; };
+    // A jump that ends the `else` of an if/else where a skip lands (the next instruction is where it lands): that path
+    // leaves the block there, and the block goes on with the skip's.
+    const endJmp = (target) => {
+      if (follow(+target)) return;
+      if (skips.length && ip === skips[skips.length - 1].t) { exitsTo(+target); exited = true; P(`cpu.eip=${+target};cpu.cycles-=/*REM${count}*/0;return;`); return; }
+      term = { k: 'jmp', t: +target }; ended = true;
+    };
     /*
      * SIDE EXITS. Under paging a FORWARD conditional branch does not end its block: it leaves when
      * taken (`if(cond){cpu.eip=T;...;return;}`) and the block goes on with the instructions after it,
@@ -1767,10 +1773,12 @@ export class Recompiler {
      * or two instructions, then the dispatcher again -- six instructions a dispatch. Taken, the skip
      * gives back the instructions it jumps over; where the two paths meet the x87 top is read again
      * (one path may have popped). A skip may nest in another, ending at or before it; a block that
-     * ends, or follows a jump, inside one is translated again without skips. MIRAGE_NOSKIP=1.
+     * ends, or follows a jump, inside one is translated again without the skips still open there (`noSkip`: the
+     * branches that may not skip, or true for none): the ones closed before keep theirs -- SFG_pixelFunc's first
+     * `je`, taken at nearly every call, was a side exit because an if/else further on ended the block. MIRAGE_NOSKIP=1.
      */
     const skips = [], skipped = [];                              // open: { t, at (out index), n (count) }; closed: [at, end]
-    const skipsOn = sideExits && pfRestart && !NOSKIP && !noSkip && d;
+    const skipsOn = sideExits && pfRestart && !NOSKIP && noSkip !== true && d;
     // A conditional branch -- Jcc, and LOOP/LOOPE/LOOPNE/JCXZ, `cond` their condition as JavaScript,
     // `tm` the terminator they end the block with otherwise.
     const endJcc = (cc, target, next) => { cur.branch = true; const cond = condOf(cc); branch(cond, target, { k: 'jcc', cc, cond, t: +target, n: +next }); };
@@ -1787,10 +1795,10 @@ export class Recompiler {
         loopFloor = out.length;
         return;
       }
-      if (skipsOn && tm.k === 'jcc' && +target >= ip && +target - ip <= 64 && !starts.has(+target)
+      if (skipsOn && tm.k === 'jcc' && +target >= ip && +target - ip <= 64 && !starts.has(+target) && !(noSkip && noSkip.has(curIpStart))
           && (!skips.length || +target <= skips[skips.length - 1].t)) {
         exitsTo(+target);
-        skips.push({ t: +target, at: out.length, n: count });
+        skips.push({ t: +target, at: out.length, n: count, ip: curIpStart });
         P(`if(${cond}){cpu.cycles-=/*SKIP*/0;}else{`);
         return;
       }
@@ -2593,7 +2601,8 @@ export class Recompiler {
     // compiler, which re-emits the terminator from `term`); tier-1 then appends the
     // terminator's return form to get the standalone block function.
     pruneEip();
-    if (skips.length) return this.translate(linStart, ip0, maxOps, d, checked, true);
+    // Once without the skips open here, then (that failing too) without any: a block is translated three times at most.
+    if (skips.length) return this.translate(linStart, ip0, maxOps, d, checked, noSkip ? true : new Set(skips.map((k) => k.ip)));
     if (needChecked) return this.translate(linStart, ip0, maxOps, d, true, noSkip);
     const bodyOut = out.slice();
     selfLoop = !NOSELFLOOP && !TIER2 && (pfRestart || exact) && (((term.k === 'jcc' || term.k === 'jcxz' || term.k === 'loop')

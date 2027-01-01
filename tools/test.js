@@ -5457,6 +5457,19 @@ await (async () => { let got;
     got = [lx.done, lx.status].join(' ');
   } catch (e) { got = e.message.slice(0, 80); }
   eq('linux: an instruction not translated, inside a run a forward branch skips, ends the block before it', got, 'true 7'); })();
+// tools/linux/skipelse.asm: an if/else whose `else` jumps over the `then`, after a short forward branch that closed.
+// The jump ended the block inside the second skip and the block was translated again with none, the first branch
+// then a side exit (Anarch RE's SFG_pixelFunc, nearly every call). Now the `else` leaves where the skip lands and
+// the block goes on: neither branch's target begins a block. 94 (350 & 255), 954 instructions either way.
+await (async () => { let got;
+  try { const hex = '7f454c46010101000000000000000000020003000100000054800408340000000000000000000000340020000100000000000000010000000000000000800408008004087a0000007a0000000500000000100000b96400000031db89c883e00374014383f801740583c302eb0383c3054975e8b801000000cd80';
+    const mc = new Machine({ memSize: 16 << 20, cpu: '686' }), lx = installLinux(mc);
+    lx.load(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16)), ['/SKIPELSE']);
+    mc.rec.profiling = true; const c0 = mc.cpu.cycles;
+    for (let i = 0; i < 200 && !lx.done; i++) mc.runSlice(20000);
+    got = [lx.done && lx.status, mc.cpu.cycles - c0, mc.rec.heat.has(0x08048063), mc.rec.heat.has(0x0804806d)].join(' ');
+  } catch (e) { got = e.message.slice(0, 80); }
+  eq('linux: the skips that closed stay when an if/else ends a block in another', got, '94 954 false false'); })();
 // The derail detector reads code through the page tables. A 4 MiB page (PDE.PS with CR4.PSE) has no
 // page table: read as one, KolibriOS's kernel looked like "a run of zero bytes" and was reported derailed.
 await (async () => { const mc = new Machine({ memSize: 16 << 20, cpu: '586' }), m = mc.mem;
