@@ -17,6 +17,8 @@ export const ABI32 = {
   real: (t, r) => ({ st0: r }),
   long: (r) => { const v = BigInt(r); return { eax: Number(BigInt.asUintN(32, v)), edx: Number(BigInt.asIntN(64, v) >> 32n) }; },
   J: ['pi', (v, hi) => (BigInt(hi) << 32n) | BigInt(v)],       // a jlong argument: its two halves
+  // What format.js's printf reads: an address on i386, after `n` named arguments or a va_list's.
+  printf: (x, n) => (x.cpu.reg[4] >>> 0) + 4 + 4 * n, vprintf: (x, ap) => ap,
 };
 const INT = [7, 6, 2, 10, 8, 9];                              // RDI RSI RDX R10 (the caller's RCX: the stub moves it) R8 R9
 /**
@@ -43,4 +45,5 @@ export const ABI64 = {
   real: (t, r) => (t === 'F' ? { xmmf: r } : { xmm: r }),
   long: (r) => BigInt.asIntN(64, BigInt(r)),
   J: ['q', (v) => v],
+  printf: (x, n) => ABI64.rest(x, n), vprintf: (x, ap) => ABI64.list(x, ap),
 };

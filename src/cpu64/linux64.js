@@ -319,6 +319,19 @@ export function installLinux64(lx, machine, opts = {}) {
     if (flags & 0x80000) st.fsBase = s64(4);                                    // CLONE_SETTLS
     return tid;
   };
+  /**
+   * A thread a library made in JavaScript starts (MIRAGE-ANDROID's pthread_create, from its trap): a clone of the caller
+   * as pthread_create's is (CLONE_VM, FS, FILES, SIGHAND, THREAD, SYSVSEM), entered at `rip` with RSP `rsp`, RDI `arg`
+   * and FS `fsBase`. Its tid.
+   */
+  k.spawnThread = ({ rip, rsp, arg = 0, fsBase = null }) => {
+    const tid = call(120, 0x50f00, 0, 0, 0, 0);
+    if (typeof tid !== 'number' || tid < 0) return tid;
+    const st = lx.procs.find((q) => q.pid === tid).x64.st, set = (r, v) => { st.rl[r] = v % TWO32 >>> 0; st.rh[r] = Math.floor(v / TWO32); };
+    set(0, 0); set(4, rsp); set(7, arg); st.rip = rip;
+    if (fsBase !== null) st.fsBase = fsBase;
+    return tid;
+  };
   const inSet = (m, s) => (((s <= 32 ? m[0] >>> (s - 1) : m[1] >>> (s - 33)) & 1) === 1);
   /**
    * A signal to another thread of this process (`q`, in the queue). Ignored, it goes; blocked (or awaited

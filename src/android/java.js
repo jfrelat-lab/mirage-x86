@@ -63,9 +63,9 @@ export function javaApp(host) {
     /** Which way the phone is held: as the first activity asks, else upright. */
     portrait: !WIDE.includes(held),
     name: pkg, assets: '/\0', data, properties: { 'ro.build.version.sdk': String(sdk) },
-    /** The bytes of its libraries, one that another needs before it. */
-    libraries() {
-      const dir = '/lib/x86', at = new Map(host.list(dir).filter((n) => n.endsWith('.so')).sort().map((n) => [n, host.read(`${dir}/${n}`)])), out = [], seen = new Set();
+    /** The bytes of its libraries (lib/x86's, or `dir`'s: lib/x86_64), one that another needs before it. */
+    libraries(dir = '/lib/x86') {
+      const at = new Map(host.list(dir).filter((n) => n.endsWith('.so')).sort().map((n) => [n, host.read(`${dir}/${n}`)])), out = [], seen = new Set();
       const add = (n) => { if (seen.has(n)) return; seen.add(n); const b = at.get(n); if (!b || isProgram(b)) return; for (const k of needs(b)) add(k); b.soname = n; out.push(b); };
       for (const n of at.keys()) add(n); return out;
     },

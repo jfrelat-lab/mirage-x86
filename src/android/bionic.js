@@ -19,11 +19,11 @@ const FILE = 84;                                              // bionic's struct
  * The application's files: `host`'s (lstat, list, read: a directory of the image) below `from`, seen at `at` (its libraries in `lib`), and those
  * the program writes, kept in memory.
  */
-export function appDisk(host, from, at) {
+export function appDisk(host, from, at, libDir = '/lib/x86') {
   const own = new Map();                                      // path -> { data } or { dir: true } or { gone: true }
   const norm = (p, cwd = '/') => { const out = []; for (const s of (p.startsWith('/') ? p : `${cwd}/${p}`).split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); } return '/' + out.join('/'); };
   // The image's /data/app is Android's: the APK itself, where ApplicationInfo.sourceDir names it, for a game that reads its own zip (Fruit Ninja).
-  const there = (p) => (p === `${at}/lib` || p.startsWith(`${at}/lib/`) ? `/lib/x86${p.slice(at.length + 4)}` : p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : p === '/data/app' || p.startsWith('/data/app/') ? p : null);
+  const there = (p) => (p === `${at}/lib` || p.startsWith(`${at}/lib/`) ? `${libDir}${p.slice(at.length + 4)}` : p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : p === '/data/app' || p.startsWith('/data/app/') ? p : null);
   const above = (p) => p === '/' || p === at || at.startsWith(p + '/') || p === '/data/app';   // (Android's, whether the image has it or not)
   return {
     norm, own,
@@ -52,7 +52,7 @@ const wclass = (k, c) => c <= 0x10ffff && WRE[k].test(String.fromCodePoint(c));
 /** `c`'s other case, ICU's simple mapping: one character for one, else `c` (ß stays ß); İ's lower case is i, the dot dropped. */
 const wcase = (c, how) => { if (c > 0x10ffff) return c; const t = [...String.fromCodePoint(c)[how]()]; return t.length === 1 || (how === 'toLowerCase' && c === 0x130) ? t[0].codePointAt(0) : c; };
 
-export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, knows = () => false, host = null, objects = () => [], abi = ABI32 }) {
+export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, stdio = () => {}, properties = {}, over = (n) => (lx.exitGroup ? lx.exitGroup(n) : lx.exit(n)), out = null, entry = null, knows = () => false, host = null, objects = () => [], abi = ABI32, spawn = null }) {
   const fds = new Map();
   const files = new Map(), dirs = new Map();                  // FILE* -> its descriptor; DIR* -> { names, i, ent }
   const st = { cwd, at: null, sizes: new Sizes(), maps: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
@@ -538,7 +538,10 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     dlerror: ['', () => { if (!dlFailed) return 0; const s = guest.string(dlFailed); dlFailed = null; return s; }],
     // ---- threads: src/linux.js's, each its own turn; what they share kept here by address, a wait its call made again ----
     pthread_create: ['pppp', (x, t, attr, fn, arg) => {
-      const size = (attr && x.r32(attr + 8)) || 0x100000, stack = guest.malloc(size), code = guest.malloc(24), exit = entry ? entry('pthread_exit') : 0;
+      const size = (attr && x.r32(attr + (abi.word === 8 ? 16 : 8))) || 0x100000, stack = guest.malloc(size), exit = entry ? entry('pthread_exit') : 0;
+      // x86-64's: the processor's (arch.js); pthread_attr_t's stack size at 16 there (flags, base, size: LP64's words).
+      if (spawn) { const tid = spawn(fn, arg, stack, size, exit); stacks.set(tid, [stack, size]); ptr(x, t, tid); return 0; }
+      const code = guest.malloc(24);
       // push arg ; mov eax, fn ; call eax ; push eax ; push eax ; mov eax, pthread_exit ; call eax
       x.write(code, Uint8Array.of(0x68, ...le(arg), 0xb8, ...le(fn), 0xff, 0xd0, 0x50, 0x50, 0xb8, ...le(exit), 0xff, 0xd0));
       const tid = lx.spawnThread({ eip: code, esp: stack + size - 16 }); stacks.set(tid, [stack, size]); x.w32(t, tid); return 0;

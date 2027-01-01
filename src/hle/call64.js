@@ -9,7 +9,8 @@ const INT = [7, 6, 2, 1, 8, 9];
 
 /**
  * `register(name, fn)`: the id of a trap answered by `fn()` (in lx.hle64's table); `place(bytes)`: the address of code put in
- * the process. Returns callThen(fn, ints, floats, ret, then), called from a trap: `ret` 'void', 'i32', 'u32', 'i64'
+ * the process. Returns callThen(fn, ints, floats, ret, then), called from a trap (a float argument `{ f32: v }`, a
+ * double a number): `ret` 'void', 'i32', 'u32', 'i64'
  * (a BigInt), 'f32' or 'f64'; at most six integers and eight floating arguments.
  */
 export function calls64(lx, { register, place }) {
@@ -43,7 +44,7 @@ export function calls64(lx, { register, place }) {
     if (!calls.has(lx.pid)) calls.set(lx.pid, []);
     calls.get(lx.pid).push({ base, sp, rip: c.rip, rax: c.get64(0), ret, then });
     ints.forEach((a, i) => { if (typeof a !== 'bigint') { c.set64(INT[i], a); return; } const b = BigInt.asUintN(64, a); c.rl[INT[i]] = Number(b & 0xffffffffn) | 0; c.rh[INT[i]] = Number(b >> 32n) | 0; });
-    floats.forEach((f, i) => { c.xf64[2 * i] = f; c.xf64[2 * i + 1] = 0; });
+    floats.forEach((f, i) => { if (typeof f === 'object') { c.xf64[2 * i] = 0; c.xf32[4 * i] = f.f32; } else c.xf64[2 * i] = f; c.xf64[2 * i + 1] = 0; });
     c.set64(0, floats.length);                                // AL: the vector registers a variadic callee reads
     c.set64(4, base); c.rip = fn;
     return lx.x64.KEEP;

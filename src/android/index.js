@@ -2,23 +2,19 @@
 // lib/x86/*.so) in a MIRAGE-LINUX address space, bionic's libc and libm (bionic.js), OpenGL ES 1 (PRISM's gl.js) and JNI
 // (jni.js) in JavaScript. Its Java is run too (java.js: its DEX made JavaScript over Android's classes), or stands in an
 // adapter written for one library, as the test's (`app`: start() answers the methods the library calls and the frame).
-import { loadSo } from './elf.js';
 import { bionic, appDisk } from './bionic.js';
 import { jni } from './jni.js';
-import { together } from './heap.js';
 import { gles1, gles2 } from '../../vendor/prism/src/env/gles.js';   // PRISM's OpenGL ES 1.1 and 2.0, over its gl.js
 import { programs } from './process.js';
 import { EGL_NATIVE } from './egl.js';
-import { hleDispatch } from '../hle/index.js';
-import { HLE_BASE } from '../hle/elfso.js';
-import { pagedGuest } from '../hle/guest.js';
+import { arch32, arch64, isElf64 } from './arch.js';
 import { openSL } from './opensl.js';
 import { mixer } from './sound.js';
 
 /** A name as JNI writes it in a function's. */
 const mangled = (s) => s.replace(/[^A-Za-z0-9]/g, (c) => ({ _: '_1', ';': '_2', '[': '_3', '/': '_', '.': '_' }[c] || `_0${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 
-const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b;
+const BASE = 0x60000000;
 
 /**
  * Start `so` (the library's bytes, null for an application all in Java) as `app` (javaApp of java.js, or an adapter) wants it. `gl`: libGL's entries ({ name: [sig, fn] });
@@ -28,21 +24,14 @@ const BASE = 0x60000000, STACK_TOP = 0x30000000, STACK = 1 << 20, TLS_SEL = 0x3b
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
 export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, replace = {}, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), log = () => {}, stdio = () => {}, glError = () => {} }) {
-  const mem = mc.mem, cpu = mc.cpu;
-  lx.prepareSpace();
-  const table = [], x = hleDispatch(lx, mem, cpu, table, backend), guest = together(pagedGuest(lx, mem), lx);
-  lx.lazy.push([STACK_TOP - STACK, STACK_TOP]); lx.mapRange(STACK_TOP - 0x4000, STACK_TOP, true);
-  // A stub of `mov eax, id ; int 80h ; ret` in the program's memory, one a function.
-  let at = 0, end = 0;
-  const stub = (name, sig, fn) => {
-    if (at + 8 > end) { at = lx.alloc(0x1000); end = at + 0x1000; }
-    const v = (HLE_BASE + table.push({ name, sig, fn, lib: null }) - 1) >>> 0, p = at; at += 8;
-    lx.wrBytes(p, Uint8Array.of(0xb8, v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24, 0xcd, 0x80, 0xc3)); return p;
-  };
-  const disk = appDisk(host, app.assets, app.data);
+  const cpu = mc.cpu;
+  // lib/x86_64's libraries run in an x86-64 process of their own, lib/x86's in the page's (arch.js): the stubs of the
+  // functions made here, the loader, the calls into the program, the threads and the main loop are the processor's.
+  const arch = isElf64(so) ? arch64(lx, mc, backend) : arch32(lx, mc, backend), { x, guest, stub } = arch;
+  const disk = appDisk(host, app.assets, app.data, arch.libDir);
   const sl = openSL({ lx, guest, stub });                    // libOpenSLES.so's
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
-  const c = bionic({ lx, guest, disk, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n, needs) => resolve(n, null, needs), knows: (n, needs) => !!(late[n] || (needs.includes('libGLESv2.so') ? es2[n] : es[n])), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
+  const c = bionic({ lx, guest, disk, abi: arch.abi, spawn: arch.spawn, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n, needs) => resolve(n, null, needs), knows: (n, needs) => !!(late[n] || (needs.includes('libGLESv2.so') ? es2[n] : es[n])), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
   // A library that needs libGLESv2.so has OpenGL ES 2.0 (PRISM's gles2: gl.js's programs, shaders and attributes as they are, what ES 2.0 says it is);
   // one that needs libGLESv1_CM.so, ES 1.1's fixed functions (gles1).
   const es2 = gles2(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' });
@@ -82,15 +71,14 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   // their functions are the stubs the others link to, their Java natives answered as a PRISM library's are.
   const hles = state.replaced = [];   // (a test's picture: their state)
   const libs = [], lib = { exports: exported }, put = (bytes, base) => {
-    if (replace[bytes.soname]) { const h = replace[bytes.soname]({ lx, guest, size: [state.width, state.height], log: stdio, prefPath: `${app.data || '/data/data/app'}/files/` }); hles.push(h);
+    if (replace[bytes.soname]) { const h = replace[bytes.soname]({ lx, guest, abi: arch.abi, size: [state.width, state.height], log: stdio, prefPath: `${app.data || '/data/data/app'}/files/`, assets: (n) => disk.read(disk.norm(n, app.assets)) }); hles.push(h);
       for (const [n, [sig, f]] of Object.entries(h.fns)) exported.set(n, stub(n, sig, f)); libs.push({ name: bytes.soname, hle: h, init: [], exports: new Map(), end: base }); return base; }
     if (isPrism(bytes)) { if (!prism) throw new Error(`mirage-android: ${bytes.soname || 'the library'} is PRISM's, and no PRISM was given to load it`); libs.push({ name: bytes.soname || '', prism: bytes, init: [], exports: new Map(), end: base }); return base; }
-    const l = loadSo(lx, bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
-  if (so && app.libraries) { let base = BASE; for (const b of app.libraries()) base = put(b, base); } else if (so) put(so, BASE);
+    const l = arch.loadSo(bytes, base, resolve); l.name = bytes.soname || ''; libs.push(l); for (const [n, p] of l.exports) if (!exported.has(n)) exported.set(n, p); return (l.end + 0x1ffff) & ~0xffff; };
+  if (so && app.libraries) { let base = BASE; for (const b of app.libraries(arch.libDir)) base = put(b, base); } else if (so) put(so, BASE);
   const game = app.start({ state, lx, disk, backend, log, guest, es,
     /** A function the library exports, called with no argument; `then` answers what follows. */
     call: (name, then) => guest.callThen(lib.exports.get(name), [], 'void', then), symbol: (name) => lib.exports.get(name) });
-  const f64 = (v) => [...new Uint32Array(new Float64Array([v]).buffer)], f32 = (v) => [new Uint32Array(new Float32Array([v]).buffer)[0]];
   // The application's Java, when it runs: what the library asks of it, its classes named "com/x/Y".
   const vm = game.vm, named = (c) => vm.find(c[0] === '[' ? c : `L${c};`), at_ = (cls, name, self) => {
     // An object's field, named by a class above its own that is not made here (Unity's PackageItemInfo.metaData on an
@@ -110,10 +98,10 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     classOf: (o) => vm.classOf(o).desc.replace(/^L|;$/g, ''), superOf: (n) => { const s = named(n).super; return s && s.desc.slice(1, -1); }, isA: (o, n) => vm.instance(o, named(n)), array: vm.array, buffer: (p, n) => game.droid.buffers.at(p, n),
     create: (cls, sig, args, done) => { const o = vm.create(named(cls)); return game.run(vm.call(o, '<init>', sig, ...args.map(asJava)), () => done(o)); },
   };
-  const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: javaSide });
+  const env = jni({ guest, java: game.java || {}, fields: game.fields || {}, stub, thread: () => lx.pid, vm: javaSide, abi: arch.abi });
   // A Java thread of an application with native libraries: a native thread of its own runs its tasks (java.js's own and
   // serve), not the main loop, which native code can hold for long: FMOD's start() waits for its audio thread to end.
-  { const jthreads = new Map(); let jt = 0; const le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+  { const jthreads = new Map(); let jt = 0;
     // 1 when the thread has nothing left to run; 0 after a task's turn (called again); a wait meanwhile.
     late.__mirage_java_thread = ['u', (x, k) => {
       const j = jthreads.get(k); if (!j.owned) { j.owned = true; game.own(j.body, j.thread); }
@@ -121,9 +109,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     }];
     state.javaThread = (thread, body) => {
       if (!libs.length) return false;
-      const k = ++jt, tid = guest.malloc(4), code = guest.malloc(32), fn = resolve('__mirage_java_thread'), exit = resolve('pthread_exit');
-      // again: push k ; mov eax, fn ; call eax ; add esp, 4 ; test eax, eax ; jz again ; push 0 ; mov eax, pthread_exit ; call eax
-      x.write(code, Uint8Array.of(0x68, ...le(k), 0xb8, ...le(fn), 0xff, 0xd0, 0x83, 0xc4, 0x04, 0x85, 0xc0, 0x74, 0xed, 0x6a, 0x00, 0xb8, ...le(exit), 0xff, 0xd0));
+      const k = ++jt, tid = guest.malloc(8), code = guest.malloc(32), fn = resolve('__mirage_java_thread'), exit = resolve('pthread_exit');
+      x.write(code, arch.loopCode(k, fn, exit));   // fn(k) until it answers nonzero, then pthread_exit(0)
       jthreads.set(k, { thread, body, owned: false });
       c.fns.pthread_create[1](x, tid, 0, code, 0); return true;   // bionic's: its stack known to pthread_getattr_np (Mono checks it)
     };
@@ -143,10 +130,10 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     const fn = n ? n.fn : lib.exports.get(short) || lib.exports.get(`${short}__${mangled(m.args.join(''))}`) || env.natives.get(m.name)?.fn;
     // None: Java gets the UnsatisfiedLinkError Android throws, which an application may catch.
     if (!fn) return then(undefined, vm.raise('Ljava/lang/UnsatisfiedLinkError;', `No implementation found for ${cls.name}.${m.name}${m.sig}`));
-    const words = args.flatMap((v, i) => { const t = m.args[i]; return t === 'D' ? f64(v) : t === 'F' ? f32(v) : t === 'J' ? [Number(BigInt.asUintN(32, v)), Number(BigInt.asUintN(32, v >> 32n))] : 'ZBSCI'.includes(t) ? [v >>> 0] : [env.ref(v)]; });
-    const t = m.ret, kind = t === 'F' || t === 'D' ? 'f64' : t === 'J' ? 'i64' : t === 'V' ? 'void' : 'i32';
+    const typed = args.map((v, i) => { const t = m.args[i]; return 'ZBSCI'.includes(t) ? ['I', v] : t === 'J' || t === 'F' || t === 'D' ? [t, v] : ['L', env.ref(v)]; });
+    const t = m.ret;
     const frame = env.enter();
-    return guest.callThen(fn, [env.env, env.ref(self || { class: cls.desc.slice(1, -1) }), ...words], kind, (r) => { const v = t === 'V' ? undefined : t === 'J' ? BigInt(r) : t === 'F' ? Math.fround(r) : t === 'D' ? r : t === 'Z' ? r & 255 : t === 'B' ? (r << 24) >> 24 : t === 'S' ? (r << 16) >> 16 : t === 'C' ? r & 65535 : t === 'I' ? r | 0 : env.of(r); env.leave(frame); return then(v); });
+    return arch.call(fn, [['L', env.env], ['L', env.ref(self || { class: cls.desc.slice(1, -1) })], ...typed], t, (r) => { const v = t === 'V' ? undefined : t === 'J' ? BigInt(r) : t === 'F' ? Math.fround(r) : t === 'D' ? r : t === 'Z' ? r & 255 : t === 'B' ? (r << 24) >> 24 : t === 'S' ? (r << 16) >> 16 : t === 'C' ? r & 65535 : t === 'I' ? r | 0 : env.of(r); env.leave(frame); return then(v); });
   });
   // The application's life: its constructors, JNI_OnLoad, then the adapter's `frame` at each turn, sixty a second at
   // most and one in flight. Each step may call the library and goes on when it returns.
@@ -162,9 +149,10 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   };
   const steps = libs.flatMap((l) => l.hle ? [() => {
     // A library made here: its turns tasks of the main loop that enter the program, SDL_main entered with `argv`.
-    l.hle.attach({ ...sdlHost, later: (go, at) => game.later(go, at),
+    l.hle.attach({ ...sdlHost, later: (go, at) => game.later(go, at), env: () => env.env,
+      activity: () => env.ref(vm.callStatic(vm.find('Lorg/libsdl/app/SDLActivity;'), 'getContext', '()Landroid/content/Context;')),
       main: (argv) => { const f = lib.exports.get('SDL_main'); if (!f) throw new Error('mirage-android: no SDL_main in the application\'s libraries');
-        const vec = guest.malloc(4 * (argv.length + 1)); argv.forEach((a, i) => guest.set32(vec + 4 * i, guest.string(a))); guest.set32(vec + 4 * argv.length, 0);
+        const w = arch.word, vec = guest.malloc(w * (argv.length + 1)); argv.forEach((a, i) => guest.set32(vec + w * i, guest.string(a)));
         return guest.callThen(f, [argv.length, vec], 'i32', () => 0); } });
     if (backend.drawnBy) backend.drawnBy(shown); return 0;
   }] : l.prism ? [() => {
@@ -183,10 +171,10 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     if (plib && plib.has(name)) return then(plib.call(name, null, args, plib.natives.get(name)?.sig ?? '()V'));
     const n = env.natives.get(name); if (!n) throw new Error(`mirage-android: the library registered no ${name}`);
     const types = n.sig.slice(1, n.sig.indexOf(')')).match(/\[*(?:L[^;]*;|[A-Z])/g) || [];
-    return guest.callThen(n.fn, [env.env, env.ref({ class: app.name }), ...args.flatMap((v, i) => (types[i] === 'D' ? f64(v) : types[i] === 'F' ? f32(v) : [typeof v === 'string' ? env.ref(v) : Number(v) >>> 0]))], 'i32', then);
+    return arch.call(n.fn, [['L', env.env], ['L', env.ref({ class: app.name })], ...args.map((v, i) => (types[i] === 'D' || types[i] === 'F' ? [types[i], v] : ['L', typeof v === 'string' ? env.ref(v) : Number(v) >>> 0]))], 'I', then);
   };
   let begun = false, next = 0;
-  const turn = stub('android turn', '', () => {
+  const turn = () => {
     if (steps.length) return steps.shift()();
     if (!begun) { begun = true; backend.setVideoMode(state.width, state.height, true); return game.begin ? game.begin(native) : 0; }
     if (game.turn) return game.turn(x, () => backend.swap());
@@ -195,14 +183,8 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
     if (backend.swapReady && !backend.swapReady()) return x.waitUntil(now + 0.001);
     next = Math.max(next + 1 / 60, now - 1 / 60);
     return game.frame(native, () => { backend.swap(); return 0; });
-  });
-  const loop = lx.alloc(64); lx.wrBytes(loop, Uint8Array.of(0xb8, turn & 255, (turn >>> 8) & 255, (turn >>> 16) & 255, turn >>> 24, 0xff, 0xd0, 0xeb, 0xf7));   // mov eax, turn ; call eax ; jmp
-  // GS: bionic's thread block, whose word at 14h is the stack protector's.
-  const tls = lx.alloc(0x1000); x.w32(tls, tls); x.w32(tls + 0x14, 0x5bd1e995);
-  lx.setDesc(TLS_SEL >> 3, tls, 0xfff, 0xf2, 0x40);
-  lx.enterUser(loop, STACK_TOP - 0x100, {});
-  cpu.setSeg(5, TLS_SEL);
-  lx.exe = app.name;
+  };
+  arch.enter(turn, app.name);
   return { state, disk, game,
     input: {
       touch(kind, px, py, finger = 0) { game.touch && game.touch(kind, Math.round(px), Math.round(py), finger); mc.blocked = false; },
