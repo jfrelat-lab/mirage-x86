@@ -12597,6 +12597,11 @@ await (async () => {
     const x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true) }, { fns } = bionic({ lx: {}, guest, disk: {}, log() {}, stdio() {} }), A = 2048, P = 2560, Q = 2600;
     fns.pthread_attr_init[1](x, A); x.w32(P, 7); fns.pthread_attr_setschedparam[1](x, A, P); fns.pthread_attr_setschedpolicy[1](x, A, 2); fns.pthread_attr_getschedparam[1](x, A, Q); const got = x.r32(Q); fns.pthread_attr_getschedpolicy[1](x, A, Q);
     eq('Android: a thread\'s scheduling in its attributes', `${got} ${x.r32(Q)} ${x.r32(A + 16)} ${x.r32(A + 20)}`, '7 2 2 7'); }
+  // h_errno, the resolver's (Subway Surfers' Top Run asks for it): a word of its own, apart from errno; gethostbyname finds no host and says HOST_NOT_FOUND there.
+  { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64; let got;
+    try { const guest = { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; } }, x = { r32: (p) => mem.getUint32(p, true), w32: (p, v) => mem.setUint32(p, v >>> 0, true) }, { fns } = bionic({ lx: {}, guest, disk: {}, log() {}, stdio() {} });
+      const h = fns.__get_h_errno[1](x), e = fns.__errno[1](x), r = fns.gethostbyname[1](x, 0); got = `${h > 0 && h !== e} ${h === fns.__get_h_errno[1](x)} ${r} ${x.r32(h)}`; } catch (e) { got = `threw: ${e.message}`; }
+    eq('Android: h_errno, and no host found', got, 'true true 0 1'); }
   // pthread_once as bionic's: the first caller runs the function; another, while it runs, waits (it found 2 and went on,
   // before the function was done: Unity's Mono); done, the word is 1. gettid is the calling thread's, raise is to it.
   { const { bionic } = await import('../src/android/bionic.js'), mem = new DataView(new ArrayBuffer(1 << 12)); let top = 64, then = null, killed = '';

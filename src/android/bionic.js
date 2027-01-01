@@ -57,6 +57,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
   const st = { cwd, at: null, sizes: new Sizes(), maps: new Map(), keys: new Map(), nextKey: 1, seed: 0x1234abcd330en, tok: 0, sF: 0 };
   let errnoAt = 0;
   const errno = () => (errnoAt ||= guest.malloc(4));
+  let hErrnoAt = 0; const hErrno = () => (hErrnoAt ||= guest.malloc(4));   // h_errno: the resolver's, set by what finds a host (none here)
   const fail = (x, e) => { x.w32(errno(), e); return -1; };
   /** The path at `p`, or null, errno set, where a directory on the way is missing. */
   const path = (x, p) => {
@@ -409,7 +410,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     recv: ['ipui', (x, fd) => (sock(fd) ? fail(x, E.EAGAIN) : fail(x, 88))], recvfrom: ['ipuipp', (x, fd) => (sock(fd) ? fail(x, E.EAGAIN) : fail(x, 88))],
     getsockname: ['ipp', (x, fd, a, n) => { if (!sock(fd)) return fail(x, 88); x.write(a, new Uint8Array(16)); x.w16(a, 2); x.w32(n, 16); return 0; }], getpeername: ['ipp', (x, fd) => (sock(fd) ? fail(x, 107) : fail(x, 88))],
     getaddrinfo: ['pppp', (x, host, svc, hints, res) => { if (res) x.w32(res, 0); return 7; }], freeaddrinfo: ['p', () => {}], gai_strerror: ['i', (x, e) => text(x, 'No address associated with hostname')],
-    gethostbyname: ['p', () => 0],
+    gethostbyname: ['p', (x) => { x.w32(hErrno(), 1); return 0; }],   // HOST_NOT_FOUND: no network here
     poll: ['pui', (x, p, n, ms) => {
       let ready = 0;
       for (let i = 0; i < n; i++) {
@@ -474,7 +475,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     localtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000))], gmtime: ['p', (x, t) => tm(x, st.tm ||= guest.malloc(44), new Date((x.r32(t) | 0) * 1000), 'GMT')],
     // ---- the process ----
     zlibVersion: ['', () => guest.string('1.2.11')],
-    __errno: ['', () => errno()], __system_property_get: ['pp', (x, n, v) => { const s = { ...PROPERTIES, ...properties }[x.str(n)] ?? ''; x.write(v, latin(s + '\0')); return s.length; }], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
+    __errno: ['', () => errno()], __get_h_errno: ['', () => hErrno()], __system_property_get: ['pp', (x, n, v) => { const s = { ...PROPERTIES, ...properties }[x.str(n)] ?? ''; x.write(v, latin(s + '\0')); return s.length; }], getenv: ['p', (x, n) => { const v = env[x.str(n)]; return v === undefined ? 0 : guest.string(v); }],
     setenv: ['ppi', (x, n, v, over) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); if (over || env[k] === undefined) env[k] = x.str(v); return 0; }],
     unsetenv: ['p', (x, n) => { const k = x.str(n); if (!k || k.includes('=')) return fail(x, E.EINVAL); delete env[k]; return 0; }],
     // syscall(2) by its i386 number: the few a library asks so (getpid, gettid, getrandom).

@@ -238,7 +238,20 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
   const toWin32 = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } w32in.key(!(c & 0x80), c & 0x7f, e0); e0 = false; } };
   // A program on MIRAGE's libSDL (machine.hle "sdl12": Tux Racer) gets its keys and its mouse as SDL
   // events, once it has a window -- the scancodes as SDLK keys (src/hle/sdl12.js) -- not on the console.
-  const toDroid = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } droid.input.key(!(c & 0x80), c & 0x7f, e0); e0 = false; } };
+  // machine.swipes: the arrow keys are a finger's swipes from the middle of the screen, for a game played by swiping (Subway Surfers: left and
+  // right change lanes, up jumps, down rolls) whose engine takes every key and does nothing with them (Unity). A held key swipes once.
+  const SWIPE = { 0x48: [0, -1], 0x50: [0, 1], 0x4b: [-1, 0], 0x4d: [1, 0] }, swiping = new Set();
+  const swipe = ([dx, dy]) => {
+    const { width: w, height: h } = droid.state, d = Math.min(w, h) / 4, x = w / 2, y = h / 2, FINGER = 9;
+    // over 150 ms: a game at 15 frames a second sees the finger down, moving and lifted on frames of their own
+    droid.input.touch('down', x, y, FINGER);
+    [1, 2, 3, 4].forEach((k) => setTimeout(() => droid.input.touch('move', x + (dx * d * k) / 4, y + (dy * d * k) / 4, FINGER), 30 * k));
+    setTimeout(() => droid.input.touch('up', x + dx * d, y + dy * d, FINGER), 150);
+  };
+  const toDroid = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; }
+    const k = c & 0x7f, down = !(c & 0x80);
+    if (m.swipes && SWIPE[k] && !droid.input.typing()) { if (down && !swiping.has(k)) swipe(SWIPE[k]); if (down) swiping.add(k); else swiping.delete(k); e0 = false; continue; }
+    droid.input.key(down, k, e0); e0 = false; } };
   const sdlIn = hle && m.hle && (m.hle.includes('sdl12') || m.hle.includes('sdl2')) && hle.backend.events ? hle.backend : null;
   const toSdl = (codes) => { for (const c of codes) { if (c === 0xe0) { e0 = true; continue; } sdlIn.events.push({ type: c & 0x80 ? 'keyup' : 'keydown', scancode: c & 0x7f, e0 }); e0 = false; } };
   // An X program on MIRAGE's libX11 (machine.hle "x11", src/hle/x11.js) gets them as KeyPress and KeyRelease,
