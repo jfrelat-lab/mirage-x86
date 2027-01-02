@@ -35,6 +35,7 @@ const typed = (type, data) => ({ type, data }), GAME = {
   files: {
     '/res/layout/host.xml': axml({ name: 'LinearLayout', attrs: { layout_width: typed(0x10, -1), layout_height: typed(0x10, -1) }, children: [{ name: 'fragment', attrs: { name: 'test.Part', id: typed(1, PART), layout_width: typed(0x10, -1), layout_height: typed(0x10, -2) } }] }),
     '/res/layout/one.xml': axml({ name: 'TextView', attrs: { text: 'inflated', tag: 'cols:3' } }),
+    '/assets/p.html': new TextEncoder().encode('<html><head><title>T</title></head><body>hi</body></html>'),
     '/res/layout/told.xml': axml({ name: 'test.Group', children: [{ name: 'View' }, { name: 'View' }] }),
     '/res/xml/map.xml': axml({ name: 'map', children: [{ name: 'layer', children: [{ name: 'data', attrs: { encoding: 'csv' }, children: ['\n1,2,\n3,4\n'] }] }, { name: 'end' }] }),
     '/res/raw/a.txt': new TextEncoder().encode('raw!'),
@@ -347,6 +348,17 @@ export function pieces() {
     const M = 'Landroid/os/Message;', h = make('Landroid/os/Handler;', '()V'), m = stat(M, 'obtain', `(Landroid/os/Handler;IIILjava/lang/Object;)${M}`, h, 3, 4, 5, 'o'), copy = stat(M, 'obtain', `(${M})${M}`, m);
     const din = make('Ljava/io/DataInputStream;', '(Ljava/io/InputStream;)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))), skipped = [call(din, 'skipBytes', '(I)I', 3), call(din, 'readByte', '()B'), call(din, 'skipBytes', '(I)I', 100)];
     say('meta-data, an implicit intent, directions, a picture beside, a message, a skip', meta(0x80), meta(0), it.stack.at(-1).cls.name, told.join(''), tall < 200, copy !== m && copy.target === h, copy.what, copy.arg1, copy.arg2, copy.obj, skipped.join()); }
+  // A WebView's page in the page's own browser (a browser of the test's here): the page and its address handed over, the
+  // application's storage kept in its data and given back, a script's value and an interface's call back in Java, the
+  // view's place on the screen.
+  { const WV = 'Landroid/webkit/WebView;', VC = 'Landroid/webkit/ValueCallback;', got = []; let o = null;
+    state.browser = { open(a) { o = a; return { load: (html, url, kept, names) => got.push(`load ${url} ${html.length} ${JSON.stringify(kept)} ${JSON.stringify(names)}`), eval: (src) => ({ then: (go) => go(JSON.stringify(src.length)) }), close: () => got.push('close') }; } };
+    define('Ltest/Bridge;', { methods: { '<init>()V': () => {}, [`say(${S}I)V`]: function (t, n) { got.push(`say ${t} ${n}`); } } });
+    define('Ltest/Heard;', { implements: [VC], methods: { '<init>()V': () => {}, [`onReceiveValue(${O})V`]: function (v) { got.push(`value ${v}`); } } });
+    const w = make(WV, `(${C})V`, act); call(w, 'addJavascriptInterface', `(${O}${S})V`, make('Ltest/Bridge;', '()V'), 'bridge'); call(w, 'loadUrl', `(${S})V`, 'file:///android_asset/p.html?x=1'); until(now() + 1);
+    it.stack.at(-1).content = w; it.ui.again(); run(it.ui.draw()); o.heard({ t: 'store', data: { best: '71' } }); o.heard({ t: 'call', name: 'bridge', m: 'say', args: ['hi', 3] }); o.heard({ t: 'title', title: 'New' }); until(now() + 1);
+    call(w, 'evaluateJavascript', `(${S}${VC})V`, '1+1', make('Ltest/Heard;', '()V')); call(w, 'reload', '()V'); until(now() + 1); const at = o.where(); call(w, 'destroy', '()V');
+    say('a WebView in the page\'s browser', got.join(' | '), call(w, 'getTitle', `()${S}`), at && at.join(','), o.scale); state.browser = null; }
   return lines;
 }
 

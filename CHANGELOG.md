@@ -3,6 +3,11 @@
 What changed in MIRAGE, as [OASIS](https://oasis-images.pages.dev) runs it, newest first. The details are in
 the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 
+## 2027-01-02
+
+- Android games made of a web page now run in the browser itself: Breakout 71 plays.
+- More Android games written in Java play: Tri Peaks, Lexica, and Gauguin's keypad in place.
+
 ## 2027-01-01
 
 - Android games built for 64-bit x86 only, and those built on SDL 2, now run: Brogue CE plays from its own APK.

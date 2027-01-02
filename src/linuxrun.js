@@ -166,7 +166,8 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     }
     lx.epoch = Math.floor(Date.now() / 1000);
     hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
-    droid = android.loadAndroid(lx, mc, so, { app, host, prism, replace, gl: hle.libs[0].fns, backend: hle.backend, glError: (e) => hle.gl.setError(e), size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });
+    const browser = canvas.parentElement ? (await import('./android/browser.js')).pageBrowser(canvas) : null;   // a WebView's pages, the page's own
+    droid = android.loadAndroid(lx, mc, so, { app, host, prism, replace, browser, gl: hle.libs[0].fns, backend: hle.backend, glError: (e) => hle.gl.setError(e), size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });
     if (canvas.parentElement) phone = (await import('./android/bar.js')).phoneBar(canvas, droid.input, full);
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);

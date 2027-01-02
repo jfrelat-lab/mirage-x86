@@ -425,7 +425,7 @@ export function framework(vm, { lx, state, disk, host, pkg, version = { name: '1
   jre(vm, { call, post, ev, listOf, items, text, enumOf, strings, mono: () => lx.mono() });
   abstracts(vm, { ev, items, text });
   Object.assign(state, recorded(vm, { ev, canvasOf, again: () => ui.again(), make: (w, h) => state.make(w, h), scratch: () => state.screen.getContext('2d') }));
-  asked(vm, { ui, ev, lx, post, call, posted, sendIt, listOf, stack }); bidi(vm); web(vm, { ui, call, post, ev, host, disk, text }); apache(vm, { ev, listOf, items, text }); panes(vm, { ui, state, call, post, ev, hears }); tints(vm); composed(vm, { ev, text, only, lx, services, activities, pkg, state, post, call, ui });
+  asked(vm, { ui, ev, lx, post, call, posted, sendIt, listOf, stack }); bidi(vm); web(vm, { ui, call, post, ev, host, disk, text, state, data }); apache(vm, { ev, listOf, items, text }); panes(vm, { ui, state, call, post, ev, hears }); tints(vm); composed(vm, { ev, text, only, lx, services, activities, pkg, state, post, call, ui });
   widgets(vm, { ui, only, ev, call, post, listOf, state, lx, text }); pieces(vm, { call, post, ev, listOf, items, text, boxed, enumOf, strings });
   return {
     data, stack, G, listeners, tilt, buffers, egl: chooser.native,
