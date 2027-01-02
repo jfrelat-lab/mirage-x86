@@ -85,7 +85,7 @@ Per-title status is in [COMPATIBILITY.md](COMPATIBILITY.md). The failures with a
 | An ARM processor | A game runs only if its package holds an x86 library; most of today's hold ARM ones alone. |
 | Part of Android's Java library | A class or method not made here stops the game when it calls it, its name in the log. |
 | OpenGL ES 2 called by the library itself (from Java it works), OpenSL ES, sockets, threads made by the library | A library that needs them stops, the function named. |
-| A WebView's page in the page's browser | It runs sandboxed, with no network; its address is a blob's, the application's query kept as its fragment. A JavaScript interface's method answers nothing back (the call goes by postMessage). An Android dialog drawn over it stays under it. Headless, its text only. |
+| A WebView's page in the page's browser | It runs sandboxed, with no network; its address is a blob's, the application's query kept as its fragment. A JavaScript interface's method answers nothing back (the call goes by postMessage). An Android dialog drawn over it stays under it. Only the page the application loads is served: what the page itself loads or links to (another of its pages) is not. Headless, its text only. |
 | Kept files, several fingers | Scores, settings and databases are forgotten when the page closes; one touch at a time. |
 | Mirrored textures, some blend equations, `glGetError` | Drawn or answered otherwise than Mesa does (three scenes of `tools/test-gles1.mjs`). |
 

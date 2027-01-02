@@ -9,7 +9,7 @@ import { decimal } from './decimal.js';
 
 const made = {}; hashes(made); deflate(made); const { HASHES, deflating: { crc32, Deflater } } = made;
 const S = 'Ljava/lang/String;', O = 'Ljava/lang/Object;', CL = 'Ljava/lang/Class;', IS = 'Ljava/io/InputStream;', F = 'Ljava/io/File;', TY = 'Ljava/lang/reflect/Type;', LC = 'Ljava/util/Locale;';
-export const JDK_INTERFACES = ['java.lang.Appendable', 'java.util.concurrent.RejectedExecutionHandler', 'java.lang.reflect.Type', 'java.lang.reflect.ParameterizedType', 'java.lang.reflect.GenericArrayType', 'java.util.concurrent.ThreadFactory', 'java.util.concurrent.BlockingQueue', 'java.util.zip.Checksum'];
+export const JDK_INTERFACES = ['java.lang.Appendable', 'java.net.CookiePolicy', 'java.net.CookieStore', 'java.util.concurrent.RejectedExecutionHandler', 'java.lang.reflect.Type', 'java.lang.reflect.ParameterizedType', 'java.lang.reflect.GenericArrayType', 'java.util.concurrent.ThreadFactory', 'java.util.concurrent.BlockingQueue', 'java.util.zip.Checksum'];
 
 /** `kit`: { call, text, strings, listOf, post, thread, disk, host, buffers, file, stream, missing }. */
 export function jdk(vm, { mono, listOf, now, enumOf, call, text, strings, post, disk, host, buffers, file, stream, missing }) {
@@ -190,6 +190,13 @@ define(URL, { fields: { s: '' }, methods: { [`<init>(${S})V`]: function (s) { if
     define('Ljava/security/BasicPermission;', { extends: 'Ljava/security/Permission;', methods: { [`<init>(${S})V`]: function (n) { this.name = n; }, [`<init>(${S}${S})V`]: function (n) { this.name = n; } } });
     define('Ljava/lang/RuntimePermission;', { extends: 'Ljava/security/BasicPermission;', methods: { [`<init>(${S})V`]: function (n) { this.name = n; }, [`<init>(${S}${S})V`]: function (n) { this.name = n; } } });
     define('Ljava/security/AccessController;', { methods: { [`static wait doPrivileged(${PA})${O}`]: run, [`static wait doPrivileged(${PEA})${O}`]: run, [`static wait doPrivileged(${PA}${AC})${O}`]: run, [`static wait doPrivileged(${PEA}${AC})${O}`]: run, [`static getContext()${AC}`]: () => create(find(AC)), [`static checkPermission(Ljava/security/Permission;)V`]: () => {} } }); }
+  // java.net's cookies: a handler the application sets, and asks back; no request here carries them.
+  let handler = null; const CH = 'Ljava/net/CookieHandler;', JCM = 'Ljava/net/CookieManager;', CP = 'Ljava/net/CookiePolicy;', CST = 'Ljava/net/CookieStore;', JMAP = 'Ljava/util/Map;';
+  define(CH, { methods: { '<init>()V': none, [`static getDefault()${CH}`]: () => handler, [`static setDefault(${CH})V`]: (h) => { handler = h; } } });
+  define('Lmirage/CookieRule;', { implements: [CP], fields: { all: 1 }, methods: { [`shouldAccept(${URI_}Ljava/net/HttpCookie;)Z`]: function () { return this.all; } } });
+  constants(CP, { ACCEPT_ALL: ev('Lmirage/CookieRule;'), ACCEPT_NONE: ev('Lmirage/CookieRule;', { all: 0 }), ACCEPT_ORIGINAL_SERVER: ev('Lmirage/CookieRule;') });
+  define(JCM, { extends: CH, fields: { store: null, rule: null }, methods: { '<init>()V': none, [`<init>(${CST}${CP})V`]: function (st, r) { this.store = st; this.rule = r; }, [`setCookiePolicy(${CP})V`]: function (r) { this.rule = r; }, [`getCookieStore()${CST}`]: function () { return this.store; },
+    [`get(${URI_}${JMAP})${JMAP}`]: () => create(find('Ljava/util/HashMap;')), [`put(${URI_}${JMAP})V`]: none } });
   const LOADER = create(find('Ljava/lang/ClassLoader;')); define('Ljava/net/URLEncoder;', { methods: { [`static encode(${S}${S})${S}`]: (s) => encodeURIComponent(s).replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/%20/g, '+'), [`static encode(${S})${S}`]: (s) => vm.callStatic(find('Ljava/net/URLEncoder;'), 'encode', `(${S}${S})${S}`, s, 'UTF-8') } });
 
   // ---- java.util.ResourceBundle: a base name's files, from the language's own to the one for all ----

@@ -359,6 +359,17 @@ export function pieces() {
     it.stack.at(-1).content = w; it.ui.again(); run(it.ui.draw()); o.heard({ t: 'store', data: { best: '71' } }); o.heard({ t: 'call', name: 'bridge', m: 'say', args: ['hi', 3] }); o.heard({ t: 'title', title: 'New' }); until(now() + 1);
     call(w, 'evaluateJavascript', `(${S}${VC})V`, '1+1', make('Ltest/Heard;', '()V')); call(w, 'reload', '()V'); until(now() + 1); const at = o.where(); call(w, 'destroy', '()V');
     say('a WebView in the page\'s browser', got.join(' | '), call(w, 'getTitle', `()${S}`), at && at.join(','), o.scale); state.browser = null; }
+  // What a Capacitor application asks before its page: Java's split without its trailing empty strings, a path joined
+  // as Android joins it, a JSON tokener, cookies of both kinds, the WebView's package and its loader, a request's headers.
+  { const U = 'Landroid/net/Uri;', JT = 'Lorg/json/JSONTokener;', CM = 'Landroid/webkit/CookieManager;', PI = 'Landroid/content/pm/PackageInfo;', parts = (t, r) => call(t, 'split', `(${S})[${S}`, r).length;
+    const joined = (u, p) => call(stat(U, 'withAppendedPath', `(${U}${S})${U}`, stat(U, 'parse', `(${S})${U}`, u), p), 'getPath', `()${S}`);
+    const json = call(make('Lorg/json/JSONObject;', `(${JT})V`, make(JT, `(${S})V`, ' {"a":[1,2]}')), 'toString', `()${S}`);
+    const jar = stat(CM, 'getInstance', `()${CM}`); call(jar, 'setCookie', `(${S}${S})V`, 'https://localhost/', 'k=v; Path=/');
+    const handler = make('Ljava/net/CookieManager;', '(Ljava/net/CookieStore;Ljava/net/CookiePolicy;)V', null, find('Ljava/net/CookiePolicy;').statics.ACCEPT_ALL); stat('Ljava/net/CookieHandler;', 'setDefault', '(Ljava/net/CookieHandler;)V', handler);
+    const pm = call(act, 'getPackageManager', '()Landroid/content/pm/PackageManager;'), pi = call(pm, 'getPackageInfo', `(${S}I)${PI}`, 'com.google.android.webview', 0);
+    say('what a Capacitor application asks', parts('/', '/'), parts('', '/'), parts('a//', '/'), parts('/a', '/'), joined('https://localhost', '/'), joined('https://h/x', 'y'), json, call(jar, 'getCookie', `(${S})${S}`, 'https://localhost/p'),
+      stat('Ljava/net/CookieHandler;', 'getDefault', '()Ljava/net/CookieHandler;') === handler, pi.versionName, !!stat('Landroid/webkit/WebView;', 'getWebViewClassLoader', '()Ljava/lang/ClassLoader;'),
+      call(call(make('Lmirage/Asked;', '()V'), 'getRequestHeaders', '()Ljava/util/Map;'), 'size', '()I')); }
   return lines;
 }
 

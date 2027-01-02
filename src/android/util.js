@@ -170,6 +170,12 @@ export function util(vm, { call, text, post, iface, thread }) {
     define(D, { fields: { all: D === JA ? () => [] : () => new Map() }, methods: m });
   }
   vm.constants(JO, { NULL });
+  // A tokener: its text's next value, and the objects and arrays made from one.
+  const JT = 'Lorg/json/JSONTokener;', rest = (t) => t.s.slice(t.at);
+  define(JT, { fields: { s: '', at: 0 }, methods: { [`<init>(${S})V`]: function (s) { this.s = s ?? ''; }, 'more()Z': function () { return rest(this).trim() ? 1 : 0; },
+    [`nextValue()${O}`]: function () { const r = rest(this), t = r.trimStart(); this.at = this.s.length; if (!t) throw bad('End of input'); if (t[0] === '{' || t[0] === '[') return ev(t[0] === '[' ? JA : JO, { all: parse(r, t[0] === '[') }); let v; try { v = JSON.parse(t); } catch { return t.trim(); } return give(v); } } });
+  vm.also(JO, { [`<init>(${JT})V`]: function (t) { const v = vm.atOnce(t, 'nextValue', `()${O}`); if (!vm.isA(v, JO)) throw bad('A JSONObject text must begin with {'); this.all = v.all; } });
+  vm.also(JA, { [`<init>(${JT})V`]: function (t) { const v = vm.atOnce(t, 'nextValue', `()${O}`); if (!vm.isA(v, JA)) throw bad('A JSONArray text must start with ['); this.all = v.all; } });
   {
   // ---- what is asked for less often ----
   const find2 = (l, o, c) => { const a = items(l); let i = 0, j = a.length - 1; while (i <= j) { const m = (i + j) >>> 1, k = c(a[m], o); if (k < 0) i = m + 1; else if (k > 0) j = m - 1; else return m; } return -(i + 1); };

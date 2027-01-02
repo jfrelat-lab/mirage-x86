@@ -13001,7 +13001,8 @@ SAX, a decoder fed a stream, params, a factory's query: +a(k=1) +b hi -b +c -c -
 and smaller pieces: 25,0,75,100 10 exitVM true 1 abc:3 alpha 1 1 1 true true
 a DEX loaded later: 1 7
 meta-data, an implicit intent, directions, a picture beside, a message, a skip: test.Next none test.Game 0000 true true 3 4 5 o 3,4,6
-a WebView in the page's browser: load file:///android_asset/p.html?x=1 57 {} {"bridge":["say"]} | say hi 3 | value 3 | load file:///android_asset/p.html?x=1 57 {"best":"71"} {"bridge":["say"]} | close T 0,0,480,854 1.5`); }
+a WebView in the page's browser: load file:///android_asset/p.html?x=1 57 {} {"bridge":["say"]} | say hi 3 | value 3 | load file:///android_asset/p.html?x=1 57 {"best":"71"} {"bridge":["say"]} | close T 0,0,480,854 1.5
+what a Capacitor application asks: 0 1 1 2 // /x/y {"a":[1,2]} k=v true 120.0.6099.230 true 0`); }
   // Lists and grids from their adapters, a cell touched, a text added, the list told of a change; OpenGL ES 2 as Java
   // calls it: strings, arrays, a direct buffer's place, a view smaller than the screen.
   const { lists } = await import('./android/app/demo.mjs'), listed = await lists();

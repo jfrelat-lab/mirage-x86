@@ -6,6 +6,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 ## 2027-01-02
 
 - Android games made of a web page now run in the browser itself: Breakout 71 plays.
+- Android games built with Capacitor start too: Hexsweeper plays.
 - More Android games written in Java play: Tri Peaks, Lexica, and Gauguin's keypad in place.
 
 ## 2027-01-01
