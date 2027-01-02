@@ -1,13 +1,15 @@
 // web.js — the links of a text under a finger, and android.webkit: a WebView that shows a page's words, headings, links
 // and lists as formatted text, from the application's own files or what it hands over; in the page, the page's own browser
 // shows it, its scripts run (src/android/browser.js). No network is asked.
+import { located } from './browser.js';
+
 const V = 'Landroid/view/View;', W = (n) => `Landroid/webkit/${n};`, TV = 'Landroid/widget/TextView;', C = 'Landroid/content/Context;', AS = 'Landroid/util/AttributeSet;', S = 'Ljava/lang/String;', ME = 'Landroid/view/MotionEvent;', CS = 'Ljava/lang/CharSequence;', SD = 'Landroid/text/Spanned;', MM = 'Landroid/text/method/MovementMethod;', URI = 'Landroid/net/Uri;', WV = W('WebView'), WC = W('WebViewClient'), CC = W('WebChromeClient'), WS = W('WebSettings'), VC = W('ValueCallback'), BM = 'Landroid/graphics/Bitmap;', RR = W('WebResourceResponse'), IS = 'Ljava/io/InputStream;';
 /** The WebView's package, as an application checks its version: a recent one, as the browser showing the page is. */
 export const WEBVIEW = { packageName: 'com.google.android.webview', versionName: '120.0.6099.230', versionCode: 609923030 };
 export const WEB_INTERFACES = ['android.webkit.ValueCallback', 'android.webkit.DownloadListener', 'android.webkit.WebResourceRequest'];
 
-/** `kit`: { ui, call, post, ev, host, disk, text, state, data }; `state.browser`, the page's, shows a page itself. */
-export function web(vm, { ui, call, post, ev, host, disk, text, state = {}, data = '' }) {
+/** `kit`: { ui, call, post, ev, host, disk, text, state, data, log }; `state.browser`, the page's, shows a page itself. */
+export function web(vm, { ui, call, post, ev, host, disk, text, state = {}, data = '', log = () => {} }) {
   const { define, also, find, create } = vm, none = () => {}, zero = () => 0, nil = () => null, { mk, dp, ctors, again, css } = ui.kit;
   // ---- links ----
   const LINK = 'Landroid/text/style/ClickableSpan;', plain = find(V).proto[vm.id('onTouchEvent', `(${ME})Z`)], LM = 'Landroid/text/method/LinkMovementMethod;';
@@ -38,6 +40,9 @@ export function web(vm, { ui, call, post, ev, host, disk, text, state = {}, data
     if (m.t === 'store') { disk.write(STORE, coded.encode(JSON.stringify(m.data || {}))); return; }
     if (m.t === 'title') { w.name = String(m.title || ''); if (w.chrome) post(function* () { yield* call(w.chrome, 'onReceivedTitle', `(${WV}${S})V`, w, w.name || w.url); }); return; }
     if (m.t === 'loaded') { post(function* () { if (w.chrome) yield* call(w.chrome, 'onProgressChanged', `(${WV}I)V`, w, 100); if (w.client) yield* call(w.client, 'onPageFinished', `(${WV}${S})V`, w, w.url); }); return; }
+    if (m.t === 'err') { log(`mirage-android: the WebView's page: ${String(m.text)}\n`); return; }
+    if (m.t === 'get') { const url = String(m.url); post(function* () { const got = yield* fileAt(w, url); if (!got) missing(url); if (w.frame_) w.frame_.file(m.id, got && scripted(got)); }); return; }
+    if (m.t === 'go') { const url = String(m.url); post(function* () { if (!m.again && w.client && (yield* call(w.client, 'shouldOverrideUrlLoading', `(${WV}${W('WebResourceRequest')})Z`, w, ev('Lmirage/Asked;', { url })))) return; open(w, url); }); return; }
     if (m.t === 'call') { const o = w.ifaces && w.ifaces[m.name], f = o && methodsOf(o).get(m.m); if (!f) return; const args = Array.isArray(m.args) ? m.args : [];
       post(function* () { const kinds = [...f.sig.slice(1, f.sig.indexOf(')')).matchAll(/\[*(L[^;]*;|\w)/g)].map((q) => q[1]), a = kinds.map((k, i) => { const v = args[i] ?? null; return k === S ? (v === null ? null : String(v)) : k === 'Z' ? (v ? 1 : 0) : k === 'J' ? BigInt(Math.trunc(Number(v) || 0)) : k === 'F' || k === 'D' ? Number(v) || 0 : k.length === 1 ? Number(v) | 0 : v; }); yield* call(o, m.m, f.sig, ...a); }); }
   };
@@ -45,18 +50,48 @@ export function web(vm, { ui, call, post, ev, host, disk, text, state = {}, data
   /** A page's HTML shown: its title told, its links those of the view. */
   function* show(w, html, url) {
     if (state.browser) { w.url = url; w.name = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [, ''])[1].trim(); if (w.client) yield* call(w.client, 'onPageStarted', `(${WV}${S}${BM})V`, w, url, null);
-      const names = Object.fromEntries(Object.entries(w.ifaces || {}).map(([n, o]) => [n, [...methodsOf(o).keys()]])); frame(w).load(html, url, kept(), names); return; }
+      const names = Object.fromEntries(Object.entries(w.ifaces || {}).map(([n, o]) => [n, [...methodsOf(o).keys()]])), page = yield* inlined(w, html, url); frame(w).load(page, url, kept(), names); return; }
     w.url = url; w.name = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [, ''])[1].trim(); const body = html.replace(/<!doctype[^>]*>|<\?[^>]*\?>/gi, '').replace(/<(head|style|script|title)\b[\s\S]*?<\/\1>/gi, '').replace(/<li\b[^>]*>/gi, '$&\u2022 '), t = vm.callStatic(find('Landroid/text/Html;'), 'fromHtml', `(${S})${SD}`, body);
     for (const m of t.marks) if (vm.isA(m.o, 'Landroid/text/style/URLSpan;')) m.o = Object.assign(create(find('Lmirage/PageLink;')), { url: m.o.url, web: w }); if (w.client) yield* call(w.client, 'onPageStarted', `(${WV}${S}${BM})V`, w, url, null); const p = page(w); vm.call(p, 'setText', `(${CS})V`, t); w.scroll = 0; again();
     if (w.chrome) { yield* call(w.chrome, 'onReceivedTitle', `(${WV}${S})V`, w, w.name || url); yield* call(w.chrome, 'onProgressChanged', `(${WV}I)V`, w, 100); } if (w.client) yield* call(w.client, 'onPageFinished', `(${WV}${S})V`, w, url);
   }
-  const read = (url) => { const m = /^file:\/\/([^?#]*)/.exec(url); if (!m) return null; const p = decodeURIComponent(m[1]), b = p.startsWith('/android_asset/') ? host.read(`/assets/${p.slice(15)}`) : disk.read(p); return b ? new TextDecoder().decode(b) : null; };
-  /** What the application itself answers for an address, read to its end: null where it leaves it to the network. */
-  function* answered(w, url) {
-    const r = w.client && (yield* call(w.client, 'shouldInterceptRequest', `(${WV}${W('WebResourceRequest')})${RR}`, w, ev('Lmirage/Asked;', { url }))); if (!r || !r.data || r.code >= 400) return null;
-    const out = [], b = new Int8Array(8192); for (let n; (n = yield* call(r.data, 'read', '([B)I', b)) >= 0;) out.push(...new Uint8Array(b.buffer, 0, n)); yield* call(r.data, 'close', '()V'); return new TextDecoder().decode(Uint8Array.from(out));
+  const bytesAt = (url) => { const m = /^file:\/\/([^?#]*)/.exec(url); if (!m) return null; const p = decodeURIComponent(m[1]); return (p.startsWith('/android_asset/') ? host.read(`/assets/${p.slice(15)}`) : disk.read(p)) || null; };
+  const read = (url) => { const b = bytesAt(url); return b ? new TextDecoder().decode(b) : null; };
+  /** What the application itself answers for an address, read to its end ({ data, type }): null where it leaves it to the network. */
+  function* answered(w, url, main = true) {
+    const r = w.client && (yield* call(w.client, 'shouldInterceptRequest', `(${WV}${W('WebResourceRequest')})${RR}`, w, ev('Lmirage/Asked;', { url, main: main ? 1 : 0 }))); if (!r || !r.data || r.code >= 400) return null;
+    const parts = [], b = new Int8Array(65536); let n = 0; for (let k; (k = yield* call(r.data, 'read', '([B)I', b)) >= 0;) { parts.push(new Uint8Array(b.buffer.slice(0, k))); n += k; } yield* call(r.data, 'close', '()V');
+    const data = new Uint8Array(n); n = 0; for (const p of parts) { data.set(p, n); n += p.length; } return { data, type: r.type || null };
   }
-  const put = (w, url, html = null) => post(function* () { const s = html ?? (yield* answered(w, url)) ?? read(url); if (s === null && w.client) yield* call(w.client, 'onReceivedError', `(${WV}I${S}${S})V`, w, -2, 'net::ERR_INTERNET_DISCONNECTED', url); yield* show(w, s ?? `<h2>Webpage not available</h2><p>The webpage at ${url.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))} could not be loaded.</p>`, url); });
+  /** A file of the page's, as a WebView has it: the application's answer, else its assets or files; its type by its name where none is said. */
+  function* fileAt(w, url, main = false) { const got = (yield* answered(w, url, main)) || (() => { const d = bytesAt(url); return d ? { data: d, type: null } : null; })(); if (got && !got.type) got.type = typeOf(url); return got; }
+  const typeOf = (u) => { const e = (/\.([\w]+)(?:[?#].*)?$/.exec(u) || [, ''])[1].toLowerCase(); return { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', wasm: 'application/wasm', ico: 'image/x-icon', webmanifest: 'application/manifest+json', m4a: 'audio/mp4', flac: 'audio/flac', opus: 'audio/ogg' }[e] || KNOWN[e] || 'application/octet-stream'; };
+  const b64 = (d) => { let s = ''; for (let i = 0; i < d.length; i += 0x8000) s += String.fromCharCode.apply(null, d.subarray(i, i + 0x8000)); return btoa(s); };
+  const dataUrl = (got) => `data:${got.type};base64,${b64(got.data)}`;
+  const scripted = (got) => (/javascript/.test(got.type) ? { ...got, data: new TextEncoder().encode(located(new TextDecoder().decode(got.data))) } : got);
+  const told = new Set(), missing = (url) => { if (told.has(url)) return; told.add(url); log(`mirage-android: the WebView's page asked for ${url}: not in the application\n`); };
+  /** A style sheet's addresses (url(), @import) as data: the sheet at `url`, its own read against it. */
+  function* styled(w, css, url, depth = 0) {
+    const out = []; let at = 0; for (const m of css.matchAll(/@import\s+(?:url\(\s*)?(["']?)([^"')\s;]+)\1\s*\)?|url\(\s*(["']?)([^"')]+?)\3\s*\)/gi)) {
+      const ref = m[2] ?? m[4], imp = m[2] !== undefined; if (/^(data|blob|#)/i.test(ref) || /^(data|blob):/i.test(ref)) continue; const to = whole(ref, url), got = yield* fileAt(w, to);
+      out.push(css.slice(at, m.index)); at = m.index + m[0].length; if (!got) { missing(to); out.push(m[0]); continue; }
+      if (imp || got.type === 'text/css') { const inner = depth < 8 ? yield* styled(w, new TextDecoder().decode(got.data), to, depth + 1) : ''; out.push(imp ? `@import url("data:text/css;base64,${b64(new TextEncoder().encode(inner))}")` : `url("data:text/css;base64,${b64(new TextEncoder().encode(inner))}")`); }
+      else out.push(`url("${dataUrl(got)}")`); }
+    out.push(css.slice(at)); return out.join('');
+  }
+  /** The page's scripts and style sheets in it, as data: they run in their order, where an address asked later would not. */
+  function* inlined(w, html, url) {
+    html = located(html); const out = []; let at = 0; const attr = (tag, n) => (new RegExp(`\\s${n}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag) || []);
+    for (const m of html.matchAll(/<script\b[^>]*>|<link\b[^>]*>|<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+      const tag = m[0]; let made = null;
+      if (/^<style/i.test(tag)) { const css = yield* styled(w, m[1], url), i = tag.indexOf('>') + 1; made = tag.slice(0, i) + css + tag.slice(i + m[1].length); }
+      else { const n = /^<script/i.test(tag) ? 'src' : 'href', a = attr(tag, n), ref = a[2] ?? a[3] ?? a[4];
+        if (ref && !/^(data|blob|javascript):/i.test(ref) && (n === 'src' || /\srel\s*=\s*["']?[^"'>]*stylesheet/i.test(tag))) { const to = whole(ref.replace(/&amp;/g, '&'), url), got = yield* fileAt(w, to);
+          if (!got) missing(to); else { const text = n === 'href' ? new TextEncoder().encode(yield* styled(w, new TextDecoder().decode(got.data), to)) : scripted(got).data; made = tag.replace(a[0], ` ${n}="data:${n === 'href' ? 'text/css' : got.type};base64,${b64(text)}"`); } } }
+      if (made !== null) { out.push(html.slice(at, m.index), made); at = m.index + tag.length; } }
+    out.push(html.slice(at)); return out.join('');
+  }
+  const put = (w, url, html = null) => post(function* () { const s = html ?? ((x) => x && new TextDecoder().decode(x.data))(yield* answered(w, url)) ?? read(url); if (s === null && w.client) yield* call(w.client, 'onReceivedError', `(${WV}I${S}${S})V`, w, -2, 'net::ERR_INTERNET_DISCONNECTED', url); yield* show(w, s ?? `<h2>Webpage not available</h2><p>The webpage at ${url.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))} could not be loaded.</p>`, url); });
   const open = (w, url, html = null) => { if (/^javascript:/i.test(url)) return; if (/^https?:/i.test(url)) url = whole(url); /* as the browser asks for it: https://localhost/ */ w.past.splice(w.now + 1); w.past.push([url, html]); w.now = w.past.length - 1; put(w, url, html); }, step = (by) => function () { if (!this.past[this.now + by]) return; this.now += by; put(this, ...this.past[this.now]); }, can = (by) => function () { return this.past[this.now + by] ? 1 : 0; };
   const ink = (c) => { c >>>= 0; if (c >>> 24 < 128) return undefined; return ((c >> 16) & 255) * 0.3 + ((c >> 8) & 255) * 0.59 + (c & 255) * 0.11 < 110 ? 0xffdddddd : 0xff000000; }, fill = (w, c) => { w.back = c >>> 24 ? { w: -1, h: -1, draw(g, x, y, a, b) { g.fillStyle = css(c >>> 0); g.fillRect(x, y, a, b); } } : null; w.pen = ink(c); if (w.page) w.page.ink = w.pen; again(); };
   const made = Object.fromEntries(Object.entries(ctors).map(([k, f]) => [k, function (...a) { f.apply(this, a); fill(this, 0xffffffff); }]));

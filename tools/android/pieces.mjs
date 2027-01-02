@@ -9,6 +9,7 @@ import { paper } from './apk.mjs';
 import { axml, arsc } from './compiled.mjs';
 import { readResources } from '../../src/android/resources.js';
 import { readManifest } from '../../src/android/manifest.js';
+import { located } from '../../src/android/browser.js';
 
 const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', ME = 'Landroid/view/MotionEvent;', C = 'Landroid/content/Context;', S = 'Ljava/lang/String;', CS = 'Ljava/lang/CharSequence;', O = 'Ljava/lang/Object;', SB = 'Landroid/text/SpannableStringBuilder;', st = (n) => `Landroid/text/style/${n};`, W = (n) => `Landroid/widget/${n};`, A = (n) => `Landroid/animation/${n};`, TOUCH = `(${ME})Z`;
 
@@ -37,6 +38,8 @@ const typed = (type, data) => ({ type, data }), GAME = {
     '/res/layout/host.xml': axml({ name: 'LinearLayout', attrs: { layout_width: typed(0x10, -1), layout_height: typed(0x10, -1) }, children: [{ name: 'fragment', attrs: { name: 'test.Part', id: typed(1, PART), layout_width: typed(0x10, -1), layout_height: typed(0x10, -2) } }] }),
     '/res/layout/one.xml': axml({ name: 'TextView', attrs: { text: 'inflated', tag: 'cols:3' } }),
     '/assets/p.html': new TextEncoder().encode('<html><head><title>T</title></head><body>hi</body></html>'),
+    '/assets/w/q.html': new TextEncoder().encode('<link rel=stylesheet href="c/s.css"><script src="a.js"></script><style>i{background:url(g.gif)}</style>'), '/assets/w/a.js': new TextEncoder().encode("location.href = 'n.html'"),
+    '/assets/w/c/s.css': new TextEncoder().encode('b{background:url("../g.gif")}'), '/assets/w/g.gif': new TextEncoder().encode('GIF8'), '/assets/w/n.html': new TextEncoder().encode('next'),
     '/res/layout/told.xml': axml({ name: 'test.Group', children: [{ name: 'View' }, { name: 'View' }] }),
     '/res/xml/map.xml': axml({ name: 'map', children: [{ name: 'layer', children: [{ name: 'data', attrs: { encoding: 'csv' }, children: ['\n1,2,\n3,4\n'] }] }, { name: 'end' }] }),
     '/res/raw/a.txt': new TextEncoder().encode('raw!'),
@@ -360,6 +363,14 @@ export function pieces() {
     it.stack.at(-1).content = w; it.ui.again(); run(it.ui.draw()); o.heard({ t: 'store', data: { best: '71' } }); o.heard({ t: 'call', name: 'bridge', m: 'say', args: ['hi', 3] }); o.heard({ t: 'title', title: 'New' }); until(now() + 1);
     call(w, 'evaluateJavascript', `(${S}${VC})V`, '1+1', make('Ltest/Heard;', '()V')); call(w, 'reload', '()V'); until(now() + 1); const at = o.where(); call(w, 'destroy', '()V');
     say('a WebView in the page\'s browser', got.join(' | '), call(w, 'getTitle', `()${S}`), at && at.join(','), o.scale); state.browser = null; }
+  // The files beside a page: its scripts and sheets in it as data (a sheet's own addresses read against it), another asked
+  // of the application with its type, one it has not, and another page of it.
+  { const WV = 'Landroid/webkit/WebView;', got = [], plain = (t) => t.replace(/data:([\w/]+);base64,([\w+/=]*)/g, (m, type, b) => `<${type} ${plain(atob(b))}>`); let o = null;
+    state.browser = { open(a) { o = a; return { load: (html, url) => got.push(`${url.slice(22)} ${plain(html)}`), file: (id, f) => got.push(`${id} ${f && `${f.type} ${new TextDecoder().decode(f.data)}`}`), eval: () => ({ then() {} }), close() {} }; } };
+    const w = make(WV, `(${C})V`, act); call(w, 'loadUrl', `(${S})V`, 'file:///android_asset/w/q.html'); until(now() + 1);
+    it.stack.at(-1).content = w; it.ui.again(); run(it.ui.draw()); for (const [id, u] of [[1, 'g.gif'], [2, 'a.js'], [3, 'none.png']]) o.heard({ t: 'get', id, url: `file:///android_asset/w/${u}` }); o.heard({ t: 'go', url: 'file:///android_asset/w/n.html#k' }); until(now() + 1);
+    const peek = make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.from([...'GIF89a'].map((c) => c.charCodeAt(0))));
+    say('the files beside a page', got.join(' | '), stat('Ljava/net/URLConnection;', 'guessContentTypeFromStream', `(Ljava/io/InputStream;)${S}`, peek), call(peek, 'read', '()I'), located('layout(location = 1) a.location = window.location; location.reload()')); state.browser = null; }
   // What a Capacitor application asks before its page: Java's split without its trailing empty strings, a path joined
   // as Android joins it, a JSON tokener, cookies of both kinds, the WebView's package and its loader, a request's headers.
   { const U = 'Landroid/net/Uri;', JT = 'Lorg/json/JSONTokener;', CM = 'Landroid/webkit/CookieManager;', PI = 'Landroid/content/pm/PackageInfo;', parts = (t, r) => call(t, 'split', `(${S})[${S}`, r).length;
