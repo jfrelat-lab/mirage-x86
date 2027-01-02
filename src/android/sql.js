@@ -158,13 +158,13 @@ export class Database {
   clash(r) { if (r.take('ON', 'CONFLICT')) return r.name().toUpperCase(); return null; }
   refers(r) { r.name(); if (r.is('(')) r.names_(); for (;;) { if (r.take('ON')) { r.name(); if (r.take('SET')) r.i++; else if (r.take('NO')) r.name(); else r.name(); } else if (r.take('MATCH')) r.name(); else if (r.take('DEFERRABLE') || r.take('NOT', 'DEFERRABLE')) { if (r.take('INITIALLY')) r.name(); } else return; } }
   create(r, sql, schema) {
-    const temp = r.take('TEMP') || r.take('TEMPORARY'), unique = r.take('UNIQUE'), kind = r.name().toUpperCase(), maybe = r.take('IF', 'NOT', 'EXISTS'); void temp; let n = r.name(); if (r.take('.')) n = r.name(); const key = n.toLowerCase(), said = sql.trim().replace(/;\s*$/, '');
-    if (kind === 'INDEX') { r.need('ON'); const of = r.name(), list = []; r.need('('); r.list(() => { const e = r.expr(); r.take('ASC') || r.take('DESC'); list.push(e.op === 'collate' ? e.a : e); }); r.need(')'); const where = r.take('WHERE') ? r.expr() : null; return schema(() => { if (this.indexes.has(key)) { if (maybe) return {}; fail(`index ${n} already exists`); } const t = this.table(of); const x = { name: n, of, sql: said, unique }; if (unique && !where) { x.cols = list.map((e) => at(t, e.n)); const seen = new Set(); for (const w of t.rows.values()) { const k = x.cols.map((i) => w[i]); if (k.includes(null)) continue; const s = mark(k, t, x.cols); if (seen.has(s)) fail(`UNIQUE constraint failed: ${x.cols.map((i) => `${t.name}.${t.cols[i].n}`).join(', ')}`, 19); seen.add(s); } } this.indexes.set(key, x); return {}; }); }
-    if (kind === 'VIEW') { r.need('AS'); const q = r.select(); return schema(() => { if (this.views.has(key)) { if (maybe) return {}; fail(`table ${n} already exists`); } this.views.set(key, { name: n, sql: said, q }); return {}; }); }
+    const temp = r.take('TEMP') || r.take('TEMPORARY'), unique = r.take('UNIQUE'), kind = r.name().toUpperCase(), maybe = r.take('IF', 'NOT', 'EXISTS'); let n = r.name(); if (r.take('.')) n = r.name(); const key = n.toLowerCase(), said = sql.trim().replace(/;\s*$/, '');
+    if (kind === 'INDEX') { r.need('ON'); const of = r.name(), list = []; r.need('('); r.list(() => { const e = r.expr(); r.take('ASC') || r.take('DESC'); list.push(e.op === 'collate' ? e.a : e); }); r.need(')'); const where = r.take('WHERE') ? r.expr() : null; return schema(() => { if (this.indexes.has(key)) { if (maybe) return {}; fail(`index ${n} already exists`); } const t = this.table(of); const x = { name: n, of, sql: said, unique, temp: !!temp || !!t.temp }; if (unique && !where) { x.cols = list.map((e) => at(t, e.n)); const seen = new Set(); for (const w of t.rows.values()) { const k = x.cols.map((i) => w[i]); if (k.includes(null)) continue; const s = mark(k, t, x.cols); if (seen.has(s)) fail(`UNIQUE constraint failed: ${x.cols.map((i) => `${t.name}.${t.cols[i].n}`).join(', ')}`, 19); seen.add(s); } } this.indexes.set(key, x); return {}; }); }
+    if (kind === 'VIEW') { r.need('AS'); const q = r.select(); return schema(() => { if (this.views.has(key)) { if (maybe) return {}; fail(`table ${n} already exists`); } this.views.set(key, { temp: !!temp, name: n, sql: said, q }); return {}; }); }
     if (kind !== 'TABLE') fail(`CREATE ${kind} is not made here`);
     if (r.take('AS')) { const q = r.select(), e = this.env(null); return schema((args) => { if (this.tables.has(key)) { if (maybe) return {}; fail(`table ${n} already exists`); } const c = this.query(q, e), t = shape(n, c.cols.map((x) => ({ n: x, t: '' }))); t.sql = said; let id = 1n; for (const w of c.run({ args })) t.rows.set(id++, w); this.tables.set(key, t); return {}; }); }
     r.need('('); const cols = [], pk = [], sets = []; do { if (r.take('CONSTRAINT')) r.name(); if (r.take('PRIMARY', 'KEY')) { pk.push(...r.names_()); this.clash(r); } else if (r.take('UNIQUE')) { sets.push(r.names_()); this.clash(r); } else if (r.take('FOREIGN', 'KEY')) { r.names_(); r.need('REFERENCES'); this.refers(r); } else if (r.take('CHECK')) { r.need('('); r.expr(); r.need(')'); } else cols.push(this.column(r, pk)); } while (r.take(',')); r.need(')'); while (r.take('WITHOUT', 'ROWID') || r.take('STRICT') || r.take(','));
-    return schema(() => { if (this.tables.has(key)) { if (maybe) return {}; fail(`table ${n} already exists`); } const t = shape(n, cols); t.sql = said; t.pk = pk.map((c) => at(t, c)); if (t.pk.length === 1 && /^INTEGER$/i.test(cols[t.pk[0]].t) && !cols[t.pk[0]].down) t.key = t.pk[0]; else if (t.pk.length) t.sets.push(t.pk); for (const [i, c] of cols.entries()) if (c.unique && i !== t.key) t.sets.push([i]); for (const s of sets) t.sets.push(s.map((c) => at(t, c))); this.tables.set(key, t); return {}; });
+    return schema(() => { if (this.tables.has(key)) { if (maybe) return {}; fail(`table ${n} already exists`); } const t = shape(n, cols); t.sql = said; t.temp = !!temp; t.pk = pk.map((c) => at(t, c)); if (t.pk.length === 1 && /^INTEGER$/i.test(cols[t.pk[0]].t) && !cols[t.pk[0]].down) t.key = t.pk[0]; else if (t.pk.length) t.sets.push(t.pk); for (const [i, c] of cols.entries()) if (c.unique && i !== t.key) t.sets.push([i]); for (const s of sets) t.sets.push(s.map((c) => at(t, c))); this.tables.set(key, t); return {}; });
   }
   uniques(t) { return [...t.sets, ...[...this.indexes.values()].filter((x) => x.cols && x.of.toLowerCase() === t.name.toLowerCase()).map((x) => x.cols)]; }
   /** A row checked and put in its table: false when a clash says to leave it. */
@@ -323,7 +323,9 @@ export function written(db) {
   };
   const quote = (n) => `"${String(n).replace(/"/g, '""')}"`, master = [];
   const keysOf = (t, cols, down, nocase) => [...t.rows].map(([id, r]) => [...cols.map((c) => (c === t.key ? id : r[c] ?? null)), id]).sort((a, b) => { for (let i = 0; i < cols.length; i++) { const o = order(a[i], b[i], nocase[i]); if (o) return down[i] ? -o : o; } return a[cols.length] < b[cols.length] ? -1 : 1; });
+  // What is TEMP is the connection's alone, gone with it: never in the file.
   for (const t of db.tables.values()) {
+    if (t.temp) continue;
     const root = tree(false, [...t.rows].map(([id, r]) => [id, record(r.map((v, i) => (i === t.key ? null : v)))])); master.push(['table', t.name, t.name, BigInt(root), t.sql]);
     // Its constraints' own indexes, as SQLite makes them: a PRIMARY KEY not the rowid's, each UNIQUE, in the table's order.
     const sets = [], same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -331,14 +333,15 @@ export function written(db) {
     sets.forEach((cols, k) => { const r = tree(true, keysOf(t, cols, cols.map((c) => t.pk.length === 1 && t.pk[0] === c && !!t.cols[c].down), cols.map((c) => !!t.cols[c].nocase)).map(record)); master.push(['index', `sqlite_autoindex_${t.name}_${k + 1}`, t.name, BigInt(r), null]); });
   }
   for (const x of db.indexes.values()) {
+    if (x.temp || db.tables.get(x.of.toLowerCase())?.temp) continue;
     // Its keys as the database itself orders them: the index's own terms, as ORDER BY takes them.
     const m = /\bON\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[\w$]+)\s*\(([\s\S]*)\)\s*(?:WHERE\s+([\s\S]*))?$/i.exec(x.sql); if (!m) continue;
     const terms = split(m[2]), plain = terms.map((e) => e.replace(/\s+(ASC|DESC)\s*$/i, ''));
     const rows = db.run(`SELECT ${[...plain, 'rowid'].join(', ')} FROM ${m[1]}${m[3] ? ` WHERE ${m[3]}` : ''} ORDER BY ${[...terms, 'rowid'].join(', ')}`).rows;
     const r = tree(true, rows.map(record)); master.push(['index', x.name, x.of, BigInt(r), x.sql]);
   }
-  for (const w of db.views.values()) master.push(['view', w.name, w.name, 0n, w.sql]);
-  const auto = [...db.tables.values()].filter((t) => t.cols.some((c) => c.auto));
+  for (const w of db.views.values()) if (!w.temp) master.push(['view', w.name, w.name, 0n, w.sql]);
+  const auto = [...db.tables.values()].filter((t) => !t.temp && t.cols.some((c) => c.auto));
   if (auto.length) { const r = tree(false, auto.map((t, i) => [BigInt(i + 1), record([t.name, t.top])])); master.push(['table', 'sqlite_sequence', 'sqlite_sequence', BigInt(r), 'CREATE TABLE sqlite_sequence(name,seq)']); }
   // sqlite_master's top on page 1, below the file's header; the page it was on left empty, on the free list.
   const top = tree(false, master.map((row, i) => [BigInt(i + 1), record(row)])), was = laid.get(top), freed = [];

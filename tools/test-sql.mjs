@@ -31,10 +31,10 @@ export function testSql() {
 
 /** A database of ours written as a file (written()): SQLite's integrity check on it, and its answers, SQLite's and ours
  *  read back, against the database's own. Rows over many pages, spilled blobs, a NOCASE column, a UNIQUE pair, a text
- *  PRIMARY KEY, an index DESC, a partial one on an expression, a view, AUTOINCREMENT, an empty table. */
+ *  PRIMARY KEY, an index DESC, a partial one on an expression, a view, AUTOINCREMENT, an empty table; TEMP ones left out. */
 export async function testWritten() {
   const { DatabaseSync } = await import('node:sqlite'), file = `${tmpdir()}/mirage-written-${process.pid}.db`, d = new Database();
-  for (const q of ['PRAGMA user_version = 3', 'CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, n TEXT COLLATE NOCASE, r REAL, b BLOB, UNIQUE (n, r))', 'CREATE TABLE "my t" (k TEXT PRIMARY KEY, v, w INTEGER UNIQUE)', 'CREATE INDEX ia ON a (r DESC, n)', 'CREATE INDEX ip ON a (length(n)) WHERE r > 10', 'CREATE VIEW va AS SELECT id, n FROM a WHERE id < 5', 'CREATE TABLE empty (x)']) d.run(q);
+  for (const q of ['PRAGMA user_version = 3', 'CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, n TEXT COLLATE NOCASE, r REAL, b BLOB, UNIQUE (n, r))', 'CREATE TABLE "my t" (k TEXT PRIMARY KEY, v, w INTEGER UNIQUE)', 'CREATE INDEX ia ON a (r DESC, n)', 'CREATE INDEX ip ON a (length(n)) WHERE r > 10', 'CREATE VIEW va AS SELECT id, n FROM a WHERE id < 5', 'CREATE TABLE empty (x)', 'CREATE TEMP TABLE room_table_modification_log (table_id INTEGER PRIMARY KEY, invalidated INTEGER NOT NULL DEFAULT 0)', 'CREATE TEMP VIEW tv AS SELECT 1', 'CREATE INDEX it ON room_table_modification_log (invalidated)', 'INSERT INTO room_table_modification_log VALUES (1, 0)']) d.run(q);
   for (let i = 0; i < 3000; i++) d.run('INSERT INTO a (n, r, b) VALUES (?, ?, ?)', [i % 9 ? `Name ${i} é ${'x'.repeat(i % 50)}` : null, i % 4 ? i / 3 : i, i % 500 ? new Uint8Array([i & 255]) : new Uint8Array(9000).fill(i & 255)]);
   for (let i = 0; i < 400; i++) d.run('INSERT INTO "my t" VALUES (?, ?, ?)', [`k${i}`, i % 3 ? BigInt(i) * 123456789n : `t${'y'.repeat(i)}`, i % 7 ? BigInt(i) : null]);
   d.run('DELETE FROM a WHERE id > 2990');
@@ -44,6 +44,9 @@ export async function testWritten() {
     const all = (q) => { const p = s.prepare(q); p.setReadBigInts(true); p.setReturnArrays(true); return p.all(); };
     const check = all('PRAGMA integrity_check').flat().join('|'); if (check !== 'ok') wrong.push(`integrity: ${check.slice(0, 200)}`);
     for (const q of ASK) { const want = rows(d.run(q).rows), real = rows(all(q).map((r) => r.map((v) => (v instanceof Uint8Array ? new Uint8Array(v) : v)))), ours = rows(back.run(q).rows); if (real !== want) wrong.push(`${q}: SQLite ${real.slice(0, 120)}, not ${want.slice(0, 120)}`); if (ours !== want) wrong.push(`${q}: read back ${ours.slice(0, 120)}, not ${want.slice(0, 120)}`); }
+    // What was TEMP is not in the file: made again as Room makes it at each opening.
+    const kept = all("SELECT name FROM sqlite_master WHERE name IN ('room_table_modification_log', 'tv', 'it')").flat().join(); if (kept) wrong.push(`TEMP kept: ${kept}`);
+    try { back.run('CREATE TEMP TABLE room_table_modification_log (table_id INTEGER PRIMARY KEY, invalidated INTEGER NOT NULL DEFAULT 0)'); } catch (e) { wrong.push(`TEMP again: ${e.message}`); }
     const seq = all("SELECT seq FROM sqlite_sequence WHERE name = 'a'").flat().join(); if (seq !== '3000' || back.table('a').top !== 3000n) wrong.push(`sequence ${seq} ${back.table('a').top}`);
   } finally { s.close(); rmSync(file, { force: true }); }
   return { pages: bytes.length / 4096, wrong };
