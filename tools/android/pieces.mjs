@@ -3,6 +3,7 @@
 import { dalvik } from '../../src/android/dalvik.js';
 import { framework } from '../../src/android/framework.js';
 import { appDisk } from '../../src/android/bionic.js';
+import { opened } from '../../src/android/sql.js';
 import { readHtml } from '../../src/android/text.js';
 import { paper } from './apk.mjs';
 import { axml, arsc } from './compiled.mjs';
@@ -21,10 +22,10 @@ export function phone(extra = {}) {
   // Resources of ours: two themes, the second the first's child, a style each names for its text views.
   const dim = (n) => ({ type: 5, data: (n << 8) | 1 }), ink = (c) => ({ type: 0x1c, data: c }), ref = (n) => ({ type: 1, data: n }), ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002;
   const table = { ...extra.table, 0x7f020000: { bag: new Map([[ACC, ink(0xff112233)], [PAD, dim(8)], [STY, ref(0x7f020002)]]), parent: 0 }, 0x7f020001: { bag: new Map([[ACC, ink(0xff445566)]]), parent: 0x7f020000 }, 0x7f020002: { bag: new Map([[0x01010095, dim(20)], [0x01010098, { type: 2, data: ACC }]]), parent: 0 } };
-  const sheet = paper(480, 854), state = { width: 480, height: 854, dpi: 240, held: new Set(), make: paper, es: null, screen: sheet };
-  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 }, ...extra.activities }, components: extra.components, pkg: 'test', version: {}, post: (fn, at = 0, of = null, what = null, on = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of, on }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => on });
+  let disk = null; const sheet = paper(480, 854), state = { width: 480, height: 854, dpi: 240, held: new Set(), make: paper, es: null, screen: sheet };
+  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: (disk = appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d')), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 }, ...extra.activities }, components: extra.components, pkg: 'test', version: {}, post: (fn, at = 0, of = null, what = null, on = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of, on }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => on });
   const act = make('Landroid/app/Activity;', '()V'); it.stack.push(act); const show = (v) => { act.content = v; it.ui.again(); run(it.ui.draw()); return sheet.said.map(([s, x, y]) => `${s}@${x},${y}`).join(' '); };
-  return { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now: () => t, pass: (s) => { t += s; }, dim, ink, ref };
+  return { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, disk, now: () => t, pass: (s) => { t += s; }, dim, ink, ref };
 }
 
 // What larger games ask of a phone (pieces' last block): their layouts, settings, raw and animated resources, by number.
@@ -45,7 +46,7 @@ const typed = (type, data) => ({ type, data }), GAME = {
 };
 
 export function pieces() {
-  const { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now, pass, ink } = phone(GAME), { define, find, create } = vm, ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002; void sheet;
+  const { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, disk, now, pass, ink } = phone(GAME), { define, find, create } = vm, ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002; void sheet;
 
   // ---- text ----
   const b = make(SB, `(${CS})V`, 'one two'), red = make(st('ForegroundColorSpan'), '(I)V', 0xffff0000 | 0), big = make(st('RelativeSizeSpan'), '(F)V', 2), set = `(${O}III)V`; call(b, 'setSpan', set, red, 0, 3, 0x21); call(b, 'setSpan', set, big, 4, 7, 0x22);
@@ -370,6 +371,21 @@ export function pieces() {
     say('what a Capacitor application asks', parts('/', '/'), parts('', '/'), parts('a//', '/'), parts('/a', '/'), joined('https://localhost', '/'), joined('https://h/x', 'y'), json, call(jar, 'getCookie', `(${S})${S}`, 'https://localhost/p'),
       stat('Ljava/net/CookieHandler;', 'getDefault', '()Ljava/net/CookieHandler;') === handler, pi.versionName, !!stat('Landroid/webkit/WebView;', 'getWebViewClassLoader', '()Ljava/lang/ClassLoader;'),
       call(call(make('Lmirage/Asked;', '()V'), 'getRequestHeaders', '()Ljava/util/Map;'), 'size', '()I')); }
+  // What the application keeps for its next run: its preferences as Android's XML (written at commit, read back), a
+  // database as a file of SQLite's, a file removed; what an earlier run wrote, there from the start.
+  { const SP = 'Landroid/content/SharedPreferences;', ED = 'Landroid/content/SharedPreferences$Editor;', HOME = '/data/data/test', text = (b) => new TextDecoder().decode(b);
+    const e = call(call(act, 'getSharedPreferences', `(${S}I)${SP}`, 'game', 0), 'edit', `()${ED}`), set = make('Ljava/util/HashSet;', '()V'); call(set, 'add', `(${O})Z`, 'a<b');
+    call(e, 'putInt', `(${S}I)${ED}`, 'best', 71); call(e, 'putString', `(${S}${S})${ED}`, 'who', 'Zoé & co'); call(e, 'putBoolean', `(${S}Z)${ED}`, 'sound', 0); call(e, 'putLong', `(${S}J)${ED}`, 'at', 5000000000n); call(e, 'putFloat', `(${S}F)${ED}`, 'speed', 1.5); call(e, 'putStringSet', `(${S}Ljava/util/Set;)${ED}`, 'seen', set);
+    const before = disk.stat(`${HOME}/shared_prefs/game.xml`); call(e, 'commit', '()Z'); const xml = text(disk.read(`${HOME}/shared_prefs/game.xml`)).split('\n').slice(2, -2).map((l) => l.trim()).join(' ');
+    disk.write(`${HOME}/shared_prefs/back.xml`, new TextEncoder().encode(`<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name="n" value="3" />\n    <string name="s">x &amp; y</string>\n    <boolean name="b" value="true" />\n</map>\n`));
+    const back = call(act, 'getSharedPreferences', `(${S}I)${SP}`, 'back', 0), got = [call(back, 'getInt', `(${S}I)I`, 'n', 0), call(back, 'getString', `(${S}${S})${S}`, 's', null), call(back, 'getBoolean', `(${S}Z)Z`, 'b', 0)].join(',');
+    const db = call(act, 'openOrCreateDatabase', `(${S}ILandroid/database/sqlite/SQLiteDatabase$CursorFactory;)Landroid/database/sqlite/SQLiteDatabase;`, 'g.db', 0, null);
+    call(db, 'execSQL', `(${S})V`, 'CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT UNIQUE)'); call(db, 'execSQL', `(${S})V`, "INSERT INTO t (b) VALUES ('one'), ('two')");
+    const f = make('Ljava/io/File;', `(${S})V`, `${HOME}/files/x`); call(make('Ljava/io/File;', `(${S})V`, `${HOME}/files`), 'mkdirs', '()Z'); call(f, 'createNewFile', '()Z'); call(f, 'delete', '()Z');
+    const all = disk.saved(HOME), file = all.find((k) => k.path.endsWith('/g.db')), rows = opened(file.data).run('SELECT b FROM t ORDER BY a').rows.flat().join('+');
+    let heard = 0; const next = appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', HOME, '/lib/x86', { kept: all, changed: () => heard++ });
+    next.write(`${HOME}/files/y`, new Uint8Array(1)); const gone = all.find((k) => k.path === `${HOME}/files/x`);
+    say('what is kept for the next run', !!before, xml, got, text(file.data.subarray(0, 15)), rows, gone && gone.gone, text(next.read(`${HOME}/shared_prefs/game.xml`)).includes('"best" value="71"'), !!next.stat(`${HOME}/files/x`), heard, all.every((k) => !k.data || k.data.buffer !== disk.read(k.path)?.buffer)); }
   return lines;
 }
 

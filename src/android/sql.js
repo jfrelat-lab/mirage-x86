@@ -129,12 +129,12 @@ export class Database {
   /** Run one statement with its values: { cols, rows, changes, last }. */
   run(sql, args = []) {
     let plan = this.plans.get(sql); if (!plan) { const r = new Reader(sql); plan = this.statement(r, sql); r.take(';'); if (!r.end) { if (r.is(';')) { while (r.take(';')); } if (!r.end) plan.rest = true; } if (this.plans.size > 300) this.plans.clear(); this.plans.set(sql, plan); }
-    if (args.length > plan.n) fail('bind or column index out of range', 25); return plan.go(args);
+    if (args.length > plan.n) fail('bind or column index out of range', 25); if (!plan.reads) { this.touched = true; this.heard?.(); } return plan.go(args);   // (touched: a file of it is to write again)
   }
   statement(r, sql) {
     const done = (go) => ({ go: (a) => ({ cols: [], rows: [], changes: 0, ...go(a) }), n: r.n }), schema = (go) => done((a) => { const was = this.plans; this.plans = new Map(); void was; return go(a); });
     if (r.end) return done(() => ({}));
-    if (r.is('SELECT') || r.is('VALUES') || r.is('WITH')) { const q = r.select(), e = this.env(null); let c = null; return { go: (a) => { c ||= this.query(q, e); const rows = c.run({ args: a, up: null, row: null }); return { cols: c.cols, rows, changes: 0 }; }, get n() { return r.n; } }; }
+    if (r.is('SELECT') || r.is('VALUES') || r.is('WITH')) { const q = r.select(), e = this.env(null); let c = null; return { reads: true, go: (a) => { c ||= this.query(q, e); const rows = c.run({ args: a, up: null, row: null }); return { cols: c.cols, rows, changes: 0 }; }, get n() { return r.n; } }; }
     if (r.take('EXPLAIN')) fail('EXPLAIN is not made here');
     if (r.take('PRAGMA')) { let n = r.name().toLowerCase(); if (r.take('.')) n = r.name().toLowerCase(); let v; if (r.take('=')) { const neg = r.take('-'); v = r.w[r.i++]?.v; if (neg) v = -v; } else if (r.take('(')) { v = r.w[r.i++]?.v; r.need(')'); } return done(() => this.pragma(n, v)); }
     if (r.take('BEGIN')) { r.take('IMMEDIATE') || r.take('EXCLUSIVE') || r.take('DEFERRED'); r.take('TRANSACTION'); return done(() => { this.begin(); return {}; }); } if (r.take('COMMIT') || r.take('END')) { r.take('TRANSACTION'); return done(() => { this.commit(); return {}; }); }
@@ -271,6 +271,94 @@ export function opened(b) {
   const all = [...read(1)].map(([, r]) => r); for (const [kind, n, , root, sql] of all) { if (kind !== 'table' || n.startsWith('sqlite_')) continue; db.run(sql); const t = db.table(n); for (const [id, r] of read(Number(root))) { while (r.length < t.cols.length) { const c = t.cols[r.length]; r.push(c.def ? kept(db.value(c.def, db.env(null))({ args: [] }), c.a) : null); } if (t.key >= 0) r[t.key] = id; for (const [i, c] of t.cols.entries()) if (c.a === 'R' && typeof r[i] === 'bigint') r[i] = Number(r[i]); t.rows.set(id, r); t.high = id; if (id > t.top) t.top = id; } }
   for (const [kind, n, , , sql] of all) if (sql && (kind === 'index' || kind === 'view')) { try { db.run(sql); } catch (e) { if (!(e instanceof SqlError)) throw e; void n; } } const seq = all.find((r) => r[1] === 'sqlite_sequence'); if (seq) for (const [, [n, top]] of read(Number(seq[3]))) if (db.tables.has(n.toLowerCase())) db.table(n).top = top; db.plans.clear(); return db;
 }
+/** A file of SQLite's holding the database: its tables' rows, its indexes' keys (sorted by the database itself), its views,
+ *  sqlite_sequence; pages of 4096 bytes, what spills over in overflow pages. opened() reads it back, and so does SQLite. */
+export function written(db) {
+  const SIZE = 4096, pages = [null, new Uint8Array(4096)], enc = new TextEncoder(), page = () => { pages.push(new Uint8Array(SIZE)); return pages.length - 1; };
+  const varint = (n) => { n = BigInt.asUintN(64, BigInt(n)); if (n >> 56n) { const out = [Number(n & 255n)]; n >>= 8n; for (let i = 0; i < 8; i++) { out.unshift(Number(n & 127n) | (i ? 128 : 0)); n >>= 7n; } return out; } const out = [Number(n & 127n)]; for (n >>= 7n; n; n >>= 7n) out.unshift(Number(n & 127n) | 128); return out; };
+  const record = (vals) => {
+    const types = [], body = [];
+    for (const v of vals) {
+      if (v === null || v === undefined) { types.push(0); continue; }
+      if (typeof v === 'bigint') { if (v === 0n) { types.push(8); continue; } if (v === 1n) { types.push(9); continue; } const [t, n] = v >= -128n && v < 128n ? [1, 1] : v >= -32768n && v < 32768n ? [2, 2] : v >= -8388608n && v < 8388608n ? [3, 3] : v >= -2147483648n && v < 2147483648n ? [4, 4] : v >= -(2n ** 47n) && v < 2n ** 47n ? [5, 6] : [6, 8]; types.push(t); for (let i = n - 1; i >= 0; i--) body.push(Number(BigInt.asUintN(8, v >> BigInt(8 * i)))); continue; }
+      if (typeof v === 'number') { types.push(7); const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, v); body.push(...b); continue; }
+      const b = typeof v === 'string' ? enc.encode(v) : v; types.push(b.length * 2 + (typeof v === 'string' ? 13 : 12)); for (const x of b) body.push(x);
+    }
+    let head = types.flatMap(varint), n = head.length + 1; while (varint(n).length + head.length > n) n++; return Uint8Array.from([...varint(n), ...head, ...body]);
+  };
+  // A cell's payload: as much here as SQLite keeps, the rest in a chain of overflow pages.
+  const U = SIZE, MIN = Math.floor(((U - 12) * 32) / 255) - 23;
+  const spilled = (pay, most) => { if (pay.length <= most) return [...pay]; const k = MIN + ((pay.length - MIN) % (U - 4)), here = k <= most ? k : MIN; let first = 0, prev = null;
+    for (let at = here; at < pay.length; at += U - 4) { const n = page(); if (prev) new DataView(pages[prev].buffer).setUint32(0, n); else first = n; pages[n].set(pay.subarray(at, at + U - 4), 4); prev = n; }
+    return [...pay.subarray(0, here), first >>> 24, (first >> 16) & 255, (first >> 8) & 255, first & 255]; };
+  const room = (n) => SIZE - (n === 1 ? 100 : 0), laid = new Map();
+  const put = (n, kind, cells, right = 0) => { laid.set(n, { kind, cells, right }); const p = pages[n], h = n === 1 ? 100 : 0, v = new DataView(p.buffer), head = kind === 2 || kind === 5 ? 12 : 8; let end = SIZE;
+    p[h] = kind; v.setUint16(h + 3, cells.length); cells.forEach((c, i) => { end -= c.length; p.set(c, end); v.setUint16(h + head + 2 * i, end); }); v.setUint16(h + 5, end); if (head === 12) v.setUint32(h + 8, right); };
+  const fits = (n, head, cells, c) => head + 2 * (cells.length + 1) + cells.reduce((a, x) => a + x.length, 0) + c.length <= room(n);
+  const be = (n) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
+  /** A b-tree: a table's (items [rowid, payload], by rowid) or an index's (payloads, sorted); its top page's number. */
+  const tree = (index, items) => {
+    const most = index ? Math.floor(((U - 12) * 64) / 255) - 23 : U - 35, cellOf = (it) => Uint8Array.from(index ? [...varint(it.length), ...spilled(it, most)] : [...varint(it[1].length), ...varint(it[0]), ...spilled(it[1], most)]);
+    // Leaves. A table's parent keys each child by its largest rowid; an index lifts the key between two leaves to its parent.
+    let level = [], keys = [], cur = [], curItems = [], n = page();
+    const close = () => { put(n, index ? 10 : 13, cur); level.push(n); if (!index) keys.push(curItems.at(-1)?.[0] ?? 0n); cur = []; curItems = []; n = page(); };
+    for (let i = 0; i < items.length; i++) {
+      const c = cellOf(items[i]);
+      if (cur.length && !fits(n, 8, cur, c)) {
+        if (index && i < items.length - 1) { close(); keys.push(items[i]); continue; }
+        if (index) { const k = curItems.pop(); cur.pop(); close(); keys.push(k); } else close();
+      }
+      cur.push(c); curItems.push(items[i]);
+    }
+    put(n, index ? 10 : 13, cur); level.push(n); if (!index) keys.push(curItems.at(-1)?.[0] ?? 0n);
+    // The levels above, until one page holds them all.
+    while (level.length > 1) {
+      const up = [], upKeys = []; let i = 0;
+      while (i < level.length) { const m = page(), cells = []; let j = i;
+        for (; j < level.length - 1; j++) { const k = keys[j], c = Uint8Array.from([...be(level[j]), ...(index ? [...varint(k.length), ...spilled(k, most)] : varint(k))]); if (cells.length && !fits(m, 12, cells, c)) break; cells.push(c); }
+        put(m, index ? 2 : 5, cells, level[j]); up.push(m); if (!index) upKeys.push(keys[j]); else if (j < level.length - 1) upKeys.push(keys[j]); i = j + 1; }
+      level = up; keys = upKeys;
+    }
+    return level[0];
+  };
+  const quote = (n) => `"${String(n).replace(/"/g, '""')}"`, master = [];
+  const keysOf = (t, cols, down, nocase) => [...t.rows].map(([id, r]) => [...cols.map((c) => (c === t.key ? id : r[c] ?? null)), id]).sort((a, b) => { for (let i = 0; i < cols.length; i++) { const o = order(a[i], b[i], nocase[i]); if (o) return down[i] ? -o : o; } return a[cols.length] < b[cols.length] ? -1 : 1; });
+  for (const t of db.tables.values()) {
+    const root = tree(false, [...t.rows].map(([id, r]) => [id, record(r.map((v, i) => (i === t.key ? null : v)))])); master.push(['table', t.name, t.name, BigInt(root), t.sql]);
+    // Its constraints' own indexes, as SQLite makes them: a PRIMARY KEY not the rowid's, each UNIQUE, in the table's order.
+    const sets = [], same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    for (const part of constraintsOf(t)) { const cols = part.map((n) => t.cols.findIndex((c) => c.n.toLowerCase() === n.toLowerCase())); if (cols.some((c) => c < 0) || (cols.length === 1 && cols[0] === t.key) || sets.some((x) => same(x, cols))) continue; sets.push(cols); }
+    sets.forEach((cols, k) => { const r = tree(true, keysOf(t, cols, cols.map((c) => t.pk.length === 1 && t.pk[0] === c && !!t.cols[c].down), cols.map((c) => !!t.cols[c].nocase)).map(record)); master.push(['index', `sqlite_autoindex_${t.name}_${k + 1}`, t.name, BigInt(r), null]); });
+  }
+  for (const x of db.indexes.values()) {
+    // Its keys as the database itself orders them: the index's own terms, as ORDER BY takes them.
+    const m = /\bON\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[\w$]+)\s*\(([\s\S]*)\)\s*(?:WHERE\s+([\s\S]*))?$/i.exec(x.sql); if (!m) continue;
+    const terms = split(m[2]), plain = terms.map((e) => e.replace(/\s+(ASC|DESC)\s*$/i, ''));
+    const rows = db.run(`SELECT ${[...plain, 'rowid'].join(', ')} FROM ${m[1]}${m[3] ? ` WHERE ${m[3]}` : ''} ORDER BY ${[...terms, 'rowid'].join(', ')}`).rows;
+    const r = tree(true, rows.map(record)); master.push(['index', x.name, x.of, BigInt(r), x.sql]);
+  }
+  for (const w of db.views.values()) master.push(['view', w.name, w.name, 0n, w.sql]);
+  const auto = [...db.tables.values()].filter((t) => t.cols.some((c) => c.auto));
+  if (auto.length) { const r = tree(false, auto.map((t, i) => [BigInt(i + 1), record([t.name, t.top])])); master.push(['table', 'sqlite_sequence', 'sqlite_sequence', BigInt(r), 'CREATE TABLE sqlite_sequence(name,seq)']); }
+  // sqlite_master's top on page 1, below the file's header; the page it was on left empty, on the free list.
+  const top = tree(false, master.map((row, i) => [BigInt(i + 1), record(row)])), was = laid.get(top), freed = [];
+  if (!fits(1, was.kind === 5 ? 12 : 8, was.cells.slice(1), was.cells[0] ?? new Uint8Array(0))) throw new SqlError('too many tables to write');
+  put(1, was.kind, was.cells, was.right); pages[top] = new Uint8Array(SIZE); const trunk = page(); new DataView(pages[trunk].buffer).setUint32(4, 1); new DataView(pages[trunk].buffer).setUint32(8, top); freed.push(trunk, top);
+  const out = new Uint8Array(SIZE * (pages.length - 1)); pages.slice(1).forEach((p, i) => out.set(p, i * SIZE)); const v = new DataView(out.buffer);
+  out.set(enc.encode('SQLite format 3\0')); v.setUint16(16, SIZE); out[18] = 1; out[19] = 1; out[20] = 0; out[21] = 64; out[22] = 32; out[23] = 32;
+  v.setUint32(24, 1); v.setUint32(28, pages.length - 1); v.setUint32(32, freed.length ? freed[0] : 0); v.setUint32(36, freed.length); v.setUint32(40, 1); v.setUint32(44, 4); v.setUint32(56, 1); v.setInt32(60, Number(db.pragmas.get('user_version') ?? 0n)); v.setUint32(92, 1); v.setUint32(96, 3045000);
+  return out;
+}
+/** A table's PRIMARY KEY and UNIQUE column lists, in the order its CREATE TABLE says them. */
+const constraintsOf = (t) => { const src = (t.sql || '').replace(/'(?:[^']|'')*'/g, "''"), a = src.indexOf('('), b = src.lastIndexOf(')'); if (a < 0 || b < a) return [];
+  const out = [], bare = (n) => n.replace(/^["`[]|["`\]]$/g, '').replace(/""/g, '"'), names = (s) => split(s).map((x) => bare(x.trim().split(/\s+/)[0]));
+  for (let part of split(src.slice(a + 1, b))) { part = part.trim().replace(/^CONSTRAINT\s+("(?:[^"]|"")*"|\S+)\s+/i, '');
+    const table = /^(PRIMARY\s+KEY|UNIQUE)\s*\(([\s\S]*)\)/i.exec(part); if (table) { out.push(names(table[2])); continue; } if (/^(CHECK|FOREIGN)\b/i.test(part)) continue;
+    const name = bare(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|\S+)/.exec(part)[1]), flat = part.replace(/\([^()]*\)/g, ' ');
+    for (const k of flat.matchAll(/\b(PRIMARY\s+KEY|UNIQUE)\b/gi)) out.push([name]); }
+  return out; };
+/** A list's items at its top level, split at its commas. */
+const split = (s) => { const out = []; let d = 0, q = null, at = 0; for (let i = 0; i < s.length; i++) { const c = s[i]; if (q) { if (c === q) q = null; continue; } if (c === "'" || c === '"' || c === '`') q = c; else if (c === '[') q = ']'; else if (c === '(') d++; else if (c === ')') d--; else if (c === ',' && !d) { out.push(s.slice(at, i).trim()); at = i + 1; } } out.push(s.slice(at).trim()); return out.filter(Boolean); };
 const numeric = (a) => a === 'I' || a === 'R' || a === 'N', shape = (name, cols) => { for (const c of cols) c.a = affinity(c.t); return { name, cols, rows: new Map(), sets: [], pk: [], key: -1, top: 0n, high: MIN, sql: '' }; };
 const at = (t, n, id = false) => { const i = t.cols.findIndex((c) => c.n.toLowerCase() === n.toLowerCase()); if (i < 0 && id && /^(_?rowid_?|oid)$/i.test(n)) return -1; if (i < 0) fail(id ? `table ${t.name} has no column named ${n}` : `no such column: ${n}`); return i; };
 /** A row as a key: equal rows, equal texts. */

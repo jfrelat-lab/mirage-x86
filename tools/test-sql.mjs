@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { Database, opened } from '../src/android/sql.js';
+import { Database, opened, written } from '../src/android/sql.js';
 
 const at = (n) => new URL(`./android/${n}`, import.meta.url), CHANGES = /^\s*(insert|update|delete|replace)/i;
 const show = (v) => (v === null ? 'NULL' : typeof v === 'bigint' ? `${v}` : typeof v === 'number' ? `${v}r` : typeof v === 'string' ? JSON.stringify(v) : `x${Buffer.from(v).toString('hex')}`), rows = (l) => l.map((x) => x.map(show).join()).join(' | ');
@@ -29,6 +29,26 @@ export function testSql() {
   return { asked: want.length, wrong: want.flatMap((w, i) => (w === got[i] ? [] : [`${names[i]}: ${String(got[i]).slice(0, 200)}, not ${w.slice(0, 200)}`])) };
 }
 
+/** A database of ours written as a file (written()): SQLite's integrity check on it, and its answers, SQLite's and ours
+ *  read back, against the database's own. Rows over many pages, spilled blobs, a NOCASE column, a UNIQUE pair, a text
+ *  PRIMARY KEY, an index DESC, a partial one on an expression, a view, AUTOINCREMENT, an empty table. */
+export async function testWritten() {
+  const { DatabaseSync } = await import('node:sqlite'), file = `${tmpdir()}/mirage-written-${process.pid}.db`, d = new Database();
+  for (const q of ['PRAGMA user_version = 3', 'CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, n TEXT COLLATE NOCASE, r REAL, b BLOB, UNIQUE (n, r))', 'CREATE TABLE "my t" (k TEXT PRIMARY KEY, v, w INTEGER UNIQUE)', 'CREATE INDEX ia ON a (r DESC, n)', 'CREATE INDEX ip ON a (length(n)) WHERE r > 10', 'CREATE VIEW va AS SELECT id, n FROM a WHERE id < 5', 'CREATE TABLE empty (x)']) d.run(q);
+  for (let i = 0; i < 3000; i++) d.run('INSERT INTO a (n, r, b) VALUES (?, ?, ?)', [i % 9 ? `Name ${i} é ${'x'.repeat(i % 50)}` : null, i % 4 ? i / 3 : i, i % 500 ? new Uint8Array([i & 255]) : new Uint8Array(9000).fill(i & 255)]);
+  for (let i = 0; i < 400; i++) d.run('INSERT INTO "my t" VALUES (?, ?, ?)', [`k${i}`, i % 3 ? BigInt(i) * 123456789n : `t${'y'.repeat(i)}`, i % 7 ? BigInt(i) : null]);
+  d.run('DELETE FROM a WHERE id > 2990');
+  const bytes = written(d), back = opened(bytes), wrong = [], ASK = ['SELECT count(*), sum(r), max(id) FROM a', 'SELECT * FROM a WHERE id IN (1, 2, 500, 2990)', 'SELECT k, v, w FROM "my t" ORDER BY k', 'SELECT * FROM va', 'PRAGMA user_version', 'SELECT count(*) FROM empty', 'SELECT n FROM a ORDER BY r DESC, n LIMIT 30'];
+  writeFileSync(file, bytes); const s = new DatabaseSync(file);
+  try {
+    const all = (q) => { const p = s.prepare(q); p.setReadBigInts(true); p.setReturnArrays(true); return p.all(); };
+    const check = all('PRAGMA integrity_check').flat().join('|'); if (check !== 'ok') wrong.push(`integrity: ${check.slice(0, 200)}`);
+    for (const q of ASK) { const want = rows(d.run(q).rows), real = rows(all(q).map((r) => r.map((v) => (v instanceof Uint8Array ? new Uint8Array(v) : v)))), ours = rows(back.run(q).rows); if (real !== want) wrong.push(`${q}: SQLite ${real.slice(0, 120)}, not ${want.slice(0, 120)}`); if (ours !== want) wrong.push(`${q}: read back ${ours.slice(0, 120)}, not ${want.slice(0, 120)}`); }
+    const seq = all("SELECT seq FROM sqlite_sequence WHERE name = 'a'").flat().join(); if (seq !== '3000' || back.table('a').top !== 3000n) wrong.push(`sequence ${seq} ${back.table('a').top}`);
+  } finally { s.close(); rmSync(file, { force: true }); }
+  return { pages: bytes.length / 4096, wrong };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--capture')) {
     const { DatabaseSync } = await import('node:sqlite'), file = `${tmpdir()}/mirage-kept-${process.pid}.db`; let d = new DatabaseSync(':memory:');
@@ -42,5 +62,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       writeFileSync(at('kept.db.gz'), gzipSync(readFileSync(file))); writeFileSync(at('answers.txt.gz'), gzipSync(out.join('\n')));
     } finally { rmSync(file, { force: true }); }
   }
-  const { asked, wrong } = testSql(); for (const w of wrong) console.log(w); console.log(`sql: ${asked} statements, ${wrong.length} not as SQLite's`); process.exit(wrong.length ? 1 : 0);
+  const { asked, wrong } = testSql(); for (const w of wrong) console.log(w); console.log(`sql: ${asked} statements, ${wrong.length} not as SQLite's`);
+  const w = await testWritten(); for (const x of w.wrong) console.log(x); console.log(`sql: a file written, ${w.pages} pages, ${w.wrong.length} not as SQLite reads it`); process.exit(wrong.length || w.wrong.length ? 1 : 0);
 }

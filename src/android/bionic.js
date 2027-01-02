@@ -19,8 +19,14 @@ const FILES = { 4: 84, 8: 152 };                              // bionic's struct
  * The application's files: `host`'s (lstat, list, read: a directory of the image) below `from`, seen at `at` (its libraries in `lib`), and those
  * the program writes, kept in memory.
  */
-export function appDisk(host, from, at, libDir = '/lib/x86') {
+/**
+ * The application's disk: the image's files under what it writes (`own`). `kept`: what an earlier run wrote ({ path, data } |
+ * { path, dir: true } | { path, gone: true }), there from the start; `changed(path)` hears each write.
+ */
+export function appDisk(host, from, at, libDir = '/lib/x86', { kept = null, changed = () => {} } = {}) {
   const own = new Map();                                      // path -> { data } or { dir: true } or { gone: true }
+  for (const k of kept || []) own.set(k.path, k.gone ? { gone: true } : k.dir ? { dir: true } : { data: new Uint8Array(k.data) });
+  const flushers = [];                                        // what holds writes back (open files, databases) gives them here
   const norm = (p, cwd = '/') => { const out = []; for (const s of (p.startsWith('/') ? p : `${cwd}/${p}`).split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); } return '/' + out.join('/'); };
   // The image's /data/app is Android's: the APK itself, where ApplicationInfo.sourceDir names it, for a game that reads its own zip (Fruit Ninja).
   const there = (p) => (p === `${at}/lib` || p.startsWith(`${at}/lib/`) ? `${libDir}${p.slice(at.length + 4)}` : p === at || p.startsWith(at + '/') ? from + p.slice(at.length) : p === '/data/app' || p.startsWith('/data/app/') ? p : null);
@@ -33,9 +39,12 @@ export function appDisk(host, from, at, libDir = '/lib/x86') {
       return s ? { dir: s.type === 'dir', size: s.size || 0 } : above(p) ? { dir: true, size: 0 } : null;
     },
     read(p) { const o = own.get(p); if (o) return o.data || null; const h = there(p); return h ? host.read(h) : null; },
-    write(p, data) { own.set(p, { data }); },
-    mkdir(p) { own.set(p, { dir: true }); },
-    remove(p) { own.set(p, { gone: true }); },
+    write(p, data) { own.set(p, { data }); changed(p); },
+    mkdir(p) { own.set(p, { dir: true }); changed(p); },
+    remove(p) { own.set(p, { gone: true }); changed(p); },
+    flushers, touch: changed,
+    /** What the application wrote under `under` (its data directory), copied: files, directories, what it removed. */
+    saved(under = at) { for (const f of flushers) f(); const out = []; for (const [path, o] of own) if (path === under || path.startsWith(`${under}/`)) out.push(o.gone ? { path, gone: true } : o.dir ? { path, dir: true } : { path, data: o.data.slice() }); return out; },
     list(p) {
       const h = there(p), names = new Set(h && host.lstat(h) ? host.list(h) : []), pre = p === '/' ? '/' : p + '/';
       for (const [k, o] of own) if (k.startsWith(pre) && !k.slice(pre.length).includes('/')) { if (o.gone) names.delete(k.slice(pre.length)); else names.add(k.slice(pre.length)); }
@@ -102,6 +111,7 @@ export function bionic({ lx, guest, disk, cwd = '/', env = {}, log = () => {}, s
     let fd = 3; while (fds.has(fd)) fd++; fds.set(fd, f); return fd;
   };
   const save = (f) => { if (f.dirty) { disk.write(f.path, f.data.slice(0, f.size)); f.dirty = false; } };
+  disk.flushers?.push(() => { for (const f of fds.values()) if (f && f.path) save(f); });   // a file still open, as it is now
   const readFd = (f, n) => {
     if (f.socket) return new Uint8Array(0);   // a socket with no connection: nothing comes
     if (f.pipe) { const q = f.pipe, b = q.data.slice(0, n); q.data = q.data.slice(b.length); return b; }   // a pipe: what was written, in its order

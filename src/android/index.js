@@ -22,14 +22,16 @@ const BASE = 0x60000000;
  * `host`: the image's files; `screen(w, h)`: a canvas for what its views draw; `backend`: prism-gl.js's. Leaves the CPU at the loop that calls the adapter.
  * `prism`: src/android/prism-lib.js's loadPrismLibrary, for a library PRISM compiled (`\0hle prism\n`) in place of an x86 one.
  * `browser`: the page's (src/android/browser.js), for a WebView's pages; none shows their text (src/android/web.js).
+ * `kept`: what `saved()` gave in an earlier run, the application's files as it left them; `onSaved()`: it wrote again (at most once a second).
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
-export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, replace = {}, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), browser = null, log = () => {}, stdio = () => {}, glError = () => {} }) {
+export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, replace = {}, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), browser = null, kept = null, onSaved = null, log = () => {}, stdio = () => {}, glError = () => {} }) {
   const cpu = mc.cpu;
   // lib/x86_64's libraries run in an x86-64 process of their own, lib/x86's in the page's (arch.js): the stubs of the
   // functions made here, the loader, the calls into the program, the threads and the main loop are the processor's.
   const arch = isElf64(so) ? arch64(lx, mc, backend) : arch32(lx, mc, backend), { x, guest, stub } = arch;
-  const disk = appDisk(host, app.assets, app.data, arch.libDir);
+  // What an earlier run wrote is there from the start; onSaved hears, a second at most after it, that the application wrote again.
+  let soon = null; const disk = appDisk(host, app.assets, app.data, arch.libDir, { kept, changed: () => { if (onSaved && !soon) soon = setTimeout(() => { soon = null; onSaved(); }, 1000); } });
   const sl = openSL({ lx, guest, stub });                    // libOpenSLES.so's
   const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, browser, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
   const c = bionic({ lx, guest, disk, abi: arch.abi, spawn: arch.spawn, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n, needs) => resolve(n, null, needs), knows: (n, needs) => !!(late[n] || (needs.includes('libGLESv2.so') ? es2[n] : es[n])), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
@@ -192,6 +194,10 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   };
   arch.enter(turn, app.name);
   return { state, disk, game,
+    /** What the application wrote in its data directory, copied ({ path, data } | { path, dir: true } | { path, gone: true }): `kept` for the next run. */
+    saved: () => disk.saved(app.data),
+    /** No more onSaved (the machine stopped). */
+    quiet() { clearTimeout(soon); soon = null; onSaved = null; },
     input: {
       touch(kind, px, py, finger = 0) { game.touch && game.touch(kind, Math.round(px), Math.round(py), finger); mc.blocked = false; },
       key(down, scan, e0) { const k = (e0 ? 0xe000 : 0) | scan; if (down === state.held.has(k)) return; if (down) state.held.add(k); else state.held.delete(k); game.key && game.key(down, k); mc.blocked = false; },
