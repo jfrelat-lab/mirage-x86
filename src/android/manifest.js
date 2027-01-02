@@ -37,13 +37,14 @@ export function readAxml(bytes, typed = false, texts = false) {
  * what the manifest says of each activity: { label, theme, screenOrientation... }.
  */
 export function readManifest(bytes) {
-  const typed = readAxml(bytes, true), all = readAxml(bytes).map((e, i) => ({ ...e, typed: typed[i].attrs })), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}, providers = [], meta = [], components = {}, permissions = [], receivers = []; let receiver = null, part = null; let activity = null, main = false, launcher = null, app = {}, least = 1;
+  const typed = readAxml(bytes, true), all = readAxml(bytes).map((e, i) => ({ ...e, typed: typed[i].attrs })), top = all.find((e) => e.name === 'manifest').attrs, pkg = top.package; const activities = {}, providers = [], meta = [], components = {}, permissions = [], receivers = []; let receiver = null, part = null; let activity = null, kind = '', main = false, launcher = null, app = {}, least = 1;
   const whole = (n) => (n[0] === '.' ? pkg + n : n.includes('.') ? n : `${pkg}.${n}`);
   for (const e of all) {
     if (e.name === 'activity' || e.name === 'activity-alias') activity = whole(e.attrs.targetActivity || e.attrs.name);
     if (e.name === 'application') app = e.attrs;
     if (e.name === 'meta-data' && e.depth === 2) meta.push({ name: String(e.attrs.name), value: e.typed.value ?? null, resource: e.attrs.resource ?? null });   // the application's own, its value typed
     // A component's own <meta-data> (a service's: PackageManager.getServiceInfo with GET_META_DATA), by its whole name.
+    if (e.depth === 2) kind = e.name;
     if (e.depth === 2) part = ['activity', 'activity-alias', 'service', 'provider', 'receiver'].includes(e.name) && e.attrs.name ? whole(String(e.attrs.name)) : null;
     if (e.depth === 2 && part) components[part] ||= [];
     if (e.name === 'meta-data' && e.depth === 3 && part) (components[part] ||= []).push({ name: String(e.attrs.name), value: e.typed.value ?? null, resource: e.attrs.resource ?? null });
@@ -56,6 +57,8 @@ export function readManifest(bytes) {
     if (e.name === 'activity') activities[activity] = { theme: app.theme, label: app.label, ...e.attrs };
     if (e.name === 'provider' && e.attrs.enabled !== false && e.attrs.enabled !== 'false' && (!e.attrs.process || e.attrs.process === pkg)) providers.push({ name: whole(e.attrs.name), order: Number(e.attrs.initOrder) || 0, authority: String(e.attrs.authorities ?? '') });
     if (e.name === 'intent-filter') main = false;
+    // What an activity's filters answer (an implicit intent, as Lexica starts its game: its own action).
+    if (e.name === 'action' && e.depth === 4 && activity && part && activities[activity] && /^activity/.test(kind)) (activities[activity].actions ||= []).push(String(e.attrs.name));
     if (e.name === 'action' && e.attrs.name === 'android.intent.action.MAIN') main = true;
     if (e.name === 'category' && e.attrs.name === 'android.intent.category.LAUNCHER' && main) launcher ??= activity;
   }

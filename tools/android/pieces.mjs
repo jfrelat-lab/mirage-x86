@@ -22,18 +22,20 @@ export function phone(extra = {}) {
   const dim = (n) => ({ type: 5, data: (n << 8) | 1 }), ink = (c) => ({ type: 0x1c, data: c }), ref = (n) => ({ type: 1, data: n }), ACC = 0x7f010000, STY = 0x7f010001, PAD = 0x7f010002;
   const table = { ...extra.table, 0x7f020000: { bag: new Map([[ACC, ink(0xff112233)], [PAD, dim(8)], [STY, ref(0x7f020002)]]), parent: 0 }, 0x7f020001: { bag: new Map([[ACC, ink(0xff445566)]]), parent: 0x7f020000 }, 0x7f020002: { bag: new Map([[0x01010095, dim(20)], [0x01010098, { type: 2, data: ACC }]]), parent: 0 } };
   const sheet = paper(480, 854), state = { width: 480, height: 854, dpi: 240, held: new Set(), make: paper, es: null, screen: sheet };
-  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 } }, pkg: 'test', version: {}, post: (fn, at = 0, of = null, what = null, on = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of, on }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => on });
+  const it = framework(vm, { lx: { mono: () => t, epoch: 0, setSoundSource() {} }, state, disk: appDisk({ lstat: () => null, list: () => [], read: () => null }, '/a', '/d'), host: { read: (p) => (extra.files && extra.files[p]) || null }, res: { find: (n) => table[n >>> 0] || null, name: () => '', id: () => 0, density: () => 240 }, activities: { x: { theme: 0x7f020001 }, ...extra.activities }, components: extra.components, pkg: 'test', version: {}, post: (fn, at = 0, of = null, what = null, on = null) => tasks.push({ fn: () => fn() || 0, at: Math.max(t, at), of, on }), unpost: (of) => { for (let i = tasks.length; i--;) if (tasks[i].of === of) tasks.splice(i, 1); }, log() {}, exit() {}, thread: () => on });
   const act = make('Landroid/app/Activity;', '()V'); it.stack.push(act); const show = (v) => { act.content = v; it.ui.again(); run(it.ui.draw()); return sheet.said.map(([s, x, y]) => `${s}@${x},${y}`).join(' '); };
   return { vm, it, act, state, sheet, lines, say, run, until, call, make, stat, show, now: () => t, pass: (s) => { t += s; }, dim, ink, ref };
 }
 
 // What larger games ask of a phone (pieces' last block): their layouts, settings, raw and animated resources, by number.
-const MAPX = 0x7f0a0000, LAYOUT = 0x7f040000, ONE = 0x7f040001, WORD = 0x7f050000, RAW = 0x7f060000, PREFS = 0x7f070000, FRAMES = 0x7f080000, PART = 0x7f090000;
+const TOLD = 0x7f040002, MAPX = 0x7f0a0000, LAYOUT = 0x7f040000, ONE = 0x7f040001, WORD = 0x7f050000, RAW = 0x7f060000, PREFS = 0x7f070000, FRAMES = 0x7f080000, PART = 0x7f090000;
 const typed = (type, data) => ({ type, data }), GAME = {
-  table: { [MAPX]: { type: 3, text: 'res/xml/map.xml' }, [LAYOUT]: { type: 3, text: 'res/layout/host.xml' }, [ONE]: { type: 3, text: 'res/layout/one.xml' }, [WORD]: { type: 3, text: 'hello' }, [RAW]: { type: 3, text: 'res/raw/a.txt' }, [PREFS]: { type: 3, text: 'res/xml/prefs.xml' }, [FRAMES]: { type: 3, text: 'res/drawable/frames.xml' } },
+  activities: { 'test.Game': { actions: ['test.PLAY'] } }, components: { 'test.Game': [{ name: 'redirect', value: { type: 3, text: 'test.Next' }, resource: null }] },
+  table: { [MAPX]: { type: 3, text: 'res/xml/map.xml' }, [LAYOUT]: { type: 3, text: 'res/layout/host.xml' }, [ONE]: { type: 3, text: 'res/layout/one.xml' }, [TOLD]: { type: 3, text: 'res/layout/told.xml' }, [WORD]: { type: 3, text: 'hello' }, [RAW]: { type: 3, text: 'res/raw/a.txt' }, [PREFS]: { type: 3, text: 'res/xml/prefs.xml' }, [FRAMES]: { type: 3, text: 'res/drawable/frames.xml' } },
   files: {
     '/res/layout/host.xml': axml({ name: 'LinearLayout', attrs: { layout_width: typed(0x10, -1), layout_height: typed(0x10, -1) }, children: [{ name: 'fragment', attrs: { name: 'test.Part', id: typed(1, PART), layout_width: typed(0x10, -1), layout_height: typed(0x10, -2) } }] }),
     '/res/layout/one.xml': axml({ name: 'TextView', attrs: { text: 'inflated', tag: 'cols:3' } }),
+    '/res/layout/told.xml': axml({ name: 'test.Group', children: [{ name: 'View' }, { name: 'View' }] }),
     '/res/xml/map.xml': axml({ name: 'map', children: [{ name: 'layer', children: [{ name: 'data', attrs: { encoding: 'csv' }, children: ['\n1,2,\n3,4\n'] }] }, { name: 'end' }] }),
     '/res/raw/a.txt': new TextEncoder().encode('raw!'),
     '/res/xml/prefs.xml': axml({ name: 'PreferenceScreen', children: [{ name: 'CheckBoxPreference', attrs: { key: 'sound', defaultValue: typed(0x12, 1) } }, { name: 'EditTextPreference', attrs: { key: 'name', defaultValue: 'Ann' } }] }),
@@ -329,6 +331,22 @@ export function pieces() {
   const before = stat('Ltest/Old;', 'outer', '(I)I', 0);
   vm.load([klass('Ltest/Late;', method('Ltest/Late;', 'l', [], 1, [{ op: 0x71, method: ref('Ltest/Slow;', 'v', [], 'I'), regs: [] }, { op: 0x0a, a: 0 }, { op: 0x0f, a: 0 }]))]);
   say('a DEX loaded later', before, stat('Ltest/Old;', 'outer', '(I)I', 1));
+  // An activity's own meta-data and the action its filter answers (Tri Peaks', Lexica's), params told their direction as a
+  // view gets them (ConstraintLayout's start and end), a picture beside a text at its bounds (MaterialButton's icon), a
+  // message copied (AppCompat's dialog buttons), bytes skipped.
+  { const CN = 'Landroid/content/ComponentName;', PM = 'Landroid/content/pm/PackageManager;', AI = 'Landroid/content/pm/ActivityInfo;', LP = 'Landroid/view/ViewGroup$LayoutParams;', MLP = 'Landroid/view/ViewGroup$MarginLayoutParams;';
+    const pm = call(act, 'getPackageManager', `()${PM}`), cn = make(CN, `(${S}${S})V`, 'test', 'test.Game'), meta = (f) => { const a = call(pm, 'getActivityInfo', `(${CN}I)${AI}`, cn, f); return a.metaData ? call(a.metaData, 'getString', `(${S})${S}`, 'redirect') : 'none'; };
+    define('Ltest/Game;', { extends: 'Landroid/app/Activity;' }); call(act, 'startActivity', '(Landroid/content/Intent;)V', make('Landroid/content/Intent;', `(${S})V`, 'test.PLAY')); until(now() + 1);
+    const told = []; define('Ltest/LP;', { extends: MLP, methods: { 'resolveLayoutDirection(I)V': function (d) { told.push(d); } } });
+    define('Ltest/Group;', { extends: 'Landroid/widget/FrameLayout;', methods: { [`generateLayoutParams(Landroid/util/AttributeSet;)${LP}`]: () => make('Ltest/LP;', '(II)V', -2, -2) } });
+    stat(V, 'inflate', `(${C}I${VG})${V}`, act, TOLD, null); const g = make('Ltest/Group;', `(${C})V`, act), k = make(V, `(${C})V`, act);
+    call(g, 'addView', `(${V}${LP})V`, k, make('Ltest/LP;', '(II)V', -1, -1)); call(k, 'setLayoutParams', `(${LP})V`, make('Ltest/LP;', '(II)V', -2, -2));
+    const GD = 'Landroid/graphics/drawable/GradientDrawable;', DR = 'Landroid/graphics/drawable/Drawable;', pic = make(GD, '()V'), tv = make('Landroid/widget/TextView;', `(${C})V`, act);
+    call(pic, 'setSize', '(II)V', 768, 768); call(pic, 'setBounds', '(IIII)V', 0, 0, 42, 42); call(tv, 'setText', `(${CS})V`, 'About'); call(tv, 'setCompoundDrawables', `(${DR}${DR}${DR}${DR})V`, null, pic, null, null);
+    call(tv, 'measure', '(II)V', 0x80000000 | 480, 0x80000000 | 854); const tall = call(tv, 'getMeasuredHeight', '()I');
+    const M = 'Landroid/os/Message;', h = make('Landroid/os/Handler;', '()V'), m = stat(M, 'obtain', `(Landroid/os/Handler;IIILjava/lang/Object;)${M}`, h, 3, 4, 5, 'o'), copy = stat(M, 'obtain', `(${M})${M}`, m);
+    const din = make('Ljava/io/DataInputStream;', '(Ljava/io/InputStream;)V', make('Ljava/io/ByteArrayInputStream;', '([B)V', Int8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))), skipped = [call(din, 'skipBytes', '(I)I', 3), call(din, 'readByte', '()B'), call(din, 'skipBytes', '(I)I', 100)];
+    say('meta-data, an implicit intent, directions, a picture beside, a message, a skip', meta(0x80), meta(0), it.stack.at(-1).cls.name, told.join(''), tall < 200, copy !== m && copy.target === h, copy.what, copy.arg1, copy.arg2, copy.obj, skipped.join()); }
   return lines;
 }
 
