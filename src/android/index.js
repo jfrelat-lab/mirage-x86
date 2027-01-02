@@ -22,10 +22,11 @@ const BASE = 0x60000000;
  * `host`: the image's files; `screen(w, h)`: a canvas for what its views draw; `backend`: prism-gl.js's. Leaves the CPU at the loop that calls the adapter.
  * `prism`: src/android/prism-lib.js's loadPrismLibrary, for a library PRISM compiled (`\0hle prism\n`) in place of an x86 one.
  * `browser`: the page's (src/android/browser.js), for a WebView's pages; none shows their text (src/android/web.js).
- * `kept`: what `saved()` gave in an earlier run, the application's files as it left them; `onSaved()`: it wrote again (at most once a second).
+ * `kept`: what `saved()` gave in an earlier run, the application's files as it left them; `onSaved()`: it wrote again (at most once a second);
+ * `openUrl(url)`: an address of the web (or mailto:) the application sends to the phone's browser, which it logs without it.
  * Returns { input, state }: `input` takes the page's touches and keys.
  */
-export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, replace = {}, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), browser = null, kept = null, onSaved = null, log = () => {}, stdio = () => {}, glError = () => {} }) {
+export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, replace = {}, size = app.portrait ? [480, 854] : [854, 480], screen = (w, h) => new OffscreenCanvas(w, h), browser = null, kept = null, onSaved = null, openUrl = null, log = () => {}, stdio = () => {}, glError = () => {} }) {
   const cpu = mc.cpu;
   // lib/x86_64's libraries run in an x86-64 process of their own, lib/x86's in the page's (arch.js): the stubs of the
   // functions made here, the loader, the calls into the program, the threads and the main loop are the processor's.
@@ -33,7 +34,7 @@ export function loadAndroid(lx, mc, so, { app, host, gl, backend, prism = null, 
   // What an earlier run wrote is there from the start; onSaved hears, a second at most after it, that the application wrote again.
   let soon = null; const disk = appDisk(host, app.assets, app.data, arch.libDir, { kept, changed: () => { if (onSaved && !soon) soon = setTimeout(() => { soon = null; onSaved(); }, 1000); } });
   const sl = openSL({ lx, guest, stub });                    // libOpenSLES.so's
-  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, browser, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
+  const state = { width: size[0], height: size[1], touch: [], keys: [], held: new Set(), lean: null, place: [0, 0], frames: 0, over: false, make: screen, browser, openUrl, get screen() { return (this.sheet ||= screen(size[0], size[1])); } };
   const c = bionic({ lx, guest, disk, abi: arch.abi, spawn: arch.spawn, cwd: app.data, env: app.env || {}, log, stdio, properties: app.properties, entry: (n, needs) => resolve(n, null, needs), knows: (n, needs) => !!(late[n] || (needs.includes('libGLESv2.so') ? es2[n] : es[n])), host, objects: () => libs }), bound = Object.fromEntries(Object.entries(gl).map(([n, [sig, f]]) => [n, [sig, (...a) => f(x, ...a)]])), es = gles1(bound, guest, () => state.place, { error: glError, vendor: 'MIRAGE' }), made = new Map();
   // A library that needs libGLESv2.so has OpenGL ES 2.0 (PRISM's gles2: gl.js's programs, shaders and attributes as they are, what ES 2.0 says it is);
   // one that needs libGLESv1_CM.so, ES 1.1's fixed functions (gles1).

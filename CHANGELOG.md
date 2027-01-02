@@ -9,6 +9,7 @@ the [commit history](https://github.com/jfrelat-lab/mirage-x86/commits/main).
 - So do those whose page has its pictures, styles and other pages beside it: 12345 Learn Counting, Accelerrace, Naqbu.
 - Android games built with Capacitor start too: Hexsweeper plays.
 - An Android game's settings, scores and databases are now written as a phone keeps them, for a page to keep between visits.
+- Android games speak your browser's language where they have it, and their links to the web open in a new tab.
 - More Android games written in Java play: Tri Peaks, Lexica, and Gauguin's keypad in place.
 
 ## 2027-01-01

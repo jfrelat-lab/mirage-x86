@@ -12,10 +12,15 @@ export const asFloat = (data) => new Float32Array(new Uint32Array([data]).buffer
 
 const text2 = (b, o) => (b[o] ? String.fromCharCode(b[o], b[o + 1]) : '');
 
+/** The phone's language, the browser's: { language, country }, as the applications' Locale and their resources have it. */
+export const spoken = () => { try { const l = new Intl.Locale((globalThis.navigator && navigator.language) || 'en-US'); return { language: l.language, country: l.region || '' }; } catch { return { language: 'en', country: 'US' }; } };
+/** A language by the code it has now: Android's resources keep Java's old ones. */
+const now = (l) => ({ iw: 'he', in: 'id', ji: 'yi' }[l] || l);
+
 /** Does a configuration suit `phone`: { language, country, dpi, width, height (dp), portrait, sdk }? What it does not say suits all. */
 function suits(c, p) {
   const small = Math.min(p.width, p.height), size = small >= 720 ? 4 : small >= 600 ? 3 : 2;
-  return !c.mcc && !c.mnc && (!c.language || c.language === p.language) && (!c.country || c.country === p.country) && c.sdk <= p.sdk && c.smallest <= small && c.width <= p.width && c.height <= p.height
+  return !c.mcc && !c.mnc && (!c.language || now(c.language) === now(p.language)) && (!c.country || c.country === p.country) && c.sdk <= p.sdk && c.smallest <= small && c.width <= p.width && c.height <= p.height
     && (!c.orientation || c.orientation === (p.portrait ? 1 : 2)) && !(c.touch && c.touch !== 3) && (c.layout & 15) <= size && !((c.layout & 0xc0) === 0x80)
     && !((c.mode & 15) > 1) && !((c.mode & 0x30) === 0x20);
 }

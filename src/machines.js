@@ -665,7 +665,7 @@ async function linux(world = 'linux') {
       }
       if (user) log(`user: ${user}`);
       try {
-        s = await startLinux({ canvas, img, host, user, moment, full: toggleFull,
+        s = await startLinux({ canvas, img, host, user, moment, full: toggleFull, openUrl: (url) => { window.open(url, '_blank', 'noopener,noreferrer'); },
         onOutput: (t) => { logOutput(t); lastLine = (lastLine + t.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '')).split('\n').filter(Boolean).pop() || lastLine; hint.textContent = lastLine.slice(-120); },
         onStatus: (t) => {
           status.textContent = t;

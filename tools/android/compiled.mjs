@@ -30,9 +30,9 @@ export function axml(root) {
 
 /**
  * A resource table of package 0x7f with one type (`kind`, its number `type`), its entries in their order: { key, value }
- * (a typed value) or { key, bag: [[name, value]] }; a value { text } is a string, put in the table's own pool.
+ * (a typed value) or { key, bag: [[name, value]] }; a value { text } is a string, put in the table's own pool. `lang`: the language they are for.
  */
-export function arsc(kind, type, entries) {
+export function arsc(kind, type, entries, lang = '') {
   const strings = [], text = (v) => (v.text === undefined ? v : { type: 3, data: strings.push(v.text) - 1 }), keys = entries.map((e) => e.key);
   const blobs = entries.map((e) => {
     if (!e.bag) { const v = text(e.value), b = new DataView(new ArrayBuffer(16)); b.setUint16(0, 8, true); b.setUint32(4, keys.indexOf(e.key), true); b.setUint16(8, 8, true); b.setUint8(11, v.type); b.setUint32(12, v.data >>> 0, true); return new Uint8Array(b.buffer); }
@@ -40,7 +40,7 @@ export function arsc(kind, type, entries) {
     e.bag.forEach(([n, value], i) => { const v = text(value), a = 16 + 12 * i; b.setUint32(a, n >>> 0, true); b.setUint16(a + 4, 8, true); b.setUint8(a + 7, v.type); b.setUint32(a + 8, v.data >>> 0, true); }); return new Uint8Array(b.buffer);
   });
   const CONFIG = 64, header = 20 + CONFIG, start = header + 4 * entries.length, t = chunk(0x0201, header, start + blobs.reduce((a, b) => a + b.length, 0)), tb = new Uint8Array(t.buffer);
-  t.setUint8(8, type); t.setUint32(12, entries.length, true); t.setUint32(16, start, true); t.setUint32(20, CONFIG, true);
+  t.setUint8(8, type); t.setUint32(12, entries.length, true); t.setUint32(16, start, true); t.setUint32(20, CONFIG, true); [...lang].forEach((c, i) => t.setUint8(28 + i, c.charCodeAt(0)));
   let at = 0; blobs.forEach((b, i) => { t.setUint32(header + 4 * i, at, true); tb.set(b, start + at); at += b.length; });
   const kinds = pool([...Array(type - 1).fill(''), kind]), named = pool(keys), PKG = 288, p = chunk(0x0200, PKG, PKG + kinds.length + named.length + tb.length);
   p.setUint32(8, 0x7f, true); p.setUint32(268, PKG, true); p.setUint32(276, PKG + kinds.length, true);

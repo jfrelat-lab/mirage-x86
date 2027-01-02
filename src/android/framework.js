@@ -1,6 +1,7 @@
 // framework.js — the classes of Java and Android an application's own classes stand on, in JavaScript (dalvik.js defines
 // them): what games call, made as they are met; a method not made is named when it is called. A view is its place in the
 // tree and its listeners: only a GLSurfaceView shows, the others are not drawn yet.
+import { answers } from './manifest.js';
 import { abstracts } from './abstract.js';
 import { composed } from './compose.js';
 import { recorded } from './recorded.js';
@@ -260,9 +261,10 @@ export function framework(vm, { lx, state, disk, host, pkg, version = { name: '1
     const a = yield* vm.born(c, '()V'); a.intent = intent; a.from = from; ui.dialogs.length = 0; stack.push(a); ui.again(); yield* call(a, 'onCreate', `(${B})V`, null); yield* follow(a, 1); if (!a.ending) yield* begun(a); if (!a.ending) yield* call(a, 'onPostCreate', `(${B})V`, null); if (!a.ending) { yield* resumed(a); focus(true); }
     if (top) yield* stopped(top);
   }
-  // An implicit intent: the activity whose filter names its action.
-  const answering = (i) => { const n = i.action && Object.keys(activities).find((k) => activities[k].actions?.includes(i.action)); if (!n) return null; try { return vm.find(`L${n.replace(/\./g, '/')};`); } catch { return null; } };
-  const start = (i, by = null, code = 0) => { i.target ||= answering(i); if (!i.target) { log(`mirage-android: ${i.action} ${i.uri ? i.uri.s : ''}: nothing here opens it\n`); return; } starting++; post(() => enter(i.target, i, by && [by, code])); };
+  // An implicit intent: the activity whose filter takes its action, its categories and its data.
+  const answering = (i) => { if (!i.action || (i.to && i.to !== pkg)) return null; const u = i.uri, of = (n, d) => (u ? vm.atOnce(u, n, d) : null), said = { action: i.action, kinds: i.kinds, type: i.type, scheme: of('getScheme', `()${S}`), host: of('getHost', `()${S}`), port: of('getPort', '()I'), path: of('getPath', `()${S}`) };
+    const n = Object.keys(activities).find((k) => activities[k].filters?.some((f) => answers(f, said))); if (!n) return null; try { return vm.find(`L${n.replace(/\./g, '/')};`); } catch { return null; } };
+  const start = (i, by = null, code = 0) => { i.target ||= answering(i); if (!i.target) { const url = i.action === 'android.intent.action.VIEW' && i.uri ? String(i.uri.s) : ''; if (state.openUrl && /^(https?|mailto):/i.test(url)) { state.openUrl(url); return; } log(`mirage-android: ${i.action} ${i.uri ? i.uri.s : ''}: nothing here opens it\n`); return; } starting++; post(() => enter(i.target, i, by && [by, code])); };
   function* finish(a) {
     const i = stack.indexOf(a); if (i < 0) return; const top = i === stack.length - 1; stack.splice(i, 1); ui.dialogs.length = 0; ui.again();
     yield* paused(a); yield* stopped(a); yield* follow(a, 0); yield* call(a, 'onDestroy', '()V');

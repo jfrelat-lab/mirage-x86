@@ -7,8 +7,8 @@ import { opened } from '../../src/android/sql.js';
 import { readHtml } from '../../src/android/text.js';
 import { paper } from './apk.mjs';
 import { axml, arsc } from './compiled.mjs';
-import { readResources } from '../../src/android/resources.js';
-import { readManifest } from '../../src/android/manifest.js';
+import { readResources, spoken } from '../../src/android/resources.js';
+import { readManifest, answers } from '../../src/android/manifest.js';
 import { located } from '../../src/android/browser.js';
 
 const V = 'Landroid/view/View;', VG = 'Landroid/view/ViewGroup;', ME = 'Landroid/view/MotionEvent;', C = 'Landroid/content/Context;', S = 'Ljava/lang/String;', CS = 'Ljava/lang/CharSequence;', O = 'Ljava/lang/Object;', SB = 'Landroid/text/SpannableStringBuilder;', st = (n) => `Landroid/text/style/${n};`, W = (n) => `Landroid/widget/${n};`, A = (n) => `Landroid/animation/${n};`, TOUCH = `(${ME})Z`;
@@ -32,7 +32,7 @@ export function phone(extra = {}) {
 // What larger games ask of a phone (pieces' last block): their layouts, settings, raw and animated resources, by number.
 const TOLD = 0x7f040002, MAPX = 0x7f0a0000, LAYOUT = 0x7f040000, ONE = 0x7f040001, WORD = 0x7f050000, RAW = 0x7f060000, PREFS = 0x7f070000, FRAMES = 0x7f080000, PART = 0x7f090000;
 const typed = (type, data) => ({ type, data }), GAME = {
-  activities: { 'test.Game': { actions: ['test.PLAY'] } }, components: { 'test.Game': [{ name: 'redirect', value: { type: 3, text: 'test.Next' }, resource: null }] },
+  activities: { 'test.Game': { filters: [{ actions: ['test.PLAY'], kinds: ['android.intent.category.DEFAULT'], data: [] }] } }, components: { 'test.Game': [{ name: 'redirect', value: { type: 3, text: 'test.Next' }, resource: null }] },
   table: { [MAPX]: { type: 3, text: 'res/xml/map.xml' }, [LAYOUT]: { type: 3, text: 'res/layout/host.xml' }, [ONE]: { type: 3, text: 'res/layout/one.xml' }, [TOLD]: { type: 3, text: 'res/layout/told.xml' }, [WORD]: { type: 3, text: 'hello' }, [RAW]: { type: 3, text: 'res/raw/a.txt' }, [PREFS]: { type: 3, text: 'res/xml/prefs.xml' }, [FRAMES]: { type: 3, text: 'res/drawable/frames.xml' } },
   files: {
     '/res/layout/host.xml': axml({ name: 'LinearLayout', attrs: { layout_width: typed(0x10, -1), layout_height: typed(0x10, -1) }, children: [{ name: 'fragment', attrs: { name: 'test.Part', id: typed(1, PART), layout_width: typed(0x10, -1), layout_height: typed(0x10, -2) } }] }),
@@ -154,6 +154,16 @@ export function pieces() {
   const iv2 = make(W('ImageView'), `(${C})V`, act), m = call(iv2, 'getImageMatrix', '()Landroid/graphics/Matrix;'); say('an image\'s matrix', m.cls.name, m === call(iv2, 'getImageMatrix', '()Landroid/graphics/Matrix;'), call(call(act, 'getSystemService', `(${S})${O}`, 'uimode'), 'getCurrentModeType', '()I'));
   const names = readResources(arsc('array', 1, [{ key: 'three', bag: [[0, { text: 'a' }], [0, { text: 'b' }], [0, { text: 'c' }]] }]), { language: 'en', country: 'US', dpi: 240, width: 480, height: 854, portrait: true, sdk: 29 });
   say('an array of items named 0', [...names.find(0x7f010000).bag.values()].map((v) => v.text).join(''));
+
+  // The language the browser speaks is the Locale's and the resources' (by its old code there); another's are not read.
+  { const at = (l) => { const was = Object.getOwnPropertyDescriptor(globalThis, 'navigator'); Object.defineProperty(globalThis, 'navigator', { value: { language: l }, configurable: true }); try { return spoken(); } finally { Object.defineProperty(globalThis, 'navigator', was); } };
+    const said = (l, of) => { const r = readResources(arsc('string', 1, [{ key: 'hi', value: { text: of } }], of), { ...at(l), dpi: 240, width: 480, height: 854, portrait: true, sdk: 29 }).find(0x7f010000); return r ? r.text : 'none'; };
+    say('the phone\'s language', ...['fr', 'fr-FR', 'zh-Hant-TW'].map((l) => Object.values(at(l)).join('_')), said('fr-FR', 'fr'), said('he-IL', 'iw'), said('fr-FR', 'de')); }
+  // An implicit intent goes to the filter that takes its action, categories, data and type (Lexica's: its own scheme).
+  { const K = 'android.intent.category.', f = (data, ...kinds) => axml({ name: 'manifest', attrs: { package: 'a' }, children: [{ name: 'application', attrs: {}, children: [{ name: 'activity', attrs: { name: '.L' }, children: [{ name: 'intent-filter', attrs: {}, children: [{ name: 'action', attrs: { name: 'VIEW' } }, ...kinds.map((k) => ({ name: 'category', attrs: { name: K + k } })), ...data.map((attrs) => ({ name: 'data', attrs }))] }] }] }] });
+    const take = (data, i, ...kinds) => (answers(readManifest(f(data, ...(kinds.length ? kinds : ['DEFAULT', 'BROWSABLE']))).activities['a.L'].filters[0], { action: 'VIEW', ...i }) ? 1 : 0), web = { scheme: 'https', host: 'github.com', path: '/lexica/lexica' }, own = [{ scheme: 'lexica', host: 'multiplayer' }, { scheme: 'https', host: 'lexica.github.io', pathPrefix: '/m' }];
+    say('an intent and its filter', take(own, web), take(own, { scheme: 'lexica', host: 'multiplayer', path: '/m' }), take(own, { scheme: 'https', host: 'lexica.github.io', path: '/m/1' }), take(own, { scheme: 'https', host: 'lexica.github.io', path: '/x' }), take(own, {}), take([], {}), take([], web), take([], {}, 'BROWSABLE'), take([], { kinds: [`${K}HOME`] }),
+      take([{ scheme: 'https', host: '*.github.com' }], { ...web, host: 'a.github.com' }), take([{ scheme: 'https', host: 'github.com', pathPattern: '/lex.*a' }], web), take([{ mimeType: 'image/*' }], { scheme: 'content', type: 'image/png' }), take([{ mimeType: 'image/*' }], { type: 'text/plain' }), take([{ mimeType: 'image/*' }], web)); }
 
   // ---- what SDKs ask as an application starts: the manifest's providers and meta-data, filters, settings whole, JSON written, HTTP without a network ----
   const man = readManifest(axml({ name: 'manifest', attrs: { package: 'test.app' }, children: [{ name: 'application', attrs: { name: '.App' }, children: [
@@ -342,6 +352,7 @@ export function pieces() {
   { const CN = 'Landroid/content/ComponentName;', PM = 'Landroid/content/pm/PackageManager;', AI = 'Landroid/content/pm/ActivityInfo;', LP = 'Landroid/view/ViewGroup$LayoutParams;', MLP = 'Landroid/view/ViewGroup$MarginLayoutParams;';
     const pm = call(act, 'getPackageManager', `()${PM}`), cn = make(CN, `(${S}${S})V`, 'test', 'test.Game'), meta = (f) => { const a = call(pm, 'getActivityInfo', `(${CN}I)${AI}`, cn, f); return a.metaData ? call(a.metaData, 'getString', `(${S})${S}`, 'redirect') : 'none'; };
     define('Ltest/Game;', { extends: 'Landroid/app/Activity;' }); call(act, 'startActivity', '(Landroid/content/Intent;)V', make('Landroid/content/Intent;', `(${S})V`, 'test.PLAY')); until(now() + 1);
+    const sent = []; state.openUrl = (u) => sent.push(u); for (const u of ['https://github.com/lexica', 'market://x']) call(act, 'startActivity', '(Landroid/content/Intent;)V', make('Landroid/content/Intent;', `(${S}Landroid/net/Uri;)V`, 'android.intent.action.VIEW', stat('Landroid/net/Uri;', 'parse', `(${S})Landroid/net/Uri;`, u))); until(now() + 1); state.openUrl = null; say('a link to the web', sent.join(), it.stack.at(-1).cls.name);
     const told = []; define('Ltest/LP;', { extends: MLP, methods: { 'resolveLayoutDirection(I)V': function (d) { told.push(d); } } });
     define('Ltest/Group;', { extends: 'Landroid/widget/FrameLayout;', methods: { [`generateLayoutParams(Landroid/util/AttributeSet;)${LP}`]: () => make('Ltest/LP;', '(II)V', -2, -2) } });
     stat(V, 'inflate', `(${C}I${VG})${V}`, act, TOLD, null); const g = make('Ltest/Group;', `(${C})V`, act), k = make(V, `(${C})V`, act);

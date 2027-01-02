@@ -67,10 +67,11 @@ export function oasisHost(imgName) {
  * Start an image's entry on `canvas`. `onOutput(text)` gets what it writes to its console or stdout,
  * `onStatus(text)` a line a second (speed) and the end. `moment`: a kept moment's bytes (keep's), which the
  * machine goes on from in place of the entry's start -- its processes, files, console and clock as kept.
- * An Android application: `kept`, what `saved()` gave in an earlier run (its files as it left them); `onSaved()`, it wrote again.
+ * An Android application: `kept`, what `saved()` gave in an earlier run (its files as it left them); `onSaved()`, it wrote again;
+ * `openUrl(url)`, a link it sends to the phone's browser.
  * Returns { mc, lx, keep, resumed, saved, stop }.
  */
-export async function startLinux({ canvas, img, host, user, moment = null, term = null, full = null, kept = null, onSaved = null, onOutput = () => {}, onStatus = () => {} }) {
+export async function startLinux({ canvas, img, host, user, moment = null, term = null, full = null, kept = null, onSaved = null, openUrl = null, onOutput = () => {}, onStatus = () => {} }) {
   const m = img.machine || {};
   // world "win32": the entry is a PE .exe, run by MIRAGE-WIN32 (src/win32) on the same machinery; its
   // RAM is what its image reserves, which a Crinkler intro touches much of.
@@ -168,7 +169,7 @@ export async function startLinux({ canvas, img, host, user, moment = null, term 
     lx.epoch = Math.floor(Date.now() / 1000);
     hle.gl.stencilBits = 8;                                   // what a phone's EGL gives
     const browser = canvas.parentElement ? (await import('./android/browser.js')).pageBrowser(canvas) : null;   // a WebView's pages, the page's own
-    droid = android.loadAndroid(lx, mc, so, { app, host, prism, replace, browser, kept, onSaved, gl: hle.libs[0].fns, backend: hle.backend, glError: (e) => hle.gl.setError(e), size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });
+    droid = android.loadAndroid(lx, mc, so, { app, host, prism, replace, browser, kept, onSaved, openUrl, gl: hle.libs[0].fns, backend: hle.backend, glError: (e) => hle.gl.setError(e), size: m.screen ? String(m.screen).split('x').map(Number) : undefined, log: onOutput, stdio: (t) => console.debug(t) });
     if (canvas.parentElement) phone = (await import('./android/bar.js')).phoneBar(canvas, droid.input, full);
   } else if (m.hle) {
     const [{ installHLE, installHLE64 }, { prismLibraries }] = await Promise.all([import('./hle/index.js'), import('./hle/prism-gl.js')]);

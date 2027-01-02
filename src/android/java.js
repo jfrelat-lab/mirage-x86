@@ -4,7 +4,7 @@ import { dalvik } from './dalvik.js';
 import { framework } from './framework.js';
 import { readManifest } from './manifest.js';
 import { needs, isProgram } from './elf.js';
-import { readResources } from './resources.js';
+import { readResources, spoken } from './resources.js';
 
 /**
  * What an application's own faults need, by package. Tux Rider: the track Tux leaves is one strip, two vertices a frame,
@@ -81,7 +81,7 @@ export function javaApp(host) {
       /** Take back what was posted for `of` (a Runnable, a Handler and its message). */
       const unpost = (of, what = null) => tasks.remove((t) => t.of === of && (what === null || t.what === what)), posted = (of, what = null) => tasks.some((t) => t.of === of && (what === null || t.what === what));
       const portrait = state.height > state.width, dp = (n) => Math.round((n * 160) / dpi); state.dpi = dpi;
-      const table = host.read('/resources.arsc'), res = table && readResources(table, { language: 'en', country: 'US', dpi, width: dp(state.width), height: dp(state.height), portrait, sdk });
+      const table = host.read('/resources.arsc'), res = table && readResources(table, { ...spoken(), dpi, width: dp(state.width), height: dp(state.height), portrait, sdk });
       const vm = dalvik({ log }), droid = framework(vm, { lx, state, disk, host, pkg, version, sdk, meta, components, post, unpost, posted, res, activities, permissions, receivers, log, exit, thread: () => on ?? attached(), guest, es });
       vm.load(dex, ...more); for (const d of ['', '/files', '/cache']) disk.mkdir(data + d);
       state.application = application; state.label = (activities[launcher] || {}).label;   // ApplicationInfo's name, its label

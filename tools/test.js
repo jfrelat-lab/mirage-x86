@@ -12968,6 +12968,8 @@ a raw resource: raw! -1
 an animation-list: android.graphics.drawable.AnimationDrawable 2 200 1
 an image's matrix: android.graphics.Matrix true 1
 an array of items named 0: abc
+the phone's language: fr_ fr_FR zh_TW fr iw none
+an intent and its filter: 0 1 1 0 0 1 0 0 0 1 1 1 0 0
 a manifest's providers: x.Early:b test.app.Late:a meta key=text on=4294967295 n=7
 an intent filter: 2 a.TWO 1 0
 settings whole: 3 java.lang.Integer 3 Ann
@@ -13000,6 +13002,7 @@ a child that fills a relative layout, AES: 11 11 7649abac8119b246cee98e9b12e9197
 SAX, a decoder fed a stream, params, a factory's query: +a(k=1) +b hi -b +c -c -a | +a(k=1) +b hi -b +c -c -a 1 | UNDERFLOW:aé:3 OVERFLOW:a:1 UNDERFLOW:aé�:4 | android.widget.RelativeLayout$LayoutParams | android.database.sqlite.SQLiteCursor 1 two
 and smaller pieces: 25,0,75,100 10 exitVM true 1 abc:3 alpha 1 1 1 true true
 a DEX loaded later: 1 7
+a link to the web: https://github.com/lexica test.Game
 meta-data, an implicit intent, directions, a picture beside, a message, a skip: test.Next none test.Game 0000 true true 3 4 5 o 3,4,6
 a WebView in the page's browser: load file:///android_asset/p.html?x=1 57 {} {"bridge":["say"]} | say hi 3 | value 3 | load file:///android_asset/p.html?x=1 57 {"best":"71"} {"bridge":["say"]} | close T 0,0,480,854 1.5
 the files beside a page: w/q.html <link rel=stylesheet href="<text/css b{background:url("<image/gif GIF8>")}>"><script src="<text/javascript __location.href = 'n.html'>"></script><style>i{background:url("<image/gif GIF8>")}</style> | 1 image/gif GIF8 | 2 text/javascript __location.href = 'n.html' | 3 null | w/n.html#k next image/gif 71 layout(location = 1) a.location = window.__location; __location.reload()
